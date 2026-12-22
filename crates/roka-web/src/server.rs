@@ -1,0 +1,462 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{Context as _, ensure};
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, Method, header},
+    middleware::{Next, from_fn, from_fn_with_state},
+    response::{IntoResponse, Response},
+    routing::{MethodFilter, on},
+};
+use futures_util::future::BoxFuture;
+use roka_core::{Access, Action, Caller, Context, Origin, Refusal, Result};
+use roka_guard::Gate;
+use serde_json::Value;
+use tokio::sync::{Semaphore, watch};
+use tower::ServiceExt;
+use tower_http::{
+    CompressionLevel,
+    compression::{
+        CompressionLayer, Predicate as _,
+        predicate::{DefaultPredicate, SizeAbove},
+    },
+    services::{ServeDir, ServeFile},
+};
+
+use crate::{
+    Module, Problem, Visit,
+    around::{self, Limits, origin},
+    coming,
+    door::Door,
+    endpoint::Endpoint,
+};
+
+/// Where the interface is, for who works with its routes from within (the tools of an assistant): the system shares one of these,
+/// and the server puts itself in it once it is put together.
+#[derive(Default)]
+pub struct Served(pub std::sync::OnceLock<std::sync::Weak<Server>>);
+
+impl Served {
+    pub fn server(&self) -> Option<Arc<Server>> {
+        self.0.get().and_then(std::sync::Weak::upgrade)
+    }
+}
+
+/// The cookie of a session. The browser keeps it from scripts and from every other site.
+pub const COOKIE: &str = "__Host-session";
+/// How many answers may be sent live at once.
+const MOST_LIVE: usize = 10_000;
+
+/// What a request shows of who is calling.
+#[derive(Clone, Copy, Debug)]
+pub enum Proof<'a> {
+    /// What the cookie of a browser holds.
+    Cookie(&'a str),
+    /// The token of a device, or the key of a program (`Authorization: Bearer …`).
+    Bearer(&'a str),
+}
+
+/// Who finds out who is calling.
+pub trait Identify: Send + Sync {
+    /// 401 for what proves nothing. `seen` says that he is there now: an answer sent live by itself is no sign of him.
+    fn identify<'a>(
+        &'a self,
+        cx: &'a Context,
+        proof: Proof<'a>,
+        origin: Origin,
+        seen: bool,
+    ) -> BoxFuture<'a, Result<Caller>>;
+}
+
+/// How the interface is run.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// How many requests are worked on at once, and how long another waits for a place.
+    pub most_requests: usize,
+    pub patience: Duration,
+    /// How many requests a second each account, key, or address of somebody not signed in may make, and how many at once.
+    pub rate: (u32, u32),
+    /// In which a proxy says where a request comes from.
+    pub address_header: Option<String>,
+    /// Sites of other addresses whose pages may call this one (CORS), with a token: no cookie is ever taken from them.
+    pub cors: Vec<String>,
+    /// A folder with the built pages. An address that is none of its files and none of a route is for the page to know.
+    pub pages: Option<PathBuf>,
+}
+
+/// The interface, put together.
+pub struct Server {
+    pub(crate) cx: Context,
+    pub(crate) identify: Box<dyn Identify>,
+    pub(crate) gate: Arc<Gate>,
+    /// Room for what is kept of the bodies that are still coming.
+    pub(crate) kept: Arc<Semaphore>,
+    pub(crate) limits: Limits,
+    pub(crate) address_header: Option<String>,
+    pub(crate) cors: Arc<Vec<String>>,
+    pages: Option<PathBuf>,
+    pub(crate) live: Arc<Semaphore>,
+    /// Says that the program is to stop.
+    pub(crate) draining: watch::Sender<bool>,
+    endpoints: Vec<Arc<Endpoint>>,
+    routers: Vec<(String, Access, Router, Option<String>)>,
+}
+
+impl Server {
+    /// Puts the routes of all modules together. What does not fit is a mistake of who wrote them: all of it is told.
+    pub fn new(
+        cx: Context,
+        identify: Box<dyn Identify>,
+        settings: Settings,
+        modules: Vec<Module>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let (mut endpoints, mut routers, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut names, mut addresses) = (BTreeSet::new(), BTreeSet::new());
+        for module in modules {
+            for route in module.routes {
+                let at = route.at();
+                match Endpoint::new(module.name, route) {
+                    Ok(endpoint) => {
+                        if !names.insert(endpoint.action.name.clone()) {
+                            wrong.push(format!("{at}: there is another {}; give it a name of its own with .named(…)", endpoint.action.name));
+                        }
+                        endpoints.push(Arc::new(endpoint));
+                    }
+                    Err(why) => wrong.push(format!("{at}: {why}")),
+                }
+                if !addresses.insert(at.clone()) {
+                    wrong.push(format!("{at}: it is there twice"));
+                }
+            }
+            let name = format!("{}.axum", module.name);
+            routers.extend(
+                module
+                    .routers
+                    .into_iter()
+                    .map(|(access, router, door)| (name.clone(), access, router, door)),
+            );
+        }
+        ensure!(
+            wrong.is_empty(),
+            "the routes do not fit together:\n{}",
+            wrong.join("\n")
+        );
+        let server = Arc::new(Self {
+            cx,
+            identify,
+            gate: Gate::new(settings.most_requests, settings.patience),
+            kept: Arc::new(Semaphore::new(coming::MOST_KEPT)),
+            limits: Limits::new(settings.rate),
+            address_header: settings.address_header,
+            cors: Arc::new(settings.cors),
+            pages: settings.pages,
+            live: Arc::new(Semaphore::new(MOST_LIVE)),
+            draining: watch::Sender::new(false),
+            endpoints,
+            routers,
+        });
+        if let Ok(served) = server.cx.shared::<Served>() {
+            let _ = served.0.set(Arc::downgrade(&server));
+        }
+        Ok(server)
+    }
+
+    /// What lets requests in, and says how many wait.
+    pub fn gate(&self) -> Arc<Gate> {
+        self.gate.clone()
+    }
+
+    pub fn endpoints(&self) -> &[Arc<Endpoint>] {
+        &self.endpoints
+    }
+
+    /// Says that it takes no more, and ends what is sent live.
+    pub fn drain(&self) {
+        self.draining.send_replace(true);
+    }
+
+    /// All of it as one router.
+    pub fn router(self: &Arc<Self>) -> anyhow::Result<Router> {
+        let mut all: Router<Arc<Self>> = Router::new();
+        let mut by_path: BTreeMap<&str, Vec<&Arc<Endpoint>>> = BTreeMap::new();
+        for endpoint in &self.endpoints {
+            by_path.entry(&endpoint.path).or_default().push(endpoint);
+        }
+        for (path, endpoints) in by_path {
+            let mut methods = axum::routing::MethodRouter::new();
+            for endpoint in endpoints {
+                let filter = MethodFilter::try_from(endpoint.method.clone());
+                let filter = filter.with_context(|| endpoint.method.to_string())?;
+                let endpoint = endpoint.clone();
+                let answer = move |State(server): State<Arc<Self>>, request: Request| async move {
+                    endpoint.answer(&server, request).await
+                };
+                methods = methods.merge(on(filter, answer));
+            }
+            all = all.route(path, methods);
+        }
+        let mut all: Router = all.with_state(self.clone());
+        for (name, access, router, door) in &self.routers {
+            let through = Through {
+                server: self.clone(),
+                action: Action {
+                    access: *access,
+                    ..Action::new(name.clone())
+                },
+                door: door.clone(),
+            };
+            all = all.merge(
+                router
+                    .clone()
+                    .layer(from_fn_with_state(through, let_through)),
+            );
+        }
+        let pages = self.pages.clone();
+        let all = all
+            .layer(from_fn_with_state(self.clone(), around::place))
+            .merge(self.health())
+            .fallback(move |request: Request| pages_or_nothing(pages, request));
+        // Packed as it is sent, so as fast as can be: most of what it saves is saved then.
+        let pack = CompressionLayer::new()
+            .quality(CompressionLevel::Fastest)
+            .compress_when(
+                DefaultPredicate::new()
+                    .and(SizeAbove::new(1024))
+                    .and(around::WhereItMay),
+            );
+        Ok(all
+            .layer(pack)
+            .layer(from_fn(around::headers))
+            .layer(from_fn_with_state(self.cors.clone(), around::cors))
+            .layer(from_fn(around::logged)))
+    }
+
+    /// Whether the request comes from the page of a site that may call here (APP_CORS_ORIGINS).
+    pub(crate) fn lists(&self, headers: &HeaderMap) -> bool {
+        let site = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+        site.is_some_and(|site| self.cors.iter().any(|s| s == site))
+    }
+
+    /// How it stands, for who runs it: whether it lives, and whether it is ready.
+    pub fn health(self: &Arc<Self>) -> Router {
+        let server = self.clone();
+        let ready = move || async move { server.ready().await };
+        Router::new()
+            .route("/readyz", axum::routing::get(ready))
+            .route("/healthz", axum::routing::get(|| async { "ok" }))
+    }
+
+    /// Whether requests are to be sent here: the database answers, what other instances change is heard, and the program is not
+    /// about to stop. The copy for reports does not count: without it a report reads the database itself.
+    async fn ready(&self) -> Response {
+        let asked = async {
+            let db = self.cx.write.get().await.map_err(database_error)?;
+            db.batch_execute("SELECT 1").await?;
+            Ok::<_, roka_core::Error>(())
+        };
+        let well = !*self.draining.borrow() && self.cx.events.hears() && asked.await.is_ok();
+        if well {
+            "ok".into_response()
+        } else {
+            Problem::from(Refusal::new(503, "not_ready")).into_response()
+        }
+    }
+
+    /// Who is calling: 401 where what he shows proves nothing, nobody where he shows nothing.
+    pub(crate) async fn caller(
+        &self,
+        headers: &HeaderMap,
+        origin: Origin,
+        seen: bool,
+    ) -> Result<Caller> {
+        let key = headers.get(header::AUTHORIZATION).map(|said| {
+            let said = said.to_str().ok()?;
+            let (kind, key) = said.split_once(' ')?;
+            kind.eq_ignore_ascii_case("bearer").then_some(key.trim())
+        });
+        let proof = match key {
+            Some(Some(key)) => Some(Proof::Bearer(key)),
+            // Something else than a key was shown; it is not taken for somebody who shows nothing.
+            Some(None) => None,
+            None => match around::cookie(headers, COOKIE) {
+                Some(session) => Some(Proof::Cookie(session)),
+                None => return Ok(Caller::anonymous(origin)),
+            },
+        };
+        let found = match proof {
+            Some(proof) => {
+                self.identify
+                    .identify(&self.cx, proof, origin.clone(), seen)
+                    .await
+            }
+            None => Err(Refusal::not_signed_in().into()),
+        };
+        // What proves nothing counts against where it comes from, as asking as nobody does: guessing costs as much.
+        if found.is_err() && seen {
+            self.limits.take(&Caller::anonymous(origin))?;
+        }
+        found
+    }
+}
+
+/// A file of the pages; where there is none, the page itself, which knows its own addresses. What begins with /api/ is none.
+async fn pages_or_nothing(pages: Option<PathBuf>, request: Request) -> Response {
+    let reads = [Method::GET, Method::HEAD].contains(request.method());
+    let page = pages.filter(|_| reads && !request.uri().path().starts_with("/api/"));
+    let Some(folder) = page else {
+        return Problem::from(Refusal::not_found()).into_response();
+    };
+    // Files under assets/ have a print of what is in them in their name: they never change, and one that is gone is gone.
+    let stays = request.uri().path().starts_with("/assets/");
+    // As the build packed them, where it did.
+    let files = ServeDir::new(&folder)
+        .precompressed_br()
+        .precompressed_gzip();
+    let found = if stays {
+        files
+            .oneshot(request)
+            .await
+            .map(IntoResponse::into_response)
+    } else {
+        let files = files.fallback(
+            ServeFile::new(folder.join("index.html"))
+                .precompressed_br()
+                .precompressed_gzip(),
+        );
+        files
+            .oneshot(request)
+            .await
+            .map(IntoResponse::into_response)
+    };
+    let mut response = match found {
+        Ok(response) => response,
+        Err(never) => match never {},
+    };
+    if response.status().is_success() {
+        response.extensions_mut().insert(crate::around::MayPack);
+        let how = if stays {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(how));
+    }
+    // A page asked again answers "not modified" without a type of its own, and the browser keeps the headers of that answer with
+    // what it has: the page's policy goes with it, or its scripts are refused.
+    if !stays {
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(crate::around::OF_PAGES),
+        );
+    }
+    response
+}
+
+fn database_error(error: impl Into<anyhow::Error>) -> roka_core::Error {
+    error.into().into()
+}
+
+#[derive(Clone)]
+struct Through {
+    server: Arc<Server>,
+    action: Action,
+    /// The door for assistants, with what it tells who is not let in.
+    door: Option<String>,
+}
+
+/// What stands before a plain axum router: who is calling and whether he is let in, and whether a write comes from our own pages.
+async fn let_through(State(through): State<Through>, request: Request, next: Next) -> Response {
+    let Through {
+        server,
+        action,
+        door,
+    } = through;
+    let (mut parts, body) = request.into_parts();
+    let origin = origin(&server, &parts);
+    let visit = async {
+        let stands = Door {
+            reads: [Method::GET, Method::HEAD, Method::OPTIONS].contains(&parts.method),
+            before_second_factor: false,
+            confirmed: false,
+            assistants: door.is_some(),
+            action: &action,
+        };
+        let caller = stands.opens(&server, &parts.headers, origin, true).await?;
+        Ok(Visit::new(server.cx.clone(), caller, action))
+    };
+    match visit.await {
+        Ok(visit) => {
+            parts.extensions.insert(visit);
+            next.run(Request::from_parts(parts, body)).await
+        }
+        Err(error) => {
+            let mut response = Problem(error).into_response();
+            if let (Some(challenge), true) = (
+                &door,
+                response.status() == axum::http::StatusCode::UNAUTHORIZED,
+            ) && let Ok(said) = HeaderValue::from_str(challenge)
+            {
+                response
+                    .headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, said);
+            }
+            response
+        }
+    }
+}
+
+/// What an OpenAPI description is made of.
+impl Server {
+    pub fn describe(&self, title: &str, version: &str) -> Value {
+        crate::openapi(title, version, &self.endpoints)
+    }
+
+    /// What can be asked of the system: each with its method, its address and who may, in the order of the modules.
+    pub fn operations(&self) -> impl Iterator<Item = (&str, &str, &Action)> {
+        self.endpoints
+            .iter()
+            .map(|e| (e.method.as_str(), e.path.as_str(), &e.action))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_file_of_the_pages_is_sent_as_the_build_packed_it() {
+        let folder = std::env::temp_dir().join(format!("roka-pages-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("assets")).unwrap();
+        for (file, is) in [
+            ("index.html", "page"),
+            ("index.html.br", "packed page"),
+            ("assets/a.js", "script"),
+            ("assets/a.js.br", "packed script"),
+        ] {
+            std::fs::write(folder.join(file), is).unwrap();
+        }
+        let ask = async |at: &str, takes: &str| {
+            let request = Request::get(at)
+                .header("accept-encoding", takes)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let got = pages_or_nothing(Some(folder.clone()), request).await;
+            let how = got.headers().get("content-encoding").cloned();
+            let all = axum::body::to_bytes(got.into_body(), 100).await.unwrap();
+            (how.is_some(), String::from_utf8(all.to_vec()).unwrap())
+        };
+        let packed = |what: &str| (true, format!("packed {what}"));
+        assert_eq!(ask("/assets/a.js", "gzip, br").await, packed("script"));
+        assert_eq!(ask("/orders/7", "br").await, packed("page"));
+        assert_eq!(ask("/assets/a.js", "gzip").await, (false, "script".into()));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

@@ -1,0 +1,42 @@
+# What the crates we depend on may be: cargo deny check.
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[advisories]
+# quick-xml 0.38 comes with Typst, which reads the styles of bibliographies with it and nothing else. A sheet is part of the program
+# and is given no such file, so nothing from outside gets there. Goes as soon as Typst has a newer one.
+ignore = [
+  { id = "RUSTSEC-2026-0194", reason = "only for styles of bibliographies, which no sheet has" },
+  { id = "RUSTSEC-2026-0195", reason = "only for styles of bibliographies, which no sheet has" },
+  # No fault, but nobody looks after it any more: the library for Kafka has its moments in it, and we only put one in. Goes when
+  # that one has others.
+  { id = "RUSTSEC-2026-0543", reason = "the type of a moment in rskafka; nothing from outside is read with it but that" },
+]
+version = 2
+
+[licenses]
+version = 2
+# What goes to a customer is distributed: only these. MPL, LGPL and EPL are asked about first; GPL, AGPL and SSPL never.
+# Unicode-3.0 is in every Rust program by way of unicode-ident; 0BSD is what the pages bring (tslib); BSL-1.0 is that of Boost, not the business one. All as permissive as MIT.
+allow = ["MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "Zlib", "CC0-1.0", "Unlicense", "Unicode-3.0", "0BSD", "BSL-1.0", "Apache-2.0 WITH LLVM-exception"]
+private = { ignore = true }
+# Passkeys: MPL-2.0 binds only changes to their own files, and none are changed; allowed for these alone.
+exceptions = [
+  { allow = ["MPL-2.0"], crate = "webauthn-rs" },
+  { allow = ["MPL-2.0"], crate = "webauthn-rs-core" },
+  { allow = ["MPL-2.0"], crate = "webauthn-rs-proto" },
+  { allow = ["MPL-2.0"], crate = "webauthn-attestation-ca" },
+  { allow = ["MPL-2.0"], crate = "crypto-glue" },
+]
+
+[bans]
+# What we use ourselves is in one version, written once (Cargo.toml, workspace.dependencies). What those bring with them may be
+# there twice: Rust keeps the two apart, and whoever wrote them decides when they move on.
+multiple-versions = "allow"
+workspace-dependencies = { duplicates = "deny", unused = "deny" }
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

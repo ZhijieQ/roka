@@ -1,0 +1,272 @@
+//! Telling people what happened: a few words and a link, in their inbox, and by the ways out each chose for that sort of thing
+//! (mail, or what a system brings). Nobody is told of what he does not see: that is looked at before it is shown or sent, as
+//! whoever he is then. The words are put in his language when he reads them. Outside his quiet hours only, and of one sort no more
+//! than one message in ten minutes on each way out: what comes meanwhile goes together at the end of them.
+
+extern crate roka_core as roka;
+
+mod mine;
+mod out;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
+
+use futures_util::future::BoxFuture;
+use jiff::{SignedDuration, civil::Time};
+use roka_core::{
+    Account, Action, Caller, Context, Departure, Id, Leaves, Reader, Resource, Result, Setting,
+    Text, Tx,
+};
+use roka_tasks::Enqueue as _;
+use roka_web::{Module, SIGNED_IN, delete, get, post, put};
+use serde_json::Value;
+use uuid::Uuid;
+
+pub use mine::Shown;
+use out::{Gather, Out};
+
+/// So many people are told by one task.
+const TOGETHER: usize = 200;
+
+/// How long it is kept where each notice went: none, for ever.
+pub const KEEP_SENT: Setting<Option<i64>> = Setting::new(
+    "notices.keep_sent_days",
+    "Days it is kept where each notice went",
+    || Some(90),
+)
+.least(1);
+
+/// How long a notice stays in the inbox, read or not: none, for ever.
+pub const KEEP: Setting<Option<i64>> = Setting::new(
+    "notices.keep_days",
+    "Days a notice stays in the inbox",
+    || Some(365),
+)
+.least(1);
+
+/// What somebody is told.
+#[derive(Clone, Debug)]
+pub struct Notice {
+    /// What sort of thing happened, `order_paid`: he chooses by it where else he is told.
+    pub kind: &'static str,
+    pub said: Text,
+    /// Where he sees more; whether he may is asked when he goes there.
+    pub link: Option<String>,
+    about: Option<(&'static str, Uuid)>,
+}
+
+impl Notice {
+    /// Words as they are, in whatever language they were written.
+    pub fn new(kind: &'static str, text: impl Into<Text>) -> Self {
+        Self {
+            kind,
+            said: text.into(),
+            link: None,
+            about: None,
+        }
+    }
+    /// The words of a key, put in his language when he reads them, with what goes in: the key is its sort as well.
+    pub fn words(key: &'static str, with: Value) -> Self {
+        Self::new(key, Text::words(key, with))
+    }
+    #[must_use]
+    pub fn link(self, link: impl Into<String>) -> Self {
+        Self {
+            link: Some(link.into()),
+            ..self
+        }
+    }
+    /// What it is about: who does not see that is not told.
+    #[must_use]
+    pub fn about<T: Resource>(self, id: Id<T>) -> Self {
+        Self {
+            about: Some((T::NAME, id.uuid())),
+            ..self
+        }
+    }
+}
+
+/// A way out besides the inbox: mail, a message to a telephone, a messenger. It gets the words in his language, and finds the
+/// address itself.
+pub trait Channel: Send + Sync {
+    fn name(&self) -> &'static str;
+    /// Whether anything reaches him this way: he has an address there. Where he chooses how he is told, he is shown that none does.
+    fn reaches<'a>(&'a self, db: &'a Reader, to: Id<Account>) -> BoxFuture<'a, Result<bool>>;
+    /// Has it go out once the transaction is committed. The link is whole, to be opened from anywhere.
+    fn send(&self, tx: &Tx, to: Id<Account>, text: &str, link: Option<&str>) -> Result<()>;
+    /// It gets words to a telephone number as such, whoever has it ([`Channel::text`]): a system that sends codes to sign in by
+    /// sends them by the first of its channels that does.
+    fn texts(&self) -> bool {
+        false
+    }
+    /// Has these words go to a number (`+491511234567`) once the transaction is committed. A code may be in them: they stand in no log.
+    fn text(&self, _: &Tx, _number: &str, _words: &str) -> Result<()> {
+        Err(anyhow::anyhow!("{} sends nothing to a number", self.name()).into())
+    }
+}
+
+/// The ways out a system has, by name, and where people open the system.
+#[derive(Default)]
+pub struct Channels {
+    pub ways: BTreeMap<&'static str, Arc<dyn Channel>>,
+    pub at: String,
+}
+
+impl Channels {
+    /// A place in the system (`/orders/1`) as it is opened from outside of it, from a letter.
+    fn whole(&self, link: Option<&str>) -> Option<String> {
+        link.map(|link| {
+            if link.starts_with('/') {
+                format!("{}{link}", self.at.trim_end_matches('/'))
+            } else {
+                link.to_owned()
+            }
+        })
+    }
+}
+
+/// The ways out a sort of thing goes by for whoever has not said where else he is told (a shipment's news by mail): the system
+/// says so (`App::notices_by_default`); once he chooses, his choice is all.
+/// Some sorts also keep quiet hours for whoever has set none of his own (`App::quiet_by_default`): from, to, by the clock he is told moments by.
+#[derive(Default)]
+pub struct Defaults {
+    pub ways: BTreeMap<&'static str, Vec<&'static str>>,
+    pub quiet: BTreeMap<&'static str, (Time, Time)>,
+}
+
+impl Defaults {
+    fn of(&self, kind: &str) -> Vec<String> {
+        self.ways
+            .get(kind)
+            .map(|c| c.iter().map(|c| (*c).to_owned()).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// The sorts of notices the modules send (`Module::notices`).
+#[derive(Default)]
+pub struct Kinds(pub BTreeSet<&'static str>);
+
+pub trait Notify {
+    /// Tells him, once this is committed. A notice of a sort no module sends is a mistake of the code: nobody could choose
+    /// where else he is told of it.
+    fn notify(&self, to: Id<Account>, notice: Notice) -> Result<()> {
+        self.notify_all(&[to], notice)
+    }
+    /// Tells all of them the same, each once: as many trips as for one.
+    fn notify_all(&self, to: &[Id<Account>], notice: Notice) -> Result<()>;
+}
+
+impl Notify for Tx {
+    fn notify_all(&self, to: &[Id<Account>], notice: Notice) -> Result<()> {
+        let kinds: Arc<Kinds> = self.shared()?;
+        if !kinds.0.contains(notice.kind) {
+            return Err(anyhow::anyhow!(
+                "a notice of {}, which no module sends: Module::notices",
+                notice.kind
+            )
+            .into());
+        }
+        let mut seen = BTreeSet::new();
+        let to: Vec<Uuid> = to
+            .iter()
+            .map(|id| id.uuid())
+            .filter(|id| seen.insert(*id))
+            .collect();
+        let (kind, id_of) = notice.about.unzip();
+        let now = self.now();
+        let said = serde_json::to_value(&notice.said)?;
+        for some in to.chunks(TOGETHER) {
+            let ids: Vec<Uuid> = some.iter().map(|_| self.new_id::<Shown>().uuid()).collect();
+            let (all, to, said) = (ids.clone(), some.to_vec(), said.clone());
+            self.with_commit(|last| {
+                last.change(
+                    "notice",
+                    Some(some.len() as u64),
+                    "INSERT INTO roka_notices.notice (id, account_id, kind, said, link, about_kind, about_id, at) SELECT id, account_id, $3, $4, $5, $6, $7, $8 FROM unnest($1::uuid[], $2::uuid[]) AS t (id, account_id)",
+                    vec![
+                        Box::new(all),
+                        Box::new(to),
+                        Box::new(notice.kind),
+                        Box::new(said),
+                        Box::new(notice.link.clone()),
+                        Box::new(kind),
+                        Box::new(id_of),
+                        Box::new(now),
+                    ],
+                );
+            });
+            self.enqueue(Out { notices: ids })?;
+        }
+        Ok(())
+    }
+}
+
+/// The routes of the inbox.
+pub fn module() -> Module {
+    Module::new("notices")
+        .notices(&["roka.notices.address_bounced"])
+        // What he was told goes with him.
+        .hears(|tx: Tx, left: Arc<Leaves>| async move {
+            if left.how == Departure::Closed {
+                for sql in [
+                    "DELETE FROM roka_notices.choice WHERE account_id = $1",
+                    "DELETE FROM roka_notices.chose WHERE account_id = $1",
+                    "DELETE FROM roka_notices.quiet WHERE account_id = $1",
+                    "DELETE FROM roka_notices.sent WHERE account_id = $1",
+                    "DELETE FROM roka_notices.notice WHERE account_id = $1",
+                ] {
+                    tx.execute(sql, &[&left.account]).await?;
+                }
+            }
+            Ok(())
+        })
+        .task::<Out>()
+        .task::<Gather>()
+        .setting(&KEEP)
+        .setting(&KEEP_SENT)
+        .every(Duration::from_hours(1), "notices.forget_old", forget_old)
+        .routes([
+            get("/api/me/notices", SIGNED_IN, mine::inbox).live(),
+            post("/api/me/notices/read", SIGNED_IN, mine::read)
+                .repeatable("what is read once is read"),
+            get("/api/me/notices/choices", SIGNED_IN, mine::choices),
+            put("/api/me/notices/choices", SIGNED_IN, mine::choose),
+            get("/api/me/notices/quiet", SIGNED_IN, mine::quiet),
+            put("/api/me/notices/quiet", SIGNED_IN, mine::be_quiet),
+            delete("/api/me/notices/quiet", SIGNED_IN, mine::no_quiet),
+        ])
+}
+
+/// Lets go of notices, and of where they went, once they are older than the settings say. What waits to go out stays until it went.
+async fn forget_old(cx: Context) -> Result<()> {
+    let caller = Caller::system("notices");
+    cx.transaction(
+        &caller,
+        &Action::new("notices.forget_old"),
+        |tx| async move {
+            if let Some(days) = tx.setting(&KEEP, None).await? {
+                tx.execute(
+                    "DELETE FROM roka_notices.notice n WHERE at < $1 AND NOT EXISTS (SELECT FROM roka_notices.sent s WHERE s.notice_id = n.id AND s.outcome = 'held')",
+                    &[&(tx.now() - SignedDuration::from_hours(24 * days))],
+                )
+                .await?;
+            }
+            if let Some(days) = tx.setting(&KEEP_SENT, None).await? {
+                tx.execute(
+                    "DELETE FROM roka_notices.sent WHERE at < $1 AND outcome <> 'held'",
+                    &[&(tx.now() - SignedDuration::from_hours(24 * days))],
+                )
+                .await?;
+            }
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// The tables of this crate.
+pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "notices");

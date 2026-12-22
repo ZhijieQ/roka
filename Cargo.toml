@@ -1,0 +1,122 @@
+[workspace]
+resolver = "3"
+members = ["crates/roka-hack","examples/*", "crates/*", "tests"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.cargo]
+# Every crate depends on the workspace-hack (.config/hakari.toml) for the features it unifies, and uses nothing of it.
+unused_dependencies = "allow"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+await_holding_lock = "warn"
+expect_used = "warn"
+panic = "warn"
+unwrap_used = "warn"
+wildcard_enum_match_arm = "warn"
+allow_attributes_without_reason = "warn"
+
+[workspace.dependencies]
+roka-calls = { path = "crates/roka-calls" }
+roka-database = { path = "crates/roka-database" }
+roka-guard = { path = "crates/roka-guard" }
+roka-hooks = { path = "crates/roka-hooks" }
+roka-oidc = { path = "crates/roka-oidc" }
+roka = { path = "crates/roka" }
+roka-accounts = { path = "crates/roka-accounts", default-features = false }
+roka-core = { path = "crates/roka-core" }
+roka-macros = { path = "crates/roka-macros" }
+roka-mcp = { path = "crates/roka-mcp" }
+roka-streams = { path = "crates/roka-streams" }
+roka-cache = { path = "crates/roka-cache" }
+roka-notices = { path = "crates/roka-notices" }
+roka-files = { path = "crates/roka-files" }
+roka-mail = { path = "crates/roka-mail" }
+roka-permissions = { path = "crates/roka-permissions" }
+roka-tasks = { path = "crates/roka-tasks" }
+roka-testing = { path = "crates/roka-testing" }
+roka-web = { path = "crates/roka-web" }
+roka-telemetry = { path = "crates/roka-telemetry" }
+roka-values = { path = "crates/roka-values" }
+
+anyhow = "1.0.105"
+argon2 = { version = "0.6.0", features = ["password-hash"] }
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+base64 = "0.22.1"
+bytes = "1.12"
+deadpool = { version = "0.13.1", default-features = false, features = ["managed", "rt_tokio_1"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+governor = { version = "0.10.4", default-features = false, features = ["dashmap", "std"] }
+hex = "0.4.3"
+http = "1.6"
+hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["server", "server-graceful", "service", "tokio"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+jemalloc_pprof = "0.10.0"
+jiff = { version = "1.1.1", features = ["serde"] }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
+jsonschema = { version = "0.67.0", default-features = false }
+lapin = { version = "4.13.0", default-features = false, features = ["rustls", "rustls--aws_lc_rs", "rustls-platform-verifier", "tokio"] }
+lettre = { version = "0.11.26", default-features = false, features = ["aws-lc-rs", "builder", "pool", "rustls-platform-verifier", "smtp-transport", "tokio1", "tokio1-rustls"] }
+moka = { version = "0.12.16", default-features = false, features = ["future"] }
+opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics", "trace"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "metrics", "reqwest-blocking-client", "reqwest-rustls", "trace"] }
+opentelemetry_sdk = { version = "0.33.0", default-features = false, features = ["metrics", "trace"] }
+percent-encoding = "2.3"
+pprof = { version = "0.15.0", default-features = false, features = ["prost-codec"] }
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+rand = "0.10"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
+redis = { version = "1.8.5", default-features = false, features = ["connection-manager", "script", "tokio-rustls-comp"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rust_decimal = { version = "1.43.0", default-features = false, features = ["db-tokio-postgres", "std"] }
+rskafka = { version = "0.6.0", default-features = false, features = ["compression-gzip", "compression-lz4", "compression-snappy", "compression-zstd", "transport-tls"] }
+rusty-s3 = { version = "0.12.0", default-features = false, features = ["aws-lc-rs", "full"] }
+rustls-platform-verifier = "0.7.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.3"
+url = { version = "2.5", features = ["serde"] }
+syn = "3.0.10"
+tempfile = "3.24.0"
+thiserror = "2.0.21"
+tikv-jemallocator = { version = "0.8.0", features = ["profiling", "unprefixed_malloc_on_supported_platforms"] }
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "time"] }
+tokio-postgres = { version = "0.7.19", features = ["with-jiff-1", "with-serde_json-1", "with-uuid-1"] }
+tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["aws-lc-rs"] }
+tokio-util = { version = "0.7.18", default-features = false, features = ["io"] }
+totp-rs = { version = "6.0.0", default-features = false, features = ["otpauth", "std"] }
+webauthn-rs = { version = "0.6.3", features = ["conditional-ui", "danger-allow-state-serialisation"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip", "fs"] }
+tracing = { version = "0.1.45", default-features = false, features = ["attributes", "std"] }
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["env-filter", "registry", "std"] }
+uuid = { version = "1.29.3", features = ["serde", "v7"] }
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+# Hashes are slow beyond use without this: every new connection to PostgreSQL makes one of its password.
+[profile.dev.package."*"]
+opt-level = 1
+# Of what others wrote no lines are kept: a failure still says where in ours, and the test programs are a fraction as large.
+debug = false
+
+[profile.release]
+lto = "thin"
+# The names of its functions, to read profiles and crashes by; a bundle goes out without them (deploy/bundle).
+debug = "line-tables-only"

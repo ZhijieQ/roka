@@ -1,0 +1,349 @@
+//! Who somebody is and how he shows it: accounts with passwords, second factors and sessions for people, keys for programs. An
+//! account says nothing else of him: not his name, not whether he is a customer or works here.
+
+extern crate roka_core as roka;
+
+mod assistants;
+pub mod beside;
+mod elsewhere;
+mod factor;
+mod factors;
+mod keys;
+mod links;
+mod manage;
+mod message;
+#[cfg(feature = "passkeys")]
+mod passkeys;
+mod password;
+mod sessions;
+mod signing_in;
+mod texts;
+
+pub use assistants::{ACCESS, Given, LONGEST, RENEW, let_in_assistant, renew_assistant};
+pub use elsewhere::{Elsewhere, Going, Vouches, Who, is_name};
+pub use keys::Kind;
+pub use links::{invite_to, uninvite};
+pub use manage::{
+    NewAccount, State, ZONE_OF_BROWSER, account_at, address_of_account, bounced,
+    first_administrator,
+};
+pub use message::{Deliver, Message, What};
+pub use password::{Cost, cost};
+pub use roka_core::{Departure, Leaves, Verified};
+#[cfg(feature = "oidc")]
+pub use roka_oidc::{Oidc, Settings as OidcSettings};
+pub use sessions::{Opening, Session, digest};
+pub use texts::{Reach, Texts, number_of_account};
+
+use std::{collections::HashMap, sync::Arc};
+
+use jiff::SignedDuration;
+use roka_core::{Account, Choice, Id, Permission, Result, Tx};
+use roka_web::{Module, PUBLIC, SIGNED_IN, delete, get, post, put};
+use tokio::sync::OwnedMutexGuard;
+
+/// To add accounts, to disable them, and to give programs their keys.
+pub const MANAGE_ACCOUNTS: Permission = Permission::new(
+    "accounts.manage",
+    "Add and disable accounts, and give out keys for programs",
+);
+/// To invite people who then sign up themselves.
+pub const INVITE: Permission = Permission::new("accounts.invite", "Invite somebody to sign up");
+
+/// How people come by an account.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Choice)]
+pub enum Registration {
+    /// Anybody signs up, once he has shown that the address is his.
+    Open,
+    /// Whoever was invited.
+    Invited,
+    /// Only somebody who may add accounts adds them.
+    #[default]
+    Closed,
+}
+
+/// What the system that uses this says of it.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// What it is called, for the letters and the telephone.
+    pub name: String,
+    pub registration: Registration,
+    /// Where people open it: `https://shop.example.com`.
+    pub public_url: String,
+    /// How long a session lasts without being used, and at most.
+    pub session_idle: SignedDuration,
+    pub session_longest: SignedDuration,
+    /// Who signs in by his password has to show a second factor too: one who has none sets one up before anything else.
+    pub second_factor: bool,
+}
+
+/// What code does with accounts where its own rules have decided it, whatever the caller holds: a system that keeps its staff adds
+/// an account for each who joins, and shuts it when he leaves.
+pub trait Manage {
+    /// An account without a password: he sets it by a link, which goes to his address; where he has none, it is given back.
+    fn add_account(
+        &self,
+        new: &NewAccount,
+    ) -> impl Future<Output = Result<(Id<Account>, Option<String>)>> + Send;
+    /// Nobody comes in by it any more, until it is let in again; whoever hears [`Leaves`] is asked first.
+    fn shut_account(&self, account: Id<Account>) -> impl Future<Output = Result<()>> + Send;
+    /// For good: what is known of him goes, by whoever hears [`Leaves`] and after the commit.
+    fn close_account(&self, account: Id<Account>) -> impl Future<Output = Result<()>> + Send;
+}
+
+impl Manage for Tx {
+    async fn add_account(&self, new: &NewAccount) -> Result<(Id<Account>, Option<String>)> {
+        manage::adding(self, new).await
+    }
+    async fn shut_account(&self, account: Id<Account>) -> Result<()> {
+        manage::shutting(self, account).await
+    }
+    async fn close_account(&self, account: Id<Account>) -> Result<()> {
+        manage::closing(self, account).await
+    }
+}
+
+/// The accounts of a system.
+pub struct Accounts {
+    settings: Settings,
+    deliver: Option<Arc<dyn Deliver>>,
+    /// Codes to sign in by go to telephone numbers: how far, and by what.
+    texts: Option<(Reach, Arc<dyn Texts>)>,
+    /// The party passkeys are made for; none where the address people open cannot have them (an address by number).
+    #[cfg(feature = "passkeys")]
+    passkeys: Option<webauthn_rs::Webauthn>,
+    /// Those elsewhere who vouch for people here, as the page where one comes in lists them.
+    elsewhere: Vec<Elsewhere>,
+    /// The hash compared with when there is no such login.
+    nobody: String,
+    turns: Turns,
+}
+
+impl Accounts {
+    /// Without a way to deliver messages nobody can sign up by himself or get back in by himself: only those who manage accounts
+    /// give out links.
+    pub async fn new(settings: Settings, deliver: Option<Arc<dyn Deliver>>) -> Result<Self> {
+        if deliver.is_none() && settings.registration != Registration::Closed {
+            return Err(anyhow::anyhow!("people cannot sign up by themselves when no message reaches them: give the system a way to deliver them, or keep APP_REGISTRATION closed").into());
+        }
+        #[cfg(feature = "passkeys")]
+        let passkeys = passkeys::party(&settings.public_url, &settings.name)
+            .inspect_err(|error| tracing::warn!(%error, "no passkeys: the address people open cannot have them"))
+            .ok();
+        Ok(Self {
+            #[cfg(feature = "passkeys")]
+            passkeys,
+            settings,
+            deliver,
+            texts: None,
+            elsewhere: Vec::new(),
+            nobody: Cost::default().hash(sessions::random()).await?,
+            turns: Turns::default(),
+        })
+    }
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+    /// With codes to sign in by that go to telephone numbers.
+    pub fn with_texts(mut self, reach: Reach, by: Arc<dyn Texts>) -> Self {
+        self.texts = Some((reach, by));
+        self
+    }
+    /// With those elsewhere who vouch for people here.
+    pub fn with_elsewhere(mut self, all: Vec<Elsewhere>) -> anyhow::Result<Self> {
+        elsewhere::apart(&all)?;
+        self.elsewhere = all;
+        Ok(self)
+    }
+}
+
+/// The tables of this crate.
+pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "accounts");
+
+/// The columns that hold something sealed, for when the keys are changed.
+pub const SEALED: [roka_guard::Place; 3] = [factor::SECRET, factor::PENDING, factor::RECOVERY];
+
+/// The routes of accounts.
+pub fn module() -> Module {
+    let module = Module::new("accounts")
+        .tells::<Leaves>()
+        .tells::<Verified>()
+        .permissions(&[MANAGE_ACCOUNTS, INVITE])
+        .task::<manage::Forget>()
+        .task::<texts::SendCode>()
+        .axum(PUBLIC, elsewhere::router())
+        .routes([
+            get("/api/auth/ways", PUBLIC, elsewhere::ways).before_second_factor(),
+            get("/api/me/logins", SIGNED_IN, elsewhere::mine),
+            post("/api/me/logins/{name}", SIGNED_IN, elsewhere::tie)
+                .confirmed()
+                .repeatable("it only says where to go for it"),
+            delete("/api/me/logins/{name}", SIGNED_IN, elsewhere::untie).confirmed(),
+        ]);
+    #[cfg(feature = "passkeys")]
+    let module = module.routes([
+        get("/api/me/passkeys", SIGNED_IN, passkeys::list),
+        post("/api/me/passkeys/begin", SIGNED_IN, passkeys::begin)
+            .confirmed()
+            .before_second_factor(),
+        post("/api/me/passkeys", SIGNED_IN, passkeys::finish)
+            .confirmed()
+            .before_second_factor(),
+        delete("/api/me/passkeys/{id}", SIGNED_IN, passkeys::remove).confirmed(),
+        post("/api/auth/passkey/begin", PUBLIC, passkeys::sign_in_begin)
+            .repeatable("asks a passkey anew")
+            .before_second_factor(),
+        post("/api/auth/passkey", PUBLIC, passkeys::sign_in_finish)
+            .repeatable("what was asked is answered once")
+            .before_second_factor(),
+        post(
+            "/api/auth/confirm/passkey/begin",
+            SIGNED_IN,
+            passkeys::confirm_begin,
+        )
+        .repeatable("asks a passkey anew")
+        .before_second_factor(),
+        post(
+            "/api/auth/confirm/passkey",
+            SIGNED_IN,
+            passkeys::confirm_finish,
+        )
+        .repeatable("what was asked is answered once")
+        .before_second_factor(),
+    ]);
+    module.routes([
+        post("/api/auth/login", PUBLIC, signing_in::login)
+            .before_second_factor()
+            .repeatable("he is signed in once more, and sees each time where he is")
+            .shown_once(),
+        post("/api/auth/text", PUBLIC, texts::begin)
+            .before_second_factor()
+            .repeatable("another code goes out, as often as a number gets one"),
+        post("/api/auth/text/login", PUBLIC, texts::login)
+            .before_second_factor()
+            .repeatable("the code is good once")
+            .named("text_login")
+            .shown_once(),
+        post("/api/auth/logout", PUBLIC, sessions::logout)
+            .before_second_factor()
+            .repeatable("a session that is over stays over"),
+        post("/api/auth/confirm", SIGNED_IN, signing_in::confirm)
+            .before_second_factor()
+            .repeatable("he shows once more that it is he"),
+        post("/api/auth/register", PUBLIC, links::register)
+            .before_second_factor()
+            .repeatable("another letter goes out, and the link before it is void"),
+        post(
+            "/api/auth/register/complete",
+            PUBLIC,
+            links::complete_registration,
+        )
+        .before_second_factor()
+        .repeatable("the link is good once"),
+        post("/api/auth/link", PUBLIC, links::whose)
+            .before_second_factor()
+            .repeatable("it only looks"),
+        post("/api/auth/recover", PUBLIC, links::recover)
+            .before_second_factor()
+            .repeatable("another letter goes out, and the link before it is void"),
+        post(
+            "/api/auth/recover/complete",
+            PUBLIC,
+            links::complete_recovery,
+        )
+        .before_second_factor()
+        .repeatable("the link is good once"),
+        post("/api/auth/email/complete", PUBLIC, links::complete_email)
+            .before_second_factor()
+            .repeatable("the link is good once"),
+        get("/api/me", SIGNED_IN, manage::me).before_second_factor(),
+        put("/api/me/language", SIGNED_IN, manage::choose_language),
+        get("/api/me/time-zone", SIGNED_IN, manage::zone),
+        put("/api/me/time-zone", SIGNED_IN, manage::in_zone),
+        get("/api/me/sessions", SIGNED_IN, keys::sessions_of_mine),
+        delete("/api/me/sessions", SIGNED_IN, keys::end_others)
+            .confirmed()
+            .named("end_other_sessions"),
+        delete("/api/me/sessions/{id}", SIGNED_IN, keys::end_mine).confirmed(),
+        put("/api/me/password", SIGNED_IN, manage::change_password).confirmed(),
+        put("/api/me/email", SIGNED_IN, links::change_email).confirmed(),
+        put("/api/me/number", SIGNED_IN, texts::change).confirmed(),
+        post("/api/me/number/verify", SIGNED_IN, texts::verify)
+            .repeatable("the code is good once")
+            .confirmed()
+            .named("verify_number"),
+        delete("/api/me/number", SIGNED_IN, texts::remove).confirmed(),
+        post("/api/me/close", SIGNED_IN, manage::close).confirmed(),
+        post("/api/me/factor", SIGNED_IN, factors::begin)
+            .before_second_factor()
+            .confirmed()
+            .shown_once(),
+        post("/api/me/factor/verify", SIGNED_IN, factors::verify)
+            .before_second_factor()
+            .confirmed()
+            .shown_once(),
+        delete("/api/me/factor", SIGNED_IN, factors::remove).confirmed(),
+        get("/api/accounts", MANAGE_ACCOUNTS, manage::accounts),
+        get("/api/accounts/{id}", MANAGE_ACCOUNTS, manage::account),
+        post("/api/accounts", MANAGE_ACCOUNTS, manage::add)
+            .confirmed()
+            .shown_once(),
+        post(
+            "/api/accounts/{id}/link",
+            MANAGE_ACCOUNTS,
+            manage::give_link,
+        )
+        .confirmed()
+        .shown_once(),
+        post(
+            "/api/accounts/{id}/disable",
+            MANAGE_ACCOUNTS,
+            manage::disable,
+        )
+        .confirmed()
+        .repeatable("who is shut out stays out"),
+        post("/api/accounts/{id}/enable", MANAGE_ACCOUNTS, manage::enable)
+            .confirmed()
+            .repeatable("who is let in again is in"),
+        post("/api/accounts/{id}/unlock", MANAGE_ACCOUNTS, manage::unlock).confirmed(),
+        post(
+            "/api/accounts/{id}/email/takes",
+            MANAGE_ACCOUNTS,
+            manage::email_takes,
+        )
+        .confirmed()
+        .repeatable("an address that takes mail again takes it"),
+        post("/api/invitations", INVITE, links::invite),
+        get("/api/accounts/{id}/keys", MANAGE_ACCOUNTS, keys::keys),
+        post("/api/accounts/{id}/keys", MANAGE_ACCOUNTS, keys::add_key)
+            .confirmed()
+            .shown_once(),
+        delete("/api/keys/{id}", MANAGE_ACCOUNTS, keys::revoke_key).confirmed(),
+    ])
+}
+
+/// How a login is kept: capitals and blanks around it do not count.
+pub fn normal(login: &str) -> String {
+    login.trim().to_lowercase()
+}
+
+/// Lets those who want the same thing go one after the other, without holding anything else meanwhile.
+#[derive(Default)]
+struct Turns(std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+impl Turns {
+    async fn wait(&self, name: &str) -> OwnedMutexGuard<()> {
+        let turn = {
+            let mut all = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Those nobody uses any more are let go now and then.
+            if all.len() > 1000 {
+                all.retain(|_, turn| Arc::strong_count(turn) > 1);
+            }
+            all.entry(name.to_owned()).or_default().clone()
+        };
+        turn.lock_owned().await
+    }
+}

@@ -1,0 +1,12 @@
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
+# The fields a kind is described by are functions of its case: said where they are, not behind a name each.
+type-complexity-threshold = 500
+# The time is the clock's of the program, which tests and the simulation turn (roka_values::Clock).
+disallowed-methods = [
+  { path = "jiff::Timestamp::now", reason = "ask the program's clock" },
+  { path = "jiff::Zoned::now", reason = "ask the program's clock", allow-invalid = true },
+  { path = "uuid::Uuid::now_v7", reason = "roka_values::made takes the program's clock" },
+  { path = "std::time::SystemTime::now", reason = "ask the program's clock" },
+]

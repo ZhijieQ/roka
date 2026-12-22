@@ -1,0 +1,32 @@
+[package]
+name = "roka-mail"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Files of the system go with a letter (roka-files).
+files = ["dep:roka-files"]
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+lettre.workspace = true
+roka-core.workspace = true
+roka-database.workspace = true
+roka-files = { workspace = true, optional = true }
+roka-tasks.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "net"] }

@@ -1,0 +1,269 @@
+//! What goes into a text and is written another way in each language, or by another clock for each reader: a moment, a time of day, a
+//! day, an amount. It is kept as what it is, and written when it is known who reads it, as the pages write it. How a language writes
+//! them is a text too (`roka.format.…`): whoever adds a language says it there.
+
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use roka_values::Money;
+use serde_json::{Map, Value as Json, json};
+
+use crate::{ByZone, Text, Words, Zone};
+
+/// Whom something is said to: his language, and the clock he goes by.
+#[derive(Clone, Debug)]
+pub struct To<'a> {
+    pub language: &'a str,
+    pub zone: Zone,
+}
+
+/// Somebody of whom only the language is known: a moment is said by UTC, and says so.
+impl<'a> From<&'a str> for To<'a> {
+    fn from(language: &'a str) -> Self {
+        let zone = Zone {
+            zone: TimeZone::UTC,
+            by: ByZone::System,
+        };
+        Self { language, zone }
+    }
+}
+
+const MOMENT: &str = "$moment";
+const HOUR: &str = "$hour";
+const DAY: &str = "$day";
+const MONEY: &str = "$money";
+
+impl Text {
+    /// A moment that goes into a text, by the clock of who reads it: 2 December 2026, 19:21.
+    pub fn moment(at: Timestamp) -> Json {
+        json!({MOMENT: at})
+    }
+    /// The time of day of a moment, by the clock of who reads it: 19:21.
+    pub fn hour(at: Timestamp) -> Json {
+        json!({HOUR: at})
+    }
+    /// A day that goes into a text: the same one for everybody.
+    pub fn day(day: Date) -> Json {
+        json!({DAY: day})
+    }
+    /// An amount that goes into a text: €1,478.80.
+    pub fn money(money: &Money) -> Json {
+        json!({MONEY: money})
+    }
+}
+
+impl Words {
+    /// What goes into a text, as whoever it is said to reads it.
+    pub(crate) fn written(&self, to: &To<'_>, with: &Map<String, Json>) -> Map<String, Json> {
+        with.iter()
+            .map(|(name, value)| {
+                let written = self
+                    .write(to, value)
+                    .map_or_else(|| value.clone(), Json::String);
+                (name.clone(), written)
+            })
+            .collect()
+    }
+
+    fn write(&self, to: &To<'_>, value: &Json) -> Option<String> {
+        let (what, value) = value.as_object().filter(|o| o.len() == 1)?.iter().next()?;
+        let read = value.as_str();
+        match what.as_str() {
+            MOMENT => Some(self.at(to, read?.parse().ok()?, "moment")),
+            HOUR => Some(self.at(to, read?.parse().ok()?, "hour")),
+            DAY => Some(self.of_day(to.language, read?.parse().ok()?)),
+            MONEY => serde_json::from_value(value.clone())
+                .ok()
+                .map(|money| self.amount(to.language, &money)),
+            _ => None,
+        }
+    }
+
+    fn format(&self, language: &str, name: &str, with: &[(&str, String)]) -> String {
+        let with = with
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), Json::String(value.clone())))
+            .collect();
+        self.say(language, &format!("roka.format.{name}"), &with)
+    }
+
+    fn at(&self, to: &To<'_>, at: Timestamp, how: &str) -> String {
+        let here = at.to_zoned_datetime(to.zone.zone.clone());
+        let (hour, minute) = (here.hour(), here.minute());
+        let half = if hour < 12 { "am" } else { "pm" };
+        let hour = self.format(
+            to.language,
+            "hour",
+            &[
+                ("hour", format!("{hour:02}")),
+                ("hour12", ((hour + 11) % 12 + 1).to_string()),
+                ("minute", format!("{minute:02}")),
+                ("half", self.format(to.language, half, &[])),
+            ],
+        );
+        let said = if how == "hour" {
+            hour
+        } else {
+            let day = self.of_day(to.language, here.date());
+            self.format(to.language, how, &[("day", day), ("hour", hour)])
+        };
+        // It is not his own clock, as far as is known: he is told which it is.
+        if to.zone.by == ByZone::System {
+            let zone = from_utc(here.offset().seconds());
+            self.format(to.language, "elsewhere", &[("said", said), ("zone", zone)])
+        } else {
+            said
+        }
+    }
+
+    fn of_day(&self, language: &str, day: Date) -> String {
+        let months = self.format(language, "months", &[]);
+        let name = months
+            .split('|')
+            .nth(usize::from(day.month().unsigned_abs()) - 1);
+        self.format(
+            language,
+            "day",
+            &[
+                ("year", day.year().to_string()),
+                ("month", name.unwrap_or_default().to_owned()),
+                ("day", day.day().to_string()),
+            ],
+        )
+    }
+
+    /// As the pages write it: its sign (or its code, where the language has no sign for it), and its digits by threes.
+    fn amount(&self, language: &str, money: &Money) -> String {
+        let plain = money.text();
+        let digits = plain.strip_prefix('-');
+        let minus = if digits.is_some() { "-" } else { "" };
+        let digits = digits.unwrap_or(&plain);
+        let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
+        let mut number = String::new();
+        for (nth, digit) in whole.chars().enumerate() {
+            if nth > 0 && (whole.len() - nth).is_multiple_of(3) {
+                number.push_str(&self.format(language, "thousands", &[]));
+            }
+            number.push(digit);
+        }
+        if !part.is_empty() {
+            number.push_str(&self.format(language, "point", &[]));
+            number.push_str(part);
+        }
+        let signs = self.format(language, "signs", &[]);
+        let sign = signs
+            .split('|')
+            .find_map(|one| {
+                one.split_once(' ')
+                    .filter(|(code, _)| *code == money.currency)
+            })
+            .map_or_else(
+                || format!("{}\u{a0}", money.currency),
+                |(_, sign)| sign.to_owned(),
+            );
+        self.format(
+            language,
+            "money",
+            &[
+                ("minus", minus.to_owned()),
+                ("sign", sign),
+                ("number", number),
+            ],
+        )
+    }
+}
+
+/// What a clock is ahead of UTC: `UTC+1`, `UTC-3:30`, `UTC`.
+fn from_utc(seconds: i32) -> String {
+    let (hours, minutes) = (seconds.abs() / 3600, seconds.abs() / 60 % 60);
+    let sign = if seconds < 0 { '-' } else { '+' };
+    match (hours, minutes) {
+        (0, 0) => "UTC".to_owned(),
+        (_, 0) => format!("UTC{sign}{hours}"),
+        _ => format!("UTC{sign}{hours}:{minutes:02}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(language: &str, zone: Zone, with: Json) -> String {
+        let mut words = Words::new("en");
+        words.add("en", &[("x", "{it}")]);
+        Text::words("x", json!({"it": with})).say(&words, To { language, zone })
+    }
+    fn his(zone: &str) -> Zone {
+        Zone {
+            zone: TimeZone::get(zone).unwrap(),
+            by: ByZone::Place,
+        }
+    }
+    fn at(moment: &str) -> Timestamp {
+        moment.parse().unwrap()
+    }
+
+    #[test]
+    fn a_moment_is_said_by_the_clock_and_in_the_language_of_who_reads_it() {
+        let late = at("2026-12-22T23:05:00Z");
+        for (language, zone, moment, hour) in [
+            ("zh", "Europe/Berlin", "2026年12月23日 00:05", "00:05"),
+            ("en", "Europe/Berlin", "Dec 23, 2026, 12:05 AM", "12:05 AM"),
+            ("en", "America/New_York", "Dec 22, 2026, 6:05 PM", "6:05 PM"),
+        ] {
+            assert_eq!(said(language, his(zone), Text::moment(late)), moment);
+            assert_eq!(said(language, his(zone), Text::hour(late)), hour);
+        }
+    }
+
+    #[test]
+    fn by_a_clock_that_may_not_be_his_it_says_which() {
+        let noon = at("2026-12-22T12:00:00Z");
+        for (zone, zh, en) in [
+            ("Asia/Shanghai", "20:00（UTC+8）", "8:00 PM (UTC+8)"),
+            (
+                "America/St_Johns",
+                "08:30（UTC-3:30）",
+                "8:30 AM (UTC-3:30)",
+            ),
+            ("UTC", "12:00（UTC）", "12:00 PM (UTC)"),
+        ] {
+            let zone = Zone {
+                by: ByZone::System,
+                ..his(zone)
+            };
+            assert_eq!(said("zh", zone.clone(), Text::hour(noon)), zh);
+            assert_eq!(said("en", zone, Text::hour(noon)), en);
+        }
+    }
+
+    #[test]
+    fn a_day_and_an_amount_are_written_as_on_the_pages() {
+        let day = Text::day("2026-12-02".parse().unwrap());
+        assert_eq!(said("zh", his("UTC"), day.clone()), "2026年12月2日");
+        assert_eq!(said("en", his("UTC"), day), "Dec 2, 2026");
+        for (amount, currency, zh, en) in [
+            (147_880, "EUR", "€1,478.80", "€1,478.80"),
+            (-5, "USD", "-US$0.05", "-$0.05"),
+            (1_234_567, "JPY", "JP¥1,234,567", "¥1,234,567"),
+            (100_000, "CHF", "CHF\u{a0}1,000.00", "CHF\u{a0}1,000.00"),
+        ] {
+            let money = Text::money(&Money::new(amount, currency));
+            assert_eq!(said("zh", his("UTC"), money.clone()), zh);
+            assert_eq!(said("en", his("UTC"), money), en);
+        }
+    }
+
+    #[test]
+    fn it_is_escaped_in_html_and_what_is_none_of_these_stays_as_it_is() {
+        let mut words = Words::new("en");
+        words.add(
+            "en",
+            &[("x", "<b>{it}</b>"), ("roka.format.thousands", "<")],
+        );
+        let html = |with| Text::words("x", json!({"it": with})).say_html(&words, "en");
+        assert_eq!(
+            html(Text::money(&Money::new(100_000, "EUR"))),
+            "<b>€1&lt;000.00</b>"
+        );
+        assert_eq!(html(json!({"$moment": 5})), "<b>{\"$moment\":5}</b>");
+    }
+}

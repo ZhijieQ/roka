@@ -1,0 +1,38 @@
+[package]
+name = "roka-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The tests that go through the public face of Roka and its two examples, as one program: what they need is linked once."
+
+[lints]
+workspace = true
+
+[[test]]
+name = "all"
+path = "all/main.rs"
+
+[dev-dependencies]
+anyhow.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+readings = { path = "../examples/readings" }
+reqwest = { workspace = true, features = ["json"] }
+axum.workspace = true
+roka = { workspace = true, features = ["kafka", "rabbitmq"] }
+roka-database.workspace = true
+roka-guard.workspace = true
+roka-testing.workspace = true
+roka-values.workspace = true
+rskafka.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shop = { path = "../examples/shop" }
+tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
+totp-rs.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dependencies]
+roka-hack = { version = "0.1", path = "../crates/roka-hack" }

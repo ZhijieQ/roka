@@ -1,0 +1,16 @@
+[package]
+name = "readings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+roka = { workspace = true, features = ["kafka", "profiling"] }
+serde.workspace = true
+tokio.workspace = true
+roka-hack = { version = "0.1", path = "../../crates/roka-hack" }

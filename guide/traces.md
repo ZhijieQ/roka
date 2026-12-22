@@ -1,0 +1,52 @@
+# Told and written down: the audit, notices, mail, words
+
+## The audit
+
+It is written by itself. What code adds:
+
+| Say | By |
+| --- | --- |
+| a few words beside it (everybody who sees the history sees them) | `tx.note("reason", reason)` |
+| what it is about, where no record is changed: what is no `Resource`, or one left as it is | `tx.about("kind", id)` |
+| who sees what was done with a record | `Resource::history`: `Some(may(VIEW))`; without it nobody |
+| lines of another kind with the same id that belong to it | `Resource::history_with` |
+| only that a field changed | `#[record(secret)]` |
+
+SQL of your own (`execute`) and rows of no kind (`insert_rows`) leave one line that names the operation, not what changed.
+
+## Notices
+
+```rust
+tx.notify(order.customer_id, Notice::words("shop.order_paid", json!({"order": id})).link(format!("/orders/{id}")).about(id))?;
+```
+
+- The key is its sort too: the module says `.notices(&["shop.order_paid"])`. The same to many: `tx.notify_all(&accounts, notice)`.
+- `.about(id)`: who does not see that record when it goes out is not told.
+- A way out beside the inbox and mail: implement `roka::notices::Channel` (`name`; `reaches`, whether he has an address there; `send`; `texts` and `text` where it
+  reaches a telephone number) and give it by `App::channel(Arc::new(…))`. It sends by a task, and writes the words in no log.
+- `App::notices_by_default(kind, &["mail"])`, `App::quiet_by_default(kind, from, to)` for who has chosen nothing.
+
+## Mail
+
+- `tx.mail(Mail::to_account(account, subject, text))?`, or `Mail::to_address`. It goes once this is committed.
+- `.html_of_text()` makes HTML of the text, `.html(…)` is your own.
+- `.with(&file)` takes a `File` that was read by its record's rule; `.with_bytes(name, type, bytes)` something small made just now. What is larger is kept first:
+  `roka::files::keep`.
+- A report that a letter came back: `roka::address_bounced(tx, address)`.
+- Tests keep it: `app.mails()`.
+
+## Words
+
+- `App::words("de", texts)`, a list of keys and texts; `{name}` is filled in, `{system}` is the text of `roka.system`. A key of Roka's is replaced by yours.
+- `Text::words(key, json!({…}))` is said in the language of whoever gets it. What goes in as `Text::moment`, `Text::hour`, `Text::day`, `Text::money` is written as he reads it:
+  `json!({"at": Text::moment(order.placed_at)})`.
+- By which clock: `Module::zone_by(sql)` gives the zone of the place an account belongs to.
+
+## Measures
+
+Traces and measures of what Roka does come by themselves. To say where memory goes (feature `profiling`), the program says in its `main.rs`:
+
+```rust
+#[global_allocator]
+static MEMORY: roka::Allocator = roka::Allocator;
+```

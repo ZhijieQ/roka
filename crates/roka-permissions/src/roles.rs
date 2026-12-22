@@ -1,0 +1,264 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use jiff::Timestamp;
+use roka_core::{Reader, Record, Refusal, Result, ResultExt, Schema, Tx, changed, check, refuse};
+use roka_web::{Created, Json, Path};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::{ADMINISTRATOR, MANAGE_GRANTS, MANAGE_ROLES, Permissions, store::changed_roles};
+
+#[derive(Serialize, Schema)]
+pub(crate) struct Mine {
+    /// What he may do at all, for a page to draw its menu by. Whether he may do it with one record is said with the record.
+    permissions: Vec<Reaches>,
+}
+
+#[derive(Serialize, Schema)]
+struct Reaches {
+    name: String,
+    /// Over everything there is.
+    everything: bool,
+    /// Over what is his own.
+    own: bool,
+    /// In these places, by their kind.
+    places: BTreeMap<String, Vec<Uuid>>,
+}
+
+pub(crate) async fn mine(db: Reader) -> Result<Json<Mine>> {
+    let all: Arc<Permissions> = db.shared()?;
+    let held = &db.caller().held;
+    let each = held
+        .permissions(all.known.keys().copied())
+        .into_iter()
+        .map(|name| {
+            let reach = held.reach(name);
+            Reaches {
+                name: name.to_owned(),
+                everything: reach.everything,
+                own: reach.own,
+                places: reach.places.into_iter().collect(),
+            }
+        });
+    Ok(Json(Mine {
+        permissions: each.collect(),
+    }))
+}
+
+#[derive(Serialize, Schema)]
+pub(crate) struct Known {
+    name: String,
+    title: String,
+    /// The kinds of places it can be held in, beside over everything.
+    places: Vec<String>,
+}
+
+pub(crate) async fn permissions(db: Reader) -> Result<Json<Vec<Known>>> {
+    looks_after_roles(&db)?;
+    let all: Arc<Permissions> = db.shared()?;
+    let one = |p: &roka_core::Permission| Known {
+        name: p.name.to_owned(),
+        title: p.title.to_owned(),
+        places: all
+            .places
+            .kinds()
+            .filter(|kind| p.held_in(kind))
+            .map(str::to_owned)
+            .collect(),
+    };
+    Ok(Json(all.known.values().map(one).collect()))
+}
+
+fn looks_after_roles(db: &Reader) -> Result<()> {
+    db.require_anywhere(MANAGE_GRANTS)
+        .or_else(|_| db.require_anywhere(MANAGE_ROLES))
+}
+
+#[derive(Serialize, Schema)]
+pub(crate) struct RoleSeen {
+    name: String,
+    title: String,
+    /// All permissions there are and will be.
+    everything: bool,
+    permissions: Vec<String>,
+    /// The program has these in it since it was changed here: they count once somebody has put them in.
+    new: Vec<String>,
+    disabled: bool,
+    /// The kinds of places it can be given in: at least one of its permissions can be held there.
+    places: Vec<String>,
+    /// Those of them that are within each other: only there it is asked whether it counts below too.
+    nested: Vec<String>,
+    /// For the accounts of programs, not for people.
+    for_programs: bool,
+}
+
+#[derive(Record)]
+struct RoleRow {
+    name: String,
+    title: String,
+    everything: bool,
+    permissions: Vec<String>,
+    offered: Vec<String>,
+    disabled_at: Option<Timestamp>,
+}
+
+const ROLES: &str =
+    "SELECT name, title, everything, permissions, offered, disabled_at FROM roka_permissions.role";
+
+impl RoleRow {
+    fn seen(self, all: &Permissions) -> RoleSeen {
+        let own = all.roles.iter().find(|r| r.name == self.name);
+        let has = own
+            .map(|r| r.permissions)
+            .unwrap_or_default()
+            .iter()
+            .map(|p| p.name.to_owned());
+        let places: Vec<&str> = all
+            .places
+            .kinds()
+            .filter(|kind| self.everything || all.any_held_in(&self.permissions, kind))
+            .collect();
+        let named = |kinds: Vec<&str>| kinds.into_iter().map(str::to_owned).collect();
+        RoleSeen {
+            nested: named(
+                places
+                    .iter()
+                    .copied()
+                    .filter(|kind| all.places.nests(kind))
+                    .collect(),
+            ),
+            places: named(places),
+            for_programs: own.is_some_and(|r| r.for_programs),
+            new: has
+                .filter(|p| !self.offered.contains(p) && !self.permissions.contains(p))
+                .collect(),
+            name: self.name,
+            title: self.title,
+            everything: self.everything,
+            permissions: self.permissions,
+            disabled: self.disabled_at.is_some(),
+        }
+    }
+}
+
+pub(crate) async fn roles(db: Reader) -> Result<Json<Vec<RoleSeen>>> {
+    looks_after_roles(&db)?;
+    let all: Arc<Permissions> = db.shared()?;
+    let rows: Vec<RoleRow> = db.all(&format!("{ROLES} ORDER BY name"), &[]).await?;
+    Ok(Json(rows.into_iter().map(|r| r.seen(&all)).collect()))
+}
+
+#[derive(Deserialize, Schema)]
+pub(crate) struct NewRole {
+    /// Small letters, digits and `_`.
+    #[check(length = 1..=63)]
+    name: String,
+    #[check(length = 1..=100)]
+    title: String,
+    #[check(items = ..=1000)]
+    permissions: Vec<String>,
+}
+
+pub(crate) async fn add_role(tx: Tx, Json(input): Json<NewRole>) -> Result<Created<RoleSeen>> {
+    let all: Arc<Permissions> = tx.shared()?;
+    may_put_in(&tx, &all, &[], &input.permissions)?;
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+    let named =
+        input.name.chars().all(plain) && input.name.starts_with(|c: char| c.is_ascii_lowercase());
+    check(named, "role_name_invalid").at_field("name")?;
+    tx.execute(
+        "INSERT INTO roka_permissions.role (name, title, permissions, edited) VALUES ($1, $2, $3, true)",
+        &[&input.name, &input.title, &input.permissions],
+    )
+    .await
+    .if_exists("role_exists")
+    .at_field("name")?;
+    let role = RoleRow {
+        name: input.name,
+        title: input.title,
+        everything: false,
+        permissions: input.permissions,
+        offered: Vec::new(),
+        disabled_at: None,
+    };
+    tx.note("role", role.name.clone());
+    tx.note(
+        "changes",
+        json!({"title": [null, role.title], "permissions": [null, role.permissions]}),
+    );
+    tx.with_commit(changed_roles);
+    Ok(Created(role.seen(&all)))
+}
+
+#[derive(Deserialize, Schema)]
+pub(crate) struct ChangedRole {
+    #[check(length = 1..=100)]
+    title: String,
+    #[check(items = ..=1000)]
+    permissions: Vec<String>,
+    /// Nobody holds anything by it any more; who had it has it again when this is taken back.
+    disabled: bool,
+}
+
+pub(crate) async fn change_role(
+    tx: Tx,
+    Path(name): Path<String>,
+    Json(input): Json<ChangedRole>,
+) -> Result<Json<RoleSeen>> {
+    let all: Arc<Permissions> = tx.shared()?;
+    tx.require_everywhere(MANAGE_ROLES)?;
+    let before: RoleRow = tx
+        .one(&format!("{ROLES} WHERE name = $1 FOR UPDATE"), &[&name])
+        .await?;
+    check(name != ADMINISTRATOR.name, "administrator_stays")?;
+    may_put_in(&tx, &all, &before.permissions, &input.permissions)?;
+    // Whoever saves it has seen what the program has in it by now.
+    let own = all.roles.iter().find(|r| r.name == name);
+    let offered: Vec<&str> = own
+        .map(|r| r.permissions)
+        .unwrap_or_default()
+        .iter()
+        .map(|p| p.name)
+        .collect();
+    let disabled_at = input
+        .disabled
+        .then(|| before.disabled_at.unwrap_or(tx.now()));
+    let role: RoleRow = tx
+        .one(
+            "UPDATE roka_permissions.role SET title = $2, permissions = $3, offered = $4, edited = true, disabled_at = $5 WHERE name = $1 RETURNING name, title, everything, permissions, offered, disabled_at",
+            &[&name, &input.title, &input.permissions, &offered, &disabled_at],
+        )
+        .await?;
+    tx.note("role", name);
+    tx.note(
+        "changes",
+        changed([
+            ("title", before.title.into(), role.title.clone().into()),
+            (
+                "permissions",
+                before.permissions.into(),
+                role.permissions.clone().into(),
+            ),
+            (
+                "disabled",
+                before.disabled_at.is_some().into(),
+                role.disabled_at.is_some().into(),
+            ),
+        ]),
+    );
+    tx.with_commit(changed_roles);
+    Ok(Json(role.seen(&all)))
+}
+
+/// Nobody puts into a role what he does not hold over everything himself, nor what there is not.
+fn may_put_in(tx: &Tx, all: &Permissions, before: &[String], now: &[String]) -> Result<()> {
+    tx.require_everywhere(MANAGE_ROLES)?;
+    for name in now.iter().filter(|name| !before.contains(name)) {
+        let permission = all.find(name).ok_or_else(|| refuse("permission_unknown"))?;
+        if !tx.reach(permission).everything {
+            return Err(Refusal::not_allowed("not_yours_to_give", permission.name).into());
+        }
+    }
+    Ok(())
+}

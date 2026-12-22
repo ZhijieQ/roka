@@ -1,0 +1,696 @@
+//! Sends mail (SMTP), as a task: what a transaction writes goes out once it is committed, is tried again while the other side is
+//! away, and waits for a person where it says no.
+
+extern crate roka_core as roka;
+
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use anyhow::{Context as _, anyhow, ensure};
+use base64::{Engine as _, prelude::BASE64_STANDARD};
+#[cfg(feature = "files")]
+use futures_util::TryStreamExt as _;
+use futures_util::future::BoxFuture;
+use lettre::{
+    AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
+    message::{
+        Attachment, Body, Mailbox, MultiPart, SinglePart,
+        header::{ContentTransferEncoding, ContentType},
+    },
+};
+use roka_core::{Account, Action, Caller, Context, Id, Reader, Result, Text, Tx, Words, refuse};
+use roka_tasks::{Enqueue, Job, Task};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+/// What goes to one person: words that are put in his language when it goes out, as plain text and, where it is given, as HTML
+/// beside it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mail {
+    to: To,
+    subject: Text,
+    /// Where there is more to see there is a link to it, for whoever may see it.
+    text: Text,
+    html: Html,
+    /// The languages of whoever asked for it to go out, for an address that is nobody's account yet.
+    asked: Vec<String>,
+    /// What goes with it.
+    with: Vec<With>,
+    /// The same however often it is sent: one that went out twice is there once, for a mailbox that looks.
+    key: Uuid,
+}
+
+/// The HTML beside the text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Html {
+    None,
+    /// Made of the text: its paragraphs, and its links to click.
+    OfText,
+    Own(Text),
+}
+
+/// Something that goes with a letter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum With {
+    /// Read when the letter goes out.
+    #[cfg(feature = "files")]
+    File {
+        id: Id<roka_files::File>,
+        size: usize,
+    },
+    /// In base64.
+    Bytes {
+        name: String,
+        r#type: String,
+        bytes: String,
+    },
+}
+
+/// The most that goes with one letter: it is a third more on its way, and many mail servers take no more than 20 MB.
+const MOST: usize = 10 << 20;
+/// The most of it that is no file: it is kept with the task.
+const MOST_BYTES: usize = 256 << 10;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum To {
+    /// Where he gets his mail, and his language, are looked up when it goes out. Who has no address, or is gone by then, gets
+    /// nothing.
+    Account(Id<Account>),
+    Address(String),
+}
+
+impl Mail {
+    pub fn to_account(
+        account: Id<Account>,
+        subject: impl Into<Text>,
+        text: impl Into<Text>,
+    ) -> Self {
+        Self::new(To::Account(account), subject, text)
+    }
+    /// `ann@example.com`, or `Ann <ann@example.com>`. Where it is an account's address it is in that account's language.
+    pub fn to_address(
+        address: impl Into<String>,
+        subject: impl Into<Text>,
+        text: impl Into<Text>,
+    ) -> Self {
+        Self::new(To::Address(address.into()), subject, text)
+    }
+    fn new(to: To, subject: impl Into<Text>, text: impl Into<Text>) -> Self {
+        Self {
+            to,
+            subject: subject.into(),
+            text: text.into(),
+            html: Html::None,
+            asked: Vec::new(),
+            with: Vec::new(),
+            key: Uuid::new_v4(),
+        }
+    }
+    /// With HTML beside the text, for a mail program that shows it.
+    #[must_use]
+    pub fn html(self, html: impl Into<Text>) -> Self {
+        Self {
+            html: Html::Own(html.into()),
+            ..self
+        }
+    }
+    /// With HTML made of the text: paragraphs, and links to click.
+    #[must_use]
+    pub fn html_of_text(self) -> Self {
+        Self {
+            html: Html::OfText,
+            ..self
+        }
+    }
+    /// With a file that is kept (`tx.file(id)`, `tx.attached(…)`): whoever writes the letter saw it by the rule of its record. Ten
+    /// megabytes go with one letter at most.
+    #[cfg(feature = "files")]
+    #[must_use]
+    pub fn with(mut self, file: &roka_files::File) -> Self {
+        // One that is not whole yet has no size, and nobody is given one.
+        let size = file.size.and_then(|s| usize::try_from(s).ok());
+        self.with.push(With::File {
+            id: file.id,
+            size: size.unwrap_or(usize::MAX),
+        });
+        self
+    }
+    /// With something small made just now (an invitation for a calendar, `text/calendar`): 256 KB at most, for it is kept with the
+    /// task. What is larger is kept as a file first.
+    #[must_use]
+    pub fn with_bytes(
+        mut self,
+        name: impl Into<String>,
+        r#type: impl Into<String>,
+        bytes: &[u8],
+    ) -> Self {
+        self.with.push(With::Bytes {
+            name: name.into(),
+            r#type: r#type.into(),
+            bytes: BASE64_STANDARD.encode(bytes),
+        });
+        self
+    }
+    /// Whether what goes with it is more than may.
+    fn too_large(&self) -> bool {
+        let (mut files, mut own) = (0_usize, 0_usize);
+        for with in &self.with {
+            match with {
+                #[cfg(feature = "files")]
+                With::File { size, .. } => files = files.saturating_add(*size),
+                With::Bytes { bytes, .. } => own = own.saturating_add(bytes.len() / 4 * 3),
+            }
+        }
+        own > MOST_BYTES || files.saturating_add(own) > MOST
+    }
+    /// The languages of whoever asks for it, best first: for an address that is no account's.
+    #[must_use]
+    pub fn asked(self, languages: Vec<String>) -> Self {
+        Self {
+            asked: languages,
+            ..self
+        }
+    }
+}
+
+pub trait SendMail {
+    /// Has it sent once this is committed. `mail_too_large`: more goes with it than may.
+    fn mail(&self, mail: Mail) -> Result<()>;
+}
+impl SendMail for Tx {
+    fn mail(&self, mail: Mail) -> Result<()> {
+        if mail.too_large() {
+            return Err(refuse("mail_too_large"));
+        }
+        self.enqueue(mail)
+    }
+}
+
+/// Who knows where an account gets its mail. The system has one of these, as `Arc<dyn Addresses>` in its shared parts.
+pub trait Addresses: Send + Sync {
+    /// Where it gets its mail, and the language it chose; none where it has no address that takes mail.
+    fn mail_of<'a>(
+        &'a self,
+        db: &'a Reader,
+        account: Id<Account>,
+    ) -> BoxFuture<'a, Result<Option<(String, Option<String>)>>>;
+    /// Whose an address is, and the language he chose; none where it is no account's.
+    fn whose<'a>(
+        &'a self,
+        db: &'a Reader,
+        address: &'a str,
+    ) -> BoxFuture<'a, Result<Option<(Id<Account>, Option<String>)>>>;
+    /// Mail to an account comes back for good: no more goes to that address, and he is told.
+    fn bounced<'a>(
+        &'a self,
+        cx: &'a Context,
+        account: Id<Account>,
+        address: &'a str,
+    ) -> BoxFuture<'a, Result<()>>;
+}
+/// That one, as it is shared.
+pub struct AddressBook(pub Box<dyn Addresses>);
+
+/// Plain text as HTML: its paragraphs, and what is an address of the web as a link.
+pub fn html_of(text: &str) -> String {
+    let escape = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let link = |word: &str| {
+        let plain = escape(word);
+        if word.starts_with("https://") || word.starts_with("http://") {
+            format!("<a href=\"{plain}\">{plain}</a>")
+        } else {
+            plain
+        }
+    };
+    let paragraphs: Vec<String> = text
+        .split("\n\n")
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| {
+            let lines: Vec<String> = p
+                .lines()
+                .map(|line| line.split(' ').map(link).collect::<Vec<_>>().join(" "))
+                .collect();
+            format!("<p>{}</p>", lines.join("<br>"))
+        })
+        .collect();
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>{}</body></html>",
+        paragraphs.concat()
+    )
+}
+
+/// The way out.
+pub enum Mailer {
+    Smtp {
+        post: Box<AsyncSmtpTransport<Tokio1Executor>>,
+        from: Mailbox,
+        /// What watches the mail server.
+        side: Box<roka_tasks::Side>,
+    },
+    /// Nothing goes out: it is in the log, for a developer to read.
+    Log,
+    /// Nothing goes out: a test looks at it.
+    Kept(Mutex<Vec<Sent>>),
+    /// There is none: what is to go out waits for a person.
+    None,
+}
+
+/// What would have gone out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub to: String,
+    pub subject: String,
+    pub text: String,
+    pub html: Option<String>,
+    /// The language it was put in.
+    pub language: String,
+    /// What went with it.
+    pub with: Vec<Part>,
+}
+
+/// Something that went with a letter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub name: String,
+    pub r#type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A letter, put in words.
+struct Letter {
+    subject: String,
+    text: String,
+    html: Option<String>,
+    language: String,
+    with: Vec<Part>,
+}
+
+/// Letters that something goes with are held whole, that and what is made of it: two at once.
+static LARGE: Semaphore = Semaphore::const_new(2);
+
+/// What goes with a letter, read.
+async fn read(cx: &Context, with: &[With]) -> Result<Vec<Part>> {
+    let mut parts = Vec::with_capacity(with.len());
+    for one in with {
+        parts.push(match one {
+            #[cfg(feature = "files")]
+            With::File { id, .. } => {
+                let (file, mut coming) =
+                    roka_files::read(cx, *id)
+                        .await
+                        .map_err(|error| match error.refusal() {
+                            Some(no) if no.status == 404 => refuse("mail_file_gone"),
+                            _ => error,
+                        })?;
+                let mut bytes = Vec::new();
+                while let Some(some) = coming.try_next().await? {
+                    bytes.extend_from_slice(&some);
+                }
+                Part {
+                    name: file.name,
+                    r#type: file.r#type,
+                    bytes,
+                }
+            }
+            With::Bytes {
+                name,
+                r#type,
+                bytes,
+            } => Part {
+                name: name.clone(),
+                r#type: r#type.clone(),
+                bytes: BASE64_STANDARD.decode(bytes)?,
+            },
+        });
+    }
+    // Without files there is nothing to look for.
+    let _ = cx;
+    Ok(parts)
+}
+
+impl Mailer {
+    /// `url` is such as `smtps://name:password@mail.example.com`, `from` is whom the mail is from.
+    pub fn smtp(url: &str, from: &str) -> anyhow::Result<Self> {
+        let from = from
+            .parse()
+            .context("mail: from whom it is, is no address")?;
+        // It holds a password: no error shows it.
+        let plain = url.starts_with("smtp://") && !url.contains("tls=required");
+        let near = url.contains("127.0.0.1") || url.contains("localhost");
+        ensure!(
+            near || !plain,
+            "mail: in the open: smtps://… or smtp://…?tls=required"
+        );
+        let post = AsyncSmtpTransport::<Tokio1Executor>::from_url(url).ok();
+        let post =
+            post.context("mail: not an address such as smtps://name:password@mail.example.com")?;
+        let post = post.timeout(Some(Duration::from_secs(20))).build();
+        Ok(Self::Smtp {
+            post: Box::new(post),
+            from,
+            side: Box::new(roka_tasks::Side::new("mail", Duration::from_secs(30))),
+        })
+    }
+
+    /// What was kept so far, and keeps nothing of it.
+    pub fn take(&self) -> Vec<Sent> {
+        match self {
+            Self::Kept(all) => {
+                std::mem::take(&mut *all.lock().unwrap_or_else(PoisonError::into_inner))
+            }
+            Self::Smtp { .. } | Self::Log | Self::None => Vec::new(),
+        }
+    }
+
+    async fn send(&self, to: String, mail: Letter, key: Uuid) -> Result<()> {
+        let (post, from, side) = match self {
+            Self::Smtp { post, from, side } => (post, from, side),
+            Self::Log => {
+                tracing::info!(
+                    to,
+                    subject = mail.subject,
+                    text = mail.text,
+                    with = ?mail.with.iter().map(|part| &part.name).collect::<Vec<_>>(),
+                    "mail not sent: APP_SMTP_URL is not set"
+                );
+                return Ok(());
+            }
+            Self::Kept(all) => {
+                let sent = Sent {
+                    to,
+                    subject: mail.subject,
+                    text: mail.text,
+                    html: mail.html,
+                    language: mail.language,
+                    with: mail.with,
+                };
+                all.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(sent);
+                return Ok(());
+            }
+            Self::None => return Err(anyhow!("mail: APP_SMTP_URL is not set").into()),
+        };
+        // What is wrong with the letter itself gets no better by waiting.
+        let wrong = |why: String| {
+            tracing::error!(why, "mail that cannot go out");
+            refuse("mail_invalid")
+        };
+        let to: Mailbox = to
+            .parse()
+            .map_err(|_| wrong("to whom it goes is no address".to_owned()))?;
+        let letter = Message::builder()
+            .message_id(Some(format!("<{key}@{}>", from.email.domain())))
+            .from(from.clone())
+            .to(to)
+            .subject(mail.subject);
+        let both = |html| MultiPart::alternative_plain_html(mail.text.clone(), html);
+        let letter = if mail.with.is_empty() {
+            match mail.html {
+                None => letter.header(ContentType::TEXT_PLAIN).body(mail.text),
+                Some(html) => letter.multipart(both(html)),
+            }
+        } else {
+            let mut all = match mail.html {
+                None => MultiPart::mixed().singlepart(SinglePart::plain(mail.text)),
+                Some(html) => MultiPart::mixed().multipart(both(html)),
+            };
+            for part in mail.with {
+                let kind = ContentType::parse(&part.r#type).map_err(|e| wrong(e.to_string()))?;
+                // Always packed for the way: a file whose lines end as no letter's may is refused by mail servers, or changed.
+                let bytes = Body::new_with_encoding(part.bytes, ContentTransferEncoding::Base64)
+                    .map_err(|_| wrong("an attachment cannot be packed".into()))?;
+                all = all.singlepart(Attachment::new(part.name).body(bytes, kind));
+            }
+            letter.multipart(all)
+        };
+        let letter = letter.map_err(|e| wrong(e.to_string()))?;
+        // Through what watches the mail server: while it is down nobody waits for it.
+        let sent = side
+            .call(None, || async move {
+                match post.send(letter).await {
+                    Ok(_) => Ok(()),
+                    // Nobody takes mail there, for good: the mailbox is not there, or not here.
+                    Err(e) if nobody_there(&e) => Err(roka_tasks::No::Refused(
+                        anyhow::Error::new(e).context(Bounced),
+                    )),
+                    Err(e) if e.is_permanent() => Err(roka_tasks::No::Refused(e.into())),
+                    Err(e) => Err(roka_tasks::No::Broken(e.into())),
+                }
+            })
+            .await;
+        if let Err(roka_tasks::Failed::Refused(why)) = &sent
+            && why.is::<Bounced>()
+        {
+            tracing::warn!(error = %why, "mail comes back for good");
+            return Err(refuse(BOUNCED));
+        }
+        roka_tasks::outcome("mail", sent)
+    }
+}
+
+/// The tables of mail: none of its own, but what letters in the queue were before.
+pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "mail");
+
+/// Whether the server says for good that the mailbox is not there: 550, 551 or 553 with an enhanced code of the address (5.1.x).
+/// 550 5.7.1 is a policy that refuses this letter, not the address.
+fn nobody_there(error: &lettre::transport::smtp::Error) -> bool {
+    let said = error.to_string();
+    let enhanced = said
+        .split(|c: char| c.is_whitespace() || c == ':')
+        .any(|word| {
+            word.starts_with("5.1.")
+                && word[4..].chars().all(|c| c.is_ascii_digit())
+                && word.len() > 4
+        });
+    error
+        .status()
+        .is_some_and(|c| [550, 551, 553].contains(&u16::from(c)))
+        && enhanced
+}
+
+/// The code of a letter the mail server refused for good, for nobody takes mail at that address.
+pub const BOUNCED: &str = "mail_bounced";
+
+#[derive(Debug, thiserror::Error)]
+#[error("nobody takes mail there")]
+struct Bounced;
+
+/// `ann@example.com` of `Ann <ann@example.com>`.
+fn bare(address: &str) -> String {
+    let inner = address
+        .rsplit_once('<')
+        .and_then(|(_, rest)| rest.strip_suffix('>'))
+        .unwrap_or(address);
+    inner.trim().to_lowercase()
+}
+
+impl Task for Mail {
+    const NAME: &'static str = "mail";
+
+    async fn run(self, job: Job) -> Result<()> {
+        let cx = job.context();
+        let book: Arc<AddressBook> = job.shared()?;
+        let words: Arc<Words> = job.shared()?;
+        let db = Reader::begin(cx, Caller::system("mail"), Action::new("mail")).await?;
+        // Where it goes, whose that is, and in which language: the account's; of an address that is nobody's, whoever asked for it.
+        let (to, whose, chosen) = match &self.to {
+            To::Account(account) => match book.0.mail_of(&db, *account).await? {
+                Some((address, language)) => (address, Some(*account), language),
+                None => return Ok(()),
+            },
+            To::Address(address) => {
+                let bare = bare(address);
+                match book.0.whose(&db, &bare).await? {
+                    Some((account, language)) => (address.clone(), Some(account), language),
+                    None => {
+                        let asked = words.pick(self.asked.iter().map(String::as_str)).to_owned();
+                        (address.clone(), None, Some(asked))
+                    }
+                }
+            }
+        };
+        let zone = db.zone_of(whose).await?;
+        drop(db); // the mail server may take its time
+        let language = words.pick(chosen.iter().map(String::as_str)).to_owned();
+        let reader = roka_core::To {
+            language: &language,
+            zone,
+        };
+        let text = self.text.say(&words, reader.clone());
+        let html = match &self.html {
+            Html::None => None,
+            Html::OfText => Some(html_of(&text)),
+            Html::Own(html) => Some(html.say_html(&words, reader.clone())),
+        };
+        let _large = match self.with.is_empty() {
+            true => None,
+            false => LARGE.acquire().await.ok(),
+        };
+        let letter = Letter {
+            with: read(cx, &self.with).await?,
+            subject: self.subject.say(&words, reader),
+            text,
+            html,
+            language,
+        };
+        let sent = job
+            .shared::<Mailer>()?
+            .send(to.clone(), letter, self.key)
+            .await;
+        if let (Err(error), To::Account(account)) = (&sent, &self.to)
+            && error.refusal().is_some_and(|no| no.code == BOUNCED)
+        {
+            book.0.bounced(cx, *account, &bare(&to)).await?;
+        }
+        sent
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roka_core::Error;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    /// A mail server that takes one letter, and answers for the one who is to have it as it is told.
+    async fn server(says: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("smtp://{}", listener.local_addr().unwrap());
+        let heard = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut lines = BufReader::new(read).lines();
+            write.write_all(b"220 here\r\n").await.unwrap();
+            let (mut all, mut letter) = (String::new(), false);
+            while let Ok(Some(line)) = lines.next_line().await {
+                let answer = match line.as_str() {
+                    "." => "250 taken",
+                    _ if letter => {
+                        all += &(line + "\n");
+                        continue;
+                    }
+                    "DATA" => "354 go on",
+                    "QUIT" => break,
+                    l if l.starts_with("RCPT") => says,
+                    _ => "250 fine",
+                };
+                let whole = letter;
+                letter = line == "DATA";
+                write
+                    .write_all(format!("{answer}\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                if whole {
+                    break;
+                }
+            }
+            all
+        });
+        (at, heard)
+    }
+
+    async fn send(url: &str, to: &str) -> Result<()> {
+        let letter = Letter {
+            subject: "Your order".to_owned(),
+            text: "See https://shop.example/orders/1".to_owned(),
+            html: Some(html_of("See https://shop.example/orders/1")),
+            language: "en".to_owned(),
+            with: vec![Part {
+                name: "Invoice für Ann.pdf".to_owned(),
+                r#type: "application/pdf".to_owned(),
+                bytes: b"%PDF-1.7".to_vec(),
+            }],
+        };
+        Mailer::smtp(url, "The Shop <mail@shop.example>")
+            .unwrap()
+            .send(to.to_owned(), letter, Uuid::new_v4())
+            .await
+    }
+
+    #[test]
+    fn html_made_of_text_is_escaped_and_its_links_are_links() {
+        let html = html_of("Hi <Ann> & co,\n\nsee https://x.example/a?b=1&c=2\nbye");
+        assert!(html.contains("<p>Hi &lt;Ann&gt; &amp; co,</p>"), "{html}");
+        assert!(
+            html.contains(r#"<a href="https://x.example/a?b=1&amp;c=2">"#),
+            "{html}"
+        );
+        assert!(html.contains("<br>bye</p>"), "{html}");
+        assert_eq!(bare("Ann <Ann@Example.com>"), "ann@example.com");
+    }
+
+    #[tokio::test]
+    async fn it_goes_out() {
+        let (url, heard) = server("250 fine").await;
+        assert!(send(&url, "Ann <ann@example.com>").await.is_ok());
+        let letter = heard.await.unwrap();
+        for has in [
+            "From: \"The Shop\" <mail@shop.example>",
+            "To: Ann <ann@example.com>",
+            "@shop.example>",
+            "orders/1",
+            "multipart/alternative",
+            "text/html",
+            "multipart/mixed",
+            "Content-Disposition: attachment",
+            "Content-Type: application/pdf",
+            "JVBERi0xLjc=",
+        ] {
+            assert!(letter.contains(has), "{has}: {letter}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_no_is_told_from_not_now() {
+        let (url, _heard) = server("451 not now").await;
+        assert!(matches!(
+            send(&url, "ann@example.com").await,
+            Err(Error::Failed(_))
+        ));
+        let (url, _heard) = server("550 5.1.1 nobody here").await;
+        let bounced = send(&url, "ann@example.com").await;
+        assert!(
+            matches!(&bounced, Err(Error::Refused(no)) if no.code == BOUNCED),
+            "{bounced:?}"
+        );
+        // A policy that refuses this letter is no address that bounces; nor is a 550 that says nothing more.
+        for policy in ["550 5.7.1 refused as spam", "550 nobody here"] {
+            let (url, _heard) = server(policy).await;
+            let refused = send(&url, "ann@example.com").await;
+            assert!(
+                matches!(&refused, Err(Error::Refused(no)) if no.code != BOUNCED),
+                "{policy}: {refused:?}"
+            );
+        }
+        assert!(matches!(send(&url, "nobody").await, Err(Error::Refused(_))));
+        assert!(matches!(
+            send("smtp://127.0.0.1:1", "ann@example.com").await,
+            Err(Error::Failed(_))
+        ));
+        for wrong in [
+            "smtp://ann:secret@mail.example.com",
+            "mail.example.com:secret",
+        ] {
+            let said = Mailer::smtp(wrong, "a@b.example")
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(!said.contains("secret"), "{said}");
+        }
+    }
+}

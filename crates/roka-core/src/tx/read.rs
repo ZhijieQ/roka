@@ -1,0 +1,243 @@
+//! Opening, finding and counting what the caller may see of a kind of record.
+
+use anyhow::anyhow;
+use serde_json::Value as Json;
+use uuid::Uuid;
+
+use super::Asking;
+use crate::{
+    Caller, Params, Reader, Record, Refusal, Resource, Result, Rule, Topic, Which, field::select,
+    rule::Asked, which::Sight,
+};
+
+impl Reader {
+    /// Opens one; 404 for what is not there and for what he may not see, the same for both. By its id, or by a rule no two of
+    /// them fit (`Order::number.is(number)`): two that do are a mistake of the code, said as soon as there are, unless an order
+    /// says that the first of them is meant.
+    pub async fn find<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<T> {
+        self.find_maybe(which)
+            .await?
+            .ok_or_else(|| Refusal::not_found().into())
+    }
+    pub async fn find_maybe<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<Option<T>> {
+        self.find_one(which.into(), Sight::His, "").await
+    }
+    /// All of them he sees, in their order; those named by their ids that he does not see are not among them.
+    pub async fn find_all<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<Vec<T>> {
+        self.find_them(which.into(), Sight::His, "").await
+    }
+    /// How many of them he sees.
+    pub async fn count<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<i64> {
+        self.count_them(which.into(), Sight::His).await
+    }
+    /// Whether he sees any of them.
+    pub async fn exists<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<bool> {
+        self.is_any(which.into(), Sight::His).await
+    }
+
+    pub(super) async fn find_one<T: Resource>(
+        &self,
+        which: Which<T>,
+        sight: Sight,
+        lock: &str,
+    ) -> Result<Option<T>> {
+        let mut found = self.find_them(which.only_one(), sight, lock).await?;
+        only_one(&found)?;
+        Ok(found.pop())
+    }
+
+    /// As they are; `lock` keeps them so.
+    pub(super) async fn find_them<T: Resource>(
+        &self,
+        which: Which<T>,
+        sight: Sight,
+        lock: &str,
+    ) -> Result<Vec<T>> {
+        let mut params = Params::default();
+        let meant = self.meant(&which, sight, &mut params)?;
+        let columns = select::<T>(self, &mut params, false, sight == Sight::Whole);
+        let sql = format!(
+            "SELECT {columns} FROM {} WHERE {meant}{}{lock}",
+            T::TABLE,
+            which.tail()
+        );
+        self.all_of(&sql, &params.refs().collect::<Vec<_>>()).await
+    }
+
+    pub(super) async fn count_them<T: Resource>(
+        &self,
+        which: Which<T>,
+        sight: Sight,
+    ) -> Result<i64> {
+        let mut params = Params::default();
+        let meant = self.meant(&which, sight, &mut params)?;
+        let sql = if which.is_limited() {
+            format!(
+                "SELECT count(*) FROM (SELECT FROM {} WHERE {meant}{}) AS counted",
+                T::TABLE,
+                which.tail()
+            )
+        } else {
+            format!("SELECT count(*) FROM {} WHERE {meant}", T::TABLE)
+        };
+        self.scalar_of(&sql, &params.refs().collect::<Vec<_>>())
+            .await
+    }
+
+    pub(super) async fn is_any<T: Resource>(&self, which: Which<T>, sight: Sight) -> Result<bool> {
+        let mut params = Params::default();
+        let meant = self.meant(&which, sight, &mut params)?;
+        let sql = format!("SELECT EXISTS (SELECT FROM {} WHERE {meant})", T::TABLE);
+        self.scalar_of(&sql, &params.refs().collect::<Vec<_>>())
+            .await
+    }
+
+    /// A query of one's own over a [`Resource`], with `{visible}` in its WHERE for what he may see:
+    /// `db.all_visible::<Order, Sales>("SELECT … FROM shop.orders WHERE {visible} GROUP BY …", &[])`.
+    pub async fn all_visible<T: Resource, R: Record>(
+        &self,
+        sql: &str,
+        with: Asking<'_>,
+    ) -> Result<Vec<R>> {
+        self.known::<T>()?;
+        let Some((before, after)) = sql.split_once("{visible}") else {
+            return Err(anyhow!("a query over {} without {{visible}}: {sql}", T::NAME).into());
+        };
+        self.over_none(sql, Some(T::TABLE))?;
+        let mut params = Params::behind(with.len());
+        let visible = self.rule(&T::visible(), "", &mut params);
+        let all: Vec<_> = with.iter().copied().chain(params.refs()).collect();
+        self.watch(Topic::new(T::NAME));
+        self.all_of(&format!("{before}({visible}){after}"), &all)
+            .await
+    }
+
+    /// Which of these he sees: those that are there and his to see.
+    pub async fn which_visible<T: Resource>(&self, ids: Vec<Uuid>) -> Result<Vec<Uuid>> {
+        self.known::<T>()?;
+        let mut params = Params::default();
+        let at = params.add(ids);
+        let visible = self.rule(&T::visible(), "", &mut params);
+        let sql = format!(
+            "SELECT id FROM {} WHERE id = ANY ({at}) AND {visible}",
+            T::TABLE
+        );
+        let rows = self
+            .rows_of(&sql, &params.refs().collect::<Vec<_>>())
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| r.try_get(0))
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Whether he would have seen one that is gone, as it was: `{"status": "paid", "store_id": "…"}`. The rule is asked of a row
+    /// made of it, where what is missing is empty.
+    pub async fn would_have_seen<T: Resource>(&self, was: Json) -> Result<bool> {
+        self.known::<T>()?;
+        // A field of several columns (an amount and its currency) is not one of the row: it is left out, as if it were empty.
+        let was = if let Json::Object(fields) = was {
+            Json::Object(
+                fields
+                    .into_iter()
+                    .filter(|(name, _)| T::fields().iter().any(|(f, n)| f == name && *n == 1))
+                    .collect(),
+            )
+        } else {
+            was
+        };
+        let mut params = Params::default();
+        let at = params.add(was);
+        let visible = self.rule(&T::visible(), "", &mut params);
+        let sql = format!(
+            "SELECT EXISTS (SELECT FROM jsonb_populate_record(NULL::{}, {at}::jsonb) AS gone WHERE {visible})",
+            T::TABLE
+        );
+        self.scalar_of(&sql, &params.refs().collect::<Vec<_>>())
+            .await
+    }
+
+    /// Whether a rule lets the caller do what it guards to one record.
+    pub async fn lets<T: Resource>(&self, rule: &Rule<T>, id: crate::Id<T>) -> Result<bool> {
+        self.known::<T>()?;
+        let mut params = Params::default();
+        let at = params.add(id);
+        let lets = self.rule(rule, "", &mut params);
+        let sql = format!(
+            "SELECT EXISTS (SELECT FROM {} WHERE id = {at} AND {lets})",
+            T::TABLE
+        );
+        self.scalar_of(&sql, &params.refs().collect::<Vec<_>>())
+            .await
+    }
+
+    /// Whether a rule lets each of these others do what it guards to one record, judged here: in this transaction, so what it
+    /// made or changed counts, on its own connection. The answers in their order.
+    pub async fn lets_each<T: Resource>(
+        &self,
+        rule: &Rule<T>,
+        id: crate::Id<T>,
+        callers: &[Caller],
+    ) -> Result<Vec<bool>> {
+        self.known::<T>()?;
+        if callers.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A rule says itself again for each, with what he holds: a statement of so many stays far below the parameters one may have.
+        const AT_ONCE: usize = 64;
+        let mut batch = roka_database::Batch::default();
+        for some in callers.chunks(AT_ONCE) {
+            let mut params = Params::default();
+            let at = params.add(id);
+            let each: Vec<String> = some
+                .iter()
+                .map(|caller| {
+                    let lets = rule.sql(&mut Asked {
+                        caller,
+                        now: self.now(),
+                        params: &mut params,
+                        prefix: "",
+                    });
+                    format!(
+                        "EXISTS (SELECT FROM {} WHERE id = {at} AND {lets})",
+                        T::TABLE
+                    )
+                })
+                .collect();
+            let sql = format!("SELECT ARRAY[{}]::bool[]", each.join(", "));
+            batch.read("whom a rule lets", sql, params.into_vec());
+        }
+        let mut out = Vec::with_capacity(callers.len());
+        for got in self.send_batch(batch).await? {
+            for row in got.rows() {
+                out.extend(row.try_get::<_, Vec<bool>>(0)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// A [`Resource`] is opened through it: it has to be known, or a statement of one's own over its table would pass.
+    pub(crate) fn known<T: Resource>(&self) -> Result<()> {
+        if self.context().kinds.get(T::NAME).is_some() {
+            return Ok(());
+        }
+        Err(anyhow!(
+            "{} is no resource of any module: Module::resource::<{}>()",
+            T::NAME,
+            std::any::type_name::<T>()
+        )
+        .into())
+    }
+}
+
+/// What was asked for as one is one.
+pub(super) fn only_one<T: Resource>(found: &[T]) -> Result<()> {
+    if found.len() > 1 {
+        return Err(anyhow!(
+            "several {} are what one was asked for by: a field no two have, or an order that says which",
+            T::NAME
+        )
+        .into());
+    }
+    Ok(())
+}

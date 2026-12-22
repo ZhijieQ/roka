@@ -1,0 +1,43 @@
+[package]
+name = "roka-accounts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["passkeys", "oidc"]
+# Passkeys by WebAuthn: as a second factor, to show anew that it is he, and to sign in without a password.
+passkeys = ["dep:webauthn-rs"]
+# Logins elsewhere that keep to OpenID Connect: the one of a company, or Google's.
+oidc = ["dep:roka-oidc"]
+
+[dependencies]
+anyhow.workspace = true
+argon2.workspace = true
+axum.workspace = true
+roka-oidc = { workspace = true, optional = true }
+roka-database.workspace = true
+futures-util.workspace = true
+roka-guard.workspace = true
+hex.workspace = true
+jiff.workspace = true
+rand.workspace = true
+roka-core.workspace = true
+roka-tasks.workspace = true
+roka-web.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tokio-postgres.workspace = true
+totp-rs.workspace = true
+webauthn-rs = { workspace = true, optional = true }
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+roka-values.workspace = true

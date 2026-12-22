@@ -1,0 +1,4 @@
+[profile.default]
+# Seen as slow after ten seconds: looked at. Nothing hangs for ever.
+slow-timeout = { period = "10s", terminate-after = 12 }
+fail-fast = false

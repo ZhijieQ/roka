@@ -1,0 +1,196 @@
+use std::{future::Future, sync::Arc};
+
+use futures_util::future::BoxFuture;
+use roka_core::{Once, Reader, Result, Tx};
+
+use crate::{Argument, Described, Incoming, Output, Reply, Visit};
+
+/// An `async fn` that answers a route: it takes a [`Reader`], a [`Tx`] or a [`Visit`] first, then what it needs of the request, and
+/// gives back a `Result`.
+#[diagnostic::on_unimplemented(
+    message = "this is no handler of a route",
+    note = "a handler is an `async fn(Reader or Tx, …) -> Result<…>`, with at most four of Path, Query and Json behind the first",
+    note = "what it waits for has to be Send"
+)]
+pub trait Handler<S, A>: Send + Sync + 'static {
+    type Answer: Output;
+    /// Works out what it takes, and gives what calls it.
+    fn ready(self, described: &mut Described) -> Result<Ready<S>, String>;
+}
+
+/// A handler with its arguments read for it.
+pub type Ready<S> =
+    Arc<dyn Fn(S, &Incoming) -> Result<BoxFuture<'static, Result<Reply>>> + Send + Sync>;
+
+macro_rules! handler {
+    ($($arg:ident $plan:ident),*) => {
+        #[allow(non_snake_case, unused_variables, reason = "written for every number of arguments")]
+        impl<F, Fut, S, O, $($arg),*> Handler<S, ($($arg,)*)> for F
+        where
+            F: Fn(S, $($arg),*) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = Result<O>> + Send + 'static,
+            O: Output,
+            S: 'static,
+            $($arg: Argument,)*
+        {
+            type Answer = O;
+            fn ready(self, described: &mut Described) -> Result<Ready<S>, String> {
+                $(let $plan = $arg::plan(described)?;)*
+                Ok(Arc::new(move |stage, incoming| {
+                    $(let $arg = $arg::take(&$plan, incoming)?;)*
+                    let (work, secret) = (self(stage, $($arg),*), incoming.shown_once);
+                    Ok(Box::pin(async move {
+                        let mut reply = work.await?.reply()?;
+                        reply.secret = secret;
+                        Ok(reply)
+                    }))
+                }))
+            }
+        }
+    };
+}
+handler!();
+handler!(A1 p1);
+handler!(A1 p1, A2 p2);
+handler!(A1 p1, A2 p2, A3 p3);
+handler!(A1 p1, A2 p2, A3 p3, A4 p4);
+
+/// How an answer came about.
+pub struct Answered {
+    pub reply: Reply,
+    /// What it hangs on, for who wants it live.
+    pub watched: std::collections::BTreeSet<roka_core::Topic>,
+}
+
+/// What a route that changes nothing (GET) can be answered with.
+#[diagnostic::on_unimplemented(
+    message = "a GET changes nothing: its handler takes a `Reader` first, not `{Self}`"
+)]
+pub trait Look: Send + Sized + 'static {
+    fn look(
+        visit: Visit,
+        ready: Ready<Self>,
+        incoming: Arc<Incoming>,
+    ) -> BoxFuture<'static, Result<Answered>>;
+}
+
+impl Look for Reader {
+    fn look(
+        visit: Visit,
+        ready: Ready<Self>,
+        incoming: Arc<Incoming>,
+    ) -> BoxFuture<'static, Result<Answered>> {
+        Box::pin(async move {
+            let reader = visit.reader().await?;
+            let reply = ready(reader.clone(), &incoming)?.await?;
+            reader.check_weighed()?;
+            Ok(Answered {
+                reply,
+                watched: reader.watched(),
+            })
+        })
+    }
+}
+/// What a report or an export reads with, first in its handler instead of a [`Reader`]: the copy that follows the database where
+/// there is one that soon has all that was committed by now, else the database itself ([`Reader::for_reports`]). Nothing that decides anything reads
+/// with it: the copy may not have what was just done.
+#[derive(Clone)]
+pub struct Report(pub Reader);
+
+impl std::ops::Deref for Report {
+    type Target = Reader;
+    fn deref(&self) -> &Reader {
+        &self.0
+    }
+}
+impl AsRef<Reader> for Report {
+    fn as_ref(&self) -> &Reader {
+        &self.0
+    }
+}
+
+impl Look for Report {
+    fn look(
+        visit: Visit,
+        ready: Ready<Self>,
+        incoming: Arc<Incoming>,
+    ) -> BoxFuture<'static, Result<Answered>> {
+        Box::pin(async move {
+            let reader = visit.report().await?;
+            let reply = ready(Self(reader.clone()), &incoming)?.await?;
+            reader.check_weighed()?;
+            Ok(Answered {
+                reply,
+                watched: reader.watched(),
+            })
+        })
+    }
+}
+
+impl Look for Visit {
+    fn look(
+        visit: Visit,
+        ready: Ready<Self>,
+        incoming: Arc<Incoming>,
+    ) -> BoxFuture<'static, Result<Answered>> {
+        Box::pin(async move {
+            Ok(Answered {
+                reply: ready(visit, &incoming)?.await?,
+                watched: Default::default(),
+            })
+        })
+    }
+}
+
+/// What a route that changes something can be answered with.
+#[diagnostic::on_unimplemented(
+    message = "the handler of a route that changes something takes a `Tx` first, not `{Self}`"
+)]
+pub trait Act: Send + Sized + 'static {
+    /// It is one transaction: a request that comes twice is done once.
+    const ONCE: bool;
+    fn act(
+        visit: Visit,
+        ready: Ready<Self>,
+        incoming: Arc<Incoming>,
+        once: Option<Once>,
+    ) -> BoxFuture<'static, Result<Reply>>;
+}
+
+impl Act for Tx {
+    const ONCE: bool = true;
+    fn act(
+        visit: Visit,
+        ready: Ready<Self>,
+        incoming: Arc<Incoming>,
+        once: Option<Once>,
+    ) -> BoxFuture<'static, Result<Reply>> {
+        Box::pin(async move {
+            let work = |tx: Self| {
+                let work = ready(tx, &incoming);
+                async move { work?.await }
+            };
+            let Some(once) = once else {
+                return visit.transaction(work).await;
+            };
+            let crate::visit::Inner { cx, caller, action } = &*visit.0;
+            let done = cx.once(caller, action, &once, work).await?;
+            Ok(if done.replayed {
+                done.answer.again()
+            } else {
+                done.answer
+            })
+        })
+    }
+}
+impl Act for Visit {
+    const ONCE: bool = false;
+    fn act(
+        visit: Visit,
+        ready: Ready<Self>,
+        incoming: Arc<Incoming>,
+        _: Option<Once>,
+    ) -> BoxFuture<'static, Result<Reply>> {
+        Box::pin(async move { ready(visit, &incoming)?.await })
+    }
+}

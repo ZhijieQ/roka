@@ -1,0 +1,633 @@
+//! Telling many others, and hearing from them, through a system made for it: devices that report, what people do, every change for
+//! a warehouse of data. Kafka or RabbitMQ, whichever address is given (APP_STREAMS_URL).
+//!
+//! What is said is written down in the transaction it belongs to, and carried over afterwards: it is said when the change is there,
+//! and not when it is not. What is heard is taken in many at a time, in one transaction with how far was read: once, however often
+//! it came. Work of the system's own needs none of this: it is in the database (tasks).
+
+mod given_up;
+#[cfg(feature = "kafka")]
+mod kafka;
+mod kept;
+#[cfg(feature = "rabbitmq")]
+mod rabbit;
+
+pub use given_up::tasks;
+pub use kept::Kept;
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use anyhow::anyhow;
+use futures_util::{
+    FutureExt as _, StreamExt as _,
+    future::{BoxFuture, join_all},
+};
+use roka_calls::No;
+use roka_core::{Action, Caller, Context, Result, Tx};
+use roka_database::{Batch, Got, Param};
+use roka_tasks::Late;
+use serde_json::Value as Json;
+use tokio::{sync::watch, time::sleep};
+use uuid::Uuid;
+
+/// Something that was heard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    /// What tells it from every other, where whoever said it gave it one (the header `mark`, or the message's own id).
+    pub mark: Option<String>,
+    pub key: String,
+    pub body: Vec<u8>,
+}
+
+/// Takes in what was heard, in the transaction it is given: all of it, or with an error none.
+pub type Takes = Arc<dyn Fn(Tx, Vec<Message>) -> BoxFuture<'static, Result<()>> + Send + Sync>;
+
+/// One that listens to a topic. Every group hears everything; the instances of one share it among them.
+#[derive(Clone)]
+pub struct Ear {
+    pub topic: &'static str,
+    pub group: &'static str,
+    /// So many at once at most.
+    pub most: u16,
+    pub takes: Takes,
+}
+
+impl Ear {
+    pub fn new<F, Fut>(topic: &'static str, group: &'static str, takes: F) -> Self
+    where
+        F: Fn(Tx, Vec<Message>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        Self {
+            topic,
+            group,
+            most: 500,
+            takes: Arc::new(move |tx, all| Box::pin(takes(tx, all))),
+        }
+    }
+}
+
+pub trait Say {
+    /// Tells whoever listens to the topic, once this is committed. Those with the same key are heard in the order they were said,
+    /// where the other system keeps one.
+    fn say(&self, topic: &str, key: &str, body: Json) -> Result<()>;
+}
+
+/// Whether this deployment tells others at all (APP_STREAMS_URL is set): a system that tells only where there is somebody to tell
+/// asks before it says, as [`Say::say`] refuses where nobody listens.
+pub fn on(tx: &Tx) -> bool {
+    tx.shared::<Streams>().is_ok()
+}
+
+impl Say for Tx {
+    fn say(&self, topic: &str, key: &str, body: Json) -> Result<()> {
+        if self.shared::<Streams>().is_err() {
+            return Err(
+                anyhow!("something is said to {topic}, and APP_STREAMS_URL is not set").into(),
+            );
+        }
+        let (topic, key) = (topic.to_owned(), key.to_owned());
+        self.with_commit(|last| {
+            last.change(
+                "say",
+                Some(1),
+                "INSERT INTO roka_streams.said (topic, key, mark, body) VALUES ($1, $2, $3, $4)",
+                vec![
+                    Box::new(topic),
+                    Box::new(key),
+                    Box::new(Uuid::new_v4()),
+                    Box::new(body),
+                ],
+            );
+        });
+        self.wakes();
+        Ok(())
+    }
+}
+
+/// The tables of this crate.
+pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "streams");
+
+/// One to be carried over.
+pub(crate) struct Out {
+    pub id: i64,
+    pub key: String,
+    pub mark: Uuid,
+    pub body: Vec<u8>,
+}
+
+/// The other system, whichever it is.
+pub(crate) trait Other: Send + Sync {
+    /// Says all of these to one topic, in their order. Refused: it answers, and does not take one of them, however often it is
+    /// said. Broken: it may take them later.
+    fn say<'a>(
+        &'a self,
+        topic: &'a str,
+        all: &'a [Out],
+    ) -> BoxFuture<'a, std::result::Result<(), No<anyhow::Error>>>;
+
+    /// Listens until `stop` says so, or something goes wrong.
+    fn hear<'a>(
+        &'a self,
+        s: &'a Running,
+        ear: &'a Ear,
+        stop: &'a watch::Receiver<bool>,
+    ) -> BoxFuture<'a, anyhow::Result<()>>;
+}
+
+/// All there is to say and to hear, with one other system.
+pub struct Streams {
+    other: Box<dyn Other>,
+    ears: Vec<Ear>,
+    me: Uuid,
+    /// Topics that were not taken lately: until when each is left alone.
+    rests: Mutex<HashMap<String, Instant>>,
+}
+
+/// So long somebody has a turn without taking it again; and nothing done in one takes longer than a part of it.
+pub(crate) const TURN: f64 = 30.0;
+pub(crate) const WITHIN: Duration = Duration::from_secs(10);
+/// So many of a topic are carried over at once, and so many topics.
+const CARRIED: i64 = 500;
+const TOPICS: usize = 8;
+/// So long a topic that was not taken is left alone.
+const REST: Duration = Duration::from_secs(5);
+/// What was said waits no longer than this where somebody carries it over and the other system takes it.
+const LONG: Duration = Duration::from_mins(5);
+/// After so many failures of one by itself it waits for a person.
+const TRIES: u32 = 5;
+/// Nobody says the same again after so long.
+const HEARD_FOR: &str = "7 days";
+
+impl Streams {
+    /// `url` is `kafka://name:password@one:9092,two:9092?tls=required` (the password by SCRAM-SHA-512), or
+    /// `amqps://name:password@host/vhost` for RabbitMQ.
+    pub fn open(url: &str, ears: Vec<Ear>) -> anyhow::Result<Self> {
+        let other: anyhow::Result<Box<dyn Other>> = match url.split_once("://") {
+            #[cfg(feature = "kafka")]
+            Some(("kafka", _)) => kafka::Kafka::open(url).map(|it| Box::new(it) as _),
+            #[cfg(not(feature = "kafka"))]
+            Some(("kafka", _)) => Err(anyhow!(
+                "streams: this program is built without Kafka: the feature kafka of roka"
+            )),
+            #[cfg(feature = "rabbitmq")]
+            Some(("amqp" | "amqps", _)) => rabbit::Rabbit::open(url).map(|it| Box::new(it) as _),
+            #[cfg(not(feature = "rabbitmq"))]
+            Some(("amqp" | "amqps", _)) => Err(anyhow!(
+                "streams: this program is built without RabbitMQ: the feature rabbitmq of roka"
+            )),
+            // It holds a password: the error must not show it.
+            _ => Err(anyhow!(
+                "streams: not an address such as kafka://host:9092 or amqps://name:password@host"
+            )),
+        };
+        Ok(Self::with(other?, ears))
+    }
+
+    /// With a system in the memory of a test.
+    pub fn kept(kept: Kept, ears: Vec<Ear>) -> Self {
+        Self::with(Box::new(kept), ears)
+    }
+
+    fn with(other: Box<dyn Other>, ears: Vec<Ear>) -> Self {
+        Self {
+            other,
+            ears,
+            me: Uuid::new_v4(),
+            rests: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn ear(&self, topic: &str, group: &str) -> Result<&Ear> {
+        let ear = self
+            .ears
+            .iter()
+            .find(|e| e.topic == topic && e.group == group);
+        Ok(ear.ok_or_else(|| anyhow!("nobody listens to {topic} as {group} any more"))?)
+    }
+
+    /// Says one that was refused before: refused again, it is given up again.
+    pub(crate) async fn say_one(&self, topic: &str, out: Out) -> Result<()> {
+        let said = tokio::time::timeout(2 * WITHIN, self.other.say(topic, &[out])).await;
+        let failed = match said {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(No::Refused(why))) => roka_tasks::Failed::Refused(why),
+            Ok(Err(No::Broken(why))) => roka_tasks::Failed::Broken(why),
+            Err(_) => roka_tasks::Failed::TooLong,
+        };
+        roka_tasks::outcome("streams", Err(failed))
+    }
+
+    /// Carries over and listens until `stop` says so, and finishes what it has begun.
+    pub async fn run(self: &Arc<Self>, cx: &Context, stop: &watch::Receiver<bool>) {
+        let running = Running::of(self, cx);
+        let mut all = vec![tokio::spawn(running.clone().carries(stop.clone()))];
+        for ear in &self.ears {
+            let (running, ear, stop) = (running.clone(), ear.clone(), stop.clone());
+            all.push(tokio::spawn(async move { running.hears(&ear, stop).await }));
+        }
+        for one in join_all(all).await {
+            if let Err(error) = one {
+                tracing::error!(%error, "streams");
+            }
+        }
+    }
+
+    /// Carries over some of what was said, one instance at a time; what cannot be carried over is left for later or for a person,
+    /// and holds up no other topic. Gives how many went.
+    pub async fn carry(self: &Arc<Self>, cx: &Context) -> Result<i64> {
+        Running::of(self, cx).carry().await
+    }
+
+    /// What was said and has not been carried over for longer than it should wait, by topic.
+    pub async fn late(self: &Arc<Self>, cx: &Context) -> Result<Vec<Late>> {
+        Running::of(self, cx).late().await
+    }
+
+    fn rests(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+        self.rests.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The streams of a running system.
+#[derive(Clone)]
+pub(crate) struct Running {
+    cx: Context,
+    streams: Arc<Streams>,
+}
+
+impl Running {
+    pub(crate) fn of(streams: &Arc<Streams>, cx: &Context) -> Self {
+        Self {
+            cx: cx.clone(),
+            streams: streams.clone(),
+        }
+    }
+
+    /// Goes on whatever happens to the other system: after each failure it waits longer.
+    async fn hears(&self, ear: &Ear, stop: watch::Receiver<bool>) {
+        let mut wait = Duration::from_secs(1);
+        while !*stop.borrow() {
+            let begun = Instant::now();
+            let Err(error) = self.streams.other.hear(self, ear, &stop).await else {
+                return;
+            };
+            if begun.elapsed() > Duration::from_mins(1) {
+                wait = Duration::from_secs(1);
+            }
+            tracing::warn!(error = format!("{error:#}"), topic = ear.topic, again_in = ?wait, "not listening");
+            rest(&stop, wait).await;
+            wait = (wait * 2).min(Duration::from_mins(1));
+        }
+    }
+
+    async fn carries(self, stop: watch::Receiver<bool>) {
+        let mut woken = self.cx.woken.subscribe();
+        let mut pruned = None::<Instant>;
+        while !*stop.borrow() {
+            match self.carry().await {
+                Ok(n) if n > 0 => continue,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "what was said is not carried over yet");
+                    rest(&stop, REST).await;
+                }
+            }
+            if pruned.is_none_or(|at| at.elapsed() > Duration::from_hours(1)) {
+                pruned = Some(Instant::now());
+                if let Err(error) = self.prune().await {
+                    tracing::warn!(%error, "what was heard long ago");
+                }
+            }
+            tokio::select! {
+                () = rest(&stop, Duration::from_secs(1)) => {}
+                _ = woken.changed() => {}
+            }
+        }
+        self.leave("said").await;
+    }
+
+    async fn prune(&self) -> Result<()> {
+        let mut batch = Batch::default();
+        let sql =
+            format!("DELETE FROM roka_streams.heard WHERE at < now() - interval '{HEARD_FOR}'");
+        batch.change("old marks", None, sql, Vec::new());
+        self.alone(batch).await.map(drop)
+    }
+
+    async fn carry(&self) -> Result<i64> {
+        if !self.mine("said").await? {
+            return Ok(0);
+        }
+        let mut ask = Batch::default();
+        ask.read("said", TOPICS_SAID, Vec::new());
+        let mut topics = Vec::new();
+        for row in self.rows(ask).await? {
+            topics.push(row.try_get::<_, String>(0)?);
+        }
+        {
+            let mut rests = self.streams.rests();
+            rests.retain(|_, until| *until > Instant::now());
+            topics.retain(|topic| !rests.contains_key(topic));
+        }
+        let each: Vec<BoxFuture<'_, i64>> = topics
+            .into_iter()
+            .map(|topic| self.carry_or_rest(topic).boxed())
+            .collect();
+        let went: Vec<i64> = futures_util::stream::iter(each)
+            .buffer_unordered(TOPICS)
+            .collect()
+            .await;
+        Ok(went.into_iter().sum())
+    }
+
+    /// Where the other system does not take a topic now, it is left alone for a while.
+    async fn carry_or_rest(&self, topic: String) -> i64 {
+        match self.carry_topic(&topic).await {
+            Ok(n) => n,
+            Err(error) => {
+                tracing::warn!(%error, topic, "what was said is not carried over yet");
+                self.streams.rests().insert(topic, Instant::now() + REST);
+                0
+            }
+        }
+    }
+
+    /// Carries over the first of one topic, in their order. An instance that stops after they were taken and before they are
+    /// crossed off says them twice, with the same marks.
+    async fn carry_topic(&self, topic: &str) -> Result<i64> {
+        // Anew for each: among many slow ones the turn would run out.
+        if !self.mine("said").await? {
+            return Ok(0);
+        }
+        let mut ask = Batch::default();
+        ask.read(
+            "said",
+            "SELECT id, key, mark, body::text FROM roka_streams.said WHERE topic = $1 ORDER BY id LIMIT $2",
+            vec![Box::new(topic.to_owned()), Box::new(CARRIED)],
+        );
+        let mut all = Vec::new();
+        for row in self.rows(ask).await? {
+            all.push(Out {
+                id: row.try_get(0)?,
+                key: row.try_get(1)?,
+                mark: row.try_get(2)?,
+                body: row.try_get::<_, String>(3)?.into_bytes(),
+            });
+        }
+        let (mut went, mut from) = (0, 0);
+        // Together; where one of them is refused, one by one, so that it is known which.
+        let mut most = all.len();
+        let begun = Instant::now();
+        while let Some(some) = all.get(from..(from + most).min(all.len())) {
+            // The turn is over soon: what is left goes in the next.
+            if some.is_empty() || begun.elapsed() > WITHIN {
+                break;
+            }
+            let said = tokio::time::timeout(WITHIN, self.streams.other.say(topic, some)).await;
+            let mut done = Batch::default();
+            match (said, some) {
+                (Ok(Ok(())), _) => {}
+                (Ok(Err(No::Refused(why))), [one]) => {
+                    let why = format!("{why:#}");
+                    tracing::error!(
+                        why,
+                        topic,
+                        key = one.key,
+                        "not taken: it waits for a person"
+                    );
+                    let task = given_up::Say::of(topic, one)?;
+                    let cause = format!("said to {topic}");
+                    let why = anyhow!(why).into();
+                    roka_tasks::stopped(&mut done, &task, &cause, &why, self.cx.now())?;
+                }
+                (Ok(Err(No::Refused(_))), _) => {
+                    most = 1;
+                    continue;
+                }
+                (Ok(Err(No::Broken(why))), _) => return Err(why.into()),
+                (Err(_), _) => return Err(anyhow!("it takes too long").into()),
+            }
+            let ids: Vec<i64> = some.iter().map(|out| out.id).collect();
+            done.change(
+                "said",
+                None,
+                "DELETE FROM roka_streams.said WHERE id = ANY($1)",
+                vec![Box::new(ids)],
+            );
+            self.together(done).await?;
+            from += some.len();
+            went += i64::try_from(some.len()).unwrap_or(CARRIED);
+        }
+        Ok(went)
+    }
+
+    async fn late(&self) -> Result<Vec<Late>> {
+        let mut ask = Batch::default();
+        ask.read(
+            "said",
+            "SELECT topic, count(*), extract(epoch FROM now() - min(at))::float8 FROM roka_streams.said GROUP BY topic HAVING min(at) < now() - $1 * interval '1 second'",
+            vec![Box::new(LONG.as_secs_f64())],
+        );
+        let rows = self.rows(ask).await?;
+        let one = |row: &tokio_postgres::Row| {
+            Ok(Late {
+                what: format!("said to {}", row.try_get::<_, &str>(0)?),
+                due: row.try_get(1)?,
+                oldest: row.try_get(2)?,
+                why: "no instance carries it over (`rounds` in APP_DOES), or the other system does not take it: the log says".into(),
+            })
+        };
+        rows.iter().map(one).collect()
+    }
+
+    /// Takes a turn, or takes it once more: by the clock of the database, the one all instances share.
+    pub(crate) async fn mine(&self, name: &str) -> Result<bool> {
+        let mut ask = Batch::default();
+        ask.read(
+            "a turn",
+            "INSERT INTO roka_streams.turn (name, by, until) VALUES ($1, $2, now() + $3 * interval '1 second') ON CONFLICT (name) DO UPDATE SET by = $2, until = excluded.until WHERE turn.by = $2 OR turn.until < now() RETURNING 1",
+            vec![Box::new(name.to_owned()), Box::new(self.streams.me), Box::new(TURN)],
+        );
+        Ok(!self.rows(ask).await?.is_empty())
+    }
+    /// Leaves it to another at once.
+    pub(crate) async fn leave(&self, name: &str) {
+        let mut ask = Batch::default();
+        let with: Vec<Param> = vec![Box::new(name.to_owned()), Box::new(self.streams.me)];
+        ask.change(
+            "a turn",
+            None,
+            "DELETE FROM roka_streams.turn WHERE name = $1 AND by = $2",
+            with,
+        );
+        let _ = self.alone(ask).await; // it runs out by itself
+    }
+
+    async fn alone(&self, batch: Batch) -> Result<Vec<Got>> {
+        let db = self.cx.write.get().await;
+        let db = db.map_err(roka_database::Error::from)?;
+        Ok(batch.alone(&db).await?)
+    }
+    /// The rows of the last statement of these.
+    pub(crate) async fn rows(&self, batch: Batch) -> Result<Vec<tokio_postgres::Row>> {
+        let got = self.alone(batch).await?.pop();
+        Ok(got.map(Got::rows).unwrap_or_default())
+    }
+    async fn together(&self, batch: Batch) -> Result<()> {
+        let tx = roka_database::Tx::begin(&self.cx.write, roka_database::Mode::Write).await?;
+        tx.commit(batch).await?;
+        Ok(())
+    }
+
+    /// Takes in what was heard; `places` writes, for so many of them, how far was read. What goes wrong together is taken one by one,
+    /// and one that goes wrong by itself, refused or again and again, waits for a person.
+    pub(crate) async fn take(
+        &self,
+        ear: &Ear,
+        all: &[Message],
+        places: &(dyn Fn(usize, &mut Batch) + Sync),
+    ) -> Result<()> {
+        if self.new_in(ear, all, all.len(), places).await.is_ok() {
+            return Ok(());
+        }
+        for (nth, one) in all.iter().enumerate() {
+            let mut tries = 0;
+            while let Err(error) = self
+                .new_in(ear, std::slice::from_ref(one), nth + 1, places)
+                .await
+            {
+                tries += 1;
+                if tries >= TRIES || error.refusal().is_some() {
+                    self.aside(ear, one, &error, nth + 1, places).await?;
+                    break;
+                }
+                sleep(Duration::from_millis(200 << tries)).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes in those that are new, in one transaction with their marks and with how far was read.
+    async fn new_in(
+        &self,
+        ear: &Ear,
+        all: &[Message],
+        upto: usize,
+        places: &(dyn Fn(usize, &mut Batch) + Sync),
+    ) -> Result<()> {
+        self.heard(ear, |tx| {
+            let all = all.to_vec();
+            // Each time it is done: a transaction another was in the way of is done again.
+            tx.with_commit(|last| places(upto, last));
+            async move {
+                let marks: Vec<String> = all.iter().filter_map(|m| m.mark.clone()).collect();
+                let mut new = all;
+                if !marks.is_empty() {
+                    let first: Vec<Heard> =
+                        tx.all(HEARD, &[&ear.topic, &ear.group, &marks]).await?;
+                    let mut first: std::collections::HashSet<String> =
+                        first.into_iter().map(|h| h.mark).collect();
+                    // One that is there twice among these counts once too.
+                    new.retain(|m| m.mark.as_ref().is_none_or(|mark| first.remove(mark)));
+                }
+                if !new.is_empty() {
+                    (ear.takes)(tx.clone(), new).await?;
+                }
+                Ok(())
+            }
+        })
+        .await
+    }
+
+    /// Takes these in, whatever was heard before.
+    pub(crate) async fn taken_in(&self, ear: &Ear, all: Vec<Message>) -> Result<()> {
+        self.heard(ear, |tx| (ear.takes)(tx, all.clone())).await
+    }
+
+    async fn heard<Fut: Future<Output = Result<()>>>(
+        &self,
+        ear: &Ear,
+        work: impl Fn(Tx) -> Fut,
+    ) -> Result<()> {
+        let caller = Caller::system(format!("heard on {}", ear.topic));
+        let action = Action {
+            audited: false,
+            ..Action::new(format!("streams.{}", ear.topic))
+        };
+        self.cx.transaction(&caller, &action, work).await
+    }
+
+    /// Has one wait for a person; it counts as heard, so that it comes once however often it is told.
+    async fn aside(
+        &self,
+        ear: &Ear,
+        m: &Message,
+        error: &roka_core::Error,
+        upto: usize,
+        places: &(dyn Fn(usize, &mut Batch) + Sync),
+    ) -> Result<()> {
+        tracing::error!(%error, topic = ear.topic, group = ear.group, key = m.key, "not taken in: it waits for a person");
+        let mut last = Batch::default();
+        let task = given_up::Hear::of(ear, m);
+        let cause = format!("heard on {}", ear.topic);
+        roka_tasks::stopped(&mut last, &task, &cause, error, self.cx.now())?;
+        if let Some(mark) = &m.mark {
+            let with: Vec<Param> = vec![
+                Box::new(ear.topic),
+                Box::new(ear.group),
+                Box::new(vec![mark.clone()]),
+            ];
+            last.read("its mark", HEARD, with);
+        }
+        places(upto, &mut last);
+        self.together(last).await
+    }
+}
+
+/// The topics something was said to, each found by the index: there may be a million of one and one of another.
+const TOPICS_SAID: &str = "WITH RECURSIVE t AS ((SELECT topic FROM roka_streams.said ORDER BY topic LIMIT 1) UNION ALL SELECT (SELECT s.topic FROM roka_streams.said s WHERE s.topic > t.topic ORDER BY s.topic LIMIT 1) FROM t WHERE t.topic IS NOT NULL) SELECT topic FROM t WHERE topic IS NOT NULL";
+/// Keeps marks, and gives those that were not there.
+const HEARD: &str = "INSERT INTO roka_streams.heard (topic, grp, mark) SELECT $1, $2, m FROM unnest($3::text[]) m ON CONFLICT DO NOTHING RETURNING mark";
+
+#[derive(roka_core::Record)]
+struct Heard {
+    mark: String,
+}
+
+extern crate roka_core as roka;
+
+pub(crate) async fn rest(stop: &watch::Receiver<bool>, how_long: Duration) {
+    let mut stop = stop.clone();
+    tokio::select! {
+        () = sleep(how_long) => {}
+        _ = stop.wait_for(|stop| *stop) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Streams;
+
+    #[test]
+    fn a_broker_not_built_in_is_refused_and_says_what_is_missing() {
+        for (url, part, built) in [
+            ("kafka://127.0.0.1:9092", "kafka", cfg!(feature = "kafka")),
+            (
+                "amqp://a:b@127.0.0.1/",
+                "rabbitmq",
+                cfg!(feature = "rabbitmq"),
+            ),
+        ] {
+            let told = Streams::open(url, Vec::new())
+                .err()
+                .map_or(String::new(), |e| e.to_string());
+            let refused = told.contains(&format!("the feature {part} of roka"));
+            assert_eq!(refused, !built, "{url}: {told}");
+        }
+    }
+}

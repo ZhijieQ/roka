@@ -1,0 +1,174 @@
+//! The keys of programs: sessions of a program, which an administrator gives out. An account of a program signs in by nothing else.
+
+use jiff::{SignedDuration, Timestamp};
+use roka_core::{
+    Account, CallersOf, Choice, Fault, Id, Reader, Record, Refusal, Result, Schema, Tx, check,
+    refuse,
+};
+use roka_web::{Created, Json, Path};
+use serde::{Deserialize, Serialize};
+
+use crate::{MANAGE_ACCOUNTS, sessions};
+
+/// What is to be seen of a key: not the key.
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+pub(crate) struct Key {
+    id: Id<Key>,
+    account_id: Id<Account>,
+    name: String,
+    /// No more than these of what the account holds; null: all of it.
+    permissions: Option<Vec<String>>,
+    until: Timestamp,
+    created_at: Timestamp,
+    used_at: Option<Timestamp>,
+}
+
+const COLUMNS: &str = "id, account_id, name, permissions, until, begun_at AS created_at, CASE WHEN seen_at > begun_at THEN seen_at END AS used_at";
+
+pub(crate) async fn keys(db: Reader, Path(account): Path<Id<Account>>) -> Result<Json<Vec<Key>>> {
+    db.require_everywhere(MANAGE_ACCOUNTS)?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM roka_accounts.session WHERE account_id = $1 AND kind = 'program' ORDER BY id"
+    );
+    db.all(&sql, &[&account]).await.map(Json)
+}
+
+#[derive(Deserialize, Schema)]
+pub(crate) struct NewKey {
+    /// What it is for: `gateway in the cellar`.
+    #[check(length = 1..=100)]
+    name: String,
+    #[check(items = 1..=100)]
+    permissions: Option<Vec<String>>,
+    /// At most two years from now.
+    until: Timestamp,
+}
+
+#[derive(Serialize, Schema)]
+pub(crate) struct GivenKey {
+    /// Shown this once: `Authorization: Bearer …`.
+    secret: String,
+    key: Key,
+}
+
+const LONGEST: SignedDuration = SignedDuration::from_hours(2 * 366 * 24);
+
+pub(crate) async fn add_key(
+    tx: Tx,
+    Path(account): Path<Id<Account>>,
+    Json(input): Json<NewKey>,
+) -> Result<Created<GivenKey>> {
+    tx.require_everywhere(MANAGE_ACCOUNTS)?;
+    let callers = tx.shared::<CallersOf>()?;
+    let unknown: Vec<Fault> = (0..)
+        .zip(input.permissions.iter().flatten())
+        .filter(|(_, name)| !callers.0.knows(name))
+        .map(|(nth, _): (usize, _)| Fault::new(format!("permissions.{nth}"), "unknown"))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(Refusal::invalid(unknown).into());
+    }
+    check(input.until > tx.now(), "until_has_passed")?;
+    check(input.until <= tx.now() + LONGEST, "until_too_late")?;
+    let kind: Option<AccountKind> = tx
+        .maybe(
+            "SELECT kind FROM roka_accounts.account WHERE id = $1 AND state = 'active'",
+            &[&account],
+        )
+        .await?;
+    let kind = kind.ok_or_else(Refusal::not_found)?.kind;
+    if kind != Kind::Program {
+        return Err(refuse("not_a_program"));
+    }
+    // Whoever has the key holds what the program holds, or a part of it: not more than who gives it. A part is judged by the whole,
+    // for what is in it is looked up each time it comes, and may be more tomorrow.
+    callers
+        .no_more_than_caller(&tx, account, MANAGE_ACCOUNTS)
+        .await?;
+    let secret = sessions::new_key();
+    let key: Key = tx
+        .one(
+            &format!("INSERT INTO roka_accounts.session (id, digest, kind, account_id, name, permissions, until, begun_at, seen_at, created_by) VALUES ($1, $2, 'program', $3, $4, $5, $6, $7, $7, $8) RETURNING {COLUMNS}"),
+            &[
+                &tx.new_id::<Key>(),
+                &sessions::digest(&secret),
+                &account,
+                &input.name,
+                &input.permissions,
+                &input.until,
+                &tx.now(),
+                &tx.caller().account,
+            ],
+        )
+        .await?;
+    tx.about("account", account);
+    tx.note("key", serde_json::to_value(&key)?);
+    Ok(Created(GivenKey { secret, key }))
+}
+
+#[derive(Record)]
+struct AccountKind {
+    kind: Kind,
+}
+
+/// Who an account is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
+pub enum Kind {
+    Person,
+    Program,
+}
+
+pub(crate) async fn revoke_key(tx: Tx, Path(id): Path<Id<Key>>) -> Result<()> {
+    tx.require_everywhere(MANAGE_ACCOUNTS)?;
+    let sql = format!(
+        "DELETE FROM roka_accounts.session WHERE id = $1 AND kind = 'program' RETURNING {COLUMNS}"
+    );
+    let key: Key = tx.one(&sql, &[&id]).await?;
+    tx.about("account", key.account_id);
+    tx.note("key", serde_json::to_value(&key)?);
+    Ok(())
+}
+
+/// A browser or a device he is signed in on.
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+pub(crate) struct Signed {
+    id: Id<Signed>,
+    kind: String,
+    /// Of a device, as he called it.
+    name: Option<String>,
+    /// What it began in.
+    agent: String,
+    begun_at: Timestamp,
+    seen_at: Timestamp,
+    /// The one this is asked from.
+    this: bool,
+}
+
+/// Where he is signed in: each browser and device.
+pub(crate) async fn sessions_of_mine(db: Reader) -> Result<Json<Vec<Signed>>> {
+    let this = db.caller().session.clone();
+    db.all(
+        "SELECT id, kind, name, agent, begun_at, seen_at, digest IS NOT DISTINCT FROM $2 AS this FROM roka_accounts.session WHERE account_id = $1 AND kind <> 'program' ORDER BY seen_at DESC",
+        &[&db.account()?, &this],
+    )
+    .await
+    .map(Json)
+}
+
+/// Signs him out of all of them but the one this is asked from: he does not know which was lost, or who is in.
+pub(crate) async fn end_others(tx: Tx) -> Result<()> {
+    crate::factors::only_this_session(&tx)?;
+    tx.about("account", tx.account()?);
+    Ok(())
+}
+
+/// Signs him out of one of them: a device that was lost, a browser left open somewhere.
+pub(crate) async fn end_mine(tx: Tx, Path(id): Path<Id<Signed>>) -> Result<()> {
+    let n = tx
+        .execute(
+            "DELETE FROM roka_accounts.session WHERE id = $1 AND account_id = $2 AND kind <> 'program'",
+            &[&id, &tx.account()?],
+        )
+        .await?;
+    check(n == 1, "not_found").map_err(|_| Refusal::not_found().into())
+}

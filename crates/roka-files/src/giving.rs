@@ -1,0 +1,305 @@
+//! What is kept is given to whoever may see the record it belongs to.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use axum::{
+    body::Body,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use roka_core::{Account, Context, Id, Reader, Record, Refusal, Resource, Result, Topic};
+use roka_web::{Path, Problem, Query, Visit};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::{Coming, File, Files, called, small};
+
+/// What a browser is given to show (`inline`); all else it is given to save (`attachment`), and never to guess at (`nosniff`, on
+/// every answer).
+const SHOWN: &[&str] = &[
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "application/pdf",
+];
+
+/// A file with who may have it.
+#[derive(Record)]
+struct Found {
+    name: String,
+    r#type: String,
+    size: i64,
+    width: Option<i32>,
+    height: Option<i32>,
+    small: Option<String>,
+    sent_by: Id<Account>,
+    kind: Option<String>,
+    record_id: Option<Uuid>,
+}
+
+/// The one who asks may have it: he sees the record the file belongs to, or, before it belongs to one, sent it himself. To all
+/// others it is not there.
+async fn found(db: &Reader, id: Id<File>) -> Result<Found> {
+    let sql = "SELECT name, type, size, width, height, small, sent_by, kind, record_id FROM roka_files.file WHERE id = $1 AND size IS NOT NULL";
+    let found: Found = db.one(sql, &[&id]).await?;
+    let sees = match (&found.kind, found.record_id) {
+        (Some(kind), Some(record)) => match db.context().kinds.get(kind) {
+            Some(kind) => (kind.sees)(db.clone(), record).await?,
+            None => false,
+        },
+        _ => db.caller().account == Some(found.sent_by),
+    };
+    if sees {
+        Ok(found)
+    } else {
+        Err(Refusal::not_found().into())
+    }
+}
+
+/// The files of the records one sees.
+pub trait Kept {
+    /// What is known of a file, and its bytes as they come, by the rule it is downloaded by: `not_found` for who may not have it.
+    fn file(&self, id: Id<File>) -> impl Future<Output = Result<(File, Coming)>> + Send;
+
+    /// The files each of these records has, the one sent first in front; none of a record the caller does not see.
+    fn attached<T: Resource>(
+        &self,
+        records: &[Id<T>],
+    ) -> impl Future<Output = Result<BTreeMap<Id<T>, Vec<File>>>> + Send;
+}
+
+impl Kept for Reader {
+    async fn file(&self, id: Id<File>) -> Result<(File, Coming)> {
+        let found = found(self, id).await?;
+        let files: Arc<Files> = self.shared()?;
+        let coming = files.place.get(&id.to_string()).await?;
+        let file = File {
+            id,
+            name: found.name,
+            r#type: found.r#type,
+            size: Some(found.size),
+            width: found.width,
+            height: found.height,
+        };
+        Ok((file, coming))
+    }
+
+    async fn attached<T: Resource>(&self, records: &[Id<T>]) -> Result<BTreeMap<Id<T>, Vec<File>>> {
+        for id in records {
+            self.watch(Topic::of(T::NAME, id.uuid()));
+        }
+        let ids = records.iter().map(|id| id.uuid()).collect();
+        let seen = self.which_visible::<T>(ids).await?;
+        let sql = "SELECT record_id, id, name, type, size, width, height FROM roka_files.file WHERE kind = $1 AND record_id = ANY ($2) ORDER BY sent_at, id";
+        let mut all = BTreeMap::<_, Vec<_>>::new();
+        for one in self.all::<Of>(sql, &[&T::NAME, &seen]).await? {
+            let file = File {
+                id: one.id,
+                name: one.name,
+                r#type: one.r#type,
+                size: Some(one.size),
+                width: one.width,
+                height: one.height,
+            };
+            all.entry(Id::new(one.record_id)).or_default().push(file);
+        }
+        Ok(all)
+    }
+}
+
+/// A file with the record that has it.
+#[derive(Record)]
+struct Of {
+    record_id: Uuid,
+    id: Id<File>,
+    name: String,
+    r#type: String,
+    size: i64,
+    width: Option<i32>,
+    height: Option<i32>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Which {
+    small: Option<String>,
+}
+
+/// What a file is answered with: what of it, as what.
+struct Given {
+    name: String,
+    kind: String,
+    size: u64,
+    print: String,
+    what: What,
+}
+
+enum What {
+    Whole(Coming),
+    Part(Coming, u64, u64),
+    /// Begins after its end.
+    Beyond,
+    /// He has it already.
+    Same,
+}
+
+/// Gives the bytes to whoever may have the file ([`Kept::file`]).
+pub(crate) async fn download(
+    visit: Visit,
+    Path(id): Path<Id<File>>,
+    Query(which): Query<Which>,
+    asked: HeaderMap,
+) -> Response {
+    match give(&visit, id, which, &asked).await {
+        Ok(given) => given.answer(),
+        Err(error) => Problem(error).into_response(),
+    }
+}
+
+async fn give(visit: &Visit, id: Id<File>, which: Which, asked: &HeaderMap) -> Result<Given> {
+    let said = |name| asked.get(name).and_then(|v: &HeaderValue| v.to_str().ok());
+    let db = visit.reader().await?;
+    let found = found(&db, id).await?;
+    let files: Arc<Files> = db.shared()?;
+    let size = found.size.unsigned_abs();
+    let (name, kind, at, range) = match which.small {
+        None => (
+            found.name,
+            found.r#type,
+            id.to_string(),
+            said(header::RANGE),
+        ),
+        Some(_) => {
+            let kind = found.small.ok_or_else(Refusal::not_found)?;
+            (called(&found.name, &kind), kind, small(id.uuid()), None)
+        }
+    };
+    // What is kept under a name never changes: the name says what it is.
+    let print = format!("\"{at}\"");
+    let has = said(header::IF_NONE_MATCH).is_some_and(|said| {
+        said.split(',')
+            .any(|one| one.trim().trim_start_matches("W/") == print)
+    });
+    let what = match range.map_or(Part::Whole, |r| part(r, size)) {
+        _ if has => What::Same,
+        Part::Whole => What::Whole(files.place.get(&at).await?),
+        Part::Some(from, to) => What::Part(files.place.get_part(&at, from, to).await?, from, to),
+        Part::Beyond => What::Beyond,
+    };
+    Ok(Given {
+        name,
+        kind,
+        size,
+        print,
+        what,
+    })
+}
+
+impl Given {
+    fn answer(self) -> Response {
+        let Self {
+            name,
+            kind,
+            size,
+            print,
+            what,
+        } = self;
+        let mut headers = HeaderMap::new();
+        let mut says = |name, value: &str| {
+            if let Ok(value) = HeaderValue::from_str(value) {
+                headers.insert(name, value);
+            }
+        };
+        says(header::ETAG, &print);
+        says(header::CACHE_CONTROL, "private, max-age=300");
+        let (status, body) = match what {
+            What::Same => return (StatusCode::NOT_MODIFIED, headers).into_response(),
+            What::Beyond => {
+                let said = [(header::CONTENT_RANGE, format!("bytes */{size}"))];
+                return (StatusCode::RANGE_NOT_SATISFIABLE, said).into_response();
+            }
+            What::Whole(coming) => (StatusCode::OK, coming),
+            What::Part(coming, from, to) => {
+                says(header::CONTENT_RANGE, &format!("bytes {from}-{to}/{size}"));
+                (StatusCode::PARTIAL_CONTENT, coming)
+            }
+        };
+        says(header::ACCEPT_RANGES, "bytes");
+        says(header::CONTENT_TYPE, &kind);
+        let name = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC);
+        let how = if SHOWN.contains(&kind.as_str()) {
+            "inline"
+        } else {
+            "attachment"
+        };
+        says(
+            header::CONTENT_DISPOSITION,
+            &format!("{how}; filename*=UTF-8''{name}"),
+        );
+        (status, headers, Body::from_stream(body)).into_response()
+    }
+}
+
+/// A file as it is kept, for what the system itself does with it (it goes on to another system, it is read by a task): what is
+/// known of it, and its bytes as they come. Nobody is asked who may see it; whoever gives them to a person asks for the record
+/// first. One that is not there, or not whole, is `not_found`.
+pub async fn read(cx: &Context, id: Id<File>) -> Result<(File, Coming)> {
+    let files: Arc<Files> = cx.shared()?;
+    let caller = roka_core::Caller::system("files.read");
+    let known = cx
+        .transaction(&caller, &roka_core::Action::new("files.read"), |tx| async move {
+            let sql = "SELECT id, name, type, size, width, height FROM roka_files.file WHERE id = $1 AND size IS NOT NULL";
+            tx.maybe::<File>(sql, &[&id]).await
+        })
+        .await?
+        .ok_or_else(Refusal::not_found)?;
+    let coming = files.place.get(&id.to_string()).await?;
+    Ok((known, coming))
+}
+
+/// What part of a file is asked for (`Range: bytes=…`).
+#[derive(Debug, PartialEq, Eq)]
+enum Part {
+    /// Several parts, or what cannot be read: the whole is given, as a server may.
+    Whole,
+    /// From and to, both in it.
+    Some(u64, u64),
+    /// Begins after its end.
+    Beyond,
+}
+
+fn part(said: &str, size: u64) -> Part {
+    let Some(range) = said.strip_prefix("bytes=").filter(|r| !r.contains(',')) else {
+        return Part::Whole;
+    };
+    let Some((from, to)) = range.trim().split_once('-') else {
+        return Part::Whole;
+    };
+    let last = size.saturating_sub(1);
+    match (from.parse::<u64>(), to.parse::<u64>()) {
+        (Ok(from), _) if from >= size => Part::Beyond,
+        (Ok(from), Ok(to)) if from <= to => Part::Some(from, to.min(last)),
+        (Ok(from), Err(_)) if to.is_empty() => Part::Some(from, last),
+        (Err(_), Ok(0)) if from.is_empty() => Part::Beyond,
+        (Err(_), Ok(n)) if from.is_empty() => Part::Some(size.saturating_sub(n), last),
+        _ => Part::Whole,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_is_read_as_a_server_reads_it() {
+        assert_eq!(part("bytes=0-9", 100), Part::Some(0, 9));
+        assert_eq!(part("bytes=90-200", 100), Part::Some(90, 99));
+        assert_eq!(part("bytes=95-", 100), Part::Some(95, 99));
+        assert_eq!(part("bytes=-10", 100), Part::Some(90, 99));
+        assert_eq!(part("bytes=-500", 100), Part::Some(0, 99));
+        assert_eq!(part("bytes=100-", 100), Part::Beyond);
+        assert_eq!(part("bytes=0-1,5-6", 100), Part::Whole);
+        assert_eq!(part("bytes=9-1", 100), Part::Whole);
+        assert_eq!(part("lines=1-2", 100), Part::Whole);
+    }
+}

@@ -1,0 +1,318 @@
+use std::{any::Any, borrow::Cow, future::Future, panic::AssertUnwindSafe};
+
+use anyhow::anyhow;
+use futures_util::FutureExt;
+use roka_database::{Batch, Got};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value as Json;
+
+use crate::{
+    Access, Caller, Context, Error, Event, Once, Outcome, Refusal, Result, Tx, once::Kept,
+};
+
+/// What is done, for the audit and the log, and who it is for.
+#[derive(Clone, Debug)]
+pub struct Action {
+    /// `orders.refund`.
+    pub name: Cow<'static, str>,
+    pub access: Access,
+    /// It is in the audit when it went well.
+    pub audited: bool,
+    /// What it is in the audit when it went well: done, or failed where what it does is to give something up.
+    pub outcome: Outcome,
+    /// The version the caller saw of what he changes: of the records whose ids are in the address.
+    pub if_match: Option<IfMatch>,
+    /// It is only tried: all of it is done and checked, down to the constraints of the tables, and then undone. Nothing is kept,
+    /// told or written down of it, a refusal neither.
+    pub tried: bool,
+}
+
+/// What `If-Match` said: the version of the record at the address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IfMatch {
+    pub ids: Vec<uuid::Uuid>,
+    pub version: i64,
+}
+
+impl Action {
+    pub fn new(name: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            name: name.into(),
+            access: Access::SignedIn,
+            audited: true,
+            outcome: Outcome::Done,
+            if_match: None,
+            tried: false,
+        }
+    }
+}
+
+/// How something went that may have been done before.
+#[derive(Debug)]
+pub struct Done<O> {
+    pub answer: O,
+    /// Nothing was done now: it is the answer to the same request from before.
+    pub replayed: bool,
+}
+
+/// The way out of the work when the same request was answered before.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("answered before")]
+pub(crate) struct Answered;
+
+impl Context {
+    /// Does something in one transaction. It may be done more than once, where another transaction was in its way; only the last
+    /// counts.
+    pub async fn transaction<O, F, Fut>(
+        &self,
+        caller: &Caller,
+        action: &Action,
+        work: F,
+    ) -> Result<O>
+    where
+        F: Fn(Tx) -> Fut,
+        Fut: Future<Output = Result<O>>,
+    {
+        match self.repeated(caller, action, None, work).await {
+            Ok(done) => Ok(done.answer),
+            Err(error) => {
+                if !action.tried {
+                    self.record_error(caller, &action.name, true, &error).await;
+                }
+                Err(error.noted())
+            }
+        }
+    }
+
+    /// The same for a request that can come again: it gets the same answer, also when that was a refusal.
+    pub async fn once<O, F, Fut>(
+        &self,
+        caller: &Caller,
+        action: &Action,
+        once: &Once,
+        work: F,
+    ) -> Result<Done<O>>
+    where
+        O: Serialize + DeserializeOwned,
+        F: Fn(Tx) -> Fut,
+        Fut: Future<Output = Result<O>>,
+    {
+        let keep = Keep {
+            once,
+            to: |answer| Ok(serde_json::to_value(answer)?),
+            from: |kept| Ok(serde_json::from_value(kept)?),
+        };
+        match self.repeated(caller, action, Some(&keep), work).await {
+            Ok(done) => Ok(done),
+            Err(error) => {
+                self.record_error(caller, &action.name, true, &error).await;
+                Err(error.noted())
+            }
+        }
+    }
+
+    async fn repeated<O, F, Fut>(
+        &self,
+        caller: &Caller,
+        action: &Action,
+        keep: Option<&Keep<'_, O>>,
+        work: F,
+    ) -> Result<Done<O>>
+    where
+        F: Fn(Tx) -> Fut,
+        Fut: Future<Output = Result<O>>,
+    {
+        // Three times at most in all: the first, and twice again.
+        let mut again = 2;
+        loop {
+            match self.attempt(caller, action, keep, &work).await {
+                Err(error) if error.collided() && again > 0 => again -= 1,
+                result => return result,
+            }
+        }
+    }
+
+    async fn attempt<O, F, Fut>(
+        &self,
+        caller: &Caller,
+        action: &Action,
+        keep: Option<&Keep<'_, O>>,
+        work: &F,
+    ) -> Result<Done<O>>
+    where
+        F: Fn(Tx) -> Fut,
+        Fut: Future<Output = Result<O>>,
+    {
+        let once = keep.map(|k| k.once.clone());
+        let tx = Tx::begin(self, caller.clone(), action.clone(), once).await?;
+        let mut result = safely(work(tx.clone())).await;
+        if keep.is_some() && !tx.is_broken() {
+            // Work that asked the database nothing, or went wrong before it did: the same request may have been answered.
+            if let Err(error) = tx.open().await {
+                result = Err(error);
+            }
+        }
+        if let (Some(kept), Some(keep)) = (tx.answered(), keep) {
+            return keep.given(kept);
+        }
+        if result.is_ok() {
+            if tx.is_broken() {
+                result = Err(anyhow!("a statement went wrong and nothing was made of it").into());
+            } else if let Some(mistake) = tx.mistake() {
+                result = Err(anyhow!(mistake).into());
+            } else if let Err(error) = tx.check_weighed() {
+                result = Err(error);
+            } else if action.if_match.is_some() && !tx.if_matched() {
+                // Said and never compared: he would think it was safe from what others changed meanwhile.
+                result = Err(Refusal::new(400, "if_match_unchecked").into());
+            }
+        }
+        let answer = match result {
+            Ok(answer) => answer,
+            Err(error) => return self.came_to_nothing(tx, keep, error).await,
+        };
+        let (mut last, touched, topics, notes, any) = tx.take_changes();
+        if action.tried {
+            return match tx.undo(last).await {
+                Ok(()) => Ok(Done {
+                    answer,
+                    replayed: false,
+                }),
+                Err(error) => self.came_to_nothing(tx, None, error).await,
+            };
+        }
+        // The system looks again and again: where it changed nothing and says nothing of it, there is nothing to keep.
+        if action.audited && (any || !caller.is_system() || action.outcome != Outcome::Done) {
+            let notes = (!notes.is_empty()).then(|| Json::Object(notes));
+            let mut event = Event::new(&action.name, action.outcome);
+            event.detail = notes;
+            if touched.is_empty() || action.outcome != Outcome::Done {
+                event.clone().write(&mut last, caller, tx.now());
+            }
+            // What was changed was, whatever it is that failed.
+            event.outcome = Outcome::Done;
+            for one in touched {
+                // Locked past what he sees: why that was right stands beside what became of it.
+                let detail = match one.unchecked {
+                    None => event.detail.clone(),
+                    Some(why) => {
+                        let mut detail = match &event.detail {
+                            Some(Json::Object(notes)) => notes.clone(),
+                            _ => serde_json::Map::new(),
+                        };
+                        detail.insert("roka.unchecked".to_owned(), Json::from(why));
+                        Some(Json::Object(detail))
+                    }
+                };
+                Event {
+                    record: Some((one.kind, one.id)),
+                    changes: one.changes.map(Json::Object),
+                    personal: one.personal,
+                    op: one.op,
+                    detail,
+                    ..event.clone()
+                }
+                .write(&mut last, caller, tx.now());
+            }
+        }
+        if !topics.is_empty() {
+            let events = self.events.clone();
+            last.after(move || events.tell(topics));
+        }
+        if let Some(keep) = keep {
+            let kept = Kept::Answer((keep.to)(&answer)?);
+            keep.once.keep(&mut last, &kept, tx.now())?;
+        }
+        match tx.finish(last).await {
+            Ok(()) => Ok(Done {
+                answer,
+                replayed: false,
+            }),
+            Err(error) => self.came_to_nothing(tx, keep, error).await,
+        }
+    }
+
+    /// Undoes it; of a request that may come again, the refusal is kept. What has to be looked up once more is on another
+    /// connection, so its own is given back first: with all of them taken, everybody would wait for one more.
+    async fn came_to_nothing<O>(
+        &self,
+        tx: Tx,
+        keep: Option<&Keep<'_, O>>,
+        error: Error,
+    ) -> Result<Done<O>> {
+        let no = match (error.as_refusal(), &error) {
+            (Some(no), _) => no,
+            (None, Error::Refused(no)) => (**no).clone(),
+            (None, Error::Failed(_)) => {
+                drop(tx);
+                // What was sent with the first statement may have been answered before, and the statement failed because of it.
+                if let (Some(keep), false) = (keep, error.collided())
+                    && let Some(kept) = self.kept(keep.once).await?
+                {
+                    return keep.given(kept);
+                }
+                return Err(error);
+            }
+        };
+        let Some(keep) = keep.filter(|_| !no.passes) else {
+            return Err(no.into());
+        };
+        if tx.is_broken() {
+            drop(tx);
+            return match self.kept(keep.once).await? {
+                Some(kept) => keep.given(kept),
+                None => Err(no.into()),
+            };
+        }
+        let mut last = Batch::default();
+        last.say("ROLLBACK TO SAVEPOINT work");
+        keep.once
+            .keep(&mut last, &Kept::Refusal(no.clone()), tx.now())?;
+        if let Err(error) = tx.finish(last).await {
+            tracing::warn!(%error, "a refusal is not kept for the same request");
+        }
+        Err(no.into())
+    }
+
+    async fn kept(&self, once: &Once) -> Result<Option<Kept>> {
+        let mut look = Batch::default();
+        once.look(&mut look);
+        let db = self.write.get().await.map_err(roka_database::Error::from)?;
+        let got = look.alone(&db).await?.pop();
+        once.before(got.unwrap_or(Got::Changed(0)))
+    }
+}
+
+struct Keep<'a, O> {
+    once: &'a Once,
+    to: fn(&O) -> Result<Json>,
+    from: fn(Json) -> Result<O>,
+}
+
+impl<O> Keep<'_, O> {
+    fn given(&self, kept: Kept) -> Result<Done<O>> {
+        match kept {
+            Kept::Answer(answer) => Ok(Done {
+                answer: (self.from)(answer)?,
+                replayed: true,
+            }),
+            Kept::Refusal(no) => Err(Refusal {
+                replayed: true,
+                ..no
+            }
+            .into()),
+        }
+    }
+}
+
+/// A panic is an error like any other.
+pub(crate) async fn safely<O>(work: impl Future<Output = Result<O>>) -> Result<O> {
+    AssertUnwindSafe(work)
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|panic: Box<dyn Any + Send>| {
+            let said = panic.downcast_ref::<String>().cloned();
+            let said = said.or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()));
+            Err(anyhow!("panic: {}", said.unwrap_or_default()).into())
+        })
+}

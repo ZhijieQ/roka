@@ -1,0 +1,100 @@
+//! Who is let in: the one place it is decided, for a route, a plain axum router and the tool of an assistant alike.
+
+use axum::http::{HeaderMap, header};
+use roka_core::{Access, Action, Caller, Origin, Refusal, Result, Way};
+
+use crate::{Server, around};
+
+/// What is asked of whoever comes.
+pub(crate) struct Door<'a> {
+    /// What is done behind it, and who may.
+    pub action: &'a Action,
+    /// It changes nothing.
+    pub reads: bool,
+    /// Open to who has not shown the second factor that is wanted.
+    pub before_second_factor: bool,
+    /// He has to have shown lately that it is he.
+    pub confirmed: bool,
+    /// An assistant may come here: it is their door, or one of the tools it was given.
+    pub assistants: bool,
+}
+
+impl Door<'_> {
+    /// Who comes with a request, if he is let in. `seen`: he is there now; an answer sent live by itself is no sign of him.
+    pub(crate) async fn opens(
+        &self,
+        server: &Server,
+        headers: &HeaderMap,
+        origin: Origin,
+        seen: bool,
+    ) -> Result<Caller> {
+        let caller = match server.caller(headers, origin.clone(), seen).await {
+            // Whoever comes with a session that is over is nobody: what is for all is for him too. It counted already.
+            Err(error)
+                if self.action.access == roka_core::PUBLIC
+                    && error.refusal().is_some_and(|no| no.status == 401)
+                    && !headers.contains_key(header::AUTHORIZATION) =>
+            {
+                Caller::anonymous(origin)
+            }
+            Err(error) => return Err(error),
+            Ok(caller) => {
+                if seen {
+                    server.limits.take(&caller)?;
+                }
+                caller
+            }
+        };
+        self.same_site(server, headers, &caller)?;
+        self.lets_in(server, &caller).await?;
+        Ok(caller)
+    }
+
+    /// Whether somebody who is known already is let in: what is asked of a tool as well, which no request of his own goes to.
+    pub(crate) async fn lets_in(&self, server: &Server, caller: &Caller) -> Result<()> {
+        // An assistant reaches only the tools it was given, through the door for it (MCP).
+        if caller.way == Way::Assistant && !self.assistants {
+            return Err(Refusal::not_allowed("assistants_use_tools", "").into());
+        }
+        if let Err(error) = self.may(caller) {
+            if !self.action.tried {
+                server
+                    .cx
+                    .record_error(caller, &self.action.name, !self.reads, &error)
+                    .await;
+            }
+            return Err(error);
+        }
+        if caller.second_factor_missing && !self.before_second_factor {
+            return Err(Refusal::new(403, "second_factor_missing").passing().into());
+        }
+        if self.confirmed {
+            caller.confirmed_lately(server.cx.now())?;
+        }
+        Ok(())
+    }
+
+    fn may(&self, caller: &Caller) -> Result<()> {
+        match self.action.access {
+            Access::Public => Ok(()),
+            Access::SignedIn => caller.account().map(drop),
+            Access::Needs(permission) => {
+                caller.account()?;
+                if caller.held.has(permission.name) {
+                    return Ok(());
+                }
+                Err(Refusal::not_allowed("no_permission", permission.name).into())
+            }
+        }
+    }
+
+    /// Refuses a write a cookie lets in that comes from another site's page. A device or a program shows its token, which no
+    /// other site makes it send; a listed site asks with a token, or as nobody (to sign in on a device).
+    fn same_site(&self, server: &Server, headers: &HeaderMap, caller: &Caller) -> Result<()> {
+        let listed = caller.session.is_none() && server.lists(headers);
+        if self.reads || caller.bearer || listed {
+            return Ok(());
+        }
+        around::same_site(headers)
+    }
+}
