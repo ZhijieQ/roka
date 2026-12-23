@@ -2,7 +2,7 @@
 //! Whoever can choose where the program connects to can otherwise have it reach what only it can reach: the database, the
 //! metadata of the cloud machine (169.254.169.254), a service of the inner network. So it only speaks https on port 443, looks up
 //! the name itself and refuses where it leads inward, connects to the very address it looked at, never follows a redirect, and
-//! takes so long and so many bytes at most. A system of the customer's own inner network is let through by naming it
+//! takes so long and so many bytes at most. A system of one's own inner network is let through by naming it
 //! (APP_OUTGOING_ALLOW). Addresses written into the settings by whoever runs the system do not go this way.
 
 use std::{

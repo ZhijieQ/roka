@@ -25,7 +25,7 @@ fn taker(module: &'static str) -> impl Fn(Tx, Received) -> std::future::Ready<Re
 
 fn payments() -> Inbound {
     Inbound::events(
-        "paylane",
+        "payments",
         Verify::StandardWebhooks,
         "type",
         &["payment.succeeded"],
@@ -34,7 +34,7 @@ fn payments() -> Inbound {
 }
 fn refunds() -> Inbound {
     Inbound::events(
-        "paylane",
+        "payments",
         Verify::StandardWebhooks,
         "type",
         &["refund.succeeded", "refund.failed"],
@@ -55,7 +55,7 @@ async fn sent(app: &TestApp, secret: &str, id: &str, body: serde_json::Value) ->
         )
         .raw(
             Method::POST,
-            "/api/inbound/paylane",
+            "/api/inbound/payments",
             Body::from(bytes),
             "application/json",
         )
@@ -69,12 +69,12 @@ async fn each_type_of_one_source_s_messages_goes_to_its_own_module() {
         .inbound(payments())
         .inbound(refunds());
     let app = TestApp::start(app, &[]).await;
-    let (_, account) = app.program("paylane").await;
+    let (_, account) = app.program("payments").await;
     let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
     app.admin()
         .await
         .put(
-            "/api/inbound/sources/paylane",
+            "/api/inbound/sources/payments",
             json!({"account_id": account.to_string(), "secret": secret}),
         )
         .await
@@ -93,7 +93,7 @@ async fn each_type_of_one_source_s_messages_goes_to_its_own_module() {
     let stuck = app.admin().await.get("/api/inbound/stuck").await.ok();
     assert!(stuck.to_string().contains("event_unknown"), "{stuck}");
     let sources = app.admin().await.get("/api/inbound/sources").await.ok();
-    assert_eq!(sources[0]["name"], "paylane");
+    assert_eq!(sources[0]["name"], "payments");
     assert!(sources[0]["account_id"].is_string(), "{sources}");
     assert_eq!(sources[0]["stuck"], 1);
     assert_eq!(sources[0]["stuck_since"], json!(app.now().to_string()));
@@ -122,7 +122,7 @@ async fn whose_message_stopped_is_told_once_for_a_reason_and_a_day() {
         std::future::ready(Ok(()))
     };
     let orders = Inbound::events(
-        "paylane",
+        "payments",
         Verify::StandardWebhooks,
         "type",
         &["order.placed"],
@@ -134,17 +134,17 @@ async fn whose_message_stopped_is_told_once_for_a_reason_and_a_day() {
         .inbound(orders)
         .inbound(refunds());
     let app = TestApp::start(app, &[]).await;
-    let (_, account) = app.program("paylane").await;
+    let (_, account) = app.program("payments").await;
     let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
     let admin = app.admin().await;
     let set = json!({"account_id": account.to_string(), "secret": secret});
-    admin.put("/api/inbound/sources/paylane", set).await.ok();
-    let placed = json!({"type": "order.placed", "order": {"id": "BZ-1000"}});
+    admin.put("/api/inbound/sources/payments", set).await.ok();
+    let placed = json!({"type": "order.placed", "order": {"id": "A-1000"}});
     sent(&app, secret, "m1", placed).await;
     sent(&app, secret, "m2", json!({"type": "chargeback"})).await;
     let works = async || while app.work().await > 0 {};
     works().await;
-    let first = "m1 BZ-1000 product_unknown";
+    let first = "m1 A-1000 product_unknown";
     assert_eq!(*TOLD.lock().unwrap(), [first]);
     let stuck = admin.get("/api/inbound/stuck").await.ok();
     let at = format!("/api/inbound/received/{}", stuck[1]["id"].as_str().unwrap());
@@ -156,7 +156,7 @@ async fn whose_message_stopped_is_told_once_for_a_reason_and_a_day() {
     assert_eq!(*TOLD.lock().unwrap(), [first], "it is known already");
     *NO.lock().unwrap() = "address_missing";
     again().await;
-    let second = "m1 BZ-1000 address_missing";
+    let second = "m1 A-1000 address_missing";
     assert_eq!(*TOLD.lock().unwrap(), [first, second], "it is another now");
     app.later(SignedDuration::from_hours(25));
     let admin = app
@@ -194,7 +194,7 @@ async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
     };
     let needs = [roka::READ_AUDIT, roka::MANAGE_TASKS];
     let orders = Inbound::events(
-        "paylane",
+        "payments",
         Verify::StandardWebhooks,
         "type",
         &["order.placed"],
@@ -206,7 +206,7 @@ async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
         .inbound(orders)
         .inbound(refunds());
     let app = TestApp::start(app, &[]).await;
-    let (_, account) = app.program("paylane").await;
+    let (_, account) = app.program("payments").await;
     let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
     let admin = app.admin().await;
     let sources = async || admin.get("/api/inbound/sources").await.ok()[0].clone();
@@ -215,7 +215,7 @@ async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
         json!(["audit.read", "tasks.manage"])
     );
     let set = json!({"account_id": account.to_string(), "secret": secret});
-    let set = admin.put("/api/inbound/sources/paylane", set).await;
+    let set = admin.put("/api/inbound/sources/payments", set).await;
     set.ok();
     let role = json!({"name": "feed", "title": "Feed", "permissions": ["audit.read"]});
     admin.post("/api/roles", role).await.ok();
@@ -225,13 +225,13 @@ async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
         (&now["unfit"], &now["lacks"]),
         (&json!("lacks"), &json!(["tasks.manage"]))
     );
-    let placed = json!({"type": "order.placed", "order": {"id": "BZ-1000"}});
+    let placed = json!({"type": "order.placed", "order": {"id": "A-1000"}});
     sent(&app, secret, "m1", placed).await;
     sent(&app, secret, "m2", json!({"type": "chargeback"})).await;
     app.work().await;
     let stuck = admin.get("/api/inbound/stuck").await.ok();
     assert_eq!(stuck[0]["about"], json!(null));
-    assert_eq!(stuck[1]["about"], "BZ-1000");
+    assert_eq!(stuck[1]["about"], "A-1000");
     assert_eq!(
         stuck[1]["refusal"]["faults"],
         json!([{"field": "lines.0.sku", "code": "product_unknown", "given": "NOPE-1"}])
@@ -239,10 +239,10 @@ async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "the messages refund.failed of the source paylane go to two")]
+#[should_panic(expected = "the messages refund.failed of the source payments go to two")]
 async fn one_type_taken_by_two_modules_does_not_start() {
     let twice = Inbound::events(
-        "paylane",
+        "payments",
         Verify::StandardWebhooks,
         "type",
         &["refund.failed"],
@@ -253,9 +253,9 @@ async fn one_type_taken_by_two_modules_does_not_start() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "the source paylane is given whole and by type of message")]
+#[should_panic(expected = "the source payments is given whole and by type of message")]
 async fn one_source_given_whole_and_by_type_does_not_start() {
-    let whole = Inbound::new("paylane", Verify::StandardWebhooks, taker("all"));
+    let whole = Inbound::new("payments", Verify::StandardWebhooks, taker("all"));
     let app = App::new("feeds", "0.1.0")
         .inbound(payments())
         .inbound(whole);
@@ -263,10 +263,10 @@ async fn one_source_given_whole_and_by_type_does_not_start() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "the source paylane is seen to be itself in two ways")]
+#[should_panic(expected = "the source payments is seen to be itself in two ways")]
 async fn one_source_seen_two_ways_does_not_start() {
     let other = Inbound::events(
-        "paylane",
+        "payments",
         Verify::Token {
             header: "x-token",
             id: "/id",
@@ -341,7 +341,7 @@ async fn one_who_asks_first_and_wants_to_hear_its_own_word_is_answered_so() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "what the source paylane is answered is said by two modules")]
+#[should_panic(expected = "what the source payments is answered is said by two modules")]
 async fn one_source_answered_by_two_modules_does_not_start() {
     let app = App::new("feeds", "0.1.0")
         .inbound(payments().thanks("text/plain", "ok"))

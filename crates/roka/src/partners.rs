@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::{EnvSetting, Settings};
 
-/// A system outside at a fixed address: `Partner::new("paylane", PAYLANE_URL).key(OUR_KEY)`.
+/// A system outside at a fixed address: `Partner::new("payments", PAYMENTS_URL).key(OUR_KEY)`.
 #[derive(Clone, Copy, Debug)]
 pub struct Partner {
     /// What its breaker, its trace and its metrics are called.

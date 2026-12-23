@@ -5,7 +5,7 @@ use tokio::time::Instant;
 use crate::lock;
 
 /// Stops calling another program that is down. It goes by the last calls, not by the last
-/// seconds: a customer's system is called a few times a minute, where a window of time holds too little to tell. It is
+/// seconds: a small system is called a few times a minute, where a window of time holds too little to tell. It is
 /// shut when the last five failed, over a second or more, or sixteen of the last twenty; then one call is let through now
 /// and then, at intervals that double from one second up to fifteen; three answers in a row and it is open again.
 #[derive(Debug)]
