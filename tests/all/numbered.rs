@@ -303,8 +303,8 @@ fn parcels() -> App {
                 .part::<Label>()
                 .routes([
                     post("/api/owned", SIGNED_IN, own),
-                    post("/api/owned/few", SIGNED_IN, own_few),
-                    post("/api/owned/numbered", SIGNED_IN, numbered),
+                    post("/api/owned/few", SIGNED_IN, own_few).refuses(&["too_many"]),
+                    post("/api/owned/numbered", SIGNED_IN, numbered).refuses(&["asked_to_fail"]),
                     post("/api/owned/{id}/renumber", SIGNED_IN, renumber),
                     post("/api/owned/made-and-gone", SIGNED_IN, made_and_gone),
                     post("/api/owned/twice", SIGNED_IN, twice),
@@ -312,7 +312,7 @@ fn parcels() -> App {
                     post("/api/owned/{id}/labels", SIGNED_IN, relabel),
                     post("/api/owned/{id}/stray", SIGNED_IN, stray),
                     post("/api/owned/{id}/more", SIGNED_IN, one_more),
-                    post("/api/number", SIGNED_IN, number),
+                    post("/api/number", SIGNED_IN, number).refuses(&["asked_to_fail"]),
                     post("/api/consignments/{id}/repack", SIGNED_IN, repack),
                     post(
                         "/api/consignments/{id}/repack-unlocked",
@@ -376,14 +376,6 @@ async fn gapless_numbers_run_on_per_segment_and_one_not_kept_comes_again() {
         .unwrap();
     make("2026", false).await.ok();
     assert_eq!(numbers().await, [1, 2, 1, 41]);
-    // the form without a segment, which migrations written before segments call, is the numbering without one
-    app.owner_connection()
-        .await
-        .batch_execute("SELECT roka.numbering_start('owned.number', 7)")
-        .await
-        .unwrap();
-    make("", false).await.ok();
-    assert_eq!(numbers().await, [1, 2, 1, 41, 8]);
     // only of a record this transaction made: else it would change unseen in the audit
     let id = second["id"].as_str().unwrap();
     assert_eq!(

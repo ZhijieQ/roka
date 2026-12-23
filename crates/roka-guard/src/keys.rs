@@ -52,9 +52,12 @@ pub struct Place {
     /// The column with the id of the row, which what is sealed is tied to.
     pub id: &'static str,
     pub column: &'static str,
-    /// Beside it, in a column called as it with `_find` behind, is a mark to find it by.
-    pub find: bool,
+    /// Beside it, in a column called as it with [`MARK`] behind, is a mark to find it by.
+    pub marked: bool,
 }
+
+/// What the column of the mark is called behind the name of the one it is of.
+pub const MARK: &str = "_mark";
 
 impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -341,17 +344,4 @@ fn tied(at: &Place, id: Uuid) -> Vec<u8> {
 /// So that none can be read as another, however the two are cut.
 fn named(what: &str, said: &[u8]) -> Vec<u8> {
     [&(what.len() as u64).to_be_bytes(), what.as_bytes(), said].concat()
-}
-
-/// Makes a text that cannot be kept into one that can be known again: the same for the same, and nothing is found out of it
-/// without the key. For the audit, where such marks stay for years: its key is one of its own and is not changed.
-pub struct Marks(hmac::Key);
-
-impl Marks {
-    pub fn new(key: &str) -> Self {
-        Self(hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()))
-    }
-    pub fn of(&self, text: &str) -> Vec<u8> {
-        hmac::sign(&self.0, text.as_bytes()).as_ref().to_vec()
-    }
 }

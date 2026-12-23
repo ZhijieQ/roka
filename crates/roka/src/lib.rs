@@ -21,34 +21,52 @@ extern crate self as roka;
 
 mod adjust;
 mod app;
+mod at;
+mod client;
+mod clock;
 mod commands;
+mod described;
+mod gathered;
 mod given_up;
 mod identify;
 mod indexes;
 mod known;
+mod late;
 #[cfg(feature = "mail")]
 mod letters;
 mod looked_up;
 pub mod partners;
 mod parts;
 #[cfg(feature = "profiling")]
+mod profile_file;
+#[cfg(feature = "profiling")]
 mod profiling;
 mod program;
+#[cfg(feature = "programs")]
+pub mod programs;
 mod rewrap;
 mod rounds;
+mod seed;
 mod settings;
+mod since;
+mod tables;
+pub mod tokens;
+pub mod visitor;
+mod work;
 mod work_days;
 
 pub use adjust::MANAGE_SETTINGS;
-pub use app::{App, Command};
+pub use app::{App, Command, Making};
 pub use commands::migrate_at;
+pub use commands::password_from_stdin;
 pub use given_up::MANAGE_TASKS;
 pub use looked_up::READ_AUDIT;
 #[cfg(feature = "profiling")]
 pub use profiling::Allocator;
 pub use program::Program;
-pub use rewrap::{Resealed, rewrap, sealed_by_older};
-pub use settings::{EnvSetting, Environment, Login, Settings};
+pub use rewrap::Resealed;
+pub use seed::{Seeded, Seeding};
+pub use settings::{Env, EnvSetting, Environment, Login, Settings};
 pub use work_days::MANAGE_WORK_DAYS;
 
 #[cfg(feature = "mail")]
@@ -75,7 +93,7 @@ pub use roka_web as web;
 
 /// What a system needs to write its modules: `use roka::prelude::*;`.
 pub mod prelude {
-    pub use crate::{App, EnvSetting};
+    pub use crate::{App, Env as _, EnvSetting};
     pub use jiff::{
         SignedDuration, Timestamp,
         civil::{Date, Time, Weekday},
@@ -85,13 +103,13 @@ pub mod prelude {
     pub use roka_cache::{Cache as _, Cached, Forget as _};
     pub use roka_core::__private::ToSql;
     pub use roka_core::{
-        Account, Action, Caller, Choice, Column, Context, Decimal, Each, Edit, Error, FieldRule,
-        Happening, Id, ListQuery, Listing, Money, Opened, Operation, OwnerColumn, Page, Part,
-        Permission, Place, PlaceColumn, Quantity, Question, Rate, Reader, Record, Refusal,
-        Resource, Result, ResultExt, Role, Round, Rule, Same, Schema, Scope, Sealed, Setting, Text,
-        Topic, Tx, Units, When, Which, all, along, along_only, any, anyone, both, check, covered,
-        day_in, having, hidden, may, may_anywhere, migrations, nobody, not, owned, refuse, through,
-        through_only,
+        Account, Action, Caller, Choice, Column, Context, Decimal, Due, Each, Edit, Error,
+        FieldRule, Happening, Id, ListQuery, Listing, Marked, Money, Opened, Operation,
+        OwnerColumn, Page, Part, Permission, Place, PlaceColumn, Quantity, Question, Rate, Reader,
+        Record, Refusal, Resource, Result, ResultExt, Role, Round, Rounding, Rule, Same, Schema,
+        Scope, Sealed, Secret, Setting, Topic, Tx, Units, When, Which, all, along, along_only, any,
+        anyone, both, check, covered, day_in, having, hidden, may, may_anywhere, migrations,
+        nobody, not, owned, refuse, through, through_only,
     };
     #[cfg(feature = "files")]
     pub use roka_files::{Attach as _, File, Kept as _};
@@ -103,9 +121,10 @@ pub mod prelude {
     pub use roka_streams::{Ear, Message, Say as _};
     pub use roka_tasks::{About, Enqueue as _, Job, Lane, Task};
     pub use roka_web::{
-        Created, Json, Module, PUBLIC, Path, Query, Reply, Report, Route, SIGNED_IN, Visit, delete,
-        get, list, patch, post, put,
+        Created, Json, Module, PUBLIC, Path, Query, Report, Route, SIGNED_IN, Visit, delete, get,
+        list, patch, post, put,
     };
+    pub use roka_words::Text;
     pub use serde::{Deserialize, Serialize};
     pub use serde_json::{Value, json};
 }

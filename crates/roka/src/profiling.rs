@@ -18,7 +18,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use pprof::protos::Message;
 use serde::Deserialize;
 use tokio::{net::TcpListener, sync::watch};
 
@@ -56,7 +55,7 @@ async fn processor(seconds: u64) -> Result<Vec<u8>> {
         .blocklist(&["libc", "libgcc", "pthread", "vdso"])
         .build()?;
     tokio::time::sleep(Duration::from_secs(seconds.clamp(1, 60))).await;
-    Ok(guard.report().build()?.pprof()?.encode_to_vec())
+    Ok(crate::profile_file::of(&guard.report().build()?))
 }
 
 /// What holds the memory that was asked for in these seconds and is still held.

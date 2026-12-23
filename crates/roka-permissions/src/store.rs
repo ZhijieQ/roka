@@ -78,7 +78,7 @@ impl Permissions {
     /// Brings the roles the program comes with into the database: one nobody has changed is as the program has it; what is new in one
     /// that was changed is left for a person to take in.
     pub async fn bring_up_to_date(&self, pool: &Pool) -> Result<()> {
-        let db = pool.get().await.map_err(roka_database::Error::from)?;
+        let db = pool.get().await?;
         let mut batch = Batch::default();
         for role in self.offered() {
             let permissions: Vec<&str> = role.permissions.iter().map(|p| p.name).collect();
@@ -233,7 +233,7 @@ impl Permissions {
                 return Ok(now.1.clone());
             }
         }
-        let db = pool.get().await.map_err(roka_database::Error::from)?;
+        let db = pool.get().await?;
         // The version first: a role that changes in between is read again at the next request.
         let sql = "SELECT (SELECT n FROM roka_permissions.version), name, everything, permissions FROM roka_permissions.role WHERE disabled_at IS NULL";
         let (mut read, mut roles) = (version, Roles::new());

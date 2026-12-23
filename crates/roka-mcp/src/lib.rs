@@ -18,6 +18,8 @@ pub use waiting::Waiting;
 
 use std::time::Duration;
 
+use jiff::SignedDuration;
+use roka_core::Round;
 use roka_web::{Module, PUBLIC, SIGNED_IN, get, post};
 
 /// The tables of this crate.
@@ -25,36 +27,57 @@ pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations
 
 /// The door, the letting in, and what waits for the person; `public_url` is where people open the system.
 pub fn module(public_url: &str) -> Module {
-    let challenge = format!(
-        "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\"",
-        public_url.trim_end_matches('/')
-    );
+    let challenge =
+        format!("Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource\"");
     Module::new("assistants")
         .notices(&["roka.assistant.waiting"])
         .assistants_door(PUBLIC, mcp::router(), challenge)
         .axum(PUBLIC, oauth::router())
-        .every(
+        .describes("POST /mcp", mcp::described())
+        .describes("POST /api/oauth/token", oauth::described("token"))
+        .describes(
+            "GET /.well-known/oauth-protected-resource",
+            oauth::described("resource"),
+        )
+        .describes(
+            "GET /.well-known/oauth-authorization-server",
+            oauth::described("server"),
+        )
+        .round(Round::every(
             Duration::from_mins(10),
             "assistants.forget_codes",
             oauth::forget_codes,
-        )
-        .every(
+        ))
+        .round(Round::every(
             Duration::from_hours(1),
             "assistants.forget_clients",
             oauth::forget_clients,
-        )
-        .every(
+        ))
+        .round(Round::every(
             Duration::from_hours(1),
             "assistants.forget_waiting",
             waiting::forget_old,
-        )
+        ))
         .routes([
             post("/api/oauth/register", PUBLIC, oauth::register)
                 .named("register")
+                .at_most(20, SignedDuration::from_hours(1))
                 .repeatable("it is known twice, and what nobody lets in is let go of"),
-            get("/api/oauth/authorize", SIGNED_IN, oauth::asked).named("asked"),
+            get("/api/oauth/authorize", SIGNED_IN, oauth::asked)
+                .refuses(&[
+                    "challenge_method_unknown",
+                    "client_unknown",
+                    "redirect_unknown",
+                ])
+                .named("asked"),
             post("/api/oauth/authorize", SIGNED_IN, oauth::yes)
+                .refuses(&[
+                    "challenge_method_unknown",
+                    "client_unknown",
+                    "redirect_unknown",
+                ])
                 .named("yes")
+                .confirmed()
                 .repeatable("a code more, good once, does no harm"),
             get("/api/me/assistants/waiting", SIGNED_IN, waiting::mine).named("waiting"),
             post(
@@ -62,6 +85,7 @@ pub fn module(public_url: &str) -> Module {
                 SIGNED_IN,
                 waiting::confirm,
             )
+            .refuses(&["not_waiting", "tool_gone"])
             .named("confirm")
             .repeatable("what is confirmed is done once"),
             post(
@@ -69,6 +93,7 @@ pub fn module(public_url: &str) -> Module {
                 SIGNED_IN,
                 waiting::refuse,
             )
+            .refuses(&["not_waiting"])
             .named("refuse")
             .repeatable("what is refused once stays refused"),
         ])

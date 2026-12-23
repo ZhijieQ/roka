@@ -64,6 +64,16 @@ pub(crate) async fn blank() -> String {
     name
 }
 
+/// That no migration after those named keeps people from a table that has grown: `released` are the last file of each module that
+/// is installed somewhere, `shop/00004_paid.sql`. What would is all said at once ([`roka_database::what_blocks`]).
+pub async fn migrations_block_nobody(app: &App, released: &[&str]) {
+    let name = blank().await;
+    let found = roka_database::what_blocks(&address(OWNS, &name), &app.sets(), released).await;
+    gone(name);
+    let found = found.unwrap_or_else(|e| panic!("the migrations do not run through: {e}"));
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
 /// The database all copies are made of; it is called after what the migrations say.
 async fn pattern(app: &App) -> String {
     let mut hash = Sha256::new();

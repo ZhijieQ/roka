@@ -405,8 +405,8 @@ async fn what_is_set_for_a_plant_counts_for_its_halls_but_where_they_have_their_
         async move {
             admin
                 .put(
-                    "/api/settings/readings.keep_days",
-                    json!({"value": days, "place_kind": "site", "place_id": place}),
+                    &format!("/api/settings/readings.keep_days?place_kind=site&place_id={place}"),
+                    json!({"value": days}),
                 )
                 .await
                 .ok();

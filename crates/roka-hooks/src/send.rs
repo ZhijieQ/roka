@@ -195,11 +195,12 @@ async fn seen(cx: &Context, hook: &On, due: Vec<Due>) -> Result<(Vec<Due>, Vec<W
             let which = (kind.which)(as_him.clone(), ids).await?;
             let there = there.iter().filter(|one| which.contains(&one.record_id));
             sees.extend(there.map(|one| one.id));
-            for one in gone {
-                let was = crate::changes::as_it_was(one.was.as_ref(), one.record_id);
-                if (kind.saw)(as_him.clone(), was).await? {
-                    sees.insert(one.id);
-                }
+            if !gone.is_empty() {
+                let as_was =
+                    |one: &&Due| crate::changes::as_it_was(one.was.as_ref(), one.record_id);
+                let saw = (kind.saw)(as_him.clone(), gone.iter().map(as_was).collect()).await?;
+                let gone = gone.iter().filter(|one| saw.contains(&one.record_id));
+                sees.extend(gone.map(|one| one.id));
             }
         }
     }

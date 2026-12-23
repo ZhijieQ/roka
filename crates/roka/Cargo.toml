@@ -12,8 +12,10 @@ default = ["mail", "files", "cache", "passkeys", "oidc", "hooks"]
 mail = ["dep:roka-mail"]
 # What people send, kept in a folder or a bucket (APP_FILES).
 files = ["dep:roka-files", "roka-mail?/files"]
-# What is kept for a while, in each instance and in a Redis or Valkey beside them (APP_CACHE_URL).
+# What is kept for a while, in each instance.
 cache = ["dep:roka-cache"]
+# The same in a Redis or Valkey beside the instances too (APP_CACHE_URL): off unless asked for, few systems have one.
+redis = ["cache", "roka-cache?/redis"]
 # Telling other systems and hearing them (APP_STREAMS_URL), by the broker a system uses: off unless one is asked for, each brings
 # much with it. `streams` by itself is what both have in common, with one in memory for tests.
 kafka = ["streams", "roka-streams?/kafka"]
@@ -28,6 +30,8 @@ hooks = ["dep:roka-hooks"]
 # Tools for AI assistants (MCP at /mcp), let in by OAuth 2.1 with PKCE; off unless asked for, and mounted only where a route is
 # given to assistants.
 assistants = ["dep:roka-mcp"]
+# Running a program beside this one to its end (ffmpeg, a converter), within limits.
+programs = ["dep:rustix", "tokio/process"]
 # Where the processor is and what holds the memory, at an address of its own (APP_ADMIN_LISTEN); jemalloc to say the second. Off
 # unless asked for; the example readings has it on, so that Roka builds and checks it.
 profiling = ["dep:pprof", "dep:jemalloc_pprof", "dep:tikv-jemallocator"]
@@ -48,6 +52,7 @@ jemalloc_pprof = { workspace = true, optional = true }
 pprof = { workspace = true, optional = true }
 tikv-jemallocator = { workspace = true, optional = true }
 jiff.workspace = true
+opentelemetry.workspace = true
 rand.workspace = true
 roka-accounts.workspace = true
 roka-calls.workspace = true
@@ -55,6 +60,7 @@ roka-cache = { workspace = true, optional = true }
 roka-hooks = { workspace = true, optional = true }
 roka-mcp = { workspace = true, optional = true }
 roka-core.workspace = true
+roka-words.workspace = true
 roka-mail = { workspace = true, optional = true }
 roka-notices.workspace = true
 roka-files = { workspace = true, optional = true }
@@ -65,7 +71,13 @@ roka-web.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 roka-telemetry.workspace = true
+tokio-postgres.workspace = true
+tower.workspace = true
 tokio = { workspace = true, features = ["net", "signal", "sync", "rt-multi-thread"] }
 tracing.workspace = true
 uuid.workspace = true
 roka-values.workspace = true
+rustix = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

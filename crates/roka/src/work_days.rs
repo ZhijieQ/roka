@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use jiff::civil::Date;
 use roka_core::{
-    Permission, PlaceAt, Reader, Record, Result, Schema, Topic, Tx, WORK_DAYS_CHANGED, WORK_WEEK,
-    WeekDay, WorkDays, refuse,
+    Permission, Reader, Record, Result, Schema, Topic, Tx, WORK_DAYS_CHANGED, WORK_WEEK, WeekDay,
+    WorkDays, refuse,
 };
 use roka_web::{Json, Module, Path, Query, SIGNED_IN, delete, get, put};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::at::At;
 
 /// To fill in which days are off and which are worked.
 pub const MANAGE_WORK_DAYS: Permission = Permission::new(
@@ -26,9 +28,15 @@ pub(crate) fn module() -> Module {
         .permissions(&[MANAGE_WORK_DAYS])
         .setting(&WORK_WEEK)
         .routes([
-            get("/api/work-days", SIGNED_IN, filled),
-            put("/api/work-days/{day}", MANAGE_WORK_DAYS, fill),
-            delete("/api/work-days/{day}", MANAGE_WORK_DAYS, take_back),
+            get("/api/work-days", SIGNED_IN, filled).refuses(&[
+                "place_missing",
+                "place_unknown",
+                "range_invalid",
+            ]),
+            put("/api/work-days/{day}", MANAGE_WORK_DAYS, fill)
+                .refuses(&["place_missing", "place_unknown"]),
+            delete("/api/work-days/{day}", MANAGE_WORK_DAYS, take_back)
+                .refuses(&["place_missing", "place_unknown"]),
         ])
 }
 
@@ -43,6 +51,7 @@ struct Between {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "WorkDay")]
 struct Day {
     day: Date,
     working: bool,
@@ -51,6 +60,7 @@ struct Day {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "WorkDaysFilled")]
 struct Filled {
     /// The days of the week that are worked there.
     week: Vec<WeekDay>,
@@ -63,33 +73,6 @@ struct Own {
     day: Date,
 }
 
-#[derive(Deserialize, Schema)]
-struct Where {
-    /// Of a place, with its kind; for all where nothing is said.
-    place_kind: Option<String>,
-    place_id: Option<Uuid>,
-}
-
-/// The place that is said, if one is.
-fn place(db: &Reader, kind: Option<&str>, id: Option<Uuid>) -> Result<Option<PlaceAt>> {
-    match kind.zip(id) {
-        Some((kind, id)) => {
-            let place = db.context().places.named(kind);
-            Ok(Some(place.ok_or_else(|| refuse("place_unknown"))?.at(id)))
-        }
-        None if kind.is_some() || id.is_some() => Err(refuse("place_missing")),
-        None => Ok(None),
-    }
-}
-
-/// The place that is said, where he may fill in its days.
-fn may(tx: &Tx, at: &Where) -> Result<()> {
-    match place(tx, at.place_kind.as_deref(), at.place_id)? {
-        Some(at) => tx.require(MANAGE_WORK_DAYS, at),
-        None => tx.require_everywhere(MANAGE_WORK_DAYS),
-    }
-}
-
 async fn filled(db: Reader, Query(between): Query<Between>) -> Result<Json<Filled>> {
     let long = between
         .from
@@ -98,14 +81,22 @@ async fn filled(db: Reader, Query(between): Query<Between>) -> Result<Json<Fille
     if between.to < between.from || long.get_days() > LONGEST {
         return Err(refuse("range_invalid"));
     }
-    let at = place(&db, between.place_kind.as_deref(), between.place_id)?;
+    let Between {
+        place_kind,
+        place_id,
+        ..
+    } = between;
+    let at = At {
+        place_kind,
+        place_id,
+    };
     let own: Vec<Own> = db
         .all(
             "SELECT day FROM roka.work_day WHERE day BETWEEN $1 AND $2 AND place_kind IS NOT DISTINCT FROM $3 AND place_id IS NOT DISTINCT FROM $4",
-            &[&between.from, &between.to, &between.place_kind, &between.place_id],
+            &[&between.from, &between.to, &at.place_kind, &at.place_id],
         )
         .await?;
-    let calendar = db.calendar(at).await?;
+    let calendar = db.calendar(at.place(&db)?).await?;
     let days = calendar.filled.range(between.from..=between.to);
     let days = days.map(|(day, working)| Day {
         day: *day,
@@ -119,6 +110,7 @@ async fn filled(db: Reader, Query(between): Query<Between>) -> Result<Json<Fille
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "FillWorkDays")]
 struct Fill {
     /// Off on a weekday is false, worked on a weekend true.
     working: bool,
@@ -135,10 +127,10 @@ fn told(tx: &Tx) -> Result<()> {
 async fn fill(
     tx: Tx,
     Path(day): Path<Date>,
-    Query(at): Query<Where>,
+    Query(at): Query<At>,
     Json(input): Json<Fill>,
 ) -> Result<()> {
-    may(&tx, &at)?;
+    at.require(&tx, MANAGE_WORK_DAYS)?;
     let before: Option<bool> = tx
         .scalar(
             "SELECT (SELECT working FROM roka.work_day WHERE day = $1 AND place_kind IS NOT DISTINCT FROM $2 AND place_id IS NOT DISTINCT FROM $3 FOR UPDATE)",
@@ -163,8 +155,8 @@ struct Taken {
     working: bool,
 }
 
-async fn take_back(tx: Tx, Path(day): Path<Date>, Query(at): Query<Where>) -> Result<()> {
-    may(&tx, &at)?;
+async fn take_back(tx: Tx, Path(day): Path<Date>, Query(at): Query<At>) -> Result<()> {
+    at.require(&tx, MANAGE_WORK_DAYS)?;
     // `one`: none filled in there is 404.
     let before: Taken = tx
         .one(

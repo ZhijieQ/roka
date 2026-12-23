@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Interface</title>
+<style>
+  :root { color-scheme: light dark; --soft: light-dark(#5f6672, #a2a9b4); --edge: light-dark(#dfe2e7, #363b43); --sunk: light-dark(#f5f6f8, #1f2228); --main: light-dark(#2559c9, #8db0ff); --bad: light-dark(#b3261e, #ff9d95); }
+  * { box-sizing: border-box; }
+  body { margin: 0; display: grid; grid-template-columns: 24rem minmax(0, 1fr); height: 100vh; font: 14px/1.55 system-ui, sans-serif; }
+  nav, main { overflow: auto; padding: 1rem 1.25rem; }
+  nav { border-right: 1px solid var(--edge); background: var(--sunk); }
+  input, textarea, button { font: inherit; color: inherit; background: Canvas; border: 1px solid var(--edge); border-radius: 6px; padding: .35rem .6rem; }
+  nav input { width: 100%; }
+  textarea { width: 100%; font: 13px/1.5 ui-monospace, monospace; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--main); }
+  h1 { font-size: 1.05rem; margin: 0 0 .75rem; } h2 { font: 600 1.15rem ui-monospace, monospace; margin: 0 0 .5rem; overflow-wrap: anywhere; } h3 { font-size: .95rem; margin: 1.4rem 0 .4rem; }
+  nav h3 { color: var(--soft); font-weight: 600; margin-bottom: .2rem; }
+  a { color: var(--main); text-decoration: none; }
+  nav a { display: flex; gap: .5rem; padding: .15rem .4rem; border-radius: 5px; color: inherit; font: 12.5px/1.6 ui-monospace, monospace; }
+  nav a span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  nav a[aria-current] { background: Canvas; outline: 1px solid var(--edge); }
+  .m { flex: none; width: 3.6rem; font-weight: 600; color: var(--main); } .m.DELETE { color: var(--bad); }
+  .old { text-decoration: line-through; }
+  .soft { color: var(--soft); }
+  pre { margin: 0; padding: .75rem 1rem; background: var(--sunk); border-radius: 8px; overflow: auto; font: 13px/1.55 ui-monospace, monospace; }
+  code { font: 13px ui-monospace, monospace; }
+  .codes code { display: inline-block; margin: 0 .35rem .35rem 0; padding: .05rem .4rem; background: var(--sunk); border-radius: 5px; }
+  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem 1rem; margin: 0; } dt { font: 13px/1.6 ui-monospace, monospace; } dd { margin: 0; }
+  label { display: grid; gap: .2rem; margin: .5rem 0; }
+</style>
+<nav><h1 id="title">Interface</h1><input id="find" type="search" placeholder="Find: a word of an address, a name, a permission" aria-label="Find"><div id="all"></div></nav>
+<main id="one"></main>
+<script type="module" src="/api/openapi.js"></script>
+</html>

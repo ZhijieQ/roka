@@ -8,7 +8,7 @@ use roka_core::{Error, Refusal};
 use serde::Serialize;
 
 /// What every request that came to nothing is answered with, in the form of RFC 9457. What went wrong inside is only in the log,
-/// under the number given here.
+/// under the number given here; in development it stands in `cause` too.
 #[derive(Debug)]
 pub struct Problem(pub Error);
 
@@ -27,7 +27,14 @@ struct Body<'a> {
     refusal: Option<Said<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<String>,
 }
+
+/// The same answer with what went wrong in it, which goes along in the response: `around::logged` puts it in its place where the
+/// system is being written, and nobody else sees it.
+#[derive(Clone)]
+pub(crate) struct WithCause(pub Vec<u8>);
 
 #[derive(Serialize)]
 struct Said<'a> {
@@ -50,14 +57,21 @@ fn said(no: &Refusal) -> Said<'_> {
 }
 
 impl Problem {
-    /// The no it is told as: that the database is away passes, and who asked may ask the same again.
+    /// The no it is told as: that the database is away, or that somebody else holds on to what he wants to change, passes, and who asked may ask the same again.
     fn refusal(&self) -> Option<Cow<'_, Refusal>> {
         match self.0.refusal() {
             Some(no) => Some(Cow::Borrowed(no)),
-            None => self.0.is_database_away().then(|| {
-                let no = Refusal::new(503, "database_away").again_in(Duration::from_secs(1));
-                Cow::Owned(no)
-            }),
+            None => {
+                let code = if self.0.is_database_away() {
+                    "database_away"
+                } else if self.0.is_held_up() {
+                    "busy"
+                } else {
+                    return None;
+                };
+                let no = Refusal::new(503, code).again_in(Duration::from_secs(1));
+                Some(Cow::Owned(no))
+            }
         }
     }
 
@@ -68,14 +82,20 @@ impl Problem {
 
     /// As it is sent, without the rest of an answer.
     pub fn json(&self) -> Vec<u8> {
+        if let Error::Failed(error) = &self.0 {
+            tracing::error!(error = format!("{error:#}"), "request failed");
+        }
+        self.written(false)
+    }
+    fn written(&self, with_cause: bool) -> Vec<u8> {
         let status = self.status();
         let refusal = self.refusal();
-        let trace = match &self.0 {
-            Error::Refused(_) => None,
+        let (trace, cause) = match &self.0 {
+            Error::Refused(_) => (None, None),
             Error::Failed(error) => {
                 let trace = roka_telemetry::trace_id(&tracing::Span::current());
-                tracing::error!(error = format!("{error:#}"), "request failed");
-                trace.map(|t| t.to_string())
+                let cause = with_cause.then(|| format!("{error:#}"));
+                (trace.map(|t| t.to_string()), cause)
             }
         };
         let body = Body {
@@ -84,6 +104,7 @@ impl Problem {
             status: status.as_u16(),
             refusal: refusal.as_deref().map(said),
             trace,
+            cause,
         };
         serde_json::to_vec(&body).unwrap_or_default()
     }
@@ -92,6 +113,10 @@ impl Problem {
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
         let mut response = (self.status(), self.json()).into_response();
+        if matches!(self.0, Error::Failed(_)) {
+            let with_cause = WithCause(self.written(true));
+            response.extensions_mut().insert(with_cause);
+        }
         let headers = response.headers_mut();
         let json = HeaderValue::from_static("application/problem+json");
         headers.insert(header::CONTENT_TYPE, json);

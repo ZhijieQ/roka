@@ -74,8 +74,10 @@ impl Resource for Order {
 | day, time of day, moment | `Date`, `Time`, `Timestamp` | date, time, timestamptz |
 | day and time without a zone | `jiff::civil::DateTime` | timestamp |
 | a record | `Id<Store>` | uuid |
+| a file of its own | `Id<File>` | uuid that refers to `roka_files.file` |
 | one of several | an enum with `#[derive(Choice)]` | text with a CHECK |
 | sealed | `Option<Sealed>` | bytea, may be null |
+| sealed, found by all of it | `Option<Marked>` | two of bytea: `x`, and `x_mark`, which may be UNIQUE |
 | several texts, several ids | `Vec<String>`, `Vec<Uuid>` | text[], uuid[] |
 | of no fixed shape | `serde_json::Value` | jsonb |
 | bytes, an address of the network | `Vec<u8>`, `IpAddr` | bytea, inet |
@@ -110,16 +112,19 @@ let latest = db
 
 - `find` with a rule that two fit is a mistake (500), unless it has an order.
 - `lock` before `save` or `delete`; what this transaction made needs none. Before `insert`, `tx.require(REFUND, place)`; of a kind that is in no place `tx.require_everywhere(MANAGE)`.
-- Many at once: `tx.lock_all(Order::status.is(Status::Placed).first(500), may(MANAGE)).await?`, change each, `tx.save_all(&them)`.
+- Many at once: `tx.lock_all(Order::status.is(Status::Placed).first(500), may(MANAGE)).await?`, change each, `tx.save_all(&mut them)`.
 - The key of `insert_or_lock` is the fields that together are of one record only, `(T::store_id, T::product_id)`; they need a
   unique constraint.
 - Tables of no `Resource` are read and written by SQL as they are, without `unchecked`: `db.all`, `maybe`, `one` into a struct with
   `#[derive(Record)]`, `db.scalar` for one value, `tx.execute`; values by `$1`. Many rows: `tx.insert_rows(table, &rows)`; `tx.insert_missing(table, &rows)` leaves those there and gives how many
   were new.
-- Sums, groups, joins: `db.all_visible::<Order, Row>("SELECT … FROM shop.orders WHERE {visible} …", &[])`. It may name that one table
-  only, and does not cover the fields of `fields_seen`.
+- Sums, groups, joins, several kinds in one list: `db.all_visible::<Row>("SELECT … FROM shop.orders WHERE {visible:order} …", &[])`: by the `NAME` of
+  the kind, with `{visible:order o}` where its table goes by `o` there. Each kind whose table it names has to have one. It does not cover the fields of
+  `fields_seen`.
 - A sealed field: `order.phone = Some(tx.seal(Order::phone, order.id, &text)?)` and save it; `tx.reveal(Order::phone, id, rule).await?` gives an
-  `Option<String>`, and the audit keeps who looked.
+  `Option<String>`, and the audit keeps who looked. One that is `Marked` is found by all of what was sealed, whatever blanks and capitals it is typed
+  with: `db.find_sealed(Person::passport, &typed, may(SEE_PASSPORTS))`, for whom the rule lets see it. Until `keys rewrap` is through, an
+  old and a new key make two marks of the same: only then does the UNIQUE catch every double.
 
 ### Rules
 
@@ -170,6 +175,8 @@ Lines of an order: `impl Part for Line` with `TABLE`, `OF` (the column that poin
 
 - Read: `db.parts_of::<Line>(id)`, `db.parts_of_all::<Line>(&ids)`.
 - Change: `tx.replace_parts(id, &all_of_them)` writes only what differs; `tx.insert_parts(&more)` adds. The record is locked or new.
+- With `const KEY: &'static [&'static str] = &["line_no"]` a row whose key is there already is changed where it is, and what points at it
+  by a foreign key stays. Without a key it is taken away and put in anew.
 - They go with it by `ON DELETE CASCADE`, written in the migration.
 
 ## Ids, days, numbers
@@ -186,27 +193,40 @@ Lines of an order: `impl Part for Line` with `TABLE`, `OF` (the column that poin
 - `Money::new(1250, "EUR")`; `add`, `sub`, `Money::sum`, `over` refuse two currencies; `times(num, den)` for a share or a rate, `by(&decimal)` for a
   weight, `split(&weights)` never loses a cent, `rounded(step)`, `converted(&rate, "USD")` with `Rate` read from text; `text()` is 12.50.
 - `Quantity::new(amount, "kg")` refuses two units the same way; `times(&many, places)`, `is_whole()`. `Units::new(&[Same { this, is }])` is a table of units,
-  refused where two of them disagree; `units.turn(&quantity, "case", 0, Round::Up)` turns by it, rounding once, at the end (`Round::Nearest`,
-  `Round::Up`, `Round::Down`).
+  refused where two of them disagree; `units.turn(&quantity, "case", 0, Rounding::Up)` turns by it, rounding once, at the end (`Rounding::Nearest`,
+  `Rounding::Up`, `Rounding::Down`).
 - A setting for each currency is a `Setting<Each>`, read by `tx.setting_in(…)` ([settings](settings.md)).
 
 ## Files
 
-- People send them to `/api/files`; a handler ties them to a record it has locked or made: `tx.attach(&record, &[file], Some(&["application/pdf"]))`, and
-  `tx.detach(&record, &[file])`.
-- `db.attached::<Order>(&ids)` gives the files of several records at once; `db.file(id)` one with its bytes, by who is looking;
-  `roka::files::read(cx, id)` for the system, asking nobody's right.
+- People send them to `/api/files` first, and then their ids with the record.
+- One that has its place in the record is a field: `photo_id: Option<Id<File>>`. `insert`, `save`, `delete` and the calls for its rows do the rest: the file is
+  the record's from when the field names it, seen by who sees the record, and nobody's once it names another; after a day it goes. `#[record(types = PICTURES)]`
+  says which it takes. A field that names a file of another record says `#[record(elsewhere)]`.
+- Any number of them, in no field: `tx.attach(&record, &[file], Some(&["application/pdf"]))` and `tx.detach(&record, &[file])`, of a record it has locked or made.
+- Either way the route says `.refuses(roka::files::ATTACHING)`.
+- `db.attached::<Order>(&ids)` gives the files of several records at once; `db.file(id)` what is known of one, by who is looking;
+  `roka::files::read(cx, id)` its bytes, asking nobody's right: for the system, or once `db.file(id)` said yes and `db` is dropped.
 - What the system makes: `roka::files::keep(cx, for_whom, "orders.csv", "text/csv", bytes)`, with `roka::files::whole(bytes)` or page by page
-  `roka::files::pages(first, |at| …)`.
-- What is taken: `App::files(|files| { files.largest = …; files.types = vec![…]; })`. A module adds a type by
+  `roka::files::pages(first, |at| …)`. A route that does so says `.refuses(roka::files::MAKING)`.
+- What is taken: `App::files(|files| { files.largest = …; files.loose = …; files.types = vec![…]; })`. A module adds a type by
   `.files(&[FileType { name, told }])` (both of `roka::files`), told by `Told::Begins` (bytes at a place), `Told::Holds` (names within a ZIP) or `Told::By` (the first 512 bytes).
 - Whoever installs a store of files asks it to prove itself: `roka::files::Place::verify`.
 
 ## Migrations
 
+The command `tables <kind>` prints the tables of a kind as a migration would make them, with the CHECK of each `Choice`, the key and the
+indexes its lists and rules ask for: fill in what the ids refer to, and the limits. `check`, and the start, compare tables and records and
+say all that does not fit at once (`shop.orders.paid_at may not be empty, the field may`); nothing changes a table but a migration.
+
 `migrations/` in each module, files by name, taken in by `roka::migrations!`; `App::migrations` in the order they need each other. What cannot
 run in a transaction stands alone in a file whose first line is `-- no transaction`. `roka.letter_pairs(column)` is the function of an index a
 search needs: `USING gin (roka.letter_pairs(name))`.
+
+Once a version is installed somewhere, a test says so: `roka_testing::migrations_block_nobody(&app(), &["shop/00004_paid.sql"]).await`, the last
+file of each module that went out. It runs all files and looks at what the database did: a later file that writes a table of before anew, or reads
+one whole while nobody may write to it, is told. Then: a constraint `NOT VALID`, and `VALIDATE` in the next file; an index `CONCURRENTLY`, alone.
+For a table that stays small, a line `-- may lock shop.kinds: why` in the file.
 
 ## Beside the system
 

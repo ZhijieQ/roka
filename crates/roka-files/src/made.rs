@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::{TryStreamExt, stream};
-use roka_core::{Account, Context, Id, Result, refuse};
+use roka_core::{Account, Context, Error, Id, Result, refuse};
 
 use crate::{File, Files, MADE, clean};
 
@@ -60,7 +60,7 @@ where
     files.place.put(&id.to_string(), counting).await?;
     let size = i64::try_from(counted.into_inner()).unwrap_or(i64::MAX);
     file.size = Some(size);
-    let db = cx.write.get().await.map_err(roka_database::Error::from)?;
+    let db = cx.write.get().await?;
     db.execute(
         "UPDATE roka_files.file SET size = $2 WHERE id = $1",
         &[&id, &size],
@@ -91,6 +91,6 @@ where
     let mut next = next;
     Box::pin(stream::try_unfold(from, move |at| {
         let page = next(at);
-        async move { page.await.map_err(|e| anyhow::anyhow!("{e:?}")) }
+        async move { page.await.map_err(Error::into_anyhow) }
     }))
 }

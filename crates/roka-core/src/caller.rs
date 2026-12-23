@@ -1,9 +1,9 @@
-use std::net::IpAddr;
+use std::{net::IpAddr, sync::Arc};
 
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
-use crate::{Account, Held, Id, Refusal, Result};
+use crate::{Account, Held, Id, Permission, Reach, Refusal, Result};
 
 /// How somebody does something.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,7 +72,7 @@ pub struct Caller {
     pub cause: String,
     /// He came by his password alone where a second factor is wanted: he may do nothing but set one up.
     pub second_factor_missing: bool,
-    /// Who does it in truth, where that is somebody else than `account`: one who came in as him, an assistant on his behalf.
+    /// Who it is in truth, where that is somebody else than `account`: one who looks as him, and changes nothing.
     pub acting: Option<Id<Account>>,
     /// He showed what he came with in `Authorization`, not in a cookie: a device or a program, which no other site can make send it.
     pub bearer: bool,
@@ -80,6 +80,8 @@ pub struct Caller {
     pub language: Option<String>,
     /// Of an assistant: the tools it was given, by the names of their routes.
     pub tools: Option<Vec<String>>,
+    /// He came by the number his session had until just now: he may look, and change nothing.
+    pub former: bool,
     /// The account is shut or closed, though what it holds is still known: nothing is done in its name.
     pub shut: bool,
 }
@@ -117,15 +119,19 @@ impl Caller {
         self.way == Way::System
     }
 
-    pub fn account(&self) -> Result<Id<Account>> {
-        self.account.ok_or_else(|| Refusal::not_signed_in().into())
+    /// How far a permission goes for him; the system may do all.
+    pub fn reach(&self, permission: Permission) -> Arc<Reach> {
+        if self.is_system() {
+            return Arc::new(Reach {
+                everything: true,
+                ..Reach::default()
+            });
+        }
+        self.held.reach(permission.name)
     }
 
-    /// The language to speak to him in: the one he chose, else the first his request asks for that there are words in, else the
-    /// deployment's.
-    pub fn language<'a>(&'a self, words: &'a crate::Words) -> &'a str {
-        let wanted = self.language.iter().chain(&self.origin.languages);
-        words.pick(wanted.map(String::as_str))
+    pub fn account(&self) -> Result<Id<Account>> {
+        self.account.ok_or_else(|| Refusal::not_signed_in().into())
     }
 }
 
@@ -138,6 +144,13 @@ pub trait Callers: Send + Sync {
         cx: &'a crate::Context,
         account: Id<Account>,
     ) -> futures_util::future::BoxFuture<'a, crate::Result<Caller>>;
+
+    /// The same of many, in their order, as this transaction sees it: as many trips as for one.
+    fn callers<'a>(
+        &'a self,
+        db: &'a crate::Reader,
+        accounts: &'a [Id<Account>],
+    ) -> futures_util::future::BoxFuture<'a, crate::Result<Vec<Caller>>>;
 
     /// What he holds as this transaction sees it, asked in it: whoever has a connection waits for no second one.
     fn held<'a>(

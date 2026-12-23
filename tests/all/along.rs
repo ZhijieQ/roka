@@ -77,7 +77,7 @@ struct Title {
 async fn rename(tx: Tx, Path(id): Path<Id<Task>>, Json(input): Json<Title>) -> Result<()> {
     let mut task: Task = tx.lock(id, Task::visible()).await?;
     task.title = input.title;
-    tx.save(&task).await
+    tx.save(&mut task).await
 }
 
 fn teams() -> App {

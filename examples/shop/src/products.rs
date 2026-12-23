@@ -15,7 +15,8 @@ pub struct Product {
     pub price: Money,
     pub stock: i32,
     pub published: bool,
-    /// A picture of it, sent before (`POST /api/files`).
+    /// A picture of it, sent before (`POST /api/files`): it is the product's from when it is named here until another is.
+    #[record(types = PICTURES)]
     pub photo_id: Option<Id<File>>,
     /// What the store paid for it: only for those who edit it.
     pub cost: Option<Money>,
@@ -58,8 +59,12 @@ pub fn module() -> Module {
                 .sort(Product::price),
         ),
         get("/api/products/{id}", PUBLIC, read),
-        post("/api/stores/{store}/products", EDIT, add),
-        put("/api/products/{id}", EDIT, change),
+        post("/api/stores/{store}/products", EDIT, add)
+            .refuses(&["price_not_positive"])
+            .refuses(roka::files::ATTACHING),
+        put("/api/products/{id}", EDIT, change)
+            .refuses(&["price_not_positive"])
+            .refuses(roka::files::ATTACHING),
         delete("/api/products/{id}", EDIT, remove),
     ])
 }
@@ -107,8 +112,6 @@ async fn add(
     };
     tx.insert(&product).await?;
     tx.forget::<Published>(&store.to_string())?;
-    tx.attach(&product, product.photo_id.as_slice(), Some(PICTURES))
-        .await?;
     Ok(Created(product))
 }
 
@@ -141,14 +144,9 @@ async fn change(
     product.price = input.price;
     product.stock = input.stock;
     product.published = input.published;
-    if let Some(before) = product.photo_id.filter(|old| input.photo_id != Some(*old)) {
-        tx.detach(&product, &[before]).await?;
-    }
     product.photo_id = input.photo_id;
     product.cost = input.cost;
-    tx.attach(&product, product.photo_id.as_slice(), Some(PICTURES))
-        .await?;
-    tx.save(&product).await?;
+    tx.save(&mut product).await?;
     tx.forget::<Published>(&product.store_id.to_string())?;
     Ok(Json(product))
 }
@@ -175,7 +173,7 @@ pub(crate) async fn take(
         product.stock -= quantity;
         sold.push((product.clone(), quantity));
     }
-    tx.save_all(&found).await?;
+    tx.save_all(&mut found).await?;
     Ok(sold)
 }
 
@@ -190,5 +188,5 @@ pub(crate) async fn put_back(tx: &Tx, taken: &[(Id<Product>, i32)]) -> Result<()
         let of_it = taken.iter().filter(|(id, _)| *id == product.id);
         product.stock += of_it.map(|(_, quantity)| quantity).sum::<i32>();
     }
-    tx.save_all(&found).await
+    tx.save_all(&mut found).await
 }

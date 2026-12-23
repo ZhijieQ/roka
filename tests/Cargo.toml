@@ -15,13 +15,16 @@ name = "all"
 path = "all/main.rs"
 
 [dev-dependencies]
+base64.workspace = true
 anyhow.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 readings = { path = "../examples/readings" }
 reqwest = { workspace = true, features = ["json"] }
 axum.workspace = true
-roka = { workspace = true, features = ["kafka", "rabbitmq"] }
+hyper = { workspace = true, features = ["client"] }
+hyper-util.workspace = true
+roka = { workspace = true, features = ["kafka", "programs", "rabbitmq", "redis"] }
 roka-database.workspace = true
 roka-guard.workspace = true
 roka-testing.workspace = true

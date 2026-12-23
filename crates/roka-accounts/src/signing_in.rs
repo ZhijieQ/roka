@@ -1,12 +1,12 @@
 //! Signing in by a password, and showing anew that it is he. Whoever asks is never told whether there is such a login.
 
-use std::{net::IpAddr, sync::Arc};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{Account, Caller, Context, Error, Event, Id, Outcome, Refusal, Result, Schema};
 use roka_database::{Batch, Got, Mode, Param, Tx as Db};
 use roka_guard::{Place, Purpose as For};
-use roka_web::{Json, Reply, Visit};
+use roka_web::{Json, Visit};
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
@@ -15,7 +15,7 @@ use crate::{
     Accounts,
     factor::{self, RECOVERY, SECRET},
     normal, password,
-    sessions::{self, Opening, Shown},
+    sessions::{self, By, Opening, Showed, Shown, SignedIn, admit},
 };
 
 pub(crate) const WINDOW: SignedDuration = SignedDuration::from_mins(15);
@@ -34,7 +34,7 @@ pub(crate) const MARK: Place = Place {
     table: "roka_accounts.attempt",
     id: "id",
     column: "login",
-    find: true,
+    marked: true,
 };
 
 /// How a try came out.
@@ -51,18 +51,18 @@ enum Came {
 /// What a try of a password is for.
 #[derive(Clone, Copy)]
 enum Purpose<'a> {
-    SignIn {
-        secret: &'a str,
-        opening: &'a Opening,
-    },
+    SignIn(&'a Opening),
     /// The session goes on under a new number: one stolen before is no good after.
-    Confirm { session: &'a [u8], secret: &'a str },
+    Confirm {
+        session: &'a [u8],
+        secret: &'a str,
+    },
 }
 
 impl Purpose<'_> {
     fn action(self) -> &'static str {
         match self {
-            Self::SignIn { .. } => "accounts.login",
+            Self::SignIn(_) => "accounts.login",
             Self::Confirm { .. } => "accounts.confirm",
         }
     }
@@ -90,28 +90,18 @@ pub(crate) struct Login {
     device: Option<String>,
 }
 
-pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Reply> {
+pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<SignedIn> {
     let accounts: Arc<Accounts> = visit.context().shared()?;
-    let secret = sessions::random();
     let shown = Shown {
         password: &input.password,
         code: input.code.as_deref(),
     };
     let opening = Opening::of(visit.caller(), input.device.clone());
-    let purpose = Purpose::SignIn {
-        secret: &secret,
-        opening: &opening,
-    };
+    let (cx, caller, purpose) = (visit.context(), visit.caller(), Purpose::SignIn(&opening));
     accounts
-        .attempt(
-            visit.context(),
-            visit.caller(),
-            &input.login,
-            shown,
-            purpose,
-        )
+        .attempt(cx, caller, &input.login, shown, purpose)
         .await?;
-    opening.reply(&secret)
+    Ok(opening.done())
 }
 
 #[derive(Deserialize, Schema)]
@@ -122,7 +112,7 @@ pub(crate) struct Confirm {
 
 /// Lets somebody who is signed in show by his password that it is he, for this session. A wrong one counts with the others, so
 /// whoever sits down at his desk cannot try for ever; the session goes on all the same.
-pub(crate) async fn confirm(visit: Visit, Json(input): Json<Confirm>) -> Result<Reply> {
+pub(crate) async fn confirm(visit: Visit, Json(input): Json<Confirm>) -> Result<SignedIn> {
     let (cx, caller) = (visit.context(), visit.caller());
     let accounts: Arc<Accounts> = cx.shared()?;
     let session = caller
@@ -154,7 +144,7 @@ pub(crate) async fn confirm(visit: Visit, Json(input): Json<Confirm>) -> Result<
             },
         )
         .await?;
-    sessions::renewed(caller, &secret)
+    Ok(SignedIn::renewed(caller, secret))
 }
 
 impl Accounts {
@@ -175,7 +165,7 @@ impl Accounts {
         let _turn = self.turns.wait(&login).await;
         let (now, mark) = (cx.now(), cx.keys.mark(&MARK, &login));
         let source = match purpose {
-            Purpose::SignIn { .. } => Some(caller.origin.network()),
+            Purpose::SignIn(_) => Some(caller.origin.network()),
             Purpose::Confirm { .. } => None,
         };
         let tried = count(cx, &login, &mark, source, now).await?;
@@ -193,7 +183,10 @@ impl Accounts {
             && let Some(account) = tried.account
         {
             match let_in(cx, &who, (account, &hash), &tried, purpose, shown.code, now).await? {
-                Came::In => return Ok(()),
+                Came::In => {
+                    self.work_out_anew(cx, account, shown.password, &hash).await;
+                    return Ok(());
+                }
                 Came::CodeMissing => return Err(Refusal::new(401, "code_required").into()),
                 Came::CodeWrong => why = "code_wrong",
                 Came::Not => {}
@@ -223,6 +216,27 @@ impl Accounts {
     }
 }
 
+impl Accounts {
+    /// Keeps a password as hard to work out as new ones are, where it was kept by another cost: only now is it known. He is in all the
+    /// same where that cannot be done.
+    async fn work_out_anew(&self, cx: &Context, account: Id<Account>, password: &str, was: &str) {
+        if !password::of_another_cost(was) {
+            return;
+        }
+        let done = async {
+            let hash = password::cost(None).hash(password.to_owned()).await?;
+            let db = cx.write.get().await?;
+            let sql =
+                "UPDATE roka_accounts.account SET password = $3 WHERE id = $1 AND password = $2";
+            db.execute(sql, &[&account, &was, &hash]).await?;
+            Ok::<(), Error>(())
+        };
+        if let Err(error) = done.await {
+            tracing::warn!(%error, "a password stays as it was kept before");
+        }
+    }
+}
+
 async fn count(
     cx: &Context,
     login: &str,
@@ -239,8 +253,14 @@ async fn count(
     );
     ask.read(
         "login",
-        "SELECT (SELECT count(*) FROM roka_accounts.attempt WHERE login = $1 AND at > $2), (SELECT count(*) FROM roka_accounts.attempt WHERE source = $3 AND at > $2)",
-        vec![Box::new(mark.to_vec()), Box::new(now - WINDOW), Box::new(source)],
+        "SELECT (SELECT count(*) FROM roka_accounts.attempt WHERE login = $1 AND at > $2), (SELECT at FROM roka_accounts.attempt WHERE login = $1 AND at > $2 ORDER BY at DESC OFFSET $4 LIMIT 1), (SELECT at FROM roka_accounts.attempt WHERE source = $3 AND at > $2 ORDER BY at DESC OFFSET $5 LIMIT 1)",
+        vec![
+            Box::new(mark.to_vec()),
+            Box::new(now - WINDOW),
+            Box::new(source),
+            Box::new(MOST_WRONG - 1),
+            Box::new(MOST_WRONG_FROM - 1),
+        ],
     );
     ask.read(
         "login",
@@ -248,12 +268,15 @@ async fn count(
         vec![Box::new(login.to_owned())],
     );
     let mut got = tx.send(ask).await?.into_iter().skip(1).map(Got::rows);
-    let (mut tried, mut from) = (Tried::default(), 0_i64);
+    let mut tried = Tried::default();
+    // The one that has to grow old before there is room again: by his login, and by where it comes from.
+    let mut fills: [Option<Timestamp>; 2] = [None, None];
     if let Some(row) = got.next().and_then(|rows| rows.into_iter().next()) {
-        (tried.wrong, from) = (row.try_get(0)?, row.try_get(1)?);
+        tried.wrong = row.try_get(0)?;
+        fills = [row.try_get(1)?, row.try_get(2)?];
     }
-    if tried.wrong >= MOST_WRONG || from >= MOST_WRONG_FROM {
-        let wait = std::time::Duration::try_from(WINDOW).unwrap_or_default();
+    if let Some(fills) = fills.into_iter().flatten().max() {
+        let wait = until_old(fills, WINDOW, now);
         return Err(Refusal::new(429, "too_many_attempts").again_in(wait).into());
     }
     if let Some(row) = got.next().and_then(|rows| rows.into_iter().next()) {
@@ -307,6 +330,11 @@ async fn wrong_from(cx: &Context, id: i64, source: IpAddr, now: Timestamp) -> Re
     Ok(wrong == MOST_WRONG_FROM)
 }
 
+/// How long until something of `at` no longer counts among those of the last while.
+pub(crate) fn until_old(at: Timestamp, window: SignedDuration, now: Timestamp) -> Duration {
+    Duration::try_from((at + window).duration_since(now)).unwrap_or_default()
+}
+
 async fn let_in(
     cx: &Context,
     who: &Caller,
@@ -318,26 +346,9 @@ async fn let_in(
 ) -> Result<Came> {
     let tx = Db::begin(&cx.write, Mode::Write).await?;
     // Whoever sets another password meanwhile is waited for, and then this one is no longer the one that was checked.
-    let mut still = Batch::default();
-    still.read(
-        "login",
-        "SELECT pg_advisory_xact_lock_shared($1, hashtext($2::uuid::text))",
-        vec![Box::new(ACCOUNT_LOCK), Box::new(account)],
-    );
-    still.read(
-        "login",
-        "SELECT 1 FROM roka_accounts.account WHERE id = $1 AND password = $2 AND state = 'active'",
-        vec![Box::new(account), Box::new(hash.to_owned())],
-    );
-    let there = tx
-        .send(still)
-        .await?
-        .pop()
-        .map(Got::rows)
-        .unwrap_or_default();
-    if there.is_empty() {
+    let Some(admitted) = admit(&tx, account, By::Password(hash.to_owned())).await? else {
         return Ok(Came::Not);
-    }
+    };
     let forget = |into: &mut Batch| {
         let with: Vec<Param> = vec![Box::new(tried.id)];
         into.change(
@@ -364,8 +375,12 @@ async fn let_in(
         Second::Wrong => return Ok(Came::CodeWrong),
     };
     match purpose {
-        Purpose::SignIn { secret, opening } => {
-            sessions::begin(&mut last, secret, account, now, shown_second, opening);
+        Purpose::SignIn(opening) => {
+            let showed = Showed {
+                second: shown_second,
+                himself: true,
+            };
+            sessions::begin(&mut last, opening, admitted, now, showed);
         }
         Purpose::Confirm { session, secret } => {
             sessions::renew(&mut last, session, secret, account, now, shown_second);
@@ -458,4 +473,22 @@ pub(crate) async fn alone(tx: &roka_core::Tx, account: Id<Account>) -> Result<()
     )
     .await
     .map(drop)
+}
+
+/// The same for who changes how he himself signs in, and that he is still in: since he was let in at the door, whoever changed the
+/// password, or got back into the account by a link, may have put him out.
+pub(crate) async fn himself(tx: &roka_core::Tx) -> Result<Id<Account>, Error> {
+    let me = tx.account()?;
+    alone(tx, me).await?;
+    let still: bool = tx
+        .scalar(
+            "SELECT EXISTS (SELECT FROM roka_accounts.session WHERE digest = $1 AND account_id = $2)",
+            &[&tx.caller().session, &me],
+        )
+        .await?;
+    if still {
+        Ok(me)
+    } else {
+        Err(Refusal::not_signed_in().into())
+    }
 }

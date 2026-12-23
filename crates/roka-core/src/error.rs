@@ -1,29 +1,9 @@
 use std::time::Duration;
 
+use roka_schema::{Fault, Schema};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
 use tokio_postgres::error::SqlState;
-
-/// What is wrong with one field of what was sent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Fault {
-    /// Such as `lines.0.quantity`.
-    pub field: String,
-    /// `required`, `invalid`, `too_long`, `too_short`, `too_large`, `too_small` or `unknown`.
-    pub code: String,
-    /// What was given there, where it is told to somebody who does not see it before him.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub given: Option<String>,
-}
-
-impl Fault {
-    pub fn new(field: impl Into<String>, code: impl Into<String>) -> Self {
-        Self {
-            field: field.into(),
-            code: code.into(),
-            given: None,
-        }
-    }
-}
 
 /// An answer that is a no: the caller can do something about it, or has no right to what it asked for. The code is for programs;
 /// what a person reads is up to the pages.
@@ -45,6 +25,9 @@ pub struct Refusal {
     /// It passes: the same request sent again may go well, so it is not kept as the answer to it.
     #[serde(skip)]
     pub passes: bool,
+    /// What another system said, where it is that one that refused: for who runs this one (the log, what stopped), and never answered.
+    #[serde(skip)]
+    pub said: String,
     /// It was the answer to the same request before.
     #[serde(skip)]
     pub replayed: bool,
@@ -105,9 +88,18 @@ impl Refusal {
     #[must_use]
     pub fn given(mut self, value: impl std::fmt::Display) -> Self {
         if let Some(fault) = self.faults.last_mut() {
-            fault.given = Some(value.to_string());
+            // No text the database keeps can have that one in it.
+            fault.given = Some(value.to_string().replace('\0', ""));
         }
         self
+    }
+    /// What another system said by which it refused, or came to nothing.
+    #[must_use]
+    pub fn as_said(self, said: impl std::fmt::Display) -> Self {
+        Self {
+            said: said.to_string(),
+            ..self
+        }
     }
     #[must_use]
     pub fn passing(self) -> Self {
@@ -128,7 +120,11 @@ impl std::fmt::Display for Refusal {
         }
         self.faults
             .iter()
-            .try_for_each(|x| write!(f, ", {}: {}", x.field, x.code))
+            .try_for_each(|x| write!(f, ", {}: {}", x.field, x.code))?;
+        if !self.said.is_empty() {
+            write!(f, " ({})", self.said)?;
+        }
+        Ok(())
     }
 }
 
@@ -173,9 +169,24 @@ impl From<Refusal> for Error {
 }
 impl<E: Into<anyhow::Error>> From<E> for Error {
     fn from(error: E) -> Self {
-        Self::Failed(error.into())
+        // One that went through what knows only of errors is a refusal still.
+        match error.into().downcast::<Carried>() {
+            Ok(Carried(no)) => Self::Refused(no),
+            Err(error) => Self::Failed(error),
+        }
     }
 }
+
+/// A refusal on its way through what knows only of errors ([`Error::into_anyhow`]).
+#[derive(Debug)]
+struct Carried(Box<Refusal>);
+
+impl std::fmt::Display for Carried {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for Carried {}
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -188,7 +199,7 @@ impl std::fmt::Display for Error {
 
 impl Error {
     /// Whether it is in the audit already, where it has to be.
-    pub fn is_noted(&self) -> bool {
+    pub(crate) fn is_noted(&self) -> bool {
         self.refusal().is_some_and(|no| no.noted)
     }
     #[must_use]
@@ -202,11 +213,12 @@ impl Error {
         }
     }
 
-    /// For a program that only wants to say what went wrong.
+    /// For what knows only of errors: a program that wants to say what went wrong, a stream. Made an [`Error`] again, a refusal is one
+    /// as before.
     pub fn into_anyhow(self) -> anyhow::Error {
         match self {
             Self::Failed(error) => error,
-            Self::Refused(no) => anyhow::anyhow!("{no}"),
+            Self::Refused(no) => Carried(no).into(),
         }
     }
 
@@ -240,6 +252,8 @@ impl Error {
     }
 
     /// The field of which no two may have the same, by the name of the index that says so.
+    /// Which column is there already, where it is one alone. The database tells it by its detail, `Key (code)=(a7) already exists.`,
+    /// in whatever language it speaks; it says none of a column this program may not read.
     fn unique_field(&self) -> Option<&str> {
         let Self::Failed(error) = self else {
             return None;
@@ -249,18 +263,23 @@ impl Error {
             ours.and_then(roka_database::Error::db)
                 .or_else(|| e.downcast_ref::<tokio_postgres::Error>()?.as_db_error())
         })?;
-        said.constraint()?
-            .strip_prefix(said.table()?)?
-            .strip_prefix('_')?
-            .strip_suffix("_key")
+        let (before, _) = said.detail()?.split_once(")=(")?;
+        let (_, field) = before.split_once('(')?;
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        field.chars().all(plain).then_some(field)
     }
 
-    /// Two transactions stood in each other's way, and the database ended this one: done again it goes well.
+    /// Two transactions stood in each other's way, and the database ended this one, or an upgrade changed a table under it: done
+    /// again it goes well.
     pub fn collided(&self) -> bool {
-        matches!(
-            self.sql_state(),
-            Some(&SqlState::T_R_DEADLOCK_DETECTED | &SqlState::T_R_SERIALIZATION_FAILURE)
-        )
+        let Self::Failed(error) = self else {
+            return false;
+        };
+        error.chain().any(|e| {
+            e.downcast_ref::<roka_database::Error>()
+                .is_some_and(roka_database::Error::is_well_again)
+                || e.downcast_ref::<Earlier>().is_some_and(|e| e.collided)
+        })
     }
 
     /// The database could not be reached or went away meanwhile: done again in a moment it may go well. Whether it was committed
@@ -277,9 +296,13 @@ impl Error {
         })
     }
 
+    /// Somebody else held on to what was to be changed for longer than is waited: done again in a moment it may go well.
+    pub fn is_held_up(&self) -> bool {
+        self.sql_state() == Some(&SqlState::LOCK_NOT_AVAILABLE)
+    }
+
     /// The refusal for what was sent and the database cannot take: something that is there already, the id of something that is
-    /// not, a text no text can be. Of what is there already it is told which field it is, where the index is named as PostgreSQL
-    /// names that of one column that is `UNIQUE` (`warehouse_code_key` of the table `warehouse`: `code`).
+    /// not, a text no text can be. Of what is there already it is told which field it is, where one alone has to be another.
     pub(crate) fn as_refusal(&self) -> Option<Refusal> {
         match self.sql_state()?.code() {
             "23505" => {
@@ -289,6 +312,8 @@ impl Error {
                     None => no,
                 })
             }
+            // Two that may not be beside each other (a room twice at the same time): `EXCLUDE USING gist (…)`.
+            "23P01" => Some(Refusal::conflict("already_exists")),
             "23503" => Some(Refusal::new(422, "reference_unknown")),
             "22021" | "22P05" => Some(Refusal::new(422, "input_invalid")),
             _ => None,
@@ -301,6 +326,7 @@ impl Error {
 #[derive(Debug)]
 pub(crate) struct Earlier {
     pub state: Option<SqlState>,
+    pub collided: bool,
     pub said: String,
 }
 
@@ -327,7 +353,11 @@ pub trait ResultExt<T> {
 impl<T> ResultExt<T> for Result<T> {
     fn if_exists(self, code: &str) -> Result<T> {
         self.map_err(|error| {
-            if error.sql_state() == Some(&SqlState::UNIQUE_VIOLATION) {
+            let there = [&SqlState::UNIQUE_VIOLATION, &SqlState::EXCLUSION_VIOLATION];
+            if error
+                .sql_state()
+                .is_some_and(|state| there.contains(&state))
+            {
                 Refusal::conflict(code).into()
             } else {
                 error
@@ -351,5 +381,21 @@ impl<T> ResultExt<T> for Result<T> {
             Error::Refused(refusal) => refusal.given(value).into(),
             failed @ Error::Failed(_) => failed,
         })
+    }
+}
+
+impl Schema for Refusal {
+    fn schema() -> Json {
+        json!({"type": "object", "title": "Refusal", "required": ["status", "code"], "additionalProperties": false, "properties": {
+            "status": {"type": "integer", "minimum": 400, "maximum": 599},
+            "code": {"type": "string", "description": "What is not right, for a program."},
+            "reason": {"type": "string", "description": "Why it is not allowed, where that is it."},
+            "permission": {"type": "string", "description": "The permission that is missing."},
+            "faults": {"type": "array", "description": "What is wrong, field by field.", "items": {"type": "object", "required": ["field", "code"], "additionalProperties": false, "properties": {
+                "field": {"type": "string"},
+                "code": {"type": "string"},
+                "given": {"type": "string"}
+            }}}
+        }})
     }
 }

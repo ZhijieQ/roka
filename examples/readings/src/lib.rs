@@ -2,6 +2,8 @@
 //! A site may be within another: whoever watches a plant watches its halls, and what is set for the plant counts for them.
 
 use roka::prelude::*;
+// What makes the features of the libraries the same for every build; nothing of it is called.
+use roka_hack as _;
 
 pub const SITE: Place = Place::new("site");
 
@@ -78,11 +80,11 @@ fn module() -> Module {
         .role(MANAGER)
         .role(KEEPER)
         .setting(&KEEP_DAYS)
-        .at(
+        .round(Round::at(
             When::Daily(Time::constant(3, 0, 0, 0)),
             "readings.forget_old",
             forget_old,
-        )
+        ))
         .routes([
             list(
                 "/api/sites",
@@ -90,9 +92,10 @@ fn module() -> Module {
                 Listing::<Site>::new().sort(Site::name),
             ),
             post("/api/sites", MANAGE, add_site),
-            put("/api/sites/{id}", MANAGE, change_site),
+            put("/api/sites/{id}", MANAGE, change_site).refuses(&["site_within_itself"]),
             post("/api/sites/{id}/sensors", MANAGE, add_sensor),
             post("/api/sites/{id}/readings", REPORT, report)
+                .refuses(&["sensor_unknown"])
                 .repeatable("a reading that is there already is left as it is")
                 .unaudited("thousands a minute"),
             get("/api/sites/{id}/latest", WATCH, latest).live(),
@@ -148,7 +151,7 @@ async fn change_site(
     }
     site.within_id = input.within_id;
     site.name = input.name;
-    tx.save(&site).await?;
+    tx.save(&mut site).await?;
     Ok(Json(site))
 }
 
@@ -227,10 +230,9 @@ async fn report(
         ),
     )?;
     tx.changed(SITE.at(site));
-    let settings: std::sync::Arc<roka::Settings> = tx.shared()?;
-    if let Some(topic) = settings.get(&FORWARD) {
+    if let Some(topic) = tx.env(&FORWARD)? {
         tx.say(
-            topic,
+            &topic,
             &site.to_string(),
             json!({"site": site, "sent": all.len(), "added": added, "at": tx.now()}),
         )?;
@@ -289,10 +291,8 @@ async fn history(
 }
 
 /// What is older than the setting says goes, each site by its own: set for it, or for a site it is within, or for all.
-async fn forget_old(cx: Context) -> Result<()> {
-    let caller = Caller::system("readings.forget_old");
-    let action = Action::new("readings.forget_old");
-    cx.transaction(&caller, &action, |tx| async move {
+async fn forget_old(due: Due) -> Result<()> {
+    due.transaction(|tx| async move {
         let sites: Vec<Site> = tx.find_all(anyone()).await?;
         let mut by_days: std::collections::BTreeMap<i64, Vec<Id<Site>>> = std::collections::BTreeMap::new();
         for site in sites {

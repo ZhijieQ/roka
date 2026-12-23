@@ -5,7 +5,8 @@ CREATE TABLE roka_mcp.client (
   id            uuid PRIMARY KEY,
   name          text NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
   redirect_uris text[] NOT NULL CHECK (cardinality(redirect_uris) BETWEEN 1 AND 10),
-  created_at    timestamptz NOT NULL
+  created_at    timestamptz NOT NULL,
+  let_in_at     timestamptz -- when somebody last let it in: one that nobody does is let go of, for anybody may say he is one
 );
 
 -- What somebody said yes to, until the assistant takes it: good once, for a minute.
@@ -17,6 +18,9 @@ CREATE TABLE roka_mcp.code (
   challenge    text NOT NULL, -- PKCE, S256
   tools        text[] NOT NULL,
   until        timestamptz NOT NULL,
+  -- In which session he said yes: where that is over before the assistant takes the code (his password was changed, he was shut out),
+  -- it is good for nothing.
+  said_in      bytea NOT NULL,
   session_id   uuid -- what it was taken for: shown again, that ends too
 );
 

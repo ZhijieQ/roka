@@ -2,14 +2,20 @@
 //! the check of who is calling, of what he may do and of what he sent, the answer to a request that comes twice, the audit, and
 //! the OpenAPI description.
 
+extern crate roka_core as roka;
+
 mod argument;
 mod around;
+mod codes;
 mod coming;
 mod door;
 mod endpoint;
 mod handler;
+mod limits;
 mod live;
 mod module;
+mod often;
+mod old;
 mod openapi;
 mod problem;
 mod reply;
@@ -17,6 +23,7 @@ mod route;
 mod serve;
 mod server;
 mod visit;
+mod within;
 
 pub use argument::{Argument, Described, Incoming, Upload};
 pub use around::cookie;
@@ -24,10 +31,12 @@ pub use axum::{
     Json,
     extract::{Path, Query},
 };
-pub use endpoint::{Asked, Endpoint};
+pub use endpoint::Endpoint;
 pub use handler::{Act, Handler, Look, Report};
-pub use module::{Check, Export, FileType, Job, Module, Personal, SHARE, Shareable, Told};
-pub use openapi::openapi;
+pub use module::{
+    Brought, Check, Export, FileType, Module, Personal, Plain, SHARE, Shareable, Told,
+};
+pub use openapi::{openapi, refused};
 pub use problem::Problem;
 pub use reply::{Created, Output, Reply};
 pub use roka_core::{PUBLIC, SIGNED_IN};
@@ -35,3 +44,13 @@ pub use route::{Route, delete, get, list, patch, post, put};
 pub use serve::serve;
 pub use server::{COOKIE, Identify, Proof, Served, Server, Settings};
 pub use visit::Visit;
+pub use within::{Another, Asked, Came};
+
+/// The tables of this crate.
+pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "web");
+
+/// Takes away what is over of how often each caller asked for what.
+pub async fn prune(cx: &roka_core::Context) -> roka_core::Result<()> {
+    roka_core::clear_out(cx, "roka_web.asked", "until < $1", &[&cx.now()]).await?;
+    Ok(())
+}

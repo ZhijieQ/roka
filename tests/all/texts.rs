@@ -34,8 +34,9 @@ impl Channel for Telephones {
     fn texts(&self) -> bool {
         true
     }
-    fn text(&self, _: &Tx, number: &str, words: &str) -> Result<()> {
-        let sent = (number.to_owned(), words.to_owned());
+    fn text(&self, tx: &Tx, number: &str, words: &Secret) -> Result<()> {
+        assert!(!format!("{words:?}").contains(|c: char| c.is_ascii_digit()));
+        let sent = (number.to_owned(), tx.context().reveal(words)?);
         self.0.lock().unwrap().push(sent);
         Ok(())
     }

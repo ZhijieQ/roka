@@ -3,8 +3,9 @@
 use anyhow::anyhow;
 use serde::Serialize;
 use serde_json::Value as Json;
+use uuid::Uuid;
 
-use crate::{Account, Id, Part, Reader, Record, Resource, Result, Tx};
+use crate::{Account, Id, Moves, Part, Reader, Record, Resource, Result, Tx};
 
 /// The rows of a table that are about somebody: records by their own column ([`Resource::subject`]), parts by that of the record
 /// they belong to.
@@ -15,10 +16,13 @@ struct About {
     /// The field by which he is told which one it is.
     called: &'static str,
     order: String,
+    /// The kind of the record, or of what the parts belong to.
+    kind: &'static str,
 }
 
 fn records<T: Resource>() -> Option<About> {
     Some(About {
+        kind: T::NAME,
         table: T::TABLE,
         his: format!("{} = $1", T::subject()?.name),
         called: "id",
@@ -30,6 +34,7 @@ fn parts<P: Part>() -> Option<About> {
     let subject = <P::Of as Resource>::subject()?.name;
     let of = P::OF;
     Some(About {
+        kind: <P::Of as Resource>::NAME,
         table: P::TABLE,
         his: format!(
             "{of} IN (SELECT id FROM {} WHERE {subject} = $1)",
@@ -120,12 +125,36 @@ impl Tx {
         account: Id<Account>,
     ) -> Result<u64> {
         let sets = emptied::<R>();
-        let Some(About { table, his, .. }) = about.filter(|_| !sets.is_empty()) else {
+        let Some(about) = about.filter(|_| !sets.is_empty()) else {
             return Ok(0);
         };
+        let About {
+            table, his, called, ..
+        } = &about;
+        // A file such a field names was his record's alone, and goes with what it named.
+        let mut goes: Vec<(Uuid, Uuid)> = Vec::new();
+        let own = self.context().kinds.owning(R::points());
+        for field in own.filter(|p| R::PERSONAL.contains(&p.field)) {
+            let field = field.field;
+            let sql = format!(
+                "SELECT {called} AS of, {field} AS named FROM {table} WHERE {his} AND {field} IS NOT NULL"
+            );
+            let named: Vec<Named> = self.all_of(&sql, &[&account]).await?;
+            goes.extend(named.into_iter().map(|one| (one.of, one.named)));
+        }
         let sql = format!("UPDATE {table} SET {} WHERE {his}", sets.join(", "));
-        self.execute_of(&sql, &[&account]).await
+        let emptied = self.execute_of(&sql, &[&account]).await?;
+        let (kind, comes) = (about.kind, Vec::new());
+        self.have_moved(Moves { kind, comes, goes }).await?;
+        Ok(emptied)
     }
+}
+
+/// What a field of a record names.
+#[derive(crate::Record)]
+struct Named {
+    of: Uuid,
+    named: Uuid,
 }
 
 /// `column = <empty>` for each column of the personal fields of a record: what they become when whom they speak of goes.

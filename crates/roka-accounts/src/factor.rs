@@ -12,7 +12,7 @@ pub(crate) const SECRET: Place = Place {
     table: "roka_accounts.factor",
     id: "account_id",
     column: "secret",
-    find: false,
+    marked: false,
 };
 /// One he has not shown yet that he has.
 pub(crate) const PENDING: Place = Place {

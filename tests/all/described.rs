@@ -1,0 +1,221 @@
+//! What a route says of itself: the codes it refuses with, which record it changes, and that it is to go.
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test stops where something is not as it should be"
+)]
+
+use roka::prelude::*;
+use roka_testing::{TestApp, json};
+
+#[derive(Deserialize, Schema)]
+struct Which {
+    no: String,
+}
+async fn refuses(_: Reader, Query(which): Query<Which>) -> Result<()> {
+    Err(refuse(which.no))
+}
+async fn looks(_: Reader, Path(_): Path<String>) -> Result<()> {
+    Ok(())
+}
+
+fn old(goes: &'static str, instead: &'static str) -> App {
+    let route = get("/api/old/{name}", PUBLIC, looks).deprecated(goes, instead);
+    App::new("old", "0.1.0").module(Module::new("old").routes([route]))
+}
+
+#[tokio::test]
+async fn a_code_that_the_route_does_not_say_is_a_mistake() {
+    let route = get("/api/no", PUBLIC, refuses).refuses(&["sold_out"]);
+    let app = App::new("codes", "0.1.0").module(Module::new("codes").routes([route]));
+    let nobody = TestApp::start(app, &[]).await.anyone();
+    let said = async |no: &str| {
+        let answer = nobody.get(&format!("/api/no?no={no}")).await;
+        (answer.status, answer.code().to_owned())
+    };
+    assert_eq!(said("sold_out").await, (422, "sold_out".to_owned()));
+    assert_eq!(said("not_found").await, (422, "not_found".to_owned()));
+    assert_eq!(said("nobody_said").await, (500, String::new()));
+}
+
+#[tokio::test]
+async fn the_description_says_the_codes_and_the_record() {
+    let app = crate::shop::shop().await;
+    let all = app.program.server.describe("shop", "1");
+    let codes = |path: &str, method: &str| {
+        let no = &all["paths"][path][method]["responses"]["default"]["content"]["application/problem+json"];
+        no["schema"]["allOf"][1]["properties"]["code"]["anyOf"][1]["enum"].clone()
+    };
+    // Those of the operation come by themselves.
+    assert_eq!(
+        codes("/api/orders/{id}/refund", "post"),
+        json!(["order_not_paid"])
+    );
+    let change = codes("/api/products/{id}", "put");
+    let has = |code: &str| change.as_array().unwrap().contains(&json!(code));
+    assert!(has("price_not_positive") && has("file_unknown"), "{change}");
+    assert_eq!(codes("/api/stores/{id}", "get"), json!(null));
+
+    let parameters = |path: &str, method: &str| {
+        let all = all["paths"][path][method]["parameters"].as_array().cloned();
+        all.unwrap_or_default()
+    };
+    let compared = |path: &str, method: &str| {
+        let all = parameters(path, method);
+        all.iter().any(|p| p["name"] == "If-Match")
+    };
+    assert!(compared("/api/products/{id}", "put"));
+    assert!(!compared("/api/products/{id}", "get"));
+    assert!(!compared("/api/stores", "post"));
+
+    // What an answer may say `null` of is there in any case; what is left out never says it.
+    let of = |name: &str| &all["components"]["schemas"][name];
+    let there = |name: &str, field: &str| {
+        let required = of(name)["required"].as_array().unwrap();
+        required.contains(&json!(field))
+    };
+    assert!(there("AccountSeen", "email") && there("AccountSeen", "language"));
+    assert!(!there("NewAccount", "email"));
+    let link = &of("AccountAdded")["properties"]["link"];
+    assert_eq!(
+        (&link["type"], there("AccountAdded", "link")),
+        (&json!("string"), false)
+    );
+
+    // Of which record an id is; of one that is none of the system's nothing is said, nor how the code calls it.
+    let product = &all["components"]["schemas"]["Product"]["properties"];
+    assert_eq!(product["store_id"]["x-of"], "store");
+    assert!(!all.to_string().contains("::"), "a name of the code");
+}
+
+#[tokio::test]
+async fn an_address_that_is_to_go_says_when_and_what_is_there_instead() {
+    let app = TestApp::start(old("2027-06-01", "/api/new/{name}"), &[]).await;
+    let nobody = app.anyone();
+    let answer = nobody.get("/api/old/a%20b").await;
+    assert_eq!(answer.status, 204);
+    let headers = &answer.headers;
+    assert_eq!(headers["sunset"], "Tue, 01 Jun 2027 00:00:00 GMT");
+    assert_eq!(
+        headers["link"],
+        "</api/new/a%20b>; rel=\"successor-version\""
+    );
+    let said = app.program.server.describe("old", "1");
+    assert_eq!(said["paths"]["/api/old/{name}"]["get"]["deprecated"], true);
+
+    for (goes, instead) in [("June", "/api/new"), ("2027-06-01", "the new one")] {
+        let start =
+            tokio::spawn(async move { drop(TestApp::start(old(goes, instead), &[]).await) });
+        assert!(start.await.is_err(), "{goes} {instead}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_gets_the_interface_with_its_types() {
+    // Put together only to be described, it asks for no setting and no database.
+    let program = roka::Program::described(shop::app()).await.unwrap();
+    let client = program.client().unwrap();
+    let refund = client.split("'POST /api/orders/{id}/refund': {").nth(1);
+    let refund = refund.unwrap().split("\n  };").next().unwrap();
+    for has in [
+        "id: Id<\"order\">;",
+        "gives: Order;",
+        "refuses: \"order_not_paid\";",
+    ] {
+        assert!(refund.contains(has), "{has} is not in {refund}");
+    }
+    for has in [
+        "saw?: number | undefined;",
+        "body: ",
+        "gives: File;",
+        "live: true;",
+        "export type AnyCode = ",
+        "export const api = {",
+    ] {
+        assert!(client.contains(has), "{has}");
+    }
+}
+
+#[tokio::test]
+async fn two_types_of_one_name_are_told_apart_by_whoever_wrote_them() {
+    mod coming {
+        #[derive(serde::Serialize, roka::prelude::Schema)]
+        pub(super) struct Seen {
+            pub at: String,
+        }
+    }
+    mod going {
+        #[derive(serde::Serialize, roka::prelude::Schema)]
+        pub(super) struct Seen {
+            pub by: String,
+        }
+        #[derive(serde::Serialize, roka::prelude::Schema)]
+        #[schema(name = "SeenGoing")]
+        pub(super) struct Named {
+            pub by: String,
+        }
+    }
+    /// What it says of itself.
+    #[derive(serde::Serialize, roka::prelude::Schema)]
+    struct Both {
+        /// The one that came first.
+        first: coming::Seen,
+        /// The one that came last.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        last: Option<coming::Seen>,
+    }
+    async fn both(_: Reader) -> Result<Json<Both>> {
+        Err(Refusal::not_found().into())
+    }
+    async fn comes(_: Reader) -> Result<Json<coming::Seen>> {
+        Err(Refusal::not_found().into())
+    }
+    async fn goes(_: Reader) -> Result<Json<going::Seen>> {
+        Err(Refusal::not_found().into())
+    }
+    async fn named(_: Reader) -> Result<Json<going::Named>> {
+        Err(Refusal::not_found().into())
+    }
+    let client = async |route| {
+        let routes = [get("/api/comes", PUBLIC, comes), route];
+        let app = App::new("seen", "0.1.0").module(Module::new("seen").routes(routes));
+        roka::Program::described(app).await.unwrap().client()
+    };
+    let no = client(get("/api/goes", PUBLIC, goes)).await.unwrap_err();
+    assert!(
+        no.to_string().starts_with("two types are called Seen"),
+        "{no}"
+    );
+    let all = client(get("/api/goes", PUBLIC, named)).await.unwrap();
+    assert!(all.contains("export type Seen = ") && all.contains("export type SeenGoing = "));
+    // What a field is for stands at the field, and makes no other type of it.
+    let all = client(get("/api/both", PUBLIC, both)).await.unwrap();
+    assert!(
+        all.contains("/** The one that came first. */ first: Seen;"),
+        "{all}"
+    );
+    assert!(all.contains("/** The one that came last. */ last?: Seen | undefined;"));
+}
+
+#[tokio::test]
+async fn the_description_is_read_where_it_runs_by_whom_the_system_says() {
+    let developing = TestApp::start(shop::app(), &[]).await;
+    let all = developing.anyone().get("/api/openapi.json").await.ok();
+    assert!(all["paths"]["/api/orders/{id}"]["get"].is_object());
+    let page = developing.anyone().get("/api/openapi").await;
+    assert_eq!(page.status, 200);
+    let production = [
+        ("APP_ENVIRONMENT", "production"),
+        ("APP_CLOCK", ""),
+        ("APP_PUBLIC_URL", "https://shop.example.com"),
+    ];
+    let app = TestApp::start(shop::app(), &production).await;
+    app.anyone()
+        .get("/api/openapi.json")
+        .await
+        .refused(404, "not_found");
+    let app = TestApp::start(shop::app().interface(SIGNED_IN), &production).await;
+    app.anyone()
+        .get("/api/openapi.json")
+        .await
+        .refused(401, "not_signed_in");
+}

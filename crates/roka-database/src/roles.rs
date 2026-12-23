@@ -45,6 +45,7 @@ pub async fn make(
     let name = name.unwrap_or_default();
 
     let db = open::single(admin).await?;
+    crate::migrate::new_enough(&db).await?;
     let doing = || "prepare".to_owned();
     // Tests and the programs on a developer's machine share one server and prepare at once: they take turns. The lock
     // goes with the connection.
@@ -52,6 +53,8 @@ pub async fn make(
         .await
         .doing(doing)?;
     for (role, password, reads_all) in &passwords {
+        // Where the database writes its statements down, it does not write the password down.
+        let password = postgres_protocol::password::scram_sha_256(password.as_bytes());
         let there = db
             .query_opt("SELECT 1 FROM pg_roles WHERE rolname = $1", &[role])
             .await
@@ -62,7 +65,7 @@ pub async fn make(
         let build = format!(
             "SELECT format('{how} ROLE %I LOGIN NOSUPERUSER {makes} NOCREATEROLE PASSWORD %L', $1::text, $2::text)"
         );
-        quoted(&db, &build, &[role, password])
+        quoted(&db, &build, &[role, &password])
             .await
             .doing(|| format!("prepare {role}"))?;
         if *reads_all {

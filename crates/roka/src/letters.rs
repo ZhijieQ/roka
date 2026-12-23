@@ -3,8 +3,9 @@
 
 use futures_util::future::BoxFuture;
 use roka_accounts::{Deliver, Message, What};
-use roka_core::{Account, Id, Reader, Result, Text, Tx};
+use roka_core::{Account, Context, Id, Reader, Result, Tx};
 use roka_mail::{Mail, SendMail};
+use roka_words::Text;
 use serde_json::json;
 
 /// Delivers messages about accounts by mail.
@@ -12,13 +13,21 @@ pub(crate) struct ByMail;
 
 impl Deliver for ByMail {
     fn deliver(&self, tx: &Tx, message: Message) -> Result<()> {
-        let for_somebody = message.what == What::Invited && message.on_behalf_of.is_some();
-        let key = if for_somebody {
+        let key = if message.what == What::Invited && message.on_behalf_of.is_some() {
             "invited_for"
+        } else if message.passkeys.is_some() {
+            "password_changed_passkeys"
         } else {
             message.what.key()
         };
-        let with = json!({"link": message.link, "on_behalf_of": message.on_behalf_of, "login": message.login});
+        let with = json!({
+            "link": message.link,
+            "on_behalf_of": message.on_behalf_of,
+            "login": message.login,
+            "passkey": message.passkey,
+            "passkeys": message.passkeys,
+            "at": message.at,
+        });
         let mail = Mail::to_address(
             message.to,
             Text::words(format!("roka.letter.{key}.subject"), with.clone()),
@@ -81,6 +90,59 @@ pub async fn address_bounced(tx: &Tx, address: &str) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// Where mail goes: where a test keeps it, else as the settings say.
+pub(crate) fn mailer(
+    given: Option<roka_mail::Mailer>,
+    settings: &crate::Settings,
+) -> anyhow::Result<roka_mail::Mailer> {
+    Ok(match (given, &settings.mail, settings.environment) {
+        (Some(mailer), _, _) => mailer,
+        (None, Some((url, from)), _) => roka_mail::Mailer::smtp(url, from)?,
+        (None, None, crate::Environment::Development) => roka_mail::Mailer::Log,
+        (None, None, crate::Environment::Production) => roka_mail::Mailer::None,
+    })
+}
+
+/// Where an account gets its mail.
+pub(crate) struct AccountMail;
+
+impl roka_mail::Addresses for AccountMail {
+    fn mail_of<'a>(
+        &'a self,
+        db: &'a Reader,
+        account: Id<Account>,
+    ) -> BoxFuture<'a, Result<Option<(String, Option<String>)>>> {
+        Box::pin(roka_accounts::address_of_account(db, account))
+    }
+    fn whose<'a>(
+        &'a self,
+        db: &'a Reader,
+        address: &'a str,
+    ) -> BoxFuture<'a, Result<Option<(Id<Account>, Option<String>)>>> {
+        Box::pin(roka_accounts::account_at(db, address))
+    }
+    fn bounced<'a>(
+        &'a self,
+        cx: &'a Context,
+        account: Id<Account>,
+        address: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let caller = roka_core::Caller::system("mail");
+            let action = roka_core::Action::new("mail.bounced");
+            cx.transaction(&caller, &action, |tx| async move {
+                // Only where it is still his: he may have given another since.
+                let his = roka_accounts::address_of_account(&tx, account).await?;
+                if his.is_some_and(|(at, _)| at.eq_ignore_ascii_case(address)) {
+                    address_bounced(&tx, address).await?;
+                }
+                Ok(())
+            })
+            .await
+        })
+    }
 }
 
 #[cfg(test)]

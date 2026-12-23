@@ -6,7 +6,7 @@ use roka_database::Batch;
 use serde_json::{Map, Value as Json, json};
 use uuid::Uuid;
 
-use crate::{Caller, Context, Error, Result};
+use crate::{Caller, Context, Error, Result, many::MANY, tx::Touched};
 
 const LONGEST_AGENT: usize = 300;
 
@@ -61,9 +61,90 @@ impl<'a> Event<'a> {
         }
     }
 
+    /// The same for each record that was touched, with what became of it.
+    pub(crate) fn write_each(
+        self,
+        touched: Vec<Touched>,
+        into: &mut Batch,
+        caller: &Caller,
+        at: Timestamp,
+    ) {
+        let each = touched.into_iter().map(|one| {
+            // Locked past what he sees: why that was right stands beside what became of it.
+            let detail = match one.unchecked {
+                None => self.detail.clone(),
+                Some(why) => {
+                    let mut detail = match &self.detail {
+                        Some(Json::Object(notes)) => notes.clone(),
+                        _ => Map::new(),
+                    };
+                    detail.insert("roka.unchecked".to_owned(), Json::from(why));
+                    Some(Json::Object(detail))
+                }
+            };
+            Event {
+                record: Some((one.kind, one.id)),
+                changes: one.changes.map(Json::Object),
+                personal: one.personal,
+                op: one.op,
+                detail,
+                ..self.clone()
+            }
+        });
+        if each.len() < MANY {
+            each.for_each(|one| one.write(into, caller, at));
+            return;
+        }
+        let rows = each.len();
+        let mut ids = Vec::with_capacity(rows);
+        let (mut kinds, mut records, mut ops) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut changes, mut details) = (Vec::new(), Vec::new());
+        let (mut owners, mut personal) = (Vec::new(), Vec::new());
+        for one in each {
+            ids.push(roka_values::made(at));
+            let (kind, id) = one.record.unzip();
+            kinds.push(kind);
+            records.push(id);
+            ops.push(one.op);
+            changes.push(one.changes);
+            details.push(one.detail);
+            let (owner, fields) = one.personal.unzip();
+            owners.push(owner);
+            personal.push(fields.map(Json::from));
+        }
+        into.change(
+            "audit",
+            Some(rows as u64),
+            "INSERT INTO roka.audit (id, at, action, outcome, codes, account_id, way, key_id, cause, address, agent, trace, acting_id, credential, kind, record_id, op, changes, detail, personal_of, personal)
+             SELECT id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, kind, record_id, op, changes, detail, personal_of, CASE WHEN personal IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(personal)) END
+             FROM unnest($14::uuid[], $15::text[], $16::uuid[], $17::text[], $18::jsonb[], $19::jsonb[], $20::uuid[], $21::jsonb[]) AS x (id, kind, record_id, op, changes, detail, personal_of, personal)",
+            vec![
+                Box::new(at),
+                Box::new(self.action.to_owned()),
+                Box::new(self.outcome.as_str()),
+                Box::new(self.codes),
+                Box::new(caller.account),
+                Box::new(caller.way.as_str()),
+                Box::new(caller.key),
+                Box::new(caller.cause.clone()),
+                Box::new(caller.origin.address.map(|ip| ip.to_canonical())),
+                Box::new(agent(caller)),
+                Box::new(caller.origin.trace),
+                Box::new(caller.acting),
+                Box::new(credential(caller)),
+                Box::new(ids),
+                Box::new(kinds),
+                Box::new(records),
+                Box::new(ops),
+                Box::new(changes),
+                Box::new(details),
+                Box::new(owners),
+                Box::new(personal),
+            ],
+        );
+    }
+
     pub fn write(self, into: &mut Batch, caller: &Caller, at: Timestamp) {
-        let agent = caller.origin.agent.chars().take(LONGEST_AGENT);
-        let agent: String = agent.map(|c| if c == '\0' { '?' } else { c }).collect();
         into.change(
             "audit",
             Some(1),
@@ -83,7 +164,7 @@ impl<'a> Event<'a> {
                 Box::new(self.changes),
                 Box::new(self.detail),
                 Box::new(caller.origin.address.map(|ip| ip.to_canonical())),
-                Box::new(agent),
+                Box::new(agent(caller)),
                 Box::new(caller.origin.trace),
                 Box::new(caller.acting),
                 Box::new(credential(caller)),
@@ -93,6 +174,12 @@ impl<'a> Event<'a> {
             ],
         );
     }
+}
+
+/// What he came with, as far as it can be kept.
+fn agent(caller: &Caller) -> String {
+    let agent = caller.origin.agent.chars().take(LONGEST_AGENT);
+    agent.map(|c| if c == '\0' { '?' } else { c }).collect()
 }
 
 /// What he showed that it is he: the cookie of a session, the token of a device, a key; nothing for the system, or for who is not
@@ -122,7 +209,7 @@ impl Context {
     pub async fn recorded(&self, caller: &Caller, event: Event<'_>) -> Result<()> {
         let mut batch = Batch::default();
         event.write(&mut batch, caller, self.now());
-        let db = self.write.get().await.map_err(roka_database::Error::from)?;
+        let db = self.write.get().await?;
         batch.alone(&db).await?;
         Ok(())
     }

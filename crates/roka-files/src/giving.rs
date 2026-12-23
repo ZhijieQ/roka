@@ -41,7 +41,7 @@ struct Found {
 /// The one who asks may have it: he sees the record the file belongs to, or, before it belongs to one, sent it himself. To all
 /// others it is not there.
 async fn found(db: &Reader, id: Id<File>) -> Result<Found> {
-    let sql = "SELECT name, type, size, width, height, small, sent_by, kind, record_id FROM roka_files.file WHERE id = $1 AND size IS NOT NULL";
+    let sql = "SELECT name, type, size, width, height, small, sent_by, kind, record_id FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
     let found: Found = db.one(sql, &[&id]).await?;
     let sees = match (&found.kind, found.record_id) {
         (Some(kind), Some(record)) => match db.context().kinds.get(kind) {
@@ -59,8 +59,9 @@ async fn found(db: &Reader, id: Id<File>) -> Result<Found> {
 
 /// The files of the records one sees.
 pub trait Kept {
-    /// What is known of a file, and its bytes as they come, by the rule it is downloaded by: `not_found` for who may not have it.
-    fn file(&self, id: Id<File>) -> impl Future<Output = Result<(File, Coming)>> + Send;
+    /// What is known of a file, by the rule it is downloaded by: `not_found` for who may not have it. Its bytes come by [`read`],
+    /// once this has been let go of: no connection to the database is held while the store is waited for.
+    fn file(&self, id: Id<File>) -> impl Future<Output = Result<File>> + Send;
 
     /// The files each of these records has, the one sent first in front; none of a record the caller does not see.
     fn attached<T: Resource>(
@@ -70,19 +71,16 @@ pub trait Kept {
 }
 
 impl Kept for Reader {
-    async fn file(&self, id: Id<File>) -> Result<(File, Coming)> {
+    async fn file(&self, id: Id<File>) -> Result<File> {
         let found = found(self, id).await?;
-        let files: Arc<Files> = self.shared()?;
-        let coming = files.place.get(&id.to_string()).await?;
-        let file = File {
+        Ok(File {
             id,
             name: found.name,
             r#type: found.r#type,
             size: Some(found.size),
             width: found.width,
             height: found.height,
-        };
-        Ok((file, coming))
+        })
     }
 
     async fn attached<T: Resource>(&self, records: &[Id<T>]) -> Result<BTreeMap<Id<T>, Vec<File>>> {
@@ -129,7 +127,8 @@ pub(crate) struct Which {
 struct Given {
     name: String,
     kind: String,
-    size: u64,
+    /// Of the small one it is not known.
+    size: Option<u64>,
     print: String,
     what: What,
 }
@@ -160,18 +159,26 @@ async fn give(visit: &Visit, id: Id<File>, which: Which, asked: &HeaderMap) -> R
     let said = |name| asked.get(name).and_then(|v: &HeaderValue| v.to_str().ok());
     let db = visit.reader().await?;
     let found = found(&db, id).await?;
-    let files: Arc<Files> = db.shared()?;
+    drop(db); // the store may take its time
+    let files: Arc<Files> = visit.context().shared()?;
     let size = found.size.unsigned_abs();
-    let (name, kind, at, range) = match which.small {
+    let (name, kind, at, long, range) = match which.small {
         None => (
             found.name,
             found.r#type,
             id.to_string(),
+            Some(size),
             said(header::RANGE),
         ),
         Some(_) => {
             let kind = found.small.ok_or_else(Refusal::not_found)?;
-            (called(&found.name, &kind), kind, small(id.uuid()), None)
+            (
+                called(&found.name, &kind),
+                kind,
+                small(id.uuid()),
+                None,
+                None,
+            )
         }
     };
     // What is kept under a name never changes: the name says what it is.
@@ -189,7 +196,7 @@ async fn give(visit: &Visit, id: Id<File>, which: Which, asked: &HeaderMap) -> R
     Ok(Given {
         name,
         kind,
-        size,
+        size: long,
         print,
         what,
     })
@@ -212,18 +219,23 @@ impl Given {
         };
         says(header::ETAG, &print);
         says(header::CACHE_CONTROL, "private, max-age=300");
-        let (status, body) = match what {
+        let (status, long, body) = match what {
             What::Same => return (StatusCode::NOT_MODIFIED, headers).into_response(),
             What::Beyond => {
+                let size = size.unwrap_or_default();
                 let said = [(header::CONTENT_RANGE, format!("bytes */{size}"))];
                 return (StatusCode::RANGE_NOT_SATISFIABLE, said).into_response();
             }
-            What::Whole(coming) => (StatusCode::OK, coming),
+            What::Whole(coming) => (StatusCode::OK, size, coming),
             What::Part(coming, from, to) => {
+                let size = size.unwrap_or_default();
                 says(header::CONTENT_RANGE, &format!("bytes {from}-{to}/{size}"));
-                (StatusCode::PARTIAL_CONTENT, coming)
+                (StatusCode::PARTIAL_CONTENT, Some(to - from + 1), coming)
             }
         };
+        if let Some(long) = long {
+            says(header::CONTENT_LENGTH, &long.to_string());
+        }
         says(header::ACCEPT_RANGES, "bytes");
         says(header::CONTENT_TYPE, &kind);
         let name = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC);
@@ -248,7 +260,7 @@ pub async fn read(cx: &Context, id: Id<File>) -> Result<(File, Coming)> {
     let caller = roka_core::Caller::system("files.read");
     let known = cx
         .transaction(&caller, &roka_core::Action::new("files.read"), |tx| async move {
-            let sql = "SELECT id, name, type, size, width, height FROM roka_files.file WHERE id = $1 AND size IS NOT NULL";
+            let sql = "SELECT id, name, type, size, width, height FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
             tx.maybe::<File>(sql, &[&id]).await
         })
         .await?

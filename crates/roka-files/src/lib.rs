@@ -11,6 +11,8 @@ mod kind;
 mod made;
 mod photo;
 mod place;
+mod room;
+mod scaling;
 mod sending;
 
 pub use giving::{Kept, read};
@@ -23,15 +25,18 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{Json, Router, routing};
 use kind::{Kinds, Seen};
-use roka_core::{Id, Reader, Record, Refusal, Resource, Result, Schema, Topic, Tx, refuse};
+use roka_core::{
+    Id, Moves, Reader, Record, Refusal, Resource, Result, Round, Schema, Topic, Tx, refuse,
+};
 pub use roka_web::{FileType, Told};
-use roka_web::{Module, PUBLIC, SIGNED_IN, get, post};
+use roka_web::{Module, PUBLIC, SIGNED_IN, delete, get, post};
 use serde::Serialize;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 /// What is known of one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Schema, Record)]
+#[schema(name = "KeptFile")]
 pub struct File {
     pub id: Id<File>,
     pub name: String,
@@ -55,10 +60,13 @@ pub struct Files {
     kinds: Kinds,
     /// How pictures are kept; none: as they are sent, with all they say of where they were taken, and without a small one.
     pub photos: Option<Photos>,
-    /// Pictures are worked on two at once: each takes a hundred megabytes or more while it is.
+    /// The most bytes one person may have here that no record has yet; those he put straight into the bucket himself count apart.
+    pub loose: usize,
+    pub loose_direct: usize,
+    /// Pictures are worked on two at once, and all of them share so many megabytes.
     at_once: Semaphore,
-    /// So many are taken in at once: a part of each is in memory.
-    taken_in: Semaphore,
+    memory: Semaphore,
+    room: room::Room,
 }
 
 impl Files {
@@ -71,8 +79,11 @@ impl Files {
             types: vec!["image/jpeg", "image/png", "image/webp", "application/pdf"],
             kinds: Kinds::new(),
             photos: Some(Photos::default()),
+            loose: 200 << 20,
+            loose_direct: 5 << 30,
             at_once: Semaphore::new(2),
-            taken_in: Semaphore::new(32),
+            memory: Semaphore::new(photo::MEMORY as usize),
+            room: room::Room::default(),
         })
     }
     pub fn place(&self) -> &Place {
@@ -90,6 +101,13 @@ impl Files {
     /// What is wrong with the types to be taken: one that no file is ever told to be would never be taken, and one that a page would
     /// run is not to be, for a file is given on the system's own address.
     pub fn unfit(&self) -> Option<String> {
+        if self.place.is_put_to() && self.largest_direct > place::MOST_IN_ONE {
+            let most = place::MOST_IN_ONE;
+            return Some(format!(
+                "files.largest_direct is {}: a bucket takes no more than {most} bytes in one go",
+                self.largest_direct
+            ));
+        }
         let told = self.told();
         self.types.iter().find_map(|name| {
             if kind::runs(name) {
@@ -136,18 +154,64 @@ pub fn module() -> Module {
     let download = Router::new().route("/api/files/{id}", routing::get(giving::download));
     Module::new("files")
         .routes([
-            post("/api/files", SIGNED_IN, sending::upload).repeatable(
-                "a file sent twice is two files, and what is not attached goes within a day",
-            ),
+            post("/api/files", SIGNED_IN, sending::upload)
+                .refuses(&[
+                    "file_too_large",
+                    "file_type_not_allowed",
+                    "picture_unreadable",
+                    "too_many_at_once",
+                    "too_many_loose",
+                    "upload_broken",
+                ])
+                .repeatable(
+                    "a file sent twice is two files, and what is not attached goes within a day",
+                ),
             get("/api/files/types", SIGNED_IN, types),
-            post("/api/files/direct", SIGNED_IN, sending::direct).repeatable(
-                "another address for another file, and what is not attached goes within a day",
-            ),
+            post("/api/files/direct", SIGNED_IN, sending::direct)
+                .refuses(&[
+                    "direct_upload_unavailable",
+                    "file_too_large",
+                    "file_type_not_allowed",
+                    "too_many_loose",
+                    "too_many_unsent",
+                ])
+                .repeatable(
+                    "another address for another file, and what is not attached goes within a day",
+                ),
             post("/api/files/{id}/sent", SIGNED_IN, sending::sent)
+                .refuses(&[
+                    "file_being_looked_at",
+                    "file_not_sent",
+                    "file_too_large",
+                    "file_type_not_allowed",
+                    "picture_unreadable",
+                    "upload_broken",
+                ])
                 .repeatable("what is looked at once is not looked at again"),
+            delete("/api/files/{id}", SIGNED_IN, sending::let_go),
         ])
         .axum(PUBLIC, download)
-        .every(Duration::from_hours(1), "files.clean", cleaning::clean_up)
+        .describes(
+            "GET /api/files/{id}",
+            serde_json::json!({
+                "operationId": "files.download",
+                "description": "The bytes of a file, for whoever sees the record it belongs to: with its name in Content-Disposition. A part of it is had by Range.",
+                "tags": ["files"],
+                "parameters": [
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
+                    {"name": "small", "in": "query", "required": false, "schema": {"type": "integer", "enum": [1]}, "description": "The small one of a picture; 404 where there is none."},
+                ],
+                "responses": {
+                    "200": {"description": "The file.", "content": {"*/*": {"schema": {"type": "string", "format": "binary"}}}},
+                    "default": roka_web::refused(),
+                },
+            }),
+        )
+        .round(Round::every(
+            Duration::from_hours(1),
+            "files.clean",
+            cleaning::clean_up,
+        ))
 }
 
 /// The types that are taken: a page says them before one is chosen, and not only once it was the wrong one.
@@ -179,7 +243,8 @@ fn coming(id: Uuid) -> String {
     format!("direct-{id}")
 }
 
-/// Ties files to a record and takes them off it, in the transaction that has the record.
+/// Ties files to a record and takes them off it, in the transaction that has the record: where it may have several. One that a
+/// field of the record names comes and goes with the field, and needs neither.
 pub trait Attach {
     /// Only what he sent himself, that is whole and nothing has yet. `types` are those the record takes, where that is less than
     /// all.
@@ -198,6 +263,11 @@ pub trait Attach {
         files: &[Id<File>],
     ) -> impl Future<Output = Result<()>> + Send;
 }
+
+/// What [`keep`] refuses with, for a route that makes a file.
+pub const MAKING: &[&str] = &["file_type_not_kept"];
+/// What [`Attach::attach`] refuses with, for a route that calls it or writes a record with a field that names a file.
+pub const ATTACHING: &[&str] = &["file_type_not_allowed", "file_unknown"];
 
 impl Attach for Tx {
     async fn attach<T: Resource>(
@@ -219,18 +289,8 @@ impl Attach for Tx {
         let id = record
             .id()
             .ok_or_else(|| anyhow::anyhow!("{} has no id", T::NAME))?;
-        // Who sent it attaches it; the system (a task that made it) only what it kept itself, never what somebody sent.
-        let by = if self.caller().is_system() {
-            None
-        } else {
-            Some(self.account()?)
-        };
-        let found: Vec<Typed> = self
-            .all(
-                "UPDATE roka_files.file SET kind = $3, record_id = $4 WHERE id = ANY ($1) AND (($2::uuid IS NULL AND kept) OR sent_by = $2) AND (record_id IS NULL OR (kind, record_id) = ($3, $4)) AND size IS NOT NULL RETURNING type",
-                &[&files, &by, &T::NAME, &id],
-            )
-            .await?;
+        let all: Vec<_> = files.iter().map(|file| (id, file.uuid())).collect();
+        let found = tie(self, T::NAME, &all).await?;
         if found.len() != files.len() {
             return Err(refuse("file_unknown"));
         }
@@ -250,10 +310,8 @@ impl Attach for Tx {
         let id = record
             .id()
             .ok_or_else(|| anyhow::anyhow!("{} has no id", T::NAME))?;
-        let sql = "UPDATE roka_files.file SET kind = NULL, record_id = NULL, sent_at = $4 WHERE id = ANY ($1) AND (kind, record_id) = ($2, $3)";
-        let gone = self
-            .execute(sql, &[&files, &T::NAME, &id, &self.now()])
-            .await?;
+        let all: Vec<_> = files.iter().map(|file| (id, file.uuid())).collect();
+        let gone = untie(self, T::NAME, &all).await?;
         if usize::try_from(gone).ok() != Some(files.len()) {
             return Err(refuse("file_unknown"));
         }
@@ -264,7 +322,72 @@ impl Attach for Tx {
 
 #[derive(Record)]
 struct Typed {
+    of: Uuid,
+    id: Uuid,
     r#type: String,
+}
+
+/// Has these files belong to these records, each `(record, file)`, and gives those that could: whole, and nobody's or the record's
+/// already. Of those that are nobody's, whoever sent one ties it; the system (a task that made it) only what it kept itself, never
+/// what somebody sent.
+async fn tie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<Vec<Typed>> {
+    let by = if tx.caller().is_system() {
+        None
+    } else {
+        Some(tx.account()?)
+    };
+    let (records, files): (Vec<Uuid>, Vec<Uuid>) = all.iter().copied().unzip();
+    tx.all(
+        "UPDATE roka_files.file f SET kind = $3, record_id = t.record FROM unnest($4::uuid[], $1::uuid[]) AS t (record, file) WHERE f.id = t.file AND ((f.kind, f.record_id) = ($3, t.record) OR (f.record_id IS NULL AND (($2::uuid IS NULL AND f.kept) OR f.sent_by = $2))) AND f.size IS NOT NULL AND NOT f.goes RETURNING t.record AS of, f.id, f.type",
+        &[&files, &by, &kind, &records],
+    )
+    .await
+}
+
+/// Takes files off the records that have them, each `(record, file)`: they are loose again, as if just sent.
+async fn untie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<u64> {
+    let (records, files): (Vec<Uuid>, Vec<Uuid>) = all.iter().copied().unzip();
+    tx.execute(
+        "UPDATE roka_files.file f SET kind = NULL, record_id = NULL, sent_at = $4 FROM unnest($3::uuid[], $1::uuid[]) AS t (record, file) WHERE f.id = t.file AND (f.kind, f.record_id) = ($2, t.record)",
+        &[&files, &kind, &records, &tx.now()],
+    )
+    .await
+}
+
+/// A field that holds the id of a file (`photo_id: Option<Id<File>>`) has the file belong to the record: as it is made, as it is
+/// saved with another, and as it goes.
+pub fn belonging() -> roka_core::Belonging {
+    roka_core::Belonging {
+        type_name: std::any::type_name::<File>(),
+        moves: |tx, moves| Box::pin(async move { have_moved(&tx, moves).await }),
+    }
+}
+
+async fn have_moved(tx: &Tx, moves: Moves) -> Result<()> {
+    if !moves.goes.is_empty() {
+        untie(tx, moves.kind, &moves.goes).await?;
+    }
+    if moves.comes.is_empty() {
+        return Ok(());
+    }
+    let all: Vec<_> = moves.comes.iter().map(|one| (one.to, one.id)).collect();
+    let found = tie(tx, moves.kind, &all).await?;
+    for one in &moves.comes {
+        let Some(file) = found
+            .iter()
+            .find(|file| (file.of, file.id) == (one.to, one.id))
+        else {
+            return Err(Refusal::new(422, "file_unknown").at_field(one.field).into());
+        };
+        if one
+            .types
+            .is_some_and(|all| !all.contains(&file.r#type.as_str()))
+        {
+            let no = Refusal::new(422, "file_type_not_allowed");
+            return Err(no.at_field(one.field).into());
+        }
+    }
+    Ok(())
 }
 
 /// The files of records that go: what nothing has any more goes with the next round.
@@ -296,6 +419,18 @@ fn clean(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bucket_takes_no_more_than_it_can_in_one_go() {
+        let mut files = Files::open("http://key:secret@127.0.0.1:9/files").unwrap();
+        assert_eq!(files.unfit(), None);
+        files.largest_direct = place::MOST_IN_ONE + 1;
+        assert!(files.unfit().is_some());
+        // Nobody puts anything straight into a folder.
+        let mut files = Files::open(".").unwrap();
+        files.largest_direct = place::MOST_IN_ONE + 1;
+        assert_eq!(files.unfit(), None);
+    }
 
     #[test]
     fn a_name_is_only_a_name() {

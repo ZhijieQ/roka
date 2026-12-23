@@ -115,32 +115,6 @@ async fn a_notice_of_a_sort_no_module_sends_is_a_mistake() {
 }
 
 #[tokio::test]
-async fn who_chose_before_the_defaults_came_keeps_what_he_chose() {
-    let app = TestApp::start(App::new("defaults", "0.1.0").module(parcels()), &[]).await;
-    let ann = app.person("ann").await;
-    ann.put(
-        "/api/me/notices/choices",
-        json!({"chosen": [{"kind": "parcel_sent", "channel": "mail"}]}),
-    )
-    .await
-    .ok();
-    // as it stood before: choices, and nobody written down as having chosen
-    let db = app.owner_connection().await;
-    db.batch_execute("DELETE FROM roka_notices.chose")
-        .await
-        .unwrap();
-    db.batch_execute(include_str!(
-        "../../crates/roka-notices/migrations/00006_chose_before.sql"
-    ))
-    .await
-    .unwrap();
-    let chose: Vec<i64> = app
-        .sql("SELECT count(*) FROM roka_notices.chose", &[])
-        .await;
-    assert_eq!(chose, [1]);
-}
-
-#[tokio::test]
 async fn a_notice_goes_by_mail_by_default_until_he_chooses_otherwise() {
     let app = App::new("defaults", "0.1.0")
         .module(parcels())

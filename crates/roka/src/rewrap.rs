@@ -1,8 +1,11 @@
 //! Seals anew by the first key what an older one sealed: the second step of changing keys.
 
 use roka_core::Context;
-use roka_guard::Place;
+use roka_database::{Ask, Batch, Got, Mode, Param, Tx};
+use roka_guard::{MARK, Place};
 use uuid::Uuid;
+
+use crate::Program;
 
 /// How many rows a transaction seals anew.
 const AT_ONCE: i64 = 200;
@@ -15,15 +18,35 @@ pub struct Resealed {
     pub shut: Vec<Uuid>,
 }
 
+impl Program {
+    /// Seals anew by the first key what older ones sealed, wherever something is kept sealed.
+    pub async fn seal_anew(&self) -> anyhow::Result<Vec<(Place, Resealed)>> {
+        let mut all = Vec::new();
+        for place in self.cx.keys.places() {
+            let done = rewrap(&self.cx, &place).await?;
+            all.push((place, done));
+        }
+        Ok(all)
+    }
+
+    /// How many values are sealed by another key than the first.
+    pub async fn sealed_by_older(&self) -> anyhow::Result<i64> {
+        let mut older = 0;
+        for place in self.cx.keys.places() {
+            older += sealed_by_older(&self.cx, &place).await?;
+        }
+        Ok(older)
+    }
+}
+
 /// Seals anew, a few hundred rows a transaction, all of a place that the first key did not seal; rows somebody holds just then
 /// are taken on the next round. Stopped half way, it goes on from there when it is run again.
-pub async fn rewrap(cx: &Context, place: &Place) -> anyhow::Result<Resealed> {
+async fn rewrap(cx: &Context, place: &Place) -> anyhow::Result<Resealed> {
     let keys = &cx.keys;
     let first = keys.begins();
     let mut done = Resealed::default();
     loop {
-        let mut db = cx.write.get().await?;
-        let tx = db.transaction().await?;
+        let tx = Tx::begin(&cx.write, Mode::Write).await?;
         let sql = format!(
             "SELECT {id}, {column} FROM {table} WHERE {column} IS NOT NULL AND substring({column} FROM 1 FOR $1) <> $2 AND NOT ({id} = ANY ($3)) ORDER BY {id} LIMIT {AT_ONCE} FOR UPDATE SKIP LOCKED",
             id = place.id,
@@ -31,21 +54,35 @@ pub async fn rewrap(cx: &Context, place: &Place) -> anyhow::Result<Resealed> {
             table = place.table
         );
         let length = i32::try_from(first.len())?;
-        let rows = tx.query(&sql, &[&length, &first, &done.shut]).await?;
+        let ask = Ask {
+            sql: &sql,
+            with: &[&length, &first, &done.shut],
+            rows: true,
+        };
+        let rows = tx.ask(Batch::default(), ask).await?.pop();
+        let rows = rows.map(Got::rows).unwrap_or_default();
         if rows.is_empty() {
-            tx.commit().await?;
             return Ok(done);
         }
+        let mark = match place.marked {
+            true => format!(", {}{MARK} = $3", place.column),
+            false => String::new(),
+        };
         let update = format!(
-            "UPDATE {} SET {} = $2 WHERE {} = $1",
+            "UPDATE {} SET {} = $2{mark} WHERE {} = $1",
             place.table, place.column, place.id
         );
+        let mut last = Batch::default();
         for row in &rows {
             let (id, sealed): (Uuid, Vec<u8>) = (row.try_get(0)?, row.try_get(1)?);
             match keys.open(place, id, &sealed) {
                 Ok(plain) => {
-                    tx.execute(&update, &[&id, &keys.seal(place, id, &plain)?])
-                        .await?;
+                    let mut with: Vec<Param> =
+                        vec![Box::new(id), Box::new(keys.seal(place, id, &plain)?)];
+                    if place.marked {
+                        with.push(Box::new(keys.mark(place, &String::from_utf8_lossy(&plain))));
+                    }
+                    last.change("seal anew", Some(1), update.clone(), with);
                     done.rows += 1;
                 }
                 Err(error) => {
@@ -54,12 +91,12 @@ pub async fn rewrap(cx: &Context, place: &Place) -> anyhow::Result<Resealed> {
                 }
             }
         }
-        tx.commit().await?;
+        tx.commit(last).await?;
     }
 }
 
 /// How many rows of a place are sealed by another key than the first.
-pub async fn sealed_by_older(cx: &Context, place: &Place) -> anyhow::Result<i64> {
+async fn sealed_by_older(cx: &Context, place: &Place) -> anyhow::Result<i64> {
     let first = cx.keys.begins();
     let db = cx.write.get().await?;
     let sql = format!(

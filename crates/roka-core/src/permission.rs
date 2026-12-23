@@ -2,14 +2,13 @@
 //! changed while the system runs; a [`Grant`] gives somebody a role within a [`Scope`]. What is not granted is not allowed.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    sync::Arc,
-    time::Instant,
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use uuid::Uuid;
 
-use crate::{Id, Result, Topic, memory::InMemory};
+use crate::{Id, Places, Topic};
 
 /// Something that can be allowed: `Permission::new("orders.refund", "Give the money of an order back")`. The name stays as it is
 /// once it is out, for roles in the database have it. It is held over everything, and in the kinds of places it says
@@ -151,191 +150,6 @@ impl From<PlaceAt> for Topic {
     }
 }
 
-/// Where it is told that places were moved within others.
-pub const PLACES_CHANGED: &str = "roka.places";
-
-/// Places of a kind that are within others, however deep: a site within a site, a branch within a branch. Which one each
-/// is directly within is read with SQL that gives the id and the one it is in (`SELECT id, parent_id FROM sites`), and kept in
-/// memory: it is asked at every request of somebody who holds a role there. Whoever moves one tells [`PLACES_CHANGED`].
-pub struct Tree {
-    sql: &'static str,
-    have: InMemory<Parents>,
-    /// One reads it again, the others wait.
-    reading: tokio::sync::Mutex<()>,
-}
-
-#[derive(Default)]
-struct Parents {
-    up: HashMap<Uuid, Uuid>,
-    down: HashMap<Uuid, Vec<Uuid>>,
-}
-
-impl Parents {
-    fn of(rows: Vec<tokio_postgres::Row>) -> Result<Self> {
-        let mut parents = Self::default();
-        for row in rows {
-            let (id, up): (Uuid, Option<Uuid>) = (row.try_get(0)?, row.try_get(1)?);
-            if let Some(up) = up {
-                parents.up.insert(id, up);
-                parents.down.entry(up).or_default().push(id);
-            }
-        }
-        Ok(parents)
-    }
-
-    /// All within it, however deep, itself left out.
-    fn below(&self, id: Uuid) -> Vec<Uuid> {
-        let (mut all, mut next) = (Vec::new(), vec![id]);
-        let mut seen = HashSet::from([id]);
-        while let Some(at) = next.pop() {
-            for &one in self.down.get(&at).map_or(&[][..], Vec::as_slice) {
-                if seen.insert(one) {
-                    all.push(one);
-                    next.push(one);
-                }
-            }
-        }
-        all
-    }
-
-    /// Those it is within, the nearest first.
-    fn above(&self, id: Uuid) -> Vec<Uuid> {
-        let (mut all, mut at) = (Vec::new(), id);
-        let mut seen = HashSet::from([id]);
-        while let Some(&up) = self.up.get(&at) {
-            if !seen.insert(up) {
-                break;
-            }
-            all.push(up);
-            at = up;
-        }
-        all
-    }
-}
-
-impl Tree {
-    pub fn new(sql: &'static str) -> Self {
-        Self {
-            sql,
-            have: InMemory::default(),
-            reading: tokio::sync::Mutex::new(()),
-        }
-    }
-
-    async fn fresh(&self, pool: &roka_database::Pool) -> Result<()> {
-        if self.have.get().is_some() {
-            return Ok(());
-        }
-        let _turn = self.reading.lock().await;
-        if self.have.get().is_some() {
-            return Ok(());
-        }
-        let db = pool.get().await.map_err(roka_database::Error::from)?;
-        let from = Instant::now();
-        let rows = roka_database::rows(&db, self.sql, &[]).await?;
-        self.have.keep(Some(from), Parents::of(rows)?);
-        Ok(())
-    }
-
-    fn now(&self) -> Arc<Parents> {
-        self.have.last().unwrap_or_default()
-    }
-}
-
-/// The kinds of places a system has.
-#[derive(Clone, Default)]
-pub struct Places(BTreeMap<&'static str, Option<Arc<Tree>>>);
-
-pub fn places() -> Places {
-    Places::default()
-}
-
-impl Places {
-    pub fn add(&mut self, place: Place, tree: Option<Tree>) -> Result<(), String> {
-        match self.0.insert(place.name, tree.map(Arc::new)) {
-            Some(_) => Err(format!("the kind of place {} is there twice", place.name)),
-            None => Ok(()),
-        }
-    }
-    /// The names of the kinds there are.
-    pub fn kinds(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.0.keys().copied()
-    }
-    pub fn knows(&self, name: &str) -> bool {
-        self.0.contains_key(name)
-    }
-    /// The kind of this name.
-    pub fn named(&self, name: &str) -> Option<Place> {
-        let (name, _) = self.0.get_key_value(name)?;
-        Some(Place { name })
-    }
-    /// Whether those of this kind are within each other.
-    pub fn nests(&self, name: &str) -> bool {
-        self.tree(name).is_some()
-    }
-    fn tree(&self, name: &str) -> Option<&Tree> {
-        self.0.get(name).and_then(Option::as_deref)
-    }
-    /// The SQL that says which each of a kind is directly within, where they are within each other.
-    pub(crate) fn parents(&self, name: &str) -> Option<&'static str> {
-        Some(self.tree(name)?.sql)
-    }
-    /// This place and all within it.
-    pub fn within(&self, name: &str, id: Uuid) -> Vec<Uuid> {
-        let mut all = vec![id];
-        if let Some(tree) = self.tree(name) {
-            all.extend(tree.now().below(id));
-        }
-        all
-    }
-    /// Those it is within, the nearest first; read on the connection of who asks where they were moved, for he may hold the last.
-    pub async fn above_in(&self, db: &crate::Reader, at: PlaceAt) -> Result<Vec<Uuid>> {
-        let Some(tree) = self.tree(at.place.name) else {
-            return Ok(Vec::new());
-        };
-        let parents = match tree.have.get() {
-            Some(kept) => kept,
-            None => {
-                let rows = db.rows_of(tree.sql, &[]).await?;
-                tree.have.keep_of(db, Parents::of(rows)?)
-            }
-        };
-        Ok(parents.above(at.id))
-    }
-    /// Places were moved: read them anew before they are asked next.
-    pub fn changed(&self) {
-        for tree in self.0.values().flatten() {
-            tree.have.changed();
-        }
-    }
-    /// Reads what was moved, or never read; nothing while all is as it was.
-    pub async fn fresh(&self, pool: &roka_database::Pool) -> Result<()> {
-        for tree in self.0.values().flatten() {
-            tree.fresh(pool).await?;
-        }
-        Ok(())
-    }
-
-    /// The same places as one transaction sees them: what it moved itself is where it put it. For a judgement made in it
-    /// (who_may); the places kept in memory are not touched.
-    pub async fn read_in(&self, db: &crate::Reader) -> Result<Self> {
-        let mut all = BTreeMap::new();
-        for (name, tree) in &self.0 {
-            let read = match tree {
-                None => None,
-                Some(tree) => {
-                    let parents = Parents::of(db.rows_of(tree.sql, &[]).await?)?;
-                    let read = Tree::new(tree.sql);
-                    read.have.keep(Some(Instant::now()), parents);
-                    Some(Arc::new(read))
-                }
-            };
-            all.insert(*name, read);
-        }
-        Ok(Self(all))
-    }
-}
-
 /// Over which data a role is held.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -384,6 +198,8 @@ pub struct Held {
     only: Option<Arc<BTreeSet<String>>>,
     /// What he may do with some record or other that was shared with him.
     shared: BTreeSet<String>,
+    /// How far each permission goes, once it was asked: a request asks the same of every kind and every operation.
+    reached: Arc<Mutex<HashMap<String, Arc<Reach>>>>,
 }
 
 impl std::fmt::Debug for Held {
@@ -435,6 +251,7 @@ impl Held {
             places,
             only: None,
             shared: BTreeSet::new(),
+            reached: Arc::default(),
         }
     }
     #[must_use]
@@ -448,6 +265,7 @@ impl Held {
     pub fn only(self, permissions: BTreeSet<String>) -> Self {
         Self {
             only: Some(Arc::new(permissions)),
+            reached: Arc::default(),
             ..self
         }
     }
@@ -465,7 +283,17 @@ impl Held {
     }
 
     /// Each grant is weighed whole, its role with its scope; what they give together is all of it.
-    pub fn reach(&self, permission: &str) -> Reach {
+    pub fn reach(&self, permission: &str) -> Arc<Reach> {
+        let mut all = self.reached.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = all.get(permission) {
+            return known.clone();
+        }
+        let reach = Arc::new(self.weighed(permission));
+        all.insert(permission.to_owned(), reach.clone());
+        reach
+    }
+
+    fn weighed(&self, permission: &str) -> Reach {
         let mut reach = Reach::default();
         if !self.lets(permission) {
             return reach;
@@ -492,6 +320,23 @@ impl Held {
             ids.dedup();
         }
         reach
+    }
+
+    /// How far each of these goes. Dozens of permissions reach the same thousands of places: those held by the same grants share
+    /// what is found of them, so it is looked for once, and can be said once.
+    pub fn reaches(&self, permissions: &[&str]) -> Vec<Arc<Reach>> {
+        let mut found: HashMap<Vec<usize>, Arc<Reach>> = HashMap::new();
+        let mut each = Vec::with_capacity(permissions.len());
+        for permission in permissions {
+            let by = |(at, grant): (usize, &Grant)| {
+                let gives = grant.role.all || grant.role.permissions.contains(*permission);
+                (gives && self.lets(permission)).then_some(at)
+            };
+            let by = self.grants.iter().enumerate().filter_map(by).collect();
+            let reach = found.entry(by).or_insert_with(|| self.reach(permission));
+            each.push(reach.clone());
+        }
+        each
     }
 
     /// Whether he holds all that the other holds, as far: so that what he does to the other's account gives him nothing.

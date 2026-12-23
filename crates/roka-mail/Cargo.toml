@@ -19,13 +19,14 @@ base64.workspace = true
 futures-util.workspace = true
 lettre.workspace = true
 roka-core.workspace = true
-roka-database.workspace = true
+roka-words.workspace = true
 roka-files = { workspace = true, optional = true }
 roka-tasks.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
+url.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]

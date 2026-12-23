@@ -5,7 +5,7 @@
     reason = "a test stops where something is not as it should be"
 )]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{StreamExt, future::join_all, stream};
 use roka::prelude::*;
@@ -226,11 +226,12 @@ async fn who_sends_slowly_holds_no_place() {
     let settings = [("APP_REGISTRATION", "open"), ("APP_MAX_REQUESTS", "2")];
     let app = TestApp::start(shop::app(), &settings).await;
     let ann = app.sign_up("ann@example.com").await;
+    let bob = app.sign_up("bob@example.com").await;
     let never = || Body::from_stream(stream::pending::<Result<Vec<u8>, std::io::Error>>());
     let slow = |path: &'static str| {
-        let (ann, anyone) = (ann.clone(), app.anyone());
+        let (bob, anyone) = (bob.clone(), app.anyone());
         tokio::spawn(async move {
-            let who = if path.contains("login") { anyone } else { ann };
+            let who = if path.contains("login") { anyone } else { bob };
             who.raw(Method::POST, path, never(), "application/json")
                 .await
         })
@@ -238,9 +239,19 @@ async fn who_sends_slowly_holds_no_place() {
     let slow: Vec<_> = (0..40)
         .map(|n| slow(["/api/auth/login", "/api/files?name=a.pdf"][n % 2]))
         .collect();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    for _ in 0..20 {
-        ann.get("/api/me").await.ok();
+    // Each has its place until it is seen that nothing comes behind the head: once that is so of all, none is in her way.
+    let from = Instant::now();
+    let mut in_a_row = 0;
+    while in_a_row < 20 {
+        assert!(
+            from.elapsed() < Duration::from_secs(10),
+            "they keep her out"
+        );
+        let done = ann.get("/api/me").await;
+        in_a_row = if done.status == 503 { 0 } else { in_a_row + 1 };
+        if in_a_row > 0 {
+            done.ok();
+        }
     }
     // What comes in pieces comes whole.
     let pieces = paper(100_000)
@@ -263,7 +274,10 @@ async fn who_sends_slowly_holds_no_place() {
 
 /// How large a file is, read through the rule of its record.
 async fn how_large(db: Reader, Path(id): Path<Id<File>>) -> Result<Json<usize>> {
-    let (file, mut coming) = db.file(id).await?;
+    let file = db.file(id).await?;
+    let cx = db.context().clone();
+    drop(db);
+    let (_, mut coming) = roka::files::read(&cx, id).await?;
     let mut size = 0;
     while let Some(some) = coming.next().await {
         size += some.map_err(anyhow::Error::from)?.len();
@@ -341,4 +355,94 @@ async fn a_file_is_read_by_the_rule_of_its_record_and_taken_off_it_is_loose_agai
     app.rounds().await;
     let left: Vec<uuid::Uuid> = app.sql("SELECT id FROM roka_files.file", &[]).await;
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// One person has only so much lying about that nothing uses, and so many on their way at once; what he does not want he lets go of.
+#[tokio::test]
+async fn one_person_does_not_fill_the_disk_nor_take_every_place() {
+    let app = shop::app().files(|files| files.loose = 100_000);
+    let app = TestApp::start(app, &[("APP_REGISTRATION", "open")]).await;
+    let (ann, bob) = (
+        app.sign_up("ann@example.com").await,
+        app.sign_up("bob@example.com").await,
+    );
+    let mut sent = Vec::new();
+    for name in ["a.pdf", "b.pdf"] {
+        let file = ann.upload(name, paper(60_000)).await.ok();
+        sent.push(format!("/api/files/{}", file["id"].as_str().unwrap()));
+    }
+    let no = ann.upload("c.pdf", paper(60_000)).await;
+    no.refused(429, "too_many_loose");
+    bob.upload("c.pdf", paper(60_000)).await.ok();
+    bob.delete(&sent[0]).await.refused(404, "not_found");
+    ann.delete(&sent[0]).await.ok();
+    ann.delete(&sent[0]).await.refused(404, "not_found");
+    ann.get(&sent[0]).await.refused(404, "not_found");
+    let left: Vec<i64> = app.sql("SELECT count(*) FROM roka_files.file", &[]).await;
+    assert_eq!(left, [2]);
+    ann.upload("c.pdf", paper(10_000)).await.ok();
+    // On their way at once.
+    let never = || Body::from_stream(stream::pending::<Result<Vec<u8>, std::io::Error>>());
+    let slow: Vec<_> = (0..4)
+        .map(|_| {
+            let (bob, body) = (bob.clone(), never());
+            tokio::spawn(async move { bob.raw(Method::POST, "/api/files?name=a", body, "").await })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let no = bob.upload("d.pdf", paper(10)).await;
+    assert!(no.headers.contains_key("retry-after"));
+    no.refused(429, "too_many_at_once");
+    ann.upload("d.pdf", paper(10_000)).await.ok();
+    slow.iter().for_each(tokio::task::JoinHandle::abort);
+}
+
+/// The store takes its time: who waits for it holds no connection to the database, and all else goes on.
+#[tokio::test]
+async fn who_waits_for_the_store_holds_no_connection() {
+    let settings = [
+        ("APP_REGISTRATION", "open"),
+        ("APP_DB_MAX_CONNS", "2"),
+        ("APP_MAX_REQUESTS", "40"),
+    ];
+    let app = shop::app();
+    let slow = axum::Router::new().fallback(async || {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        "late"
+    });
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://k:s@{}/files", door.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(door, slow).await });
+    let settings = [&settings[..], &[("APP_FILES", at.as_str())]].concat();
+    let app = TestApp::start(app, &settings).await;
+    let ann = app.sign_up("ann@example.com").await;
+    let account: uuid::Uuid = ann.account().await.parse().unwrap();
+    let file = uuid::Uuid::new_v4();
+    let db = app.program.cx.write.get().await.unwrap();
+    db.execute(
+        "INSERT INTO roka_files.file (id, name, type, size, sent_by, sent_at) VALUES ($1, 'a.pdf', 'application/pdf', 4, $2, now())",
+        &[&file, &account],
+    )
+    .await
+    .unwrap();
+    drop(db);
+    let waits: Vec<_> = (0..10)
+        .map(|_| {
+            let ann = ann.clone();
+            tokio::spawn(async move { ann.bytes(&format!("/api/files/{file}")).await })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let begun = Instant::now();
+    for _ in 0..5 {
+        ann.get("/api/me").await.ok();
+    }
+    assert!(
+        begun.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        begun.elapsed()
+    );
+    for one in waits {
+        assert_eq!(one.await.unwrap().0, 200);
+    }
 }

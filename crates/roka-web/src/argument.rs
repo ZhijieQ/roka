@@ -34,6 +34,10 @@ pub struct Described {
     pub body: Option<Value>,
     /// The body is taken as it comes, not read whole first.
     pub streamed: bool,
+    /// All of the answer can be had as a file too (`Accept: text/csv`).
+    pub exported: bool,
+    /// It lists by what is behind the question mark, page by page.
+    pub lists: bool,
 }
 
 /// Something a handler takes out of a request. What it looks like is worked out once, when the program starts.
@@ -47,11 +51,12 @@ pub trait Argument: Send + Sized + 'static {
     fn take(plan: &Self::Plan, from: &Incoming) -> Result<Self>;
 }
 
-fn read<T: DeserializeOwned>(shape: &Shape, value: Value) -> Result<T> {
+fn read<T: DeserializeOwned>(shape: &Shape, mut value: Value) -> Result<T> {
     let faults = shape.check(&value);
     if !faults.is_empty() {
         return Err(Refusal::invalid(faults).into());
     }
+    shape.cut_times(&mut value);
     serde_json::from_value(value).map_err(|error| {
         // Only a type that reads itself more strictly than its schema says.
         tracing::debug!(%error, "input");
@@ -93,7 +98,7 @@ impl<T: DeserializeOwned + Schema + Send + 'static> Argument for Query<T> {
     fn plan(described: &mut Described) -> Result<Shape, String> {
         let schema = T::schema();
         let shape = Shape::new(&schema)?;
-        let Shape::Object(members) = &shape else {
+        let Shape::Object { members, .. } = &shape else {
             return Err("Query takes a struct".to_owned());
         };
         for member in members {
@@ -117,7 +122,7 @@ impl<T: DeserializeOwned + Schema + Send + 'static> Argument for Path<T> {
         let schema = T::schema();
         let shape = Shape::new(&schema)?;
         let (mut taken, names) = (Vec::new(), described.names.clone());
-        if let Shape::Object(members) = &shape {
+        if let Shape::Object { members, .. } = &shape {
             for member in members {
                 taken.push((
                     member.name.clone(),
@@ -140,7 +145,7 @@ impl<T: DeserializeOwned + Schema + Send + 'static> Argument for Path<T> {
 
     fn take(shape: &Shape, from: &Incoming) -> Result<Self> {
         let value = match (shape, from.path.as_slice()) {
-            (Shape::Object(_), words) => shape.from_words(words),
+            (Shape::Object { .. }, words) => shape.from_words(words),
             (_, [(_, word)]) => shape.from_word(word),
             (_, _) => Value::Null,
         };
@@ -189,10 +194,32 @@ impl Argument for Upload {
     }
 }
 
+/// Whether he asks for a file for a spreadsheet.
+pub(crate) struct AsFile(pub bool);
+
+impl Argument for AsFile {
+    type Plan = ();
+    fn plan(_: &mut Described) -> Result<(), String> {
+        Ok(())
+    }
+    fn take((): &(), from: &Incoming) -> Result<Self> {
+        let accepts = from.headers.get_all(header::ACCEPT).iter();
+        let mut accepts = accepts
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','));
+        let is_csv = |one: &str| {
+            let kind = one.split(';').next().unwrap_or_default().trim();
+            kind.eq_ignore_ascii_case("text/csv")
+        };
+        Ok(Self(accepts.any(is_csv)))
+    }
+}
+
 /// For a handler that lists by itself: `db.list(&listing, &query)`.
 impl Argument for ListQuery {
     type Plan = ();
-    fn plan(_: &mut Described) -> Result<(), String> {
+    fn plan(described: &mut Described) -> Result<(), String> {
+        described.lists = true;
         Ok(())
     }
     fn take((): &(), from: &Incoming) -> Result<Self> {

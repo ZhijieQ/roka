@@ -1,17 +1,19 @@
 //! What is asked of the database for a caller, and what is changed in it: a transaction with all that goes with it.
 
+mod belongs;
 mod guard;
 mod numbers;
 mod parts;
 mod personal;
 mod places;
 mod read;
+mod together;
 mod touched;
 mod unchecked;
 mod write;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Deref,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -34,17 +36,24 @@ use tokio_postgres::error::SqlState;
 
 use crate::{
     Access, Account, Action, Caller, Context, Error, Id, Once, Params, Permission, PlaceAt, Reach,
-    Record, Refusal, Result, Rule, Topic, error::Earlier, once::Kept, rule::Asked, run::Answered,
+    Record, Refusal, Result, Rule, Topic,
+    error::Earlier,
+    once::Kept,
+    rule::Asked,
+    run::{Answered, Weighed},
 };
 
 /// What a statement is given, in the order of its `$1`, `$2`.
 pub(crate) type Asking<'a> = &'a [&'a (dyn ToSql + Sync)];
 
+pub use together::Together;
 pub use unchecked::Unchecked;
 pub use write::Key;
 
 use numbers::Numbered;
-use touched::{AllTouched, Touched};
+use together::Gathered;
+use touched::AllTouched;
+pub(crate) use touched::Touched;
 
 /// Looks into the database for somebody: it sees one moment throughout, and what it opens or lists by a [`Resource`] is only
 /// what he may see.
@@ -74,8 +83,9 @@ pub(crate) struct Inner {
     /// It sees the database as it was at this moment or later; none on a copy, which is behind by nobody knows how much.
     from: Option<Instant>,
     db: roka_database::Tx,
-    /// Sent together with the first statement; until that has come back no other is sent.
-    opening: tokio::sync::Mutex<Option<Opening>>,
+    /// The request, where it may come again: whether it was answered before is asked with the first statement, and until that is
+    /// known no other is sent.
+    once: tokio::sync::Mutex<Option<Once>>,
     /// What was answered to this request before.
     answered: Mutex<Option<Kept>>,
     /// A statement went wrong: the database does nothing more in this transaction.
@@ -83,27 +93,27 @@ pub(crate) struct Inner {
     /// What went wrong first.
     first: Mutex<Option<Earlier>>,
     /// It was asked whether the permission of the route goes as far as what this is about.
-    weighed: AtomicBool,
+    weighed: Weighed,
     watched: Mutex<BTreeSet<Topic>>,
+    /// What this transaction has changed: told once it is committed.
+    changed: Mutex<BTreeSet<Topic>>,
     /// Of a transaction that changes something: what is done with what was read in it, once it is committed. None: it only looks.
     after: Option<Mutex<Vec<Box<dyn FnOnce() + Send + Sync>>>>,
     /// The records this transaction locked or made, by table: their parts are its to read ([`Reader::parts_of`]).
     held: Mutex<std::collections::HashSet<(&'static str, Uuid)>>,
 }
 
-struct Opening {
-    once: Option<Once>,
-}
-
 /// What goes with the commit.
 #[derive(Default)]
 pub(crate) struct Changes {
     last: Batch,
-    /// Records as they were when they were locked.
-    before: HashMap<(&'static str, Uuid), Json>,
+    /// Records as they were when they were locked, as he sees them.
+    before: HashMap<(&'static str, Uuid), Before>,
     /// Records this transaction made: nobody else sees them before the commit, so they are its to change, and only their ids
     /// are kept (a transaction may make many).
     created: std::collections::HashSet<(&'static str, Uuid)>,
+    /// What each of those names that is then its own ([`crate::Belonging`]), where it names any.
+    named: HashMap<(&'static str, Uuid), Vec<Uuid>>,
     /// Why a record was locked past what the caller sees ([`Unchecked::lock`]): said in the audit of what becomes of it.
     unchecked: HashMap<(&'static str, Uuid), &'static str>,
     /// Their fields the caller does not see whole.
@@ -111,7 +121,6 @@ pub(crate) struct Changes {
     touched: AllTouched,
     /// A statement of one's own changed rows.
     changed: bool,
-    topics: BTreeSet<Topic>,
     notes: Map<String, Json>,
     /// Records `If-Match` was compared with: once each, when first locked; what this transaction saved since is no change of
     /// somebody else's.
@@ -121,6 +130,18 @@ pub(crate) struct Changes {
     mistake: Option<String>,
     /// Gapless numbers to be taken with the commit ([`Tx::gapless_number`]), of records still there then.
     numbered: Vec<Numbered>,
+    /// What goes with the commit in one statement for all of a sort ([`Tx::together`]), by the name of the sort.
+    together: BTreeMap<&'static str, Box<dyn Gathered>>,
+}
+
+/// A record as it was when it was locked.
+pub(crate) struct Before {
+    /// As he sees it: what he gives back is compared with this.
+    seen: Json,
+    /// As it is, where he does not see all of it: what is kept of it when it goes.
+    whole: Option<Json>,
+    /// What is kept sealed in it, by field: as JSON any two look alike.
+    sealed: Vec<Option<Vec<u8>>>,
 }
 
 /// What the names of Roka's own in the detail of the audit begin with.
@@ -133,27 +154,24 @@ async fn on_copy(
     copy: &roka_database::Pool,
     most: std::time::Duration,
 ) -> Result<Option<roka_database::Tx>> {
-    let look = roka_database::Mode::Look;
-    let first = roka_database::Tx::begin(&cx.write, look).await?;
     let now = "SELECT pg_current_wal_flush_lsn()::text";
-    let rows = roka_database::rows(first.db().await?, now, &[]).await?;
+    let rows = roka_database::rows(&cx.write.get().await?, now, &[]).await?;
     let at: String = rows
         .first()
         .ok_or_else(|| anyhow!("no answer"))?
         .try_get(0)?;
-    drop(first);
     let begun = Instant::now();
     loop {
-        // What a transaction sees is fixed with its first statement: each look is one of its own.
-        let db = roka_database::Tx::begin(copy, look).await?;
+        // Asked before the transaction begins: what that sees is fixed with its first statement, and has to be of later.
+        let db = copy.get().await?;
         let has = "SELECT NOT pg_is_in_recovery() OR coalesce(pg_last_wal_replay_lsn() >= $1::text::pg_lsn, false)";
-        let rows = roka_database::rows(db.db().await?, has, &[&at]).await?;
+        let rows = roka_database::rows(&db, has, &[&at]).await?;
         if rows
             .first()
             .ok_or_else(|| anyhow!("no answer"))?
             .try_get(0)?
         {
-            return Ok(Some(db));
+            return Ok(Some(roka_database::Tx::on(db, roka_database::Mode::Look)));
         }
         drop(db);
         if begun.elapsed() >= most {
@@ -211,16 +229,17 @@ impl Reader {
             after: writes.then(Mutex::default),
             cx: cx.clone(),
             caller,
+            weighed: action.weighed.clone().unwrap_or_default(),
             action,
             now: cx.now(),
             from,
             db,
-            opening: tokio::sync::Mutex::new(Some(Opening { once })),
+            once: tokio::sync::Mutex::new(once),
             answered: Mutex::default(),
             broken: AtomicBool::new(false),
             first: Mutex::default(),
-            weighed: AtomicBool::new(false),
             watched: Mutex::default(),
+            changed: Mutex::default(),
             held: Mutex::default(),
         }))
     }
@@ -250,6 +269,11 @@ impl Reader {
     pub fn sees_from(&self) -> Option<Instant> {
         self.0.from.filter(|_| self.0.after.is_none())
     }
+    /// Whether this transaction has told of this change ([`Tx::changed`]): what is kept in memory of it is what was before.
+    pub fn has_changed(&self, topic: impl FnOnce() -> Topic) -> bool {
+        let changed = locked(&self.0.changed);
+        !changed.is_empty() && changed.contains(&topic())
+    }
     /// The same in a transaction too: what is read there may be kept only [`Reader::once_true`].
     pub(crate) fn began(&self) -> Option<Instant> {
         self.0.from
@@ -267,6 +291,16 @@ impl Reader {
         self.0.cx.shared()
     }
 
+    /// From here on it sees the database as it is by the next statement: for what is read up to a point that had to be taken by a
+    /// look of its own. What was read before is of another moment.
+    pub fn look_anew(&self) -> Result<()> {
+        if self.0.after.is_some() {
+            return Err(anyhow!("a transaction sees what others commit anyway").into());
+        }
+        self.0.db.look_anew();
+        Ok(())
+    }
+
     /// The first that went wrong is what is told, whichever statement after it is asked.
     fn failed(&self, error: roka_database::Error) -> Error {
         self.0.broken.store(true, Ordering::Release);
@@ -276,6 +310,7 @@ impl Reader {
         {
             let earlier = Earlier {
                 state: earlier.state.clone(),
+                collided: earlier.collided,
                 said: earlier.said.clone(),
             };
             return anyhow::Error::new(earlier).into();
@@ -283,67 +318,51 @@ impl Reader {
         if first.is_none() {
             *first = Some(Earlier {
                 state: error.code().cloned(),
+                collided: error.is_well_again(),
                 said: error.to_string(),
             });
         }
         error.into()
     }
 
-    /// Sends several statements in one trip; with them, if they are the first, what begins the transaction.
+    /// Sends several statements in one trip.
     pub(crate) async fn send_batch(&self, batch: Batch) -> Result<Vec<Got>> {
-        let mut opening = self.0.opening.lock().await;
-        if matches!(&*opening, Some(Opening { once: Some(_) })) {
-            // What has to be known before anything is done goes first, by itself.
-            drop(opening);
-            self.send(None).await?;
-            return Box::pin(self.send_batch(batch)).await;
-        }
-        // The transaction begins with these: the database is told so before them in the same trip.
-        let _beginning = opening.take();
-        self.0
-            .db
-            .send(batch)
-            .await
-            .map_err(|error| self.failed(error))
+        // What has to be known before anything is done goes first, by itself.
+        self.send(None).await?;
+        let sent = self.0.db.send(batch).await;
+        sent.map_err(|error| self.failed(error))
     }
 
-    /// Sends one statement; with it, if it is the first, what begins the transaction.
+    /// Sends one statement; with it, if it is the first, what has to be known before anything is done.
     async fn send(&self, ask: Option<Ask<'_>>) -> Result<Option<Got>> {
-        let mut opening = self.0.opening.lock().await;
-        let result = match opening.take() {
-            None => {
-                drop(opening);
-                let Some(ask) = ask else { return Ok(None) };
-                self.0.db.ask(Batch::default(), ask).await
-            }
-            Some(Opening { once }) => {
-                let mut before = Batch::default();
-                if let Some(once) = &once {
-                    once.lock(&mut before);
-                    // What is done from here can be undone alone, so that a refusal is kept under the same lock.
-                    before.say("SAVEPOINT work");
-                }
-                let result = match ask {
-                    Some(ask) => self.0.db.ask(before, ask).await,
-                    None => self.0.db.send(before).await,
-                };
-                match (once, result) {
-                    (Some(once), Ok(mut got)) => {
-                        let last = (got.len() > 3).then(|| got.pop()).flatten();
-                        if let Some(kept) = once.before(got.remove(1))? {
-                            *locked(&self.0.answered) = Some(kept);
-                            return Err(anyhow!(Answered).into());
-                        }
-                        Ok(last.into_iter().collect())
-                    }
-                    (_, result) => result,
-                }
-            }
+        let mut first = self.0.once.lock().await;
+        let Some(once) = &*first else {
+            drop(first);
+            let Some(ask) = ask else { return Ok(None) };
+            let sent = self.0.db.ask(Batch::default(), ask).await;
+            return sent
+                .map(|mut got| got.pop())
+                .map_err(|error| self.failed(error));
         };
-        match result {
-            Ok(mut got) => Ok(got.pop()),
-            Err(error) => Err(self.failed(error)),
+        let mut before = Batch::default();
+        once.lock(&mut before);
+        // What is done from here can be undone alone, so that a refusal is kept under the same lock.
+        before.say("SAVEPOINT work");
+        let asks = ask.is_some();
+        let sent = match ask {
+            Some(ask) => self.0.db.ask(before, ask).await,
+            None => self.0.db.send(before).await,
+        };
+        let mut got = sent.map_err(|error| self.failed(error))?;
+        let last = asks.then(|| got.pop()).flatten();
+        let kept = once.before(got.remove(1))?;
+        // Only now: where nobody waited for it, it is still to be asked.
+        *first = None;
+        if let Some(kept) = kept {
+            *locked(&self.0.answered) = Some(kept);
+            return Err(anyhow!(Answered).into());
         }
+        Ok(last)
     }
 
     pub(crate) async fn rows_of(&self, sql: &str, with: Asking<'_>) -> Result<Vec<Row>> {
@@ -368,12 +387,12 @@ impl Reader {
     /// A statement of one's own may not be over the table of a [`Resource`]: that goes by `find`, `lock`, a listing,
     /// `all_visible`, `save`, which keep to what he may see and write the audit. Where it has to, `unchecked("why")`.
     pub async fn all<T: Record>(&self, sql: &str, with: Asking<'_>) -> Result<Vec<T>> {
-        self.over_none(sql, None)?;
+        self.over_none(sql, &[])?;
         self.all_of(sql, with).await
     }
     /// The first row of a query, if there is one.
     pub async fn maybe<T: Record>(&self, sql: &str, with: Asking<'_>) -> Result<Option<T>> {
-        self.over_none(sql, None)?;
+        self.over_none(sql, &[])?;
         self.maybe_of(sql, with).await
     }
     /// The first row of a query; 404 where there is none.
@@ -384,7 +403,7 @@ impl Reader {
     }
     /// The one value of a query; 404 where there is no row.
     pub async fn scalar<V: for<'a> FromSql<'a>>(&self, sql: &str, with: Asking<'_>) -> Result<V> {
-        self.over_none(sql, None)?;
+        self.over_none(sql, &[])?;
         self.scalar_of(sql, with).await
     }
 
@@ -429,25 +448,19 @@ impl Reader {
         if let Access::Needs(needed) = self.0.action.access
             && rule.permissions().contains(&needed)
         {
-            self.0.weighed.store(true, Ordering::Release);
+            self.0.weighed.say();
         }
         says
     }
 
     /// How far a permission goes for him.
-    pub fn reach(&self, permission: Permission) -> Reach {
-        if self.0.caller.is_system() {
-            return Reach {
-                everything: true,
-                ..Reach::default()
-            };
-        }
-        self.0.caller.held.reach(permission.name)
+    pub fn reach(&self, permission: Permission) -> Arc<Reach> {
+        self.0.caller.reach(permission)
     }
 
-    fn weigh(&self, permission: Permission) -> Reach {
+    fn weigh(&self, permission: Permission) -> Arc<Reach> {
         if self.0.action.access == Access::Needs(permission) {
-            self.0.weighed.store(true, Ordering::Release);
+            self.0.weighed.say();
         }
         self.reach(permission)
     }
@@ -506,18 +519,7 @@ impl Reader {
     /// A route that needs a permission has to say over what it is needed. One that forgets it lets in nobody but who holds it over
     /// everything: else a role in one place would do in all.
     pub fn check_weighed(&self) -> Result<()> {
-        let Access::Needs(permission) = self.0.action.access else {
-            return Ok(());
-        };
-        if self.0.weighed.load(Ordering::Acquire) || self.reach(permission).everything {
-            return Ok(());
-        }
-        tracing::error!(
-            action = %self.0.action.name,
-            permission = permission.name,
-            "never asked over what the permission is held: refused; use require, or a rule with may"
-        );
-        Err(Refusal::not_allowed("out_of_scope", permission.name).into())
+        self.0.weighed.check(&self.0.caller, &self.0.action)
     }
 }
 
@@ -555,7 +557,7 @@ impl Tx {
 
     /// Sends one statement and gives how many rows it changed.
     pub async fn execute(&self, sql: &str, with: Asking<'_>) -> Result<u64> {
-        self.over_none(sql, None)?;
+        self.over_none(sql, &[])?;
         self.execute_of(sql, with).await
     }
 
@@ -595,7 +597,7 @@ impl Tx {
 
     /// Tells whoever watches it that something has changed, once this is committed.
     pub fn changed(&self, topic: impl Into<Topic>) {
-        self.changes().topics.insert(topic.into());
+        locked(&self.reader.0.changed).insert(topic.into());
     }
 
     /// Places were put within others, or moved out: every instance reads them anew, this one at once.
@@ -644,7 +646,7 @@ impl Tx {
         add(&mut more);
         let over = more
             .statements()
-            .find_map(|sql| self.over_none(sql, None).err());
+            .find_map(|sql| self.over_none(sql, &[]).err());
         let mut changes = self.changes();
         match over {
             Some(over) => {
@@ -703,9 +705,17 @@ impl Tx {
             || !all.touched.is_empty()
             || !all.notes.is_empty()
             || !all.numbered.is_empty()
+            || !all.together.is_empty()
             || !all.last.is_empty();
-        for n in std::mem::take(&mut all.numbered) {
+        // What others may wait for comes in the same order whoever sends it, so that no two wait for each other: the numbers by
+        // their numbering, then each sort of what goes together, which orders its own.
+        let mut numbered = std::mem::take(&mut all.numbered);
+        numbered.sort_by(|a, b| a.order().cmp(&b.order()));
+        for n in numbered {
             n.into_batch(&mut all.last);
+        }
+        for (_, sort) in std::mem::take(&mut all.together) {
+            sort.into_batch(&mut all.last);
         }
         for does in self
             .reader
@@ -716,17 +726,18 @@ impl Tx {
         {
             all.last.after(does);
         }
-        (all.last, all.touched.into_vec(), all.topics, all.notes, any)
+        let topics = std::mem::take(&mut *locked(&self.reader.0.changed));
+        (all.last, all.touched.into_vec(), topics, all.notes, any)
     }
     pub(crate) async fn finish(&self, last: Batch) -> Result<()> {
-        self.reader.0.db.finish(last).await?;
-        Ok(())
+        let ended = self.reader.0.db.commit(last).await;
+        ended.map(drop).map_err(|error| self.failed(error))
     }
 
     /// Does the last of it like [`Self::finish`], and then undoes everything.
     pub(crate) async fn undo(&self, last: Batch) -> Result<()> {
-        self.reader.0.db.undo(last).await?;
-        Ok(())
+        let ended = self.reader.0.db.undo(last).await;
+        ended.map_err(|error| self.failed(error))
     }
 }
 

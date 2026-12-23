@@ -37,7 +37,7 @@ fn shelves() -> Module {
     Module::new("shelves")
         .tells::<Shelved>()
         .asks::<HowMany>()
-        .routes([post("/api/shelves", SIGNED_IN, shelve)])
+        .routes([post("/api/shelves", SIGNED_IN, shelve).refuses(&["not_beside_food"])])
 }
 
 fn counts() -> Module {

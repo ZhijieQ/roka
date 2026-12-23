@@ -27,8 +27,8 @@ pub trait Record: Sized + Send + Sync + 'static {
     const WHOLE: bool;
     /// Fields that are left out of the audit.
     const SECRET: &'static [&'static str];
-    /// Fields that are kept sealed ([`crate::Sealed`]).
-    const SEALED: &'static [&'static str];
+    /// Fields that are kept sealed ([`crate::Sealed`]), each with whether it is found by a mark ([`crate::Marked`]).
+    const SEALED: &'static [(&'static str, bool)];
     /// Fields that are personal data of whom the record is about (`#[record(personal)]`): what the audit kept of them goes with him.
     const PERSONAL: &'static [&'static str];
     /// What each of those becomes when the account it is of goes: `NULL` or `''`.
@@ -37,7 +37,13 @@ pub trait Record: Sized + Send + Sync + 'static {
     fn fields() -> &'static [(&'static str, usize)];
     /// The columns of all fields, in order.
     fn columns() -> &'static [String];
+    /// How each of those columns has to be, in order.
+    fn kept() -> Vec<Kept>;
+    /// Its fields that hold the id of another record, the field `id` not among them.
+    fn points() -> &'static [Pointer];
     fn read(row: &Row) -> Result<Self, PgError>;
+    /// The same out of columns named `whole <column>`, which stand at the end: what is there, where he who asks does not see all.
+    fn read_whole(row: &Row) -> Result<Self, PgError>;
     fn write(&self, into: &mut Vec<Param>);
     /// What is in its field `id`, if it has one that is an id.
     fn id(&self) -> Option<Uuid> {
@@ -45,6 +51,84 @@ pub trait Record: Sized + Send + Sync + 'static {
     }
     /// The id in the field of this name, if it has one that holds an id.
     fn uuid_in(&self, field: &str) -> Option<Uuid>;
+    /// The field of this name, if it is a whole number of eight bytes.
+    fn number_in(&mut self, field: &str) -> Option<&mut i64>;
+}
+
+/// A field that holds the id of another record.
+#[derive(Clone, Copy, Debug)]
+pub struct Pointer {
+    pub field: &'static str,
+    /// The type it is the id of, as the code calls it.
+    pub to: &'static str,
+    /// Which types of file it takes (`#[record(types = PICTURES)]`), where that is less than all the system takes.
+    pub types: Option<&'static [&'static str]>,
+    /// The file belongs to another record, and is only named here (`#[record(elsewhere)]`).
+    pub elsewhere: bool,
+}
+
+/// What a column has to be for a field to be kept in it.
+#[derive(Clone)]
+pub struct Kept {
+    /// The field, which has more columns than this one if it is a [`Money`] or a [`Quantity`].
+    pub field: &'static str,
+    pub column: String,
+    /// The field can be empty.
+    pub optional: bool,
+    /// It is, for those it is hidden from ([`crate::hidden`]): whether anything is empty in the table it does not say.
+    pub hidden: bool,
+    /// The words it can be, where it is one of a few the program has.
+    pub words: &'static [&'static str],
+    /// Whether it can be read out of a column of this type, and written into one.
+    pub reads: fn(&Type) -> bool,
+    pub writes: fn(&Type) -> bool,
+}
+
+impl Kept {
+    /// A value of type `T` in the column this field has with this added to its name.
+    pub fn of<T: ToSql + FromSql<'static>>(
+        field: &'static str,
+        suffix: &str,
+        optional: bool,
+    ) -> Self {
+        Self {
+            field,
+            column: format!("{field}{suffix}"),
+            optional,
+            hidden: false,
+            words: &[],
+            reads: <T as FromSql>::accepts,
+            writes: <T as ToSql>::accepts,
+        }
+    }
+    /// The type a column made for it has, as SQL says it; none where it is a type of the system's own that none of the usual fits.
+    pub fn usual(&self) -> Option<&'static str> {
+        let usual = [
+            (Type::TEXT, "text"),
+            (Type::BOOL, "boolean"),
+            (Type::INT2, "smallint"),
+            (Type::INT4, "integer"),
+            (Type::INT8, "bigint"),
+            (Type::FLOAT4, "real"),
+            (Type::FLOAT8, "double precision"),
+            (Type::NUMERIC, "numeric"),
+            (Type::DATE, "date"),
+            (Type::TIME, "time"),
+            (Type::TIMESTAMPTZ, "timestamptz"),
+            (Type::TIMESTAMP, "timestamp"),
+            (Type::UUID, "uuid"),
+            (Type::JSONB, "jsonb"),
+            (Type::BYTEA, "bytea"),
+            (Type::INET, "inet"),
+            (Type::TEXT_ARRAY, "text[]"),
+            (Type::UUID_ARRAY, "uuid[]"),
+            (Type::INT8_ARRAY, "bigint[]"),
+        ];
+        let mut fits = usual
+            .into_iter()
+            .filter(|(ty, _)| (self.reads)(ty) && (self.writes)(ty));
+        fits.next().map(|(_, name)| name)
+    }
 }
 
 /// What a field of a [`Record`] can be: kept in the column of its name, or in several as [`Money`] is (`price` and
@@ -68,6 +152,8 @@ pub trait Field: Sized {
                 .map(|suffix| format!("{name}{suffix}")),
         );
     }
+    /// What each of those columns has to be.
+    fn kept(field: &'static str, into: &mut Vec<Kept>);
     fn read(row: &Row, name: &str, at: &mut usize) -> Result<Self, PgError>;
     fn write(&self, into: &mut Vec<Param>);
     /// How it stands in a statement, for each of its columns: as parameters.
@@ -99,6 +185,13 @@ pub trait Field: Sized {
     fn uuid(&self) -> Option<Uuid> {
         None
     }
+    /// The type it is the id of, where it is one.
+    fn points_to() -> Option<&'static str> {
+        None
+    }
+    fn number(&mut self) -> Option<&mut i64> {
+        None
+    }
 }
 
 /// A value kept in one column. A type of one's own with `ToSql` and `FromSql` is one by an empty `impl`.
@@ -106,10 +199,18 @@ pub trait Single: ToSql + for<'a> FromSql<'a> + Clone + Send + Sync + 'static {
     const RANGED: bool = false;
     const OPTIONAL: bool = false;
     const FEW: bool = false;
+    /// The words it can be, where it is one of a few the program has.
+    const WORDS: &'static [&'static str] = &[];
     fn parse(_: &str) -> Option<Self> {
         None
     }
     fn uuid(&self) -> Option<Uuid> {
+        None
+    }
+    fn points_to() -> Option<&'static str> {
+        None
+    }
+    fn number(&mut self) -> Option<&mut i64> {
         None
     }
     /// The word it is, where it is one of a few the program has: it stands in a statement itself, so that an index of only some
@@ -133,6 +234,12 @@ impl<T: Single> Field for T {
     const OPTIONAL: bool = <T as Single>::OPTIONAL;
     const FEW: bool = <T as Single>::FEW;
 
+    fn kept(field: &'static str, into: &mut Vec<Kept>) {
+        into.push(Kept {
+            words: T::WORDS,
+            ..Kept::of::<T>(field, "", <T as Single>::OPTIONAL)
+        });
+    }
     fn read(row: &Row, name: &str, at: &mut usize) -> Result<Self, PgError> {
         one(row, name, "", at)
     }
@@ -141,6 +248,12 @@ impl<T: Single> Field for T {
     }
     fn uuid(&self) -> Option<Uuid> {
         <T as Single>::uuid(self)
+    }
+    fn points_to() -> Option<&'static str> {
+        <T as Single>::points_to()
+    }
+    fn number(&mut self) -> Option<&mut i64> {
+        <T as Single>::number(self)
     }
     fn marks(&self, params: &mut Params) -> Vec<String> {
         vec![match self.word() {
@@ -199,8 +312,17 @@ macro_rules! single {
         }
     )*};
 }
-single!(true: i16, i32, i64, f32, f64, Date, DateTime, Decimal, Time, Timestamp);
+single!(true: i16, i32, f32, f64, Date, DateTime, Decimal, Time, Timestamp);
 single!(false: String);
+impl Single for i64 {
+    const RANGED: bool = true;
+    fn parse(raw: &str) -> Option<Self> {
+        raw.parse().ok()
+    }
+    fn number(&mut self) -> Option<&mut i64> {
+        Some(self)
+    }
+}
 impl Single for bool {
     const FEW: bool = true;
     fn parse(raw: &str) -> Option<Self> {
@@ -228,6 +350,7 @@ impl Single for std::net::IpAddr {}
 impl Single for Vec<u8> {}
 impl Single for Vec<String> {}
 impl Single for Vec<Uuid> {}
+impl Single for Vec<i64> {}
 impl<T: Serialize + DeserializeOwned + std::fmt::Debug + Clone + Send + Sync + 'static> Single
     for tokio_postgres::types::Json<T>
 {
@@ -236,12 +359,16 @@ impl<T: Single> Single for Option<T> {
     const RANGED: bool = T::RANGED;
     const OPTIONAL: bool = true;
     const FEW: bool = T::FEW;
+    const WORDS: &'static [&'static str] = T::WORDS;
 
     fn parse(raw: &str) -> Option<Self> {
         T::parse(raw).map(Some)
     }
     fn uuid(&self) -> Option<Uuid> {
         self.as_ref()?.uuid()
+    }
+    fn points_to() -> Option<&'static str> {
+        T::points_to()
     }
     fn word(&self) -> Option<&'static str> {
         self.as_ref()?.word()
@@ -253,6 +380,10 @@ impl Field for Money {
     const RANGED: bool = true;
     const WRITTEN: &'static str = "currency and amount, `EUR:1250`";
 
+    fn kept(field: &'static str, into: &mut Vec<Kept>) {
+        into.push(Kept::of::<i64>(field, "", false));
+        into.push(Kept::of::<String>(field, "_currency", false));
+    }
     fn read(row: &Row, name: &str, at: &mut usize) -> Result<Self, PgError> {
         Ok(Self {
             amount: one(row, name, "", at)?,
@@ -279,6 +410,10 @@ impl Field for Option<Money> {
     const RANGED: bool = true;
     const WRITTEN: &'static str = Money::WRITTEN;
 
+    fn kept(field: &'static str, into: &mut Vec<Kept>) {
+        into.push(Kept::of::<i64>(field, "", true));
+        into.push(Kept::of::<String>(field, "_currency", true));
+    }
     fn read(row: &Row, name: &str, at: &mut usize) -> Result<Self, PgError> {
         let amount: Option<i64> = one(row, name, "", at)?;
         let currency: Option<String> = one(row, name, "_currency", at)?;
@@ -301,6 +436,10 @@ impl Field for Quantity {
     const RANGED: bool = true;
     const WRITTEN: &'static str = "unit and amount, `kg:12.5`";
 
+    fn kept(field: &'static str, into: &mut Vec<Kept>) {
+        into.push(Kept::of::<Decimal>(field, "", false));
+        into.push(Kept::of::<String>(field, "_unit", false));
+    }
     fn read(row: &Row, name: &str, at: &mut usize) -> Result<Self, PgError> {
         Ok(Self {
             amount: one(row, name, "", at)?,
@@ -327,6 +466,10 @@ impl Field for Option<Quantity> {
     const RANGED: bool = true;
     const WRITTEN: &'static str = Quantity::WRITTEN;
 
+    fn kept(field: &'static str, into: &mut Vec<Kept>) {
+        into.push(Kept::of::<Decimal>(field, "", true));
+        into.push(Kept::of::<String>(field, "_unit", true));
+    }
     fn read(row: &Row, name: &str, at: &mut usize) -> Result<Self, PgError> {
         let amount: Option<Decimal> = one(row, name, "", at)?;
         let unit: Option<String> = one(row, name, "_unit", at)?;
@@ -398,6 +541,10 @@ pub trait Part: Record {
     const OF: &'static str;
     /// The order they are given in: columns, as SQL has them after ORDER BY.
     const ORDER_BY: &'static str;
+    /// The fields that tell one from the others of the same record, by their names: `&["id"]`, `&["line_no"]`. One of which the
+    /// rest is another is changed then ([`crate::Tx::replace_parts`]), and rows of other tables that point at it stay. Without
+    /// them it is taken away and a new one put in.
+    const KEY: &'static [&'static str] = &[];
     type Of: crate::Resource;
     /// The id of the record it says it belongs to: what is in its column [`Part::OF`].
     fn of(&self) -> Option<Uuid> {

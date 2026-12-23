@@ -22,38 +22,32 @@ impl Identify for Identifier {
         seen: bool,
     ) -> BoxFuture<'a, Result<Caller>> {
         Box::pin(async move {
-            let now = cx.now();
-            let mut batch = Batch::default();
             let (secret, bearer) = match proof {
                 Proof::Cookie(secret) => (secret, false),
                 Proof::Bearer(secret) => (secret, true),
             };
-            // Who he is and what he holds, in one statement: the session is looked up once.
-            let holds = Permissions::columns("s.account_id", "$3");
-            self.accounts.ask(&mut batch, secret, bearer, now, &holds);
-            // Not a copy that follows the database: a session that was just begun is not there yet.
-            let got = {
-                let db = cx.write.get().await.map_err(roka_database::Error::from)?;
-                batch.alone(&db).await?
+            let mut former = false;
+            let mut row = self.row(cx, (secret, bearer), former).await?;
+            if row.is_none() {
+                former = true;
+                row = self.row(cx, (secret, bearer), former).await?;
+            }
+            let session = self.accounts.found(row.as_ref())?;
+            let Some(row) = row else {
+                return Err(roka_core::Refusal::not_signed_in().into());
             };
-            let rows = got
-                .into_iter()
-                .next()
-                .map(roka_database::Got::rows)
-                .unwrap_or_default();
-            let session = self.accounts.found(rows.first())?;
-            let mut held = self.permissions.held_in(&cx.write, &rows[0], 9).await?;
+            let mut held = self.permissions.held_in(&cx.write, &row, 10).await?;
             if let Some(only) = &session.only {
                 held = held.only(only.iter().cloned().collect());
             }
-            if seen {
+            if seen && !former {
                 self.accounts.seen(cx, &session, secret).await?;
             }
-            let is_key = session.key.is_some();
+            let (is_key, program) = (session.key.is_some(), session.program);
             let assistant = session.tools.is_some();
             Ok(Caller {
                 account: Some(session.account),
-                way: match (is_key, assistant) {
+                way: match (program, assistant) {
                     (true, _) => Way::Program,
                     (false, true) => Way::Assistant,
                     (false, false) => Way::Person,
@@ -67,12 +61,32 @@ impl Identify for Identifier {
                 confirmed: session.confirmed,
                 cause: String::new(),
                 second_factor_missing: session.wants_second,
-                acting: None,
+                acting: session.looker,
                 language: session.language,
                 tools: session.tools,
+                former,
                 shut: false,
             })
         })
+    }
+}
+
+impl Identifier {
+    /// Who he is and what he holds, in one statement: the session is looked up once.
+    async fn row(
+        &self,
+        cx: &Context,
+        shown: (&str, bool),
+        former: bool,
+    ) -> Result<Option<tokio_postgres::Row>> {
+        let mut batch = Batch::default();
+        let holds = Permissions::columns("s.account_id", "$3");
+        self.accounts
+            .ask(&mut batch, shown, former, cx.now(), &holds);
+        // Not a copy that follows the database: a session that was just begun is not there yet.
+        let db = cx.write.get().await?;
+        let got = batch.alone(&db).await?.into_iter().next();
+        Ok(got.and_then(|got| got.rows().into_iter().next()))
     }
 }
 
@@ -97,7 +111,7 @@ impl roka_core::Callers for Holders {
                 vec![Box::new(account), Box::new(cx.now())],
             );
             let got = {
-                let db = cx.write.get().await.map_err(roka_database::Error::from)?;
+                let db = cx.write.get().await?;
                 batch.alone(&db).await?
             };
             let rows = got
@@ -121,6 +135,14 @@ impl roka_core::Callers for Holders {
                 ..Caller::default()
             })
         })
+    }
+
+    fn callers<'a>(
+        &'a self,
+        db: &'a roka_core::Reader,
+        accounts: &'a [roka_core::Id<roka_core::Account>],
+    ) -> BoxFuture<'a, Result<Vec<Caller>>> {
+        Box::pin(self.0.callers(db, accounts))
     }
 
     fn held<'a>(

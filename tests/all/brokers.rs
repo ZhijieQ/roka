@@ -7,11 +7,18 @@
 )]
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering::SeqCst},
+    },
     time::Duration,
 };
 
-use roka::{prelude::Ear, streams::Streams};
+use roka::{
+    core::{Action, Caller},
+    prelude::{Ear, Tx},
+    streams::{Say as _, Streams},
+};
 use roka_testing::{SignedDuration, TestApp, json};
 
 fn heard_by(topic: &'static str, heard: &Arc<Mutex<Vec<String>>>) -> Ear {
@@ -28,6 +35,68 @@ fn heard_by(topic: &'static str, heard: &Arc<Mutex<Vec<String>>>) -> Ear {
         }
     })
 }
+
+/// The same, where the database goes away so many times while something is taken in: more often than a RabbitMQ gives one again by
+/// itself (twenty times).
+fn heard_at_last(
+    topic: &'static str,
+    heard: &Arc<Mutex<Vec<String>>>,
+    tries: &Arc<AtomicU32>,
+) -> Ear {
+    let (heard, tries) = (heard.clone(), tries.clone());
+    Ear::new(topic, "warehouse", move |_tx, all| {
+        let (heard, tries) = (heard.clone(), tries.clone());
+        async move {
+            if tries.fetch_add(1, SeqCst) < 25 {
+                return Err(roka_database::Error::Unreached(Duration::ZERO).into());
+            }
+            let said = all.into_iter().map(|m| String::from_utf8(m.body).unwrap());
+            heard.lock().unwrap().extend(said);
+            Ok(())
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "wants a RabbitMQ"]
+async fn rabbitmq_lets_nothing_go_however_often_it_was_given() {
+    let (topic, tries) = (topic(), Arc::new(AtomicU32::new(0)));
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let url = at("APP_TEST_AMQP_URL", RABBIT);
+    let settings = [("APP_STREAMS_URL", url.as_str())];
+    let app = readings::app().hear(heard_at_last(topic, &heard, &tries));
+    let app = TestApp::start(app, &settings).await;
+    let (streams, cx) = (
+        app.context().shared::<Streams>().unwrap(),
+        app.context().clone(),
+    );
+    let mut said = false;
+    // Listens anew each time, for by itself it would wait longer and longer.
+    for nth in 1..=26 {
+        let (stop, stops) = tokio::sync::watch::channel(false);
+        let (streams, cx) = (streams.clone(), cx.clone());
+        let runs = tokio::spawn(async move { streams.run(&cx, &stops).await });
+        if !std::mem::replace(&mut said, true) {
+            tokio::time::sleep(Duration::from_secs(2)).await; // a queue is there once somebody listens
+            let (who, action) = (Caller::system("test"), Action::new("test.say"));
+            let say = |tx: Tx| async move { tx.say(topic, "a", json!({"n": 1})) };
+            app.context().transaction(&who, &action, say).await.unwrap();
+        }
+        for _ in 0..100 {
+            if tries.load(SeqCst) >= nth {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.send_replace(true);
+        runs.await.unwrap();
+    }
+    assert_eq!(*heard.lock().unwrap(), [r#"{"n": 1}"#]);
+    assert_eq!(tries.load(SeqCst), 26);
+}
+
+const RABBIT: &str = "amqp://guest:guest@127.0.0.1:15673/%2f";
 
 async fn all_of_it(url: &str, topic: &'static str) {
     let heard = Arc::new(Mutex::new(Vec::new()));
@@ -94,20 +163,13 @@ fn topic() -> &'static str {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "wants a RabbitMQ"]
 async fn by_rabbitmq() {
-    all_of_it(
-        &at(
-            "APP_TEST_AMQP_URL",
-            "amqp://guest:guest@127.0.0.1:55672/%2f",
-        ),
-        topic(),
-    )
-    .await;
+    all_of_it(&at("APP_TEST_AMQP_URL", RABBIT), topic()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "wants a Kafka"]
 async fn by_kafka() {
-    let url = at("APP_TEST_KAFKA_URL", "kafka://127.0.0.1:59092");
+    let url = at("APP_TEST_KAFKA_URL", "kafka://127.0.0.1:19092");
     let topic = topic();
     let host = url.trim_start_matches("kafka://").to_owned();
     let client = rskafka::client::ClientBuilder::new(vec![host])

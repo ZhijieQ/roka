@@ -5,10 +5,15 @@
 
 use std::sync::Arc;
 
-use jiff::Timestamp;
-use roka_accounts::MANAGE_ACCOUNTS;
-use roka_core::{Account, CallersOf, Departure, Id, Leaves, Reader, Record, Result, Schema, Tx};
+use jiff::{Timestamp, civil::Time};
+use roka_accounts::{Looks, MANAGE_ACCOUNTS};
+use roka_core::{
+    Account, CallersOf, Departure, Id, Leaves, Reader, Record, Refusal, Result, Schema, Tx,
+};
+use roka_notices::{Notice, Notify as _};
+use roka_permissions::who_holds;
 use roka_web::{Json, Module, Path, Personal, SIGNED_IN, get, post};
+use roka_words::Text;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -23,13 +28,13 @@ fn of_roka() -> Vec<Personal> {
     vec![
         Personal {
             name: "account",
-            about: "Your account: how you sign in, your password, telephone number, second factors, passkeys, and where you are signed in",
+            about: "Your account: how you sign in, here and elsewhere, your password, telephone number, second factors, passkeys, and where you are signed in",
             stays: None,
             export: Some(Arc::new(|db, account| Box::pin(account_of(db, account)))),
         },
         Personal {
             name: "notices",
-            about: "What you were told, and how you chose to be told",
+            about: "What you were told, and how and when you chose to be told",
             stays: None,
             export: Some(Arc::new(|db, account| Box::pin(notices_of(db, account)))),
         },
@@ -52,6 +57,8 @@ pub(crate) fn module() -> Module {
             }
             Ok(())
         })
+        .hears(|tx: Tx, looks: Arc<Looks>| async move { told_of_looking(&tx, &looks).await })
+        .notices(&["roka.accounts.looked_at", "roka.accounts.looks"])
         .routes([
             get("/api/me/close", SIGNED_IN, preview_mine).named("preview_mine"),
             // What is given is not kept as the answer to the same request: it would be one more copy of it.
@@ -67,6 +74,28 @@ pub(crate) fn module() -> Module {
                 .shown_once()
                 .repeatable("it gives what there is"),
         ])
+}
+
+/// The one somebody looks as is told who and why; and so is everybody else who looks after the accounts.
+async fn told_of_looking(tx: &Tx, looks: &Looks) -> Result<()> {
+    let name = async |account| {
+        let his = roka_accounts::beside::logins(tx, account).await?;
+        Ok::<_, roka_core::Error>(his.username.or(his.email).unwrap_or_default())
+    };
+    let with = json!({
+        "by": name(looks.by).await?,
+        "as": name(looks.as_account).await?,
+        "why": looks.why,
+        "until": Text::moment(looks.until),
+    });
+    let his = Notice::words("roka.accounts.looked_at", with.clone());
+    tx.notify(looks.as_account, his)?;
+    for account in who_holds(tx, MANAGE_ACCOUNTS).await? {
+        if account != looks.by && account != looks.as_account {
+            tx.notify(account, Notice::words("roka.accounts.looks", with.clone()))?;
+        }
+    }
+    Ok(())
 }
 
 /// What a record about him says of him goes: its personal fields are emptied.
@@ -88,6 +117,7 @@ async fn forget_owned(tx: &Tx, account: Id<Account>) -> Result<()> {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "ClosingSeen")]
 pub(crate) struct Preview {
     /// Goes with the account.
     goes: Vec<Part>,
@@ -98,6 +128,7 @@ pub(crate) struct Preview {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "KnownPart")]
 pub(crate) struct Part {
     name: String,
     about: String,
@@ -107,6 +138,7 @@ pub(crate) struct Part {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "KnownRecords")]
 pub(crate) struct Records {
     kind: String,
     count: i64,
@@ -214,6 +246,12 @@ async fn export_mine(tx: Tx) -> Result<Json<Value>> {
 async fn may_see(db: &Reader, account: Id<Account>) -> Result<()> {
     db.require_everywhere(MANAGE_ACCOUNTS)?;
     let callers: Arc<CallersOf> = db.shared()?;
+    if roka_accounts::beside::standing(db, account)
+        .await?
+        .is_none()
+    {
+        return Err(Refusal::not_found().into());
+    }
     callers
         .no_more_than_caller(db, account, MANAGE_ACCOUNTS)
         .await
@@ -260,6 +298,20 @@ struct Number {
 }
 
 #[derive(Serialize, Record)]
+struct Elsewhere {
+    issuer: String,
+    subject: String,
+    since: Timestamp,
+}
+
+#[derive(Serialize, Record)]
+struct Quiet {
+    starts: Time,
+    ends: Time,
+    zone: String,
+}
+
+#[derive(Serialize, Record)]
 struct Itself {
     state: String,
     language: Option<String>,
@@ -300,8 +352,14 @@ async fn account_of(db: Reader, account: Id<Account>) -> Result<Value> {
             &[&account],
         )
         .await?;
+    let elsewhere: Vec<Elsewhere> = db
+        .all(
+            "SELECT issuer, subject, since FROM roka_accounts.identity WHERE account_id = $1 ORDER BY since",
+            &[&account],
+        )
+        .await?;
     Ok(
-        json!({ "account": itself, "logins": logins, "numbers": numbers, "sessions": ways, "passkeys": passkeys }),
+        json!({ "account": itself, "logins": logins, "elsewhere": elsewhere, "numbers": numbers, "sessions": ways, "passkeys": passkeys }),
     )
 }
 
@@ -333,7 +391,13 @@ async fn notices_of(db: Reader, account: Id<Account>) -> Result<Value> {
             &[&account],
         )
         .await?;
-    Ok(json!({ "told": told, "chosen": chosen }))
+    let quiet: Option<Quiet> = db
+        .maybe(
+            "SELECT starts, ends, zone FROM roka_notices.quiet WHERE account_id = $1",
+            &[&account],
+        )
+        .await?;
+    Ok(json!({ "told": told, "chosen": chosen, "quiet": quiet }))
 }
 
 #[derive(Serialize, Record)]

@@ -33,7 +33,9 @@ fn app() -> App {
     App::new("each", "0.1.0").module(
         Module::new("orders")
             .setting(&LEAST)
-            .routes([post("/api/weigh", SIGNED_IN, weigh).repeatable("it only reads")]),
+            .routes([post("/api/weigh", SIGNED_IN, weigh)
+                .refuses(&["currency_not_configured"])
+                .repeatable("it only reads")]),
     )
 }
 

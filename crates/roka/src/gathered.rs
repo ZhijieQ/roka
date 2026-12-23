@@ -1,0 +1,214 @@
+//! What all modules bring, gathered: each thing once, and what does not fit told all at once.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::ensure;
+use roka_core::{HeldIn, Permission, Places, Role, Round};
+use roka_permissions::ADMINISTRATOR;
+use roka_tasks::Queue;
+use roka_web::{Brought, Shareable};
+use serde_json::Value as Json;
+
+use crate::indexes::Wanted;
+
+#[derive(Default)]
+pub(crate) struct Gathered {
+    pub places: Places,
+    pub kinds: roka_core::Kinds,
+    /// What the lists need an index for.
+    pub indexes: Vec<Wanted>,
+    pub settings: Vec<&'static dyn roka_core::AnySetting>,
+    pub checks: Vec<(&'static str, roka_web::Check)>,
+    pub personal: Vec<roka_web::Personal>,
+    pub meetings: roka_core::Meetings,
+    /// SQL that gives the zone of the place an account belongs to.
+    pub zone_by: Option<&'static str>,
+    pub queue: Queue,
+    pub permissions: Vec<Permission>,
+    pub roles: Vec<Role>,
+    pub shareable: Vec<Shareable>,
+    pub rounds: Vec<Round>,
+    pub notices: roka_notices::Kinds,
+}
+
+/// What a permission is told from another of its name by.
+fn told(one: &roka_core::Permission) -> String {
+    match one.places {
+        roka_core::HeldIn::None => one.title.to_owned(),
+        roka_core::HeldIn::Any => format!("{} (in any place)", one.title),
+        roka_core::HeldIn::These(kinds) => {
+            let kinds: Vec<_> = kinds.iter().map(|kind| kind.name).collect();
+            format!("{} (in a {})", one.title, kinds.join(", "))
+        }
+    }
+}
+
+/// Whose each name is. A name is one thing in the whole system: of two that have one, the later would take the place of the earlier
+/// without a word, and the records of the one be judged by the rule of the other.
+#[derive(Default)]
+struct Names(BTreeMap<(&'static str, &'static str), (String, &'static str)>);
+
+impl Names {
+    /// `what` tells two things of one name apart; the same thing may be given by several. Gives what is wrong where the name is
+    /// another's already.
+    fn take(
+        &mut self,
+        sort: &'static str,
+        name: &'static str,
+        what: &str,
+        module: &'static str,
+    ) -> Option<String> {
+        let (there, whose) = self
+            .0
+            .entry((sort, name))
+            .or_insert_with(|| (what.to_owned(), module));
+        (there != what).then(|| {
+            format!("the {sort} {name} is there twice: {there} in the module {whose}, and {what} in the module {module}")
+        })
+    }
+}
+
+impl Gathered {
+    /// Takes out of the modules all but their routes. `defaults` and `usual` are what the system says of notices and settings where
+    /// nobody chose: they have to be of ones there are.
+    pub fn of(
+        modules: &mut [Brought],
+        defaults: &roka_notices::Defaults,
+        usual: &[(&'static str, Json, bool)],
+    ) -> anyhow::Result<Self> {
+        let mut all = Self::default();
+        let mut wrong = Vec::new();
+        all.kinds.add_along(roka_permissions::GO_ALONG);
+        #[cfg(feature = "files")]
+        {
+            all.kinds.add_along(roka_files::GO_ALONG);
+            all.kinds.set_belonging(roka_files::belonging());
+        }
+        #[cfg(feature = "mail")]
+        wrong.extend(all.queue.add::<roka_mail::Mail>().err());
+        #[cfg(feature = "streams")]
+        wrong.extend(roka_streams::tasks(&mut all.queue).err());
+        let mut names = Names::default();
+        let mut whose_role = BTreeMap::from([(ADMINISTRATOR.name, "permissions")]);
+        for module in modules {
+            all.take(module, &mut names, &mut whose_role, &mut wrong);
+        }
+        let in_roles = all.roles.iter().flat_map(|r| r.permissions);
+        for one in all.permissions.iter().chain(in_roles) {
+            let HeldIn::These(kinds) = one.places else {
+                continue;
+            };
+            for kind in kinds.iter().filter(|kind| !all.places.knows(kind.name)) {
+                wrong.push(format!(
+                    "{} can be held in a {}, which is no kind of place here",
+                    one.name, kind.name
+                ));
+            }
+        }
+        wrong.extend(all.meetings.wrong());
+        for field in all.kinds.no_files() {
+            wrong.push(format!(
+                "{field}: `types` and `elsewhere` are said of the id of a file, which this is not"
+            ));
+        }
+        let told: BTreeSet<_> = defaults.ways.keys().chain(defaults.quiet.keys()).collect();
+        for kind in told
+            .into_iter()
+            .filter(|kind| !all.notices.0.contains(*kind))
+        {
+            wrong.push(format!(
+                "notices of {kind} have something by default, and no module sends them: Module::notices"
+            ));
+        }
+        for (kind, _) in defaults.quiet.iter().filter(|(_, (from, to))| from == to) {
+            wrong.push(format!(
+                "the quiet hours of notices of {kind} begin where they end"
+            ));
+        }
+        for (name, value, fits) in usual {
+            if !all.settings.iter().any(|s| s.name() == *name) {
+                wrong.push(format!(
+                    "the system says what {name} is where nobody set it, and no module has such a setting"
+                ));
+            } else if !fits {
+                wrong.push(format!(
+                    "the system says {name} is {value} where nobody set it, which it may not be"
+                ));
+            }
+        }
+        ensure!(wrong.is_empty(), "{}", wrong.join("\n"));
+        Ok(all)
+    }
+
+    fn take(
+        &mut self,
+        module: &mut Brought,
+        names: &mut Names,
+        whose_role: &mut BTreeMap<&'static str, &'static str>,
+        wrong: &mut Vec<String>,
+    ) {
+        let at_routes = module.routes.iter().filter_map(roka_web::Route::permission);
+        let permissions: Vec<_> = module.permissions.drain(..).chain(at_routes).collect();
+        let in_roles = module.roles.iter().flat_map(|r| r.permissions);
+        for one in permissions.iter().chain(in_roles) {
+            wrong.extend(names.take("permission", one.name, &told(one), module.name));
+        }
+        self.permissions.extend(permissions);
+        for role in &module.roles {
+            // Not even the same one: who gives it says what is in it.
+            if let Some(whose) = whose_role.insert(role.name, module.name) {
+                wrong.push(format!(
+                    "the role {} is there twice: in the module {whose} and in the module {}",
+                    role.name, module.name
+                ));
+            }
+        }
+        self.roles.append(&mut module.roles);
+        for route in &module.routes {
+            let needs = route.needs().iter().map(|(table, needs)| Wanted {
+                table,
+                needs: needs.clone(),
+                whose: route.at(),
+            });
+            self.indexes.extend(needs);
+        }
+        for kind in module.kinds.drain(..) {
+            wrong.extend(names.take("resource", kind.name, kind.type_name, module.name));
+            self.kinds.add(kind);
+        }
+        for part in module.parts.drain(..) {
+            // personal data of nobody in particular: whom to empty it for, export it to, cannot be told
+            if !part.personal.is_empty() && !part.about {
+                wrong.push(format!(
+                    "{} has personal fields, and {} says of nobody whom it is about (Resource::subject)",
+                    part.table, part.of
+                ));
+            }
+            self.kinds.add_part(part);
+        }
+        for (place, tree) in module.places.drain(..) {
+            wrong.extend(self.places.add(place, tree).err());
+        }
+        for add in module.tasks.drain(..) {
+            wrong.extend(add(&mut self.queue).err());
+        }
+        for setting in module.settings.drain(..) {
+            if self.settings.iter().any(|s| s.name() == setting.name()) {
+                wrong.push(format!("the setting {} is there twice", setting.name()));
+            }
+            self.settings.push(setting);
+        }
+        if let Some(sql) = module.zone_by
+            && self.zone_by.replace(sql).is_some()
+        {
+            wrong.push("two modules say by which clock people are told moments".to_owned());
+        }
+        let meets = std::mem::take(&mut module.meets);
+        self.meetings.add(module.name, meets);
+        self.shareable.append(&mut module.shareable);
+        self.rounds.append(&mut module.rounds);
+        self.checks.append(&mut module.checks);
+        self.personal.append(&mut module.personal);
+        self.notices.0.extend(module.notices.drain(..));
+    }
+}

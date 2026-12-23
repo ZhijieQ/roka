@@ -93,12 +93,16 @@ impl Gate {
                     what,
                     id,
                     gone,
+                    through: false,
                 },
                 wait,
             )
         };
         match tokio::time::timeout(wait, &mut waiting.gone).await {
-            Ok(Ok(pass)) => Ok(pass),
+            Ok(Ok(pass)) => {
+                waiting.through = true;
+                Ok(pass)
+            }
             // A place may have been given at this very moment; it comes back by itself otherwise.
             Ok(Err(_)) | Err(_) => waiting.gone.try_recv().map_err(|_| {
                 lock(&self.state).refused = Some(Instant::now());
@@ -171,11 +175,20 @@ struct Waiting<'a> {
     what: What,
     id: u64,
     gone: oneshot::Receiver<Pass>,
+    /// He has his place, and is in the line no more.
+    through: bool,
 }
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
+        if self.through {
+            return;
+        }
         let mut s = lock(&self.gate.state);
-        s.line(self.what).retain(|w| w.id != self.id);
+        // They stand by their numbers, so nobody walks the line to find himself: thousands give up at once.
+        let line = s.line(self.what);
+        if let Ok(at) = line.binary_search_by_key(&self.id, |w| w.id) {
+            line.remove(at);
+        }
     }
 }

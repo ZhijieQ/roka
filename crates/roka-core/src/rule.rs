@@ -175,6 +175,13 @@ impl<T> Rule<T> {
         self.reads.extend(columns);
         self
     }
+    fn searching(
+        mut self,
+        columns: impl IntoIterator<Item = (&'static str, &'static str)>,
+    ) -> Self {
+        self.searched.extend(columns);
+        self
+    }
     /// The condition, to stand behind WHERE.
     pub fn sql(&self, asked: &mut Asked<'_>) -> String {
         (self.says)(asked)
@@ -325,14 +332,24 @@ pub fn not<T: 'static>(rule: Rule<T>) -> Rule<T> {
 /// One of its parts ([`Part`]) is so: the orders with a line of a product, `having(Line::product_id.is(id))`. The parts' table
 /// needs an index that begins with the column of the record, as it does to read them.
 pub fn having<P: Part>(rule: Rule<P>) -> Rule<P::Of> {
+    let alias = format!("part_{}", P::TABLE.replace('.', "_"));
+    in_rows("id", rule, alias, P::OF, P::TABLE).searching([(P::TABLE, P::OF)])
+}
+
+/// What `mine` names is the `theirs` of one of the rows of another table that the rule lets: one condition, a subquery. What lets
+/// one see those rows is no permission over this kind.
+fn in_rows<T, O>(
+    mine: &'static str,
+    rule: Rule<O>,
+    alias: String,
+    theirs: &'static str,
+    table: &'static str,
+) -> Rule<T> {
     if let Some(said) = rule.broken {
         return broken(said);
     }
-    let alias = format!("part_{}", P::TABLE.replace('.', "_"));
-    let mut searched = rule.searched;
-    searched.push((P::TABLE, P::OF));
-    let (via, says) = ([rule.needs, rule.via].concat(), rule.says);
-    let mut having = Rule::plain(move |asked| {
+    let says = rule.says;
+    let mut seen = Rule::plain(move |asked| {
         let prefix = format!("{alias}.");
         let inner = says(&mut Asked {
             caller: asked.caller,
@@ -341,18 +358,14 @@ pub fn having<P: Part>(rule: Rule<P>) -> Rule<P::Of> {
             prefix: &prefix,
         });
         if inner == NO {
-            return NO.to_owned();
+            return inner;
         }
-        format!(
-            "{}id IN (SELECT {alias}.{} FROM {} AS {alias} WHERE {inner})",
-            asked.prefix,
-            P::OF,
-            P::TABLE
-        )
+        let of = asked.prefix;
+        format!("{of}{mine} IN (SELECT {alias}.{theirs} FROM {table} AS {alias} WHERE {inner})")
     });
-    having.via = via;
-    having.searched = searched;
-    having
+    seen.via = [rule.needs, rule.via].concat();
+    seen.searched = rule.searched;
+    seen
 }
 
 /// It is the caller's own.
@@ -441,38 +454,8 @@ pub fn through_only<T: Resource, O: Resource, V: Into<Option<Uuid>>>(
     narrower: Rule<O>,
 ) -> Rule<T> {
     let rule = following::<O>().and(narrower);
-    let name = column.name;
     let alias = format!("through_{}", O::NAME);
-    if let Some(said) = rule.broken.clone() {
-        return broken(said);
-    }
-    let via = rule.needs.iter().chain(&rule.via).copied().collect();
-    let searched = rule
-        .searched
-        .iter()
-        .copied()
-        .chain([(O::TABLE, name)])
-        .collect();
-    let mut through = Rule::plain(move |asked| {
-        let prefix = format!("{alias}.");
-        let inner = rule.sql(&mut Asked {
-            caller: asked.caller,
-            now: asked.now,
-            params: asked.params,
-            prefix: &prefix,
-        });
-        if inner == NO {
-            return NO.to_owned();
-        }
-        format!(
-            "{}id IN (SELECT {alias}.{name} FROM {} AS {alias} WHERE {inner})",
-            asked.prefix,
-            O::TABLE
-        )
-    });
-    through.via = via;
-    through.searched = searched;
-    through
+    in_rows("id", rule, alias, column.name, O::TABLE).searching([(O::TABLE, column.name)])
 }
 
 /// What a column that points to a record of a kind holds: its id, or none.
@@ -498,33 +481,8 @@ pub fn along<T: Resource, V: Points>(column: Column<T, V>) -> Rule<T> {
 /// `and`ed to the result.
 pub fn along_only<T: Resource, V: Points>(column: Column<T, V>, narrower: Rule<V::To>) -> Rule<T> {
     let rule = following::<V::To>().and(narrower);
-    if let Some(said) = rule.broken.clone() {
-        return broken(said);
-    }
-    let name = column.name;
     let alias = format!("along_{}", <V::To as Resource>::NAME);
-    let via = rule.needs.iter().chain(&rule.via).copied().collect();
-    let searched = rule.searched.clone();
-    let mut along = Rule::plain(move |asked| {
-        let prefix = format!("{alias}.");
-        let inner = rule.sql(&mut Asked {
-            caller: asked.caller,
-            now: asked.now,
-            params: asked.params,
-            prefix: &prefix,
-        });
-        if inner == NO {
-            return NO.to_owned();
-        }
-        format!(
-            "{}{name} IN (SELECT {alias}.id FROM {} AS {alias} WHERE {inner})",
-            asked.prefix,
-            <V::To as Resource>::TABLE
-        )
-    });
-    along.via = via;
-    along.searched = searched;
-    along.reading([name])
+    in_rows(column.name, rule, alias, "id", <V::To as Resource>::TABLE).reading([column.name])
 }
 
 thread_local! {

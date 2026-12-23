@@ -1,108 +1,162 @@
 //! Passkeys (WebAuthn): a key his device or his password manager holds, unlocked by his finger, face or PIN. It counts as a second
 //! factor, shows anew that it is he, and signs him in without a password.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use jiff::SignedDuration;
-use roka_core::{Account, Id, Reader, Record, Refusal, Result, Schema, Tx, check, refuse};
-use roka_web::{Created, Json, Path, Reply, Visit};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use uuid::Uuid;
-use webauthn_rs::prelude::{
-    DiscoverableAuthentication, Passkey, PasskeyRegistration, PublicKeyCredential,
-    RegisterPublicKeyCredential, Url, Webauthn, WebauthnBuilder,
+use jiff::{SignedDuration, Timestamp};
+use roka_core::{
+    Account, Action, Caller, Context, Event, Id, Outcome, Reader, Record, Refusal, Result, Schema,
+    Setting, Tx, check, refuse,
 };
+use roka_web::{Created, Json, Path, Visit};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::{
     Accounts,
     factors::{may_add, only_this_session},
-    message::{What, told},
-    sessions,
+    message::{What, told, told_of},
+    sessions::{self, Admitted, By, Opening, Showed, SignedIn, admitted},
+    signing_in::himself,
+    webauthn::{Answer, Key, Site, Wrong},
 };
 
-/// A passkey answers within so long.
-const ANSWERS_WITHIN: SignedDuration = SignedDuration::from_mins(5);
+/// A passkey answers within so long: a minute more than the browser waits for it.
+const ANSWERS_WITHIN: SignedDuration = SignedDuration::from_mins(6);
 
-/// The party passkeys are made for: the host of the address people open, which is never to change, and the address itself.
-pub(crate) fn party(public_url: &str, name: &str) -> anyhow::Result<Webauthn> {
-    let origin = Url::parse(public_url)?;
-    let host = origin
-        .host_str()
-        .ok_or_else(|| anyhow::anyhow!("APP_PUBLIC_URL has no host"))?
-        .to_owned();
-    Ok(WebauthnBuilder::new(&host, &origin)?
-        .rp_name(name)
-        .build()?)
-}
+/// How many one account may have. All are named each time he shows anew that it is he, and a security key looks for its own among them
+/// a few at a time; and what nobody needs, no one who got in should be able to leave behind in a heap. A telephone, a computer or two, a
+/// keeper of passwords and two security keys are six.
+pub const MOST: Setting<i64> = Setting::new(
+    "accounts.most_passkeys",
+    "Passkeys one account may have",
+    || 10,
+)
+.least(1)
+.most(100);
 
-fn webauthn(accounts: &Accounts) -> Result<&Webauthn> {
+/// Of one in doubt he is told once in so long, however often it is tried.
+const TOLD_AGAIN_AFTER: SignedDuration = SignedDuration::from_hours(24);
+
+fn site(accounts: &Accounts) -> Result<&Site> {
     accounts
         .passkeys
         .as_ref()
         .ok_or_else(|| Refusal::new(503, "passkeys_unavailable").into())
 }
 
-/// Something a passkey was asked, kept until it answers.
-async fn asked(
-    tx: &Tx,
-    purpose: &str,
-    account: Option<Id<Account>>,
-    state: &impl Serialize,
-) -> Result<Uuid> {
-    let id = tx.new_id::<Ceremony>().uuid();
-    tx.execute(
-        "INSERT INTO roka_accounts.ceremony (id, purpose, account_id, state, until) VALUES ($1, $2, $3, $4, $5)",
-        &[&id, &purpose, &account, &serde_json::to_value(state)?, &(tx.now() + ANSWERS_WITHIN)],
-    )
-    .await?;
-    Ok(id)
-}
-
-#[derive(Record)]
+/// What a passkey was asked, held by whoever asked until it answers: sealed, so that nobody makes up another. Anybody may ask, and
+/// nothing is kept of it here.
+#[derive(Serialize, Deserialize)]
 struct Ceremony {
-    account_id: Option<Id<Account>>,
-    state: Value,
+    id: Uuid,
+    account: Option<Id<Account>>,
+    /// Where he is signed in, where he has to be: what was asked there is answered there.
+    session: Option<Vec<u8>>,
+    until: Timestamp,
+    challenge: [u8; 32],
+    /// What he calls the one he makes.
+    name: String,
 }
 
-/// What was asked, used up: an answer comes once.
-async fn answered<S: serde::de::DeserializeOwned>(
-    tx: &Tx,
-    id: Uuid,
-    purpose: &str,
-) -> Result<(Option<Id<Account>>, S)> {
-    let found: Option<Ceremony> = tx
-        .maybe(
-            "DELETE FROM roka_accounts.ceremony WHERE id = $1 AND purpose = $2 AND until > $3 RETURNING account_id, state",
-            &[&id, &purpose, &tx.now()],
+/// What it was asked for: the answer to one is none to another.
+const REGISTER: &str = "passkey register";
+const SIGN_IN: &str = "passkey sign in";
+const CONFIRM: &str = "passkey confirm";
+
+/// Asks it: `options` is what the browser is given, for this challenge.
+fn asked(
+    cx: &Context,
+    what: &str,
+    (caller, name): (Option<&Caller>, String),
+    options: impl FnOnce(&[u8]) -> Value,
+) -> Result<Json<Asked>> {
+    let ceremony = Ceremony {
+        id: Uuid::new_v4(),
+        account: caller.and_then(|c| c.account),
+        session: caller.and_then(|c| c.session.clone()),
+        until: cx.now() + ANSWERS_WITHIN,
+        challenge: rand::random(),
+        name,
+    };
+    Ok(Json(Asked {
+        options: options(&ceremony.challenge),
+        ceremony: cx.keys.lend(what, &serde_json::to_vec(&ceremony)?)?,
+    }))
+}
+
+/// What was asked, and that it is answered now: once.
+async fn answered(tx: &Tx, what: &str, ceremony: &str) -> Result<Ceremony> {
+    let not_asked = || refuse("passkey_not_asked");
+    let held = tx.context().keys.back(what, ceremony);
+    let held: Ceremony =
+        serde_json::from_slice(&held.ok_or_else(not_asked)?).map_err(|_| not_asked())?;
+    check(held.until > tx.now(), "passkey_not_asked")?;
+    let first = tx
+        .execute(
+            "INSERT INTO roka_accounts.answered (id, until) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            &[&held.id, &held.until],
         )
         .await?;
-    let found = found.ok_or_else(|| refuse("passkey_not_asked"))?;
-    Ok((found.account_id, serde_json::from_value(found.state)?))
+    check(first == 1, "passkey_not_asked")?;
+    Ok(held)
+}
+
+impl Ceremony {
+    /// It was asked where this one is signed in, and nowhere else.
+    fn of(&self, caller: &Caller) -> Result<()> {
+        let here = self.account.is_some()
+            && self.account == caller.account
+            && self.session.is_some()
+            && self.session == caller.session;
+        check(here, "passkey_not_asked")
+    }
+}
+
+/// Another one has room.
+async fn room(tx: &Tx, have: usize) -> Result<()> {
+    let most = usize::try_from(tx.setting(&MOST, None).await?)?;
+    check(have < most, "too_many_passkeys")
 }
 
 #[derive(Record)]
 struct Kept {
     id: Uuid,
-    key: Value,
+    key_id: Vec<u8>,
+    public: Vec<u8>,
+    counter: i64,
+    copies: bool,
+    reached: Vec<String>,
 }
 
-async fn keys_of(tx: &Reader, account: Id<Account>) -> Result<Vec<(Uuid, Passkey)>> {
+impl Kept {
+    fn key(self) -> Result<Key> {
+        Ok(Key {
+            id: self.key_id,
+            public: self.public,
+            counter: u32::try_from(self.counter)?,
+            copies: self.copies,
+            reached: self.reached,
+        })
+    }
+}
+
+async fn keys_of(tx: &Reader, account: Id<Account>) -> Result<Vec<Key>> {
     let all: Vec<Kept> = tx
         .all(
-            "SELECT id, key FROM roka_accounts.passkey WHERE account_id = $1",
+            "SELECT id, key_id, public, counter, copies, reached FROM roka_accounts.passkey WHERE account_id = $1 ORDER BY id",
             &[&account],
         )
         .await?;
-    all.into_iter()
-        .map(|k| Ok((k.id, serde_json::from_value(k.key)?)))
-        .collect()
+    all.into_iter().map(Kept::key).collect()
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "PasskeyAsked")]
 pub(crate) struct Asked {
-    /// To give back with the answer.
-    ceremony: Uuid,
+    /// To give back with the answer, as it is; it says nothing to anybody.
+    ceremony: String,
     /// For `navigator.credentials` in the page, as WebAuthn has it.
     options: Value,
 }
@@ -117,29 +171,27 @@ pub(crate) struct NewPasskey {
 /// Asks his device to make a passkey; one he has already is not made twice.
 pub(crate) async fn begin(tx: Tx, Json(input): Json<NewPasskey>) -> Result<Json<Asked>> {
     let accounts: Arc<Accounts> = tx.shared()?;
-    let me = tx.account()?;
-    may_add(&tx, me).await?;
-    let have: Vec<_> = keys_of(&tx, me)
-        .await?
-        .into_iter()
-        .map(|(_, k)| k.cred_id().clone())
-        .collect();
+    let me = may_add(&tx).await?;
+    let have = keys_of(&tx, me).await?;
+    room(&tx, have.len()).await?;
     let login: String = tx
         .scalar("SELECT coalesce((SELECT value FROM roka_accounts.login WHERE account_id = $1 ORDER BY kind LIMIT 1), '')", &[&me])
         .await?;
-    let (options, state) = webauthn(&accounts)?
-        .start_passkey_registration(me.uuid(), &login, &input.name, Some(have))
-        .map_err(|e| anyhow::anyhow!("passkey: {e}"))?;
-    let ceremony = asked(&tx, "register", Some(me), &(input.name, state)).await?;
-    Ok(Json(Asked {
-        ceremony,
-        options: serde_json::to_value(options)?,
-    }))
+    let site = site(&accounts)?;
+    let him = (me.uuid(), login.as_str(), input.name.as_str());
+    asked(
+        tx.context(),
+        REGISTER,
+        (Some(tx.caller()), input.name.clone()),
+        |challenge| site.asks_to_make(challenge, him, &have),
+    )
 }
 
 #[derive(Deserialize, Schema)]
-pub(crate) struct Answer {
-    ceremony: Uuid,
+#[schema(name = "PasskeyAnswer")]
+pub(crate) struct Answered {
+    #[check(length = 1..=100_000)]
+    ceremony: String,
     /// What `navigator.credentials` gave, as JSON.
     credential: Value,
     /// Signing in on a device, as he calls it: the answer has a token, and no cookie is set.
@@ -156,29 +208,24 @@ pub(crate) struct PasskeySeen {
 }
 
 /// Keeps the passkey his device made. His other sessions are over, and he is told by mail.
-pub(crate) async fn finish(tx: Tx, Json(input): Json<Answer>) -> Result<Created<PasskeySeen>> {
+pub(crate) async fn finish(tx: Tx, Json(input): Json<Answered>) -> Result<Created<PasskeySeen>> {
     let accounts: Arc<Accounts> = tx.shared()?;
-    let me = tx.account()?;
-    may_add(&tx, me).await?;
-    let (whose, (name, state)): (_, (String, PasskeyRegistration)) =
-        answered(&tx, input.ceremony, "register").await?;
-    check(whose == Some(me), "passkey_not_asked")?;
-    let credential: RegisterPublicKeyCredential =
-        serde_json::from_value(input.credential).map_err(|_| refuse("passkey_invalid"))?;
-    let key = webauthn(&accounts)?
-        .finish_passkey_registration(&credential, &state)
-        .map_err(|error| {
-            tracing::info!(%error, "a passkey not taken");
-            refuse("passkey_invalid")
-        })?;
-    let key_id: Vec<u8> = key.cred_id().clone();
-    let seen: PasskeySeen = tx
-        .one(
-            "INSERT INTO roka_accounts.passkey (id, account_id, name, key_id, key, created_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, created_at, used_at",
-            &[&tx.new_id::<PasskeySeen>(), &me, &name, &key_id, &serde_json::to_value(&key)?, &tx.now()],
+    let me = may_add(&tx).await?;
+    let asked = answered(&tx, REGISTER, &input.ceremony).await?;
+    asked.of(tx.caller())?;
+    room(&tx, keys_of(&tx, me).await?.len()).await?;
+    let made = site(&accounts)?.made(&asked.challenge, input.credential);
+    let key = made.map_err(|why| {
+        tracing::info!(%why, "a passkey not taken");
+        refuse("passkey_invalid")
+    })?;
+    let seen: Option<PasskeySeen> = tx
+        .maybe(
+            "INSERT INTO roka_accounts.passkey (id, account_id, name, key_id, public, counter, copies, reached, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (key_id) DO NOTHING RETURNING id, name, created_at, used_at",
+            &[&tx.new_id::<PasskeySeen>(), &me, &asked.name, &key.id, &key.public, &i64::from(key.counter), &key.copies, &key.reached, &tx.now()],
         )
-        .await
-        .map_err(|e: roka_core::Error| if e.refusal().is_some() { refuse("passkey_there_already") } else { e })?;
+        .await?;
+    let seen = seen.ok_or_else(|| refuse("passkey_there_already"))?;
     only_this_session(&tx)?;
     // He has shown it in this session.
     if let Some(session) = tx.caller().session.clone() {
@@ -203,8 +250,7 @@ pub(crate) async fn list(db: Reader) -> Result<Json<Vec<PasskeySeen>>> {
 /// and he is told by mail.
 pub(crate) async fn remove(tx: Tx, Path(id): Path<Id<PasskeySeen>>) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
-    let me = tx.account()?;
-    crate::factors::one_change(&tx, me).await?;
+    let me = himself(&tx).await?;
     let gone = tx
         .execute(
             "DELETE FROM roka_accounts.passkey WHERE id = $1 AND account_id = $2",
@@ -214,6 +260,7 @@ pub(crate) async fn remove(tx: Tx, Path(id): Path<Id<PasskeySeen>>) -> Result<()
     if gone == 0 {
         return Err(Refusal::not_found().into());
     }
+    accounts.gets_in(&tx, me).await?;
     if accounts.settings().second_factor {
         crate::factors::one_left(&tx, me, true).await?;
     }
@@ -224,134 +271,235 @@ pub(crate) async fn remove(tx: Tx, Path(id): Path<Id<PasskeySeen>>) -> Result<()
 }
 
 /// Asks any passkey of this site to sign: he chooses which on his device, and so who he is.
-pub(crate) async fn sign_in_begin(tx: Tx) -> Result<Json<Asked>> {
-    let accounts: Arc<Accounts> = tx.shared()?;
-    let (options, state) = webauthn(&accounts)?
-        .start_discoverable_authentication()
-        .map_err(|e| anyhow::anyhow!("passkey: {e}"))?;
-    let ceremony = asked(&tx, "sign_in", None, &state).await?;
-    Ok(Json(Asked {
-        ceremony,
-        options: serde_json::to_value(options)?,
-    }))
+pub(crate) async fn sign_in_begin(visit: Visit) -> Result<Json<Asked>> {
+    let accounts: Arc<Accounts> = visit.context().shared()?;
+    let site = site(&accounts)?;
+    let nobody = (None, String::new());
+    asked(visit.context(), SIGN_IN, nobody, |challenge| {
+        site.asks_to_sign(challenge, &[])
+    })
 }
 
-/// Checks what a passkey signed: for this site, by a key of the account it says, for what was asked of it now.
+fn wrong() -> roka_core::Error {
+    Refusal::new(401, "login_failed").into()
+}
+
+/// Whom an answer is by.
+enum Found {
+    /// There is no such passkey, or it is not of this account: nothing is written down of it, or anybody could have it written.
+    None,
+    /// It is his, and his account is shut.
+    Shut(Uuid),
+    His(Admitted, Uuid, Key),
+}
+
+/// The passkey this answer is by, held until the transaction is over, and that he may come in by it.
+async fn by_key(tx: &Tx, account: Id<Account>, key_id: &[u8]) -> Result<Found> {
+    let id: Option<Uuid> = tx
+        .scalar(
+            "SELECT (SELECT id FROM roka_accounts.passkey WHERE key_id = $1 AND account_id = $2)",
+            &[&key_id, &account],
+        )
+        .await?;
+    let Some(id) = id else {
+        return Ok(Found::None);
+    };
+    let Some(who) = admitted(tx, account, By::Passkey(id)).await? else {
+        return Ok(Found::Shut(id));
+    };
+    // Two answers by one key go one after the other: its counter only goes up.
+    let kept: Kept = tx
+        .one(
+            "SELECT id, key_id, public, counter, copies, reached FROM roka_accounts.passkey WHERE id = $1 FOR UPDATE",
+            &[&id],
+        )
+        .await?;
+    Ok(Found::His(who, id, kept.key()?))
+}
+
+/// A try by a passkey that is there and that came to nothing: which it was, and why. The transaction it was made in leaves nothing, so
+/// it is written down after it.
+#[derive(Default)]
+struct Failed(Mutex<Option<(Uuid, &'static str)>>);
+
+impl Failed {
+    fn at(&self, passkey: Uuid, why: &'static str) -> roka_core::Error {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((passkey, why));
+        wrong()
+    }
+
+    /// Writes down that it was tried for his account, as a wrong password is. One that signed as only it can, and is not to be trusted
+    /// all the same, he is told of himself.
+    async fn written(self, visit: &Visit, action: &str, account: Id<Account>) {
+        let failed = self.0.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let Some((passkey, why)) = failed else {
+            return;
+        };
+        let cx = visit.context();
+        let who = Caller {
+            account: Some(account),
+            ..visit.caller().clone()
+        };
+        let mut event = Event::new(action, Outcome::Refused);
+        event.codes = vec!["login_failed".to_owned()];
+        if why != "login_failed" {
+            event.codes.push(why.to_owned());
+        }
+        event.detail = Some(json!({"passkey": passkey}));
+        cx.record(&who, event).await;
+        let what = match why {
+            "passkey_copied" => What::PasskeyCopied,
+            "passkey_changed" => What::PasskeyChanged,
+            _ => return,
+        };
+        let system = Caller::system("a passkey in doubt");
+        let action = Action::new("accounts.passkey_doubted");
+        let told = cx.transaction(&system, &action, |tx| async move {
+            doubted(&tx, account, passkey, what).await
+        });
+        if let Err(error) = told.await {
+            tracing::error!(%error, %passkey, "he is not told that a passkey of his is in doubt");
+        }
+    }
+}
+
+async fn doubted(tx: &Tx, account: Id<Account>, passkey: Uuid, what: What) -> Result<()> {
+    let name: Option<Called> = tx
+        .maybe(
+            "UPDATE roka_accounts.passkey SET doubted_at = $2 WHERE id = $1 AND (doubted_at IS NULL OR doubted_at <= $3) RETURNING name",
+            &[&passkey, &tx.now(), &(tx.now() - TOLD_AGAIN_AFTER)],
+        )
+        .await?;
+    if let Some(Called { name }) = name {
+        told_of(tx, account, what, Some(name)).await?;
+    }
+    Ok(())
+}
+
+#[derive(Record)]
+struct Called {
+    name: String,
+}
+
+/// That it signed for this site what was asked of it now.
 async fn signed(
     tx: &Tx,
-    accounts: &Accounts,
-    credential: Value,
-    state: DiscoverableAuthentication,
-) -> Result<Id<Account>> {
-    let wrong = || -> roka_core::Error { Refusal::new(401, "login_failed").into() };
-    let credential: PublicKeyCredential =
-        serde_json::from_value(credential).map_err(|_| wrong())?;
-    let webauthn = webauthn(accounts)?;
-    let (user, key_id) = webauthn
-        .identify_discoverable_authentication(&credential)
-        .map_err(|_| wrong())?;
-    let found: Option<Kept> = tx
-        .maybe(
-            "SELECT p.id, p.key FROM roka_accounts.passkey p JOIN roka_accounts.account a ON a.id = p.account_id WHERE p.key_id = $1 AND p.account_id = $2 AND a.state = 'active' FOR UPDATE OF p",
-            &[&key_id.to_vec(), &Id::<Account>::new(user)],
-        )
-        .await?;
-    let found = found.ok_or_else(wrong)?;
-    let mut key: Passkey = serde_json::from_value(found.key)?;
-    let done = webauthn
-        .finish_discoverable_authentication_v2(&credential, state, &key)
-        .map_err(|error| {
-            tracing::info!(%error, "a passkey that does not sign for this");
-            wrong()
-        })?;
-    if key.update_credential(&done) == Some(true) {
-        tx.execute(
-            "UPDATE roka_accounts.passkey SET key = $2 WHERE id = $1",
-            &[&found.id, &serde_json::to_value(&key)?],
-        )
-        .await?;
-    }
+    (site, asked): (&Site, &Ceremony),
+    (id, key): (Uuid, &Key),
+    answer: &Answer,
+    failed: &Failed,
+) -> Result<()> {
+    let counter = site.signed(&asked.challenge, key, answer).map_err(|why| {
+        let code = match &why {
+            Wrong::Copied => "passkey_copied",
+            Wrong::Changed => "passkey_changed",
+            Wrong::Form
+            | Wrong::Challenge
+            | Wrong::Origin
+            | Wrong::Unverified
+            | Wrong::Key
+            | Wrong::Signature => "login_failed",
+        };
+        tracing::info!(%why, passkey = %id, "a passkey that does not sign for this");
+        failed.at(id, code)
+    })?;
     tx.execute(
-        "UPDATE roka_accounts.passkey SET used_at = $2 WHERE id = $1",
-        &[&found.id, &tx.now()],
+        "UPDATE roka_accounts.passkey SET counter = $2, used_at = $3 WHERE id = $1",
+        &[&id, &i64::from(counter), &tx.now()],
     )
     .await?;
-    Ok(Id::new(user))
+    Ok(())
+}
+
+fn not(why: Wrong) -> roka_core::Error {
+    tracing::info!(%why, "what a passkey never answers");
+    wrong()
 }
 
 /// Signs him in by the passkey he chose: it is a second factor as well.
-pub(crate) async fn sign_in_finish(visit: Visit, Json(input): Json<Answer>) -> Result<Reply> {
+pub(crate) async fn sign_in_finish(visit: Visit, Json(input): Json<Answered>) -> Result<SignedIn> {
     let accounts: Arc<Accounts> = visit.context().shared()?;
-    let secret = sessions::random();
-    let opening = sessions::Opening::of(visit.caller(), input.device.clone());
-    visit
+    let site = site(&accounts)?;
+    let answer = Answer::read(input.credential).map_err(not)?;
+    let account = Id::<Account>::new(answer.account.ok_or_else(wrong)?);
+    let (answer, ceremony) = (&answer, &input.ceremony);
+    let opening = Opening::of(visit.caller(), input.device);
+    let failed = Failed::default();
+    let done = visit
         .transaction_as("accounts.passkey_login", |tx| {
-            let (accounts, secret, credential, opening) = (
-                accounts.clone(),
-                secret.clone(),
-                input.credential.clone(),
-                opening.clone(),
-            );
+            let (opening, failed) = (&opening, &failed);
             async move {
-                let (_, state) = answered(&tx, input.ceremony, "sign_in").await?;
-                let account = signed(&tx, &accounts, credential, state).await?;
-                let now = tx.now();
-                tx.with_commit(|last| sessions::begin(last, &secret, account, now, true, &opening));
+                let asked = answered(&tx, SIGN_IN, ceremony).await?;
+                let (who, id, key) = match by_key(&tx, account, &answer.key).await? {
+                    Found::None => return Err(wrong()),
+                    Found::Shut(id) => return Err(failed.at(id, "account_shut")),
+                    Found::His(who, id, key) => (who, id, key),
+                };
+                signed(&tx, (site, &asked), (id, &key), answer, failed).await?;
+                let showed = Showed {
+                    second: true,
+                    himself: true,
+                };
+                tx.with_commit(|last| sessions::begin(last, opening, who, tx.now(), showed));
                 tx.about("account", account);
                 Ok(())
             }
         })
-        .await?;
-    opening.reply(&secret)
+        .await;
+    if done.is_err() {
+        failed
+            .written(&visit, "accounts.passkey_login", account)
+            .await;
+    }
+    done?;
+    Ok(opening.done())
 }
 
-/// Asks his passkeys to show anew that it is he.
-pub(crate) async fn confirm_begin(tx: Tx) -> Result<Json<Asked>> {
-    let accounts: Arc<Accounts> = tx.shared()?;
-    let me = tx.account()?;
-    let keys: Vec<Passkey> = keys_of(&tx, me)
-        .await?
-        .into_iter()
-        .map(|(_, k)| k)
-        .collect();
+/// Asks his passkeys to show anew that it is he: those he has, whether or not his device can tell which they are.
+pub(crate) async fn confirm_begin(visit: Visit) -> Result<Json<Asked>> {
+    let accounts: Arc<Accounts> = visit.context().shared()?;
+    let me = visit.caller().account()?;
+    let keys = keys_of(&visit.reader().await?, me).await?;
     check(!keys.is_empty(), "no_passkey")?;
-    let (options, state) = webauthn(&accounts)?
-        .start_discoverable_authentication()
-        .map_err(|e| anyhow::anyhow!("passkey: {e}"))?;
-    let ceremony = asked(&tx, "confirm", Some(me), &state).await?;
-    Ok(Json(Asked {
-        ceremony,
-        options: serde_json::to_value(options)?,
-    }))
+    let site = site(&accounts)?;
+    asked(
+        visit.context(),
+        CONFIRM,
+        (Some(visit.caller()), String::new()),
+        |challenge| site.asks_to_sign(challenge, &keys),
+    )
 }
 
 /// He has shown anew that it is he, by a passkey of his own: also the second factor of this session, which goes on under a new number.
-pub(crate) async fn confirm_finish(visit: Visit, Json(input): Json<Answer>) -> Result<Reply> {
+pub(crate) async fn confirm_finish(visit: Visit, Json(input): Json<Answered>) -> Result<SignedIn> {
     let accounts: Arc<Accounts> = visit.context().shared()?;
-    let caller = visit.caller().clone();
+    let site = site(&accounts)?;
+    let caller = visit.caller();
     let me = caller.account()?;
-    let session = caller.session.clone().ok_or_else(Refusal::not_signed_in)?;
+    let session = caller.session.as_deref();
+    let session = session.ok_or_else(Refusal::not_signed_in)?;
     let secret = sessions::random();
-    visit
-        .transaction(|tx| {
-            let (accounts, secret, session, credential) = (
-                accounts.clone(),
-                secret.clone(),
-                session.clone(),
-                input.credential.clone(),
-            );
-            async move {
-                let (whose, state) = answered(&tx, input.ceremony, "confirm").await?;
-                check(whose == Some(me), "passkey_not_asked")?;
-                let by = signed(&tx, &accounts, credential, state).await?;
-                if by != me {
-                    return Err(Refusal::new(403, "somebody_else").into());
-                }
-                let now = tx.now();
-                tx.with_commit(|last| sessions::renew(last, &session, &secret, me, now, true));
-                Ok(())
-            }
+    let answer = Answer::read(input.credential).map_err(not)?;
+    let failed = Failed::default();
+    let (answer, ceremony, new, fails) = (&answer, &input.ceremony, &secret, &failed);
+    let done = visit
+        .transaction(|tx| async move {
+            let asked = answered(&tx, CONFIRM, ceremony).await?;
+            asked.of(tx.caller())?;
+            // One that is another's, or gone meanwhile.
+            let his = answer.account.is_none_or(|whose| whose == me.uuid());
+            let found = by_key(&tx, me, &answer.key).await?;
+            let (Found::His(_, id, key), true) = (found, his) else {
+                return Err(Refusal::new(403, "somebody_else").into());
+            };
+            signed(&tx, (site, &asked), (id, &key), answer, fails).await?;
+            tx.with_commit(|last| sessions::renew(last, session, new, me, tx.now(), true));
+            Ok(())
         })
-        .await?;
-    sessions::renewed(&caller, &secret)
+        .await;
+    if done.is_err() {
+        failed.written(&visit, visit.action(), me).await;
+    }
+    done?;
+    Ok(SignedIn::renewed(caller, secret))
 }

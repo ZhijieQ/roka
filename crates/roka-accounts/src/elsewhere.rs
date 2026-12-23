@@ -12,18 +12,23 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, join_all};
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{
-    Account, Action, Id, Reader, Record, Refusal, Result, Schema, Tx, Verified, check, refuse,
+    Account, Action, Id, Reader, Record, Refusal, Result, ResultExt, Schema, Tx, Verified, check,
 };
-use roka_database::Batch;
 use roka_web::{Json, Visit};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::{Url, form_urlencoded};
 
-use crate::{Accounts, Registration, What, factors, message::told, normal, sessions};
+use crate::{
+    Accounts, Registration, What, factors,
+    message::told,
+    normal,
+    sessions::{self, By, Opening, Showed, admitted},
+    signing_in::himself,
+};
 
 const AWAY: &str = "__Host-away";
 const AWAY_FOR: SignedDuration = SignedDuration::from_mins(10);
@@ -36,8 +41,8 @@ pub trait Vouches: Send + Sync {
     /// What people are tied to: always the same of the same one, and of no other.
     fn issuer(&self) -> &str;
     /// It can have somebody show once more that it is he, though he is signed in there.
-    fn shows_anew(&self) -> bool {
-        false
+    fn shows_anew(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
     }
     /// Where to send him, and what to keep until he is back.
     fn way<'a>(&'a self, going: &'a Going) -> BoxFuture<'a, anyhow::Result<(Url, Value)>>;
@@ -124,8 +129,8 @@ impl Vouches for roka_oidc::Oidc {
     fn issuer(&self) -> &str {
         Self::issuer(self)
     }
-    fn shows_anew(&self) -> bool {
-        true
+    fn shows_anew(&self) -> BoxFuture<'_, bool> {
+        Box::pin(Self::shows_anew(self))
     }
     fn way<'a>(&'a self, going: &'a Going) -> BoxFuture<'a, anyhow::Result<(Url, Value)>> {
         Box::pin(async move {
@@ -184,7 +189,42 @@ pub(crate) fn router() -> Router {
         .route("/api/auth/with/{name}/callback", get(back))
 }
 
+/// For the description of the interface: where a browser goes, not what a page asks for.
+pub(crate) fn described(start: bool) -> serde_json::Value {
+    let asked = |name: &str, about: &str| serde_json::json!({"name": name, "in": "query", "required": false, "schema": {"type": "string"}, "description": about});
+    let mut parameters = vec![
+        serde_json::json!({"name": "name", "in": "path", "required": true, "schema": {"type": "string"}, "description": "Who vouches for him: GET /api/auth/ways names them."}),
+    ];
+    let (id, about) = if start {
+        parameters.extend([
+            asked("next", "Where he goes once he is back: an address here."),
+            asked(
+                "anew",
+                "1: he is signed in, and shows there once more that it is he.",
+            ),
+            asked(
+                "tie",
+                "What POST /api/me/logins/{name} gave: he is tied to it.",
+            ),
+        ]);
+        (
+            "accounts.elsewhere_start",
+            "Sends a browser to sign in elsewhere.",
+        )
+    } else {
+        (
+            "accounts.elsewhere_back",
+            "Where that one sends the browser back to.",
+        )
+    };
+    serde_json::json!({
+        "operationId": id, "description": about, "tags": ["accounts"], "parameters": parameters,
+        "responses": {"303": {"description": "To the next page; where it came to nothing with ?elsewhere=, which says why."}},
+    })
+}
+
 #[derive(Serialize, Schema)]
+#[schema(name = "LoginWay")]
 pub(crate) struct Way {
     name: String,
     title: String,
@@ -192,6 +232,7 @@ pub(crate) struct Way {
 
 /// The ways to come in, for the page where one does.
 #[derive(Serialize, Schema)]
+#[schema(name = "LoginWays")]
 pub(crate) struct Ways {
     passkeys: bool,
     elsewhere: Vec<Way>,
@@ -201,6 +242,10 @@ pub(crate) struct Ways {
     recover: bool,
     /// Who has given his telephone number gets a code there to sign in by.
     text: bool,
+    /// Who has shown an address to be his gets a link there to sign in by.
+    mail: bool,
+    /// Who is signed in gives out keys for scripts of his own.
+    own_keys: bool,
 }
 
 pub(crate) async fn ways(db: Reader) -> Result<Json<Ways>> {
@@ -219,11 +264,14 @@ pub(crate) async fn ways(db: Reader) -> Result<Json<Ways>> {
         register: accounts.settings.registration == Registration::Open,
         recover: accounts.deliver.is_some(),
         text: accounts.texts.is_some(),
+        mail: accounts.settings.mail_sign_in,
+        own_keys: accounts.settings.own_keys,
     }))
 }
 
 /// One he can come in by, and since when he can.
 #[derive(Serialize, Schema)]
+#[schema(name = "MyLoginElsewhere")]
 pub(crate) struct Mine {
     name: String,
     title: String,
@@ -239,24 +287,27 @@ struct Tied {
     since: Timestamp,
 }
 
-pub(crate) async fn mine(db: Reader) -> Result<Json<Vec<Mine>>> {
-    let accounts: Arc<Accounts> = db.shared()?;
+pub(crate) async fn mine(visit: Visit) -> Result<Json<Vec<Mine>>> {
+    let accounts: Arc<Accounts> = visit.context().shared()?;
+    let db = visit.reader().await?;
     let tied: Vec<Tied> = db
         .all(
             "SELECT issuer, since FROM roka_accounts.identity WHERE account_id = $1",
             &[&db.account()?],
         )
         .await?;
-    let all = accounts.elsewhere.iter().map(|one| Mine {
+    // They may have to be asked.
+    drop(db);
+    let all = accounts.elsewhere.iter().map(async |one| Mine {
         name: one.name.clone(),
         title: one.title.clone(),
         since: tied
             .iter()
             .find(|t| t.issuer == one.by.issuer())
             .map(|t| t.since),
-        shows_anew: one.by.shows_anew(),
+        shows_anew: one.by.shows_anew().await,
     });
-    Ok(Json(all.collect()))
+    Ok(Json(visit.aside(join_all(all)).await))
 }
 
 /// Who asked to be tied to what, and when.
@@ -268,6 +319,7 @@ struct Asked {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "GoElsewhere")]
 pub(crate) struct Go {
     /// Where his browser goes for it, within a minute. `&next=/…` may be put to it.
     go: String,
@@ -290,23 +342,9 @@ pub(crate) async fn tie(tx: Tx, Path(name): Path<String>) -> Result<Json<Go>> {
 
 /// He comes in by it no more, until he ties himself anew; only where he gets in without it.
 pub(crate) async fn untie(tx: Tx, Path(name): Path<String>) -> Result<()> {
-    let me = tx.account()?;
     let accounts: Arc<Accounts> = tx.shared()?;
     let issuer = accounts.one(&name)?.by.issuer();
-    factors::one_change(&tx, me).await?;
-    let others: Vec<&str> = accounts
-        .elsewhere
-        .iter()
-        .map(|one| one.by.issuer())
-        .filter(|other| *other != issuer)
-        .collect();
-    let otherwise: bool = tx
-        .scalar(
-            "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND password IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = $1) OR EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = $1 AND issuer = ANY ($2))",
-            &[&me, &others],
-        )
-        .await?;
-    check(otherwise, "last_way_in")?;
+    let me = himself(&tx).await?;
     let gone = tx
         .execute(
             "DELETE FROM roka_accounts.identity WHERE account_id = $1 AND issuer = $2",
@@ -314,6 +352,7 @@ pub(crate) async fn untie(tx: Tx, Path(name): Path<String>) -> Result<()> {
         )
         .await?;
     if gone == 1 {
+        accounts.gets_in(&tx, me).await?;
         factors::only_this_session(&tx)?;
         told(&tx, me, What::LoginUntied).await?;
     }
@@ -323,6 +362,17 @@ pub(crate) async fn untie(tx: Tx, Path(name): Path<String>) -> Result<()> {
 }
 
 impl Accounts {
+    /// Whoever takes away one of his ways in keeps another.
+    pub(crate) async fn gets_in(&self, tx: &Tx, me: Id<Account>) -> Result<()> {
+        let open: Vec<&str> = self.elsewhere.iter().map(|one| one.by.issuer()).collect();
+        let some: bool = tx
+            .scalar(
+                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND password IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = $1) OR EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = $1 AND issuer = ANY ($2)) OR ($3 AND EXISTS (SELECT FROM roka_accounts.number WHERE account_id = $1))",
+                &[&me, &open, &self.texts.is_some()],
+            )
+            .await?;
+        check(some, "last_way_in")
+    }
     fn one(&self, name: &str) -> Result<&Elsewhere> {
         let one = self.elsewhere.iter().find(|one| one.name == name);
         one.ok_or_else(|| Refusal::not_found().into())
@@ -388,17 +438,17 @@ async fn go(visit: &Visit, name: &str, next: &str, purpose: &For) -> Result<(Url
     let anew = matches!(purpose, For::Anew);
     if anew {
         visit.caller().account()?;
-        check(one.by.shows_anew(), "shows_nothing_anew")?;
+        check(visit.aside(one.by.shows_anew()).await, "shows_nothing_anew")?;
     }
     let going = Going {
         back: format!(
             "{}/api/auth/with/{name}/callback",
-            accounts.settings.public_url.trim_end_matches('/')
+            accounts.settings.public_url
         ),
         state: sessions::random(),
         anew,
     };
-    let (to, kept) = one.by.way(&going).await?;
+    let (to, kept) = visit.aside(one.by.way(&going)).await?;
     let away = Away {
         by: name.to_owned(),
         state: going.state,
@@ -414,9 +464,13 @@ async fn go(visit: &Visit, name: &str, next: &str, purpose: &For) -> Result<(Url
     Ok((to, cx.keys.lend(AWAY, &serde_json::to_vec(&away)?)?))
 }
 
+/// The longest way back that is kept while he is away: a browser drops a cookie of more than 4096 bytes.
+const LONGEST_WAY: usize = 1000;
+
 /// Only a path of this site: no `//host`, nor anything a browser reads as one.
 fn here(to: &str) -> bool {
-    to.starts_with('/')
+    to.len() <= LONGEST_WAY
+        && to.starts_with('/')
         && !to.starts_with("//")
         && !to.contains('\\')
         && !to.chars().any(char::is_control)
@@ -467,12 +521,10 @@ async fn back(
         // Gone too long, or somebody else's way back was put before him.
         None => lost(&For::SignIn, "/", &Refusal::new(400, "login_over").into()),
         Some(away) => match came(&visit, &away, &answer).await {
-            Ok(session) => {
+            Ok(cookie) => {
                 let mut there =
                     (StatusCode::SEE_OTHER, [(header::LOCATION, away.next)]).into_response();
-                if let Some(session) = session
-                    && let Ok(set) = HeaderValue::from_str(&sessions::cookie(Some(&session)))
-                {
+                if let Some(set) = cookie.and_then(|set| HeaderValue::from_str(&set).ok()) {
                     there.headers_mut().append(header::SET_COOKIE, set);
                 }
                 there
@@ -487,7 +539,7 @@ async fn back(
     response
 }
 
-/// What he went for is done; the secret of his session where he signed in.
+/// What he went for is done; the cookie of his session where he signed in.
 async fn came(
     visit: &Visit,
     away: &Away,
@@ -499,12 +551,12 @@ async fn came(
         tracing::info!(error, by = one.name, "he who vouches said no");
         return Err(Refusal::new(401, "login_failed").into());
     }
-    let who = one.by.who(away.kept.clone(), answer).await?;
+    let who = visit.aside(one.by.who(away.kept.clone(), answer)).await?;
     match away.purpose {
         For::SignIn => {
-            let secret = sessions::random();
-            signed_in(visit, &accounts, one, &who, &secret).await?;
-            Ok(Some(secret))
+            let opening = Opening::of(visit.caller(), None);
+            signed_in(visit, &accounts, one, &who, &opening).await?;
+            Ok(Some(opening.cookie()))
         }
         For::Tie(account) => tied(visit, one, &who, account).await.map(|()| None),
         For::Anew => confirmed(visit, one, &who).await.map(|()| None),
@@ -540,6 +592,7 @@ async fn tied(visit: &Visit, one: &Elsewhere, who: &Who, account: Id<Account>) -
     }
     let issuer = one.by.issuer();
     cx.transaction(caller, &Action::new("accounts.tie"), |tx| async move {
+        himself(&tx).await?;
         let new = tx
             .execute(
                 "INSERT INTO roka_accounts.identity (issuer, subject, account_id, since) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -576,7 +629,7 @@ async fn signed_in(
     accounts: &Accounts,
     one: &Elsewhere,
     who: &Who,
-    secret: &str,
+    opening: &Opening,
 ) -> Result<Id<Account>> {
     let (cx, caller) = (visit.context(), visit.caller());
     let issuer = one.by.issuer();
@@ -606,13 +659,16 @@ async fn signed_in(
                         "INSERT INTO roka_accounts.identity (issuer, subject, account_id, since) VALUES ($1, $2, $3, $4)",
                         &[&issuer, &who.subject, &account, &tx.now()],
                     )
-                    .await?;
+                    .await
+                    .if_exists("not_known_here")?;
                     account
                 }
             };
-            let now = tx.now();
-            let opening = sessions::Opening::of(caller, None);
-            tx.with_commit(|last: &mut Batch| sessions::begin(last, secret, account, now, true, &opening));
+            let by = By::Elsewhere { issuer: issuer.to_owned(), subject: who.subject.clone() };
+            let admitted = admitted(&tx, account, by).await?;
+            let admitted = admitted.ok_or_else(|| Refusal::new(403, "not_known_here"))?;
+            let showed = Showed { second: true, himself: true };
+            tx.with_commit(|last| sessions::begin(last, opening, admitted, tx.now(), showed));
             tx.about("account", account);
             tx.note("issuer", issuer);
             Ok(account)
@@ -654,7 +710,7 @@ async fn by_address(
         &[&login, &account, &tx.now()],
     )
     .await
-    .map_err(|_| refuse("not_known_here"))?;
+    .if_exists("not_known_here")?;
     let address = login.to_owned();
     tx.tell(Verified { account, address }).await?;
     Ok(account)

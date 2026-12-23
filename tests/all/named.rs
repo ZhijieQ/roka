@@ -117,11 +117,8 @@ fn crates() -> Module {
     Module::new("crates")
 }
 fn daily() -> Module {
-    crates().every(
-        std::time::Duration::from_hours(24),
-        "crates.count",
-        |_| async { Ok(()) },
-    )
+    let daily = std::time::Duration::from_hours(24);
+    crates().round(Round::every(daily, "crates.count", |_| async { Ok(()) }))
 }
 
 #[tokio::test]

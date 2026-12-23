@@ -12,7 +12,7 @@ use axum::{
     },
 };
 use bytes::Bytes;
-use roka_core::{Origin, Refusal, Result, Said, Topic};
+use roka_core::{Caller, Error, Origin, Refusal, Result, Said, Topic};
 use roka_guard::What;
 use tokio::sync::{broadcast, mpsc};
 
@@ -22,6 +22,8 @@ use crate::{Incoming, Problem, Server, Visit, endpoint::Endpoint};
 const APART: Duration = Duration::from_secs(1);
 /// Something is sent at least so often, for no proxy to take the connection for dead.
 const BEATS: Duration = Duration::from_secs(15);
+/// Who takes nothing of what is sent for so long is gone, or as good as.
+const TAKES: Duration = Duration::from_secs(30);
 /// Asked again after so long though nothing was said, for what is told can be lost and a right can run out.
 const ANYWAY: Duration = Duration::from_mins(5);
 
@@ -49,7 +51,7 @@ impl Asks {
         let caller = endpoint
             .let_in(server, &incoming.headers, origin.clone(), false)
             .await?;
-        let visit = Visit::new(server.cx.clone(), caller, endpoint.action.clone());
+        let visit = Visit::new(None, server.cx.clone(), caller, endpoint.action.clone());
         let answered = endpoint.look(visit, incoming.clone()).await?;
         Ok((answered.reply.body, answered.watched))
     }
@@ -62,27 +64,36 @@ impl Asks {
     }
 }
 
-/// The first answer, and what is sent after it. Where the first is a no, that is the answer.
+/// The first answer, and what is sent after it. A no, also at first, is the last that is sent (`end`): the head of the answer has
+/// gone by then.
 pub(crate) fn stream(
     endpoint: Arc<Endpoint>,
     server: Arc<Server>,
     incoming: Arc<Incoming>,
     origin: Origin,
+    caller: &Caller,
 ) -> Result<Response> {
     let place = server.live.clone().try_acquire_owned();
     let place = place.map_err(|_| Refusal::new(503, "busy").again_in(Duration::from_secs(10)))?;
+    let (his, ended) = server.lives.one_more(caller);
     let asks = Asks {
         endpoint,
         server,
         incoming,
         origin,
     };
-    let (out, sent) = mpsc::channel(4);
+    let (out, sent) = mpsc::channel(1);
     // Heard from before the first answer on: what changes meanwhile is not missed.
     let heard = asks.server.cx.events.listen();
     tokio::spawn(async move {
-        pass_on(&asks, heard, &out).await;
-        drop(place);
+        tokio::select! {
+            () = pass_on(&asks, heard, &out) => {}
+            Ok(()) = ended => {
+                let no = Refusal::new(429, "too_many_live");
+                let _ = tokio::time::timeout(TAKES, out.send(end(no.into()))).await;
+            }
+        }
+        drop((place, his));
     });
     let sent = futures_util::stream::unfold(sent, |mut sent| async {
         let event: Event = sent.recv().await?;
@@ -93,20 +104,35 @@ pub(crate) fn stream(
         .into_response())
 }
 
+/// The last that is sent: why nothing more is.
+fn end(error: Error) -> Event {
+    let problem = Problem(error).json();
+    let said = String::from_utf8_lossy(&problem);
+    Event::default().event("end").data(said)
+}
+
 /// Until he goes, the program stops, or he may not see it any more: that he is told.
 async fn pass_on(asks: &Asks, mut heard: broadcast::Receiver<Said>, out: &mpsc::Sender<Event>) {
     let mut stops = asks.server.draining.subscribe();
-    let (mut last, mut watched): (Option<Bytes>, _) = (None, BTreeSet::new());
+    // Of what was sent only the print is kept: there may be thousands of these.
+    let (mut last, mut watched) = (None, BTreeSet::new());
     loop {
         let mut anyway = ANYWAY;
         match asks.again().await {
             Ok((answer, hangs_on)) => {
                 watched = hangs_on;
-                if last.as_ref() != Some(&answer) {
+                let print = <sha2::Sha256 as sha2::Digest>::digest(&answer);
+                if last.as_ref() != Some(&print) {
+                    last = Some(print);
                     let event = Event::default().data(String::from_utf8_lossy(&answer));
-                    last = Some(answer);
-                    if out.send(event).await.is_err() {
-                        return;
+                    drop(answer);
+                    tokio::select! {
+                        sent = tokio::time::timeout(TAKES, out.send(event)) => {
+                            if !matches!(sent, Ok(Ok(()))) {
+                                return;
+                            }
+                        }
+                        _ = stops.wait_for(|stops| *stops) => return,
                     }
                 }
             }
@@ -115,11 +141,7 @@ async fn pass_on(asks: &Asks, mut heard: broadcast::Receiver<Said>, out: &mpsc::
                 anyway = APART * 5;
             }
             Err(error) => {
-                let problem = Problem(error).json();
-                let event = Event::default()
-                    .event("end")
-                    .data(String::from_utf8_lossy(&problem));
-                let _ = out.send(event).await;
+                let _ = tokio::time::timeout(TAKES, out.send(end(error))).await;
                 return;
             }
         }

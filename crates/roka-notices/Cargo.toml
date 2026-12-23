@@ -11,13 +11,12 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-roka-database.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 roka-core.workspace = true
+roka-words.workspace = true
 roka-tasks.workspace = true
 roka-web.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tracing.workspace = true
 uuid.workspace = true

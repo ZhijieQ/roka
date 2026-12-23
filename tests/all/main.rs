@@ -2,14 +2,21 @@
 //! them. Tests that need what is private to a crate stay in it. One program links its dependencies once, where a program for each
 //! file would link them again and again; nextest still runs each test by itself and picks them by name (`shop::`, `guard::`).
 
+// What makes the features of the libraries the same for every build; nothing of it is called.
+use roka_hack as _;
+
 mod along;
+mod batches;
 mod brokers;
+mod clock;
 mod clocks;
 mod database;
 mod defaults;
+mod described;
 mod doors;
 mod each;
 mod elsewhere;
+mod exported;
 mod feeds;
 mod given_up;
 mod gone;
@@ -25,17 +32,27 @@ mod meets;
 mod named;
 mod numbered;
 mod opened;
+mod ordered;
 mod partners;
+mod passkeys;
 mod people;
+mod pictured;
+mod programs;
 mod queue;
 mod readings;
+mod said;
+mod sealed;
+mod seeds;
 mod sent;
 mod shop;
 mod switch;
+mod tables;
 mod texts;
 mod through;
+mod tokens;
 mod told;
 mod tried;
+mod ways_in;
 mod weighed;
 mod which;
 mod work_days;

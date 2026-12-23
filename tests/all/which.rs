@@ -7,7 +7,10 @@
 
 use std::{sync::Arc, time::Duration};
 
-use roka::{core::CallersOf, prelude::*};
+use roka::{
+    core::{CallersOf, Fault},
+    prelude::*,
+};
 use roka_testing::TestApp;
 
 const HALL: Place = Place::new("hall");
@@ -76,7 +79,24 @@ impl Part for Lot {
     const TABLE: &'static str = "through.lot";
     const OF: &'static str = "goods_id";
     const ORDER_BY: &'static str = "nth";
+    const KEY: &'static [&'static str] = &["nth"];
     type Of = Goods;
+}
+
+/// Known by an exact number, and by a time that no other may have.
+#[derive(Clone, Debug, PartialEq, Serialize, Schema, Record)]
+struct Bin {
+    id: Id<Bin>,
+    size: Decimal,
+    from_at: Timestamp,
+    to_at: Timestamp,
+}
+impl Resource for Bin {
+    const NAME: &'static str = "bin";
+    const TABLE: &'static str = "through.bin";
+    fn visible() -> Rule<Self> {
+        anyone()
+    }
 }
 
 #[derive(Record)]
@@ -92,6 +112,7 @@ fn system() -> App {
             Module::new("goods")
                 .resource::<Hall>()
                 .resource::<Goods>()
+                .resource::<Bin>()
                 .part::<Lot>()
                 .nested_place(HALL, "SELECT id, within_id FROM through.hall")
                 .permissions(&[BUY])
@@ -329,7 +350,7 @@ async fn many_are_changed_in_as_many_trips_as_one() {
             async move {
                 let mut all: Vec<Goods> = tx.lock_all(&ids, may(KEEP)).await?;
                 all.iter_mut().for_each(|one| one.amount += 1000);
-                tx.save_all(&all).await?;
+                tx.save_all(&mut all).await?;
                 let lots: Vec<_> = ids
                     .iter()
                     .map(|id| Lot {
@@ -368,7 +389,7 @@ async fn all_that_were_named_are_locked_or_none() {
             async move {
                 let mut all: Vec<Goods> = tx.lock_all(which, operation()).await?;
                 all.iter_mut().for_each(|one| one.state = State::Sold);
-                tx.save_all(&all).await?;
+                tx.save_all(&mut all).await?;
                 Ok(all.len())
             }
         })
@@ -404,7 +425,7 @@ async fn all_that_were_named_are_locked_or_none() {
             let one: Goods = tx.lock(Goods::code.is("a0"), may(KEEP)).await?;
             assert_eq!(one.code, "a0");
             found.iter_mut().for_each(|one| one.amount = 0);
-            tx.save_all(&found).await?;
+            tx.save_all(&mut found).await?;
             Ok(found)
         })
         .await
@@ -428,7 +449,7 @@ async fn two_who_change_the_same_ones_wait_for_each_other() {
                 async move {
                     let mut all: Vec<Goods> = tx.lock_all(ids, may(KEEP)).await?;
                     all.iter_mut().for_each(|one| one.amount += 1);
-                    tx.save_all(&all).await
+                    tx.save_all(&mut all).await
                 }
             }
         })
@@ -452,7 +473,7 @@ async fn one_that_is_not_there_is_made_and_one_that_is_is_locked() {
                 let mut all = tx.insert_or_lock_all(&new, key, may(KEEP)).await?;
                 assert!(all.iter().map(|one| one.code.as_str()).eq(codes));
                 all.iter_mut().for_each(|one| one.amount += 1);
-                tx.save_all(&all).await
+                tx.save_all(&mut all).await
             }
         })
     };
@@ -485,7 +506,7 @@ async fn one_that_is_not_there_is_made_and_one_that_is_is_locked() {
                     .await?;
                 assert_ne!(found.id, new.id);
                 found.amount = 9;
-                tx.save(&found).await
+                tx.save(&mut found).await
             }
         })
         .await
@@ -506,7 +527,7 @@ async fn one_that_is_held_stays_as_it_is_until_that_is_over() {
             .does(|tx| async move {
                 let mut it: Goods = tx.lock(one, may(KEEP)).await?;
                 it.state = State::Sold;
-                tx.save(&it).await
+                tx.save(&mut it).await
             })
             .await
     };
@@ -593,7 +614,7 @@ async fn places_moved_at_once_never_come_to_lie_within_themselves() {
                 // The other has asked meanwhile, and waits.
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 hall.within_id = Some(to);
-                tx.save(&hall).await?;
+                tx.save(&mut hall).await?;
                 tx.places_moved();
             }
             Ok(may)
@@ -792,4 +813,390 @@ const fn date(year: i16, month: i8, day: i8) -> Date {
 fn a_list_is_not_narrowed_by_two_fields_of_one_name() {
     let lots = Listing::<Goods>::new().filter_part(Lot::goods_id);
     drop(lots.filter_part(Lot::goods_id));
+}
+
+/// What an operation asks of other rows than the record's own is asked once the record is locked: of two who come at once, the second
+/// finds what the first left there, also where the first changed nothing of the record itself.
+#[tokio::test]
+async fn what_hangs_on_the_parts_is_asked_when_the_record_is_locked() {
+    let halls = Arc::new(Halls::open().await);
+    let unsold = || {
+        Operation::new("sell", may(KEEP)).when(not(having(Lot::maker.is("sold"))), "sold_already")
+    };
+    for (nth, by_id) in [true, false].into_iter().enumerate() {
+        let code = format!("c{nth}");
+        let id = halls.goods(halls.one, &code, 1).await[0].id;
+        let locked = Arc::new(tokio::sync::Notify::new());
+        let (first, seen) = (halls.clone(), locked.clone());
+        let first = async move {
+            first
+                .does(|tx| {
+                    let seen = seen.clone();
+                    async move {
+                        tx.lock::<Goods>(id, may(KEEP)).await?;
+                        seen.notify_one();
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        let sold = Lot {
+                            goods_id: id,
+                            nth: 1,
+                            maker: "sold".to_owned(),
+                        };
+                        tx.insert_parts(&[sold]).await
+                    }
+                })
+                .await
+        };
+        let second = async {
+            locked.notified().await;
+            halls
+                .does(|tx| async move {
+                    if by_id {
+                        tx.lock::<Goods>(id, unsold()).await.map(|_| 1)
+                    } else {
+                        let code = Goods::code.is(format!("c{nth}0"));
+                        tx.lock_all(code, unsold()).await.map(|all| all.len())
+                    }
+                })
+                .await
+        };
+        let (first, second) = tokio::join!(first, second);
+        first.unwrap();
+        assert_eq!(
+            refused(second),
+            (422, "sold_already".to_owned()),
+            "by its id: {by_id}"
+        );
+        // The same where it is made or, being there, locked.
+        let hall = halls.one;
+        let again = halls
+            .does(|tx| async move {
+                let one = goods(&tx, hall, &format!("c{nth}0"), 1);
+                let key = (Goods::hall_id, Goods::code);
+                tx.insert_or_lock(&one, key, unsold()).await
+            })
+            .await;
+        assert_eq!(refused(again), (422, "sold_already".to_owned()));
+    }
+}
+
+/// Whoever fetches what changed while others change it misses nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changes_fetched_while_others_write_are_all_there() {
+    let halls = Arc::new(Halls::open().await);
+    let admin = halls.app.admin().await;
+    let page = |after: String| {
+        let admin = admin.clone();
+        async move {
+            let page = admin
+                .get(&format!("/api/changes?kinds=hall&after={after}"))
+                .await
+                .ok();
+            let ids: Vec<String> = page["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|one| one["id"].as_str().unwrap().to_owned())
+                .collect();
+            (ids, page["after"].as_str().unwrap().to_owned())
+        }
+    };
+    let first = admin.get("/api/changes?kinds=hall").await.ok();
+    let mut after = first["after"].as_str().unwrap().to_owned();
+    let mut writers = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        let halls = halls.clone();
+        writers.spawn(async move {
+            let mut made = Vec::new();
+            for _ in 0..300 {
+                let one = halls.does(|tx| async move {
+                    let hall = Hall {
+                        id: tx.new_id(),
+                        within_id: None,
+                        name: "x".to_owned(),
+                    };
+                    tx.insert(&hall).await?;
+                    Ok(hall.id.to_string())
+                });
+                made.push(one.await.unwrap());
+            }
+            made
+        });
+    }
+    let mut told = std::collections::HashSet::new();
+    let mut made = Vec::new();
+    while let Some(some) = {
+        while writers.try_join_next().is_some_and(|some| {
+            made.extend(some.unwrap());
+            true
+        }) {}
+        let (ids, next) = page(after.clone()).await;
+        let over = writers.is_empty() && ids.is_empty() && next == after;
+        after = next;
+        (!over).then_some(ids)
+    } {
+        told.extend(some);
+    }
+    assert_eq!(made.len(), 1200);
+    let missed = made.iter().filter(|id| !told.contains(*id)).count();
+    assert_eq!(missed, 0, "of 1200");
+}
+
+/// One query of one's own over several kinds, each with what he may see of it: they are counted and put in order together.
+#[tokio::test]
+async fn a_query_of_ones_own_goes_over_several_kinds() {
+    let halls = Halls::open().await;
+    halls.goods(halls.one, "a", 2).await;
+    let strange = halls.goods(halls.other, "b", 1).await;
+    #[derive(Debug, PartialEq, Record)]
+    struct Found {
+        kind: String,
+        name: String,
+        nth: i64,
+    }
+    let db = halls.reader().await;
+    let sql = "WITH found AS (
+        SELECT 'goods' AS kind, code AS name FROM through.goods WHERE {visible:goods} AND code >= $1
+        UNION ALL SELECT 'hall', h.name FROM through.hall h WHERE {visible:hall h} AND EXISTS (SELECT FROM through.goods g WHERE g.hall_id = h.id AND {visible:goods g})
+      ) SELECT kind, name, count(*) OVER () AS nth FROM found ORDER BY name";
+    let found: Vec<Found> = db.all_visible(sql, &[&"a"]).await.unwrap();
+    let said: Vec<_> = found.iter().map(|f| (&*f.kind, &*f.name, f.nth)).collect();
+    assert_eq!(
+        said,
+        [("goods", "a0", 3), ("goods", "a1", 3), ("hall", "one", 3)]
+    );
+    assert!(!said.iter().any(|(_, name, _)| *name == strange[0].code));
+    // A kind it names without saying what may be seen of it, one that is none, and none at all.
+    for (sql, why) in [
+        (
+            "SELECT 'x' AS kind, h.name, 1::bigint AS nth FROM through.hall h, through.goods g WHERE {visible:hall h}",
+            "through.goods",
+        ),
+        (
+            "SELECT 'x' AS kind, 'y' AS name, 1::bigint AS nth WHERE {visible:cellar}",
+            "of no kind",
+        ),
+        (
+            "SELECT 'x' AS kind, 'y' AS name, 1::bigint AS nth",
+            "without",
+        ),
+    ] {
+        let no = db.all_visible::<Found>(sql, &[]).await.unwrap_err();
+        assert!(no.to_string().contains(why), "{no}");
+    }
+}
+
+#[tokio::test]
+async fn the_version_is_what_it_is_until_it_is_saved_and_changed() {
+    let halls = Halls::open().await;
+    let id = halls.goods(halls.one, "a", 1).await[0].id;
+    let there = async || {
+        let mut all: Vec<i64> = halls
+            .app
+            .sql("SELECT version FROM through.goods WHERE id = $1", &[&id])
+            .await;
+        let lines = "SELECT count(*) FROM roka.audit WHERE record_id = $1 AND op = 'update'";
+        all.extend(halls.app.sql::<i64>(lines, &[&id]).await);
+        all
+    };
+    // Locked and not saved, and saved as it was: nothing is another.
+    let does = async |changes: bool, saves: bool| {
+        halls
+            .does(|tx| async move {
+                let mut it = tx.lock::<Goods>(id, may(KEEP)).await?;
+                it.amount += i32::from(changes);
+                it.version = 40; // it is not the code's to count
+                if saves {
+                    tx.save(&mut it).await?;
+                    // Again, and nothing more is written.
+                    tx.save(&mut it).await?;
+                }
+                Ok(it.version)
+            })
+            .await
+            .unwrap()
+    };
+    assert_eq!((does(false, true).await, there().await), (1, vec![1, 0]));
+    assert_eq!((does(true, true).await, there().await), (2, vec![2, 1]));
+    assert_eq!((does(true, false).await, there().await), (40, vec![2, 1]));
+    let locked = halls
+        .does(|tx| async move { Ok(tx.lock::<Goods>(id, may(KEEP)).await?.version) })
+        .await;
+    assert_eq!(locked.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn what_goes_is_kept_whole_also_by_who_does_not_see_all_of_it() {
+    let halls = Halls::open().await;
+    let id = halls.goods(halls.one, "a", 1).await[0].id;
+    halls
+        .does(|tx| async move {
+            let it = tx.lock::<Goods>(id, may(KEEP)).await?;
+            assert_eq!(it.cost, None);
+            tx.delete(&it).await
+        })
+        .await
+        .unwrap();
+    let kept = "SELECT changes->'cost' FROM roka.audit WHERE record_id = $1 AND op = 'delete'";
+    let kept: Vec<serde_json::Value> = halls.app.sql(kept, &[&id]).await;
+    assert_eq!(kept, [serde_json::json!([7, null])]);
+}
+
+#[tokio::test]
+async fn one_is_found_by_its_key_however_that_is_written() {
+    let halls = Halls::open().await;
+    let day = halls.reader().await.day(date(2026, 3, 1));
+    let make = async |sizes: &[&str]| {
+        halls
+            .does(|tx| async move {
+                let all: Vec<Bin> = sizes
+                    .iter()
+                    .map(|size| Bin {
+                        id: tx.new_id(),
+                        size: size.parse().unwrap(),
+                        from_at: day.start,
+                        to_at: day.start,
+                    })
+                    .collect();
+                tx.insert_or_lock_all(&all, Bin::size, anyone()).await
+            })
+            .await
+    };
+    let first = make(&["1.50"]).await.unwrap();
+    let again = make(&["2", "1.5", "0.7"]).await.unwrap();
+    assert_eq!((again.len(), again[1].id), (3, first[0].id));
+    let all = make(&["0.70", "2.00", "1.500", "9"]).await.unwrap();
+    assert_eq!([all[0].id, all[1].id], [again[2].id, again[0].id]);
+    // The same twice among those to be made.
+    assert_eq!(refused(make(&["5", "5.0"]).await).0, 500);
+}
+
+/// `EXCLUDE USING gist`: two that may not be at the same time.
+#[tokio::test]
+async fn what_may_not_be_beside_another_is_there_already() {
+    let halls = Halls::open().await;
+    let day = halls.reader().await.day(date(2026, 3, 1));
+    let book = async |size: &str, code: Option<&'static str>| {
+        halls
+            .does(|tx| async move {
+                let it = Bin {
+                    id: tx.new_id(),
+                    size: size.parse().unwrap(),
+                    from_at: day.start,
+                    to_at: day.end,
+                };
+                let made = tx.insert(&it).await;
+                match code {
+                    Some(code) => made.if_exists(code),
+                    None => made,
+                }
+            })
+            .await
+    };
+    book("1", None).await.unwrap();
+    let there = |code: &str| (409, code.to_owned());
+    assert_eq!(refused(book("2", None).await), there("already_exists"));
+    assert_eq!(refused(book("3", Some("booked")).await), there("booked"));
+}
+
+#[tokio::test]
+async fn a_part_with_a_key_is_changed_and_what_points_at_it_stays() {
+    let halls = Halls::open().await;
+    let id = halls.goods(halls.one, "a", 1).await[0].id;
+    let lot = |nth, maker: &str| Lot {
+        goods_id: id,
+        nth,
+        maker: maker.to_owned(),
+    };
+    let put = async |all: Vec<Lot>| {
+        halls
+            .does(|tx| {
+                let all = all.clone();
+                async move {
+                    tx.lock::<Goods>(id, may(KEEP)).await?;
+                    tx.replace_parts(id, &all).await
+                }
+            })
+            .await
+            .unwrap();
+    };
+    put(vec![lot(1, "x"), lot(2, "y"), lot(3, "z")]).await;
+    let sql = "INSERT INTO through.lot_sent (goods_id, nth) VALUES ($1, 1), ($1, 2) RETURNING nth";
+    halls.app.sql::<i32>(sql, &[&id]).await;
+    put(vec![lot(1, "w"), lot(2, "y"), lot(4, "z")]).await;
+    let parts = halls.reader().await.parts_of::<Lot>(id).await.unwrap();
+    assert_eq!(parts, [lot(1, "w"), lot(2, "y"), lot(4, "z")]);
+    let sql = "SELECT changes->'parts.through.lot' FROM roka.audit WHERE record_id = $1 ORDER BY id DESC LIMIT 1";
+    let told: Vec<serde_json::Value> = halls.app.sql(sql, &[&id]).await;
+    let nths = |side: &str| {
+        let all = told[0][side].as_array().unwrap().iter();
+        let mut all: Vec<_> = all.map(|row| row["nth"].as_i64().unwrap()).collect();
+        all.sort_unstable();
+        all
+    };
+    assert_eq!((nths("removed"), nths("added")), (vec![1, 3], vec![1, 4]));
+}
+
+/// From a few on they go as arrays: each still has just what was written of it, and its own line.
+#[tokio::test]
+async fn many_saved_together_are_each_what_they_were_made() {
+    let halls = Halls::open().await;
+    let all = ids(&halls.goods(halls.one, "a", 30).await);
+    let saved = halls
+        .does(|tx| {
+            let all = all.clone();
+            async move {
+                let mut all: Vec<Goods> = tx.lock_all(&all, may(KEEP)).await?;
+                for (n, it) in all.iter_mut().enumerate() {
+                    match n % 3 {
+                        0 => it.price = (n % 2 == 0).then(|| Money::new(n as i64, "USD")),
+                        1 => it.code = format!("it's {n}"),
+                        _ => {}
+                    }
+                }
+                tx.save_all(&mut all).await?;
+                Ok(all)
+            }
+        })
+        .await
+        .unwrap();
+    let there = halls.reader().await.find_all::<Goods>(&all).await.unwrap();
+    let by_id = |mut all: Vec<Goods>| {
+        all.sort_by_key(|it| it.id.uuid());
+        all
+    };
+    assert_eq!(by_id(there), by_id(saved));
+    let sql = "SELECT string_agg(DISTINCT array_to_string(ARRAY(SELECT jsonb_object_keys(changes) ORDER BY 1), ' '), ', ') || ' ' || count(*) FROM roka.audit WHERE op = 'update'";
+    let told: Vec<String> = halls.app.sql(sql, &[]).await;
+    assert_eq!(told, ["code version, price version 20"]);
+}
+
+/// The field is told where one alone makes it unique; two that are unique together are no field.
+#[tokio::test]
+async fn what_is_there_already_is_told_by_a_field_there_is() {
+    let halls = Halls::open().await;
+    let hall = halls.one;
+    let made = halls
+        .does(|tx| async move {
+            let both = [goods(&tx, hall, "a", 1), goods(&tx, hall, "a", 2)];
+            tx.insert_all(&both).await
+        })
+        .await
+        .unwrap_err();
+    let no = made.refusal().unwrap();
+    assert_eq!((no.code.as_ref(), no.faults.len()), ("already_exists", 0));
+    let day = halls.reader().await.day(date(2026, 3, 1));
+    let made = halls
+        .does(|tx| async move {
+            let bin = |from_at| Bin {
+                id: tx.new_id(),
+                size: 1.into(),
+                from_at,
+                to_at: day.end,
+            };
+            tx.insert_all(&[bin(day.end), bin(day.end)]).await
+        })
+        .await
+        .unwrap_err();
+    let no = made.refusal().unwrap();
+    assert_eq!(no.faults, [Fault::new("size", "already_exists")]);
 }

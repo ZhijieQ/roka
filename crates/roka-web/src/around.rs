@@ -1,13 +1,9 @@
 //! What goes around every request: its span and its line in the log, the headers of the answer, a place among those worked on at
-//! once, how many one caller may make, and where it comes from.
+//! once, and where it comes from.
 
 use std::{
-    net::{IpAddr, SocketAddr},
-    num::NonZeroU32,
-    sync::{
-        Arc, LazyLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    net::SocketAddr,
+    sync::{Arc, LazyLock},
     time::Instant,
 };
 
@@ -18,20 +14,16 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures_util::FutureExt;
-use governor::{
-    DefaultKeyedRateLimiter, Quota, RateLimiter,
-    clock::{Clock, DefaultClock},
-};
 use opentelemetry::{
     KeyValue, global,
     metrics::{Counter, Histogram},
     propagation::Extractor,
 };
-use roka_core::{Caller, Error, Origin, Refusal, Result};
+use roka_core::{Error, Origin, Refusal, Result};
 use roka_guard::What;
 use tracing::{Instrument, field::Empty};
 
-use crate::{Problem, Server, coming};
+use crate::{Problem, Server, coming, problem::WithCause};
 
 static TOOK: LazyLock<Histogram<f64>> = LazyLock::new(|| {
     let what = "how long a request took, by route and status class";
@@ -48,80 +40,6 @@ static SHED: LazyLock<Counter<u64>> = LazyLock::new(|| {
         .with_description(what)
         .build()
 });
-
-/// Whose requests are counted together.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Who {
-    Account([u8; 16]),
-    /// Of IPv6 what one subscriber is given, the first 64 bits.
-    Address(IpAddr),
-}
-
-/// So many requests a second each caller may make, and so many at once. Counted by each instance for itself, in memory: enough to
-/// stop a script that runs away; it is no quota.
-pub(crate) struct Limits {
-    all: Arc<DefaultKeyedRateLimiter<Who>>,
-    began: Instant,
-    /// Seconds since then after which the next one clears up.
-    tidy_at: AtomicU64,
-}
-
-/// How often those are let go that would be full again by now: nothing is lost by it. Looking for them goes over all there are, so
-/// it is no request that does it: whoever comes from many addresses would make every one of them dear.
-const TIDY: u64 = 10;
-
-/// How many times as much an address may ask for that stands for a whole office.
-const OFFICE: u32 = 5;
-
-impl Limits {
-    pub fn new((rate, burst): (u32, u32)) -> Self {
-        let some = |n: u32| NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN);
-        let quota = Quota::per_second(some(rate * OFFICE)).allow_burst(some(burst * OFFICE));
-        Self {
-            all: Arc::new(RateLimiter::keyed(quota)),
-            began: Instant::now(),
-            tidy_at: AtomicU64::new(TIDY),
-        }
-    }
-
-    /// Has those let go that are full again, where it is time and nobody else has.
-    fn tidy(&self, now: Instant) {
-        let now = now.duration_since(self.began).as_secs();
-        let next = |at| (now >= at).then_some(now + TIDY);
-        let mine = self
-            .tidy_at
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, next);
-        if mine.is_err() {
-            return;
-        }
-        let all = self.all.clone();
-        tokio::task::spawn_blocking(move || {
-            all.retain_recent();
-            all.shrink_to_fit();
-        });
-    }
-
-    /// Counts one request; 429 where there are too many, with when there is room again.
-    pub fn take(&self, caller: &Caller) -> Result<()> {
-        self.tidy(Instant::now());
-        // Somebody by himself uses up his share faster than an office does.
-        let (who, weight) = match (caller.key, caller.account) {
-            (Some(key), _) => (Who::Account(key.into_bytes()), OFFICE),
-            (None, Some(account)) => (Who::Account(account.uuid().into_bytes()), OFFICE),
-            (None, None) => (Who::Address(caller.origin.network()), 1),
-        };
-        let weight = NonZeroU32::new(weight).unwrap_or(NonZeroU32::MIN);
-        match self.all.check_key_n(&who, weight) {
-            Ok(Ok(())) | Err(_) => Ok(()),
-            Ok(Err(not)) => {
-                let after = not.wait_time_from(DefaultClock::default().now());
-                Err(Refusal::new(429, "too_many_requests")
-                    .again_in(after)
-                    .into())
-            }
-        }
-    }
-}
 
 /// Where a request comes from, for the audit and the limits.
 pub(crate) fn origin(server: &Server, parts: &Parts) -> Origin {
@@ -195,15 +113,28 @@ impl Extractor for Headers<'_> {
 /// Writes a line for every request, without anything that came from a person, and turns a panic into a 500. Each request is a span
 /// of its own, named by its route: one from outside that says it belongs to a trace is linked to it, not taken in. What changes
 /// something is done in a task of its own, so it is finished though whoever asked has gone.
-pub(crate) async fn logged(request: Request, next: Next) -> Response {
+pub(crate) async fn logged(
+    State(development): State<bool>,
+    request: Request,
+    next: Next,
+) -> Response {
     let route = request
         .extensions()
         .get::<MatchedPath>()
         .map_or("unknown", MatchedPath::as_str);
+    // What the client calls its method is its own to choose: only those there are make a measure of their own.
+    let named = match request.method().as_str() {
+        known @ ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS") => known,
+        _ => "other",
+    };
     let (method, path, route) = (
         request.method().clone(),
         request.uri().path().to_owned(),
-        format!("{} {route}", request.method()),
+        if route == "unknown" {
+            route.to_owned()
+        } else {
+            format!("{named} {route}")
+        },
     );
     let span = tracing::info_span!(parent: None, "request", otel.name = route, otel.kind = "server", http.response.status_code = Empty, otel.status_code = Empty);
     roka_telemetry::link(&span, &Headers(request.headers()));
@@ -213,15 +144,26 @@ pub(crate) async fn logged(request: Request, next: Next) -> Response {
         let done = std::panic::AssertUnwindSafe(next.run(request))
             .catch_unwind()
             .await;
-        done.unwrap_or_else(|_| Problem(Error::Failed(anyhow::anyhow!("panic"))).into_response())
+        done.unwrap_or_else(|panic| {
+            let said = panic.downcast_ref::<String>().map(String::as_str);
+            let said = said.or_else(|| panic.downcast_ref::<&str>().copied());
+            let error = anyhow::anyhow!("panic: {}", said.unwrap_or_default());
+            Problem(Error::Failed(error)).into_response()
+        })
     }
     .instrument(span.clone());
-    let response = if reads {
+    let mut response = if reads {
         work.await
     } else {
         let done = tokio::spawn(work).await;
         done.unwrap_or_else(|e| Problem(Error::Failed(e.into())).into_response())
     };
+    if let Some(WithCause(body)) = response.extensions_mut().remove()
+        && development
+    {
+        response.headers_mut().remove(header::CONTENT_LENGTH);
+        *response.body_mut() = body.into();
+    }
     let (status, took) = (response.status(), begun.elapsed());
     span.record("http.response.status_code", status.as_u16());
     if status.is_server_error() {
@@ -310,7 +252,8 @@ pub(crate) fn asked_by_us(headers: &HeaderMap) -> bool {
 pub(crate) async fn for_all(response: Response, if_none_match: Option<&HeaderValue>) -> Response {
     let (mut parts, body) = response.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
-        return Problem::from(Refusal::new(500, "answer_lost")).into_response();
+        let broken = anyhow::anyhow!("an answer that is the same for all broke off");
+        return Problem::from(roka_core::Error::from(broken)).into_response();
     };
     let print = format!(
         "\"{}\"",
@@ -381,7 +324,7 @@ pub(crate) async fn cors(
         );
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("authorization, content-type, idempotency-key, if-match"),
+            HeaderValue::from_static("authorization, content-type, idempotency-key, if-match, try"),
         );
         headers.insert(
             header::ACCESS_CONTROL_MAX_AGE,
@@ -393,6 +336,10 @@ pub(crate) async fn cors(
     };
     let headers = response.headers_mut();
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, site);
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("retry-after, idempotent-replayed, etag"),
+    );
     headers.append(header::VARY, HeaderValue::from_static("origin"));
     response
 }
@@ -403,7 +350,7 @@ pub(crate) async fn place(
     request: Request,
     next: Next,
 ) -> Response {
-    let what = if request.method() == Method::GET {
+    let what = if [Method::GET, Method::HEAD].contains(request.method()) {
         What::Look
     } else {
         What::Act
@@ -420,31 +367,32 @@ pub(crate) fn shed() {
 mod tests {
     use super::*;
 
-    fn from(n: u32) -> Caller {
-        let address = IpAddr::from(std::net::Ipv4Addr::from(n));
-        Caller::anonymous(Origin {
-            address: Some(address),
-            ..Origin::default()
-        })
-    }
-
     #[tokio::test]
-    async fn those_whose_share_is_whole_again_are_let_go_of_from_time_to_time() {
-        let limits = Limits::new((1_000_000, 1));
-        for n in 0..1000 {
-            limits.take(&from(n)).unwrap();
-        }
-        assert_eq!(limits.all.len(), 1000, "no request looks through them");
-        limits.tidy(limits.began + std::time::Duration::from_secs(TIDY));
-        let gone = async {
-            while !limits.all.is_empty() {
-                tokio::task::yield_now().await;
+    async fn what_went_wrong_is_told_only_where_the_system_is_written() {
+        let asked = async |development: bool, path: &str| {
+            let failed = || async { Problem(Error::Failed(anyhow::anyhow!("no such column"))) };
+            #[allow(clippy::panic, reason = "what is tried")]
+            async fn panics() -> Response {
+                panic!("nobody thought of this")
             }
+            let router = axum::Router::new()
+                .route("/failed", axum::routing::get(failed))
+                .route("/panics", axum::routing::get(panics))
+                .route("/passes", axum::routing::get(|| async { "ok" }))
+                .layer(axum::middleware::from_fn_with_state(development, logged));
+            let request = Request::builder().uri(path);
+            let request = request.body(axum::body::Body::empty()).unwrap();
+            let answer = tower::ServiceExt::oneshot(router, request).await.unwrap();
+            let body = axum::body::to_bytes(answer.into_body(), 10_000).await;
+            serde_json::from_slice::<serde_json::Value>(&body.unwrap()).unwrap_or_default()
         };
-        let within = std::time::Duration::from_secs(5);
-        tokio::time::timeout(within, gone).await.unwrap();
-        // The next time is so much later.
-        assert_eq!(limits.tidy_at.load(Ordering::Relaxed), 2 * TIDY);
+        assert_eq!(asked(true, "/failed").await["cause"], "no such column");
+        let panicked = &asked(true, "/panics").await["cause"];
+        assert_eq!(panicked, "panic: nobody thought of this");
+        for path in ["/failed", "/panics"] {
+            let told = asked(false, path).await;
+            assert_eq!((&told["status"], told.get("cause")), (&500.into(), None));
+        }
     }
 
     #[test]

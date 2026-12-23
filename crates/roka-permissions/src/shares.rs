@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use roka_core::{
-    Account, Context, Id, Permission, Reader, Record, Result, Schema, Tx, check, refuse,
-};
+use roka_core::{Account, Due, Id, Permission, Reader, Record, Result, Schema, Tx, check, refuse};
 use roka_web::{Created, Json, Query, Shareable};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -124,8 +122,9 @@ pub const GO_ALONG: roka_core::Along = roka_core::Along {
 };
 
 /// Those whose time is over let nobody in any more: they go, some at a time.
-pub(crate) async fn let_over_go(cx: Context) -> Result<()> {
-    let db = cx.write.get().await.map_err(roka_database::Error::from)?;
+pub(crate) async fn let_over_go(due: Due) -> Result<()> {
+    let cx = due.context();
+    let db = cx.write.get().await?;
     let sql = "DELETE FROM roka.share WHERE (account_id, kind, record_id, source) IN (SELECT account_id, kind, record_id, source FROM roka.share WHERE until <= $1 LIMIT 1000)";
     while db.execute(sql, &[&cx.now()]).await? > 0 {}
     Ok(())

@@ -16,6 +16,11 @@ pub(super) struct Numbered {
 }
 
 impl Numbered {
+    /// What they are counted by: of the same, each stays behind the one asked for before it.
+    pub(super) fn order(&self) -> (&'static str, &str) {
+        (self.numbering, &self.segment)
+    }
+
     /// Its statement with the commit: the number is taken and written in one, and a record that is not there exactly once fails
     /// it there, before the commit, so no number is used for nothing.
     pub(super) fn into_batch(self, last: &mut Batch) {

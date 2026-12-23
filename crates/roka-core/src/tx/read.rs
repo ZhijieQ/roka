@@ -20,11 +20,11 @@ impl Reader {
             .ok_or_else(|| Refusal::not_found().into())
     }
     pub async fn find_maybe<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<Option<T>> {
-        self.find_one(which.into(), Sight::His, "").await
+        self.find_one(which.into(), Sight::His).await
     }
     /// All of them he sees, in their order; those named by their ids that he does not see are not among them.
     pub async fn find_all<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<Vec<T>> {
-        self.find_them(which.into(), Sight::His, "").await
+        self.find_them(which.into(), Sight::His).await
     }
     /// How many of them he sees.
     pub async fn count<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<i64> {
@@ -39,25 +39,22 @@ impl Reader {
         &self,
         which: Which<T>,
         sight: Sight,
-        lock: &str,
     ) -> Result<Option<T>> {
-        let mut found = self.find_them(which.only_one(), sight, lock).await?;
+        let mut found = self.find_them(which.only_one(), sight).await?;
         only_one(&found)?;
         Ok(found.pop())
     }
 
-    /// As they are; `lock` keeps them so.
     pub(super) async fn find_them<T: Resource>(
         &self,
         which: Which<T>,
         sight: Sight,
-        lock: &str,
     ) -> Result<Vec<T>> {
         let mut params = Params::default();
         let meant = self.meant(&which, sight, &mut params)?;
         let columns = select::<T>(self, &mut params, false, sight == Sight::Whole);
         let sql = format!(
-            "SELECT {columns} FROM {} WHERE {meant}{}{lock}",
+            "SELECT {columns} FROM {} WHERE {meant}{}",
             T::TABLE,
             which.tail()
         );
@@ -92,24 +89,42 @@ impl Reader {
             .await
     }
 
-    /// A query of one's own over a [`Resource`], with `{visible}` in its WHERE for what he may see:
-    /// `db.all_visible::<Order, Sales>("SELECT … FROM shop.orders WHERE {visible} GROUP BY …", &[])`.
-    pub async fn all_visible<T: Resource, R: Record>(
-        &self,
-        sql: &str,
-        with: Asking<'_>,
-    ) -> Result<Vec<R>> {
-        self.known::<T>()?;
-        let Some((before, after)) = sql.split_once("{visible}") else {
-            return Err(anyhow!("a query over {} without {{visible}}: {sql}", T::NAME).into());
-        };
-        self.over_none(sql, Some(T::TABLE))?;
+    /// A query of one's own over the tables of [`Resource`]s, one kind or several, each with `{visible:<its name>}` in the WHERE
+    /// beside it for what he may see of it:
+    /// `db.all_visible::<Sales>("SELECT … FROM shop.orders WHERE {visible:order} GROUP BY …", &[])`. Where the table goes by
+    /// another name there, that is said too: `FROM shop.orders o JOIN shop.customers c … WHERE {visible:order o} AND
+    /// {visible:customer c}`. It may join tables that are no `Resource`'s; one of a kind it does not say this of is an error.
+    pub async fn all_visible<R: Record>(&self, sql: &str, with: Asking<'_>) -> Result<Vec<R>> {
         let mut params = Params::behind(with.len());
-        let visible = self.rule(&T::visible(), "", &mut params);
+        let (mut said, mut rest, mut kinds) = (String::new(), sql, Vec::new());
+        while let Some((before, after)) = rest.split_once("{visible:") {
+            let (of, after) = after
+                .split_once('}')
+                .ok_or_else(|| anyhow!("{{visible: without an end: {sql}"))?;
+            let (name, alias) = of.split_once(' ').unwrap_or((of, ""));
+            let kind = self.context().kinds.get(name).ok_or_else(|| {
+                anyhow!("{{visible:{of}}} is of no kind of record a module has: {sql}")
+            })?;
+            let prefix = match alias.trim() {
+                "" => String::new(),
+                alias => format!("{alias}."),
+            };
+            let visible = (kind.visible)(self, &prefix, &mut params);
+            said.extend([before, "(", &visible, ")"]);
+            kinds.push(kind);
+            rest = after;
+        }
+        if kinds.is_empty() {
+            return Err(anyhow!("a query without {{visible:…}}: {sql}").into());
+        }
+        let tables: Vec<_> = kinds.iter().map(|kind| kind.table).collect();
+        self.over_none(sql, &tables)?;
+        said.push_str(rest);
         let all: Vec<_> = with.iter().copied().chain(params.refs()).collect();
-        self.watch(Topic::new(T::NAME));
-        self.all_of(&format!("{before}({visible}){after}"), &all)
-            .await
+        for kind in kinds {
+            self.watch(Topic::new(kind.name));
+        }
+        self.all_of(&said, &all).await
     }
 
     /// Which of these he sees: those that are there and his to see.
@@ -131,30 +146,29 @@ impl Reader {
             .collect::<Result<_, _>>()?)
     }
 
-    /// Whether he would have seen one that is gone, as it was: `{"status": "paid", "store_id": "…"}`. The rule is asked of a row
-    /// made of it, where what is missing is empty.
-    pub async fn would_have_seen<T: Resource>(&self, was: Json) -> Result<bool> {
+    /// Which of these that are gone he would have seen, as they were: `{"id": "…", "status": "paid", "store_id": "…"}`. The rule is
+    /// asked of rows made of them, where what is missing is empty.
+    pub async fn would_have_seen<T: Resource>(&self, mut were: Vec<Json>) -> Result<Vec<Uuid>> {
         self.known::<T>()?;
         // A field of several columns (an amount and its currency) is not one of the row: it is left out, as if it were empty.
-        let was = if let Json::Object(fields) = was {
-            Json::Object(
-                fields
-                    .into_iter()
-                    .filter(|(name, _)| T::fields().iter().any(|(f, n)| f == name && *n == 1))
-                    .collect(),
-            )
-        } else {
-            was
-        };
+        let is_one = |name: &str| T::fields().iter().any(|(f, n)| *f == name && *n == 1);
+        for was in &mut were {
+            if let Json::Object(fields) = was {
+                fields.retain(|name, _| is_one(name));
+            }
+        }
         let mut params = Params::default();
-        let at = params.add(was);
+        let at = params.add(Json::Array(were));
         let visible = self.rule(&T::visible(), "", &mut params);
         let sql = format!(
-            "SELECT EXISTS (SELECT FROM jsonb_populate_record(NULL::{}, {at}::jsonb) AS gone WHERE {visible})",
+            "SELECT id FROM jsonb_populate_recordset(NULL::{}, {at}::jsonb) AS gone WHERE {visible}",
             T::TABLE
         );
-        self.scalar_of(&sql, &params.refs().collect::<Vec<_>>())
-            .await
+        let rows = self
+            .rows_of(&sql, &params.refs().collect::<Vec<_>>())
+            .await?;
+        let ids = rows.iter().map(|row| row.try_get(0));
+        Ok(ids.collect::<Result<_, _>>()?)
     }
 
     /// Whether a rule lets the caller do what it guards to one record.

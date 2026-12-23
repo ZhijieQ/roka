@@ -4,6 +4,7 @@
 //! lost: what others keep in memory is read anew after a while all the same ([`crate::OLDEST`]).
 
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -31,13 +32,47 @@ const MOST: usize = 2000;
 /// PostgreSQL takes less than 8000 bytes in one.
 const LONGEST: usize = 7000;
 
+/// A longer part of a name is told by what is worked out of it.
+const LONGEST_PART: usize = 300;
+
 /// What can change: all of a kind (`order`), or one of them (`order/<id>`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(from = "String")]
 pub struct Topic(String);
 
+impl From<String> for Topic {
+    fn from(name: String) -> Self {
+        Self::new(name)
+    }
+}
+
 impl Topic {
+    /// Any name will do, in two parts at the first `/` where it has one: each as [`Topic::part`] has it.
     pub fn new(name: impl Into<String>) -> Self {
-        Self(name.into())
+        let name = name.into();
+        if let Some((kind, which)) = name.split_once('/') {
+            let (kind, which) = (Self::part(kind), Self::part(which));
+            if matches!((&kind, &which), (Cow::Owned(_), _) | (_, Cow::Owned(_))) {
+                return Self(format!("{kind}/{which}"));
+            }
+        } else if let Cow::Owned(part) = Self::part(&name) {
+            return Self(part);
+        }
+        Self(name)
+    }
+    /// A part of a name as it can be told: one that is too long, or holds what cannot be told, goes by what is worked out of it,
+    /// the same in every instance. Two that came out alike would only have somebody look again for nothing.
+    pub fn part(name: &str) -> Cow<'_, str> {
+        if name.len() <= LONGEST_PART && !name.contains(char::is_control) {
+            return Cow::Borrowed(name);
+        }
+        // FNV-1a, 128 bits.
+        let out = name
+            .bytes()
+            .fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d, |h: u128, b| {
+                (h ^ u128::from(b)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
+            });
+        Cow::Owned(format!("~{out:032x}"))
     }
     pub fn of(kind: &str, id: Uuid) -> Self {
         Self(format!("{kind}/{id}"))
@@ -155,23 +190,44 @@ impl Events {
         }
     }
 
-    /// Tells what is gathered now: what is left of it as the program stops, too. What could not be told stays gathered.
+    /// Tells what is gathered now: what is left of it as the program stops, too. What could not be told stays gathered, also where
+    /// this is given up half way.
     pub async fn tell_gathered(&self, pool: &Pool) -> Result<()> {
-        let all = std::mem::take(&mut *self.gathered());
+        let mut telling = Telling {
+            events: self,
+            all: std::mem::take(&mut *self.gathered()),
+        };
         // Told while others were waited for, it is gone already. Nothing is no word, which every instance would take for
         // "anything may have changed".
-        if all.is_empty() {
+        if telling.all.is_empty() {
             return Ok(());
         }
-        let sent = send(pool, &all).await;
-        if sent.is_err() {
-            self.gathered().extend(all);
+        match send(pool, words(&telling.all)).await {
+            // It would go wrong each time, and hold up all that is told after it.
+            Err(error) if !error.is_database_away() => {
+                tracing::error!(%error, "what has changed cannot be told: all is said to have");
+                send(pool, vec![String::new()]).await?;
+            }
+            sent => sent?,
         }
-        sent
+        telling.all.clear();
+        Ok(())
     }
 }
 
-async fn send(pool: &Pool, all: &BTreeSet<Topic>) -> Result<()> {
+/// What is being told: gathered again unless it was.
+struct Telling<'a> {
+    events: &'a Events,
+    all: BTreeSet<Topic>,
+}
+impl Drop for Telling<'_> {
+    fn drop(&mut self) {
+        self.events.gathered().append(&mut self.all);
+    }
+}
+
+/// As few words as hold them all; too many are one without any, for "anything".
+fn words(all: &BTreeSet<Topic>) -> Vec<String> {
     let mut words = vec![String::new()];
     if all.len() <= MOST {
         for Topic(topic) in all {
@@ -186,11 +242,37 @@ async fn send(pool: &Pool, all: &BTreeSet<Topic>) -> Result<()> {
             }
         }
     }
+    words
+}
+
+async fn send(pool: &Pool, words: Vec<String>) -> Result<()> {
     // Not counted among the trips of requests: it is the background's, a tenth of a second after them.
-    let db = pool.get().await.map_err(roka_database::Error::from)?;
-    for word in words {
-        db.execute("SELECT pg_notify($1, $2)", &[&CHANNEL, &word])
-            .await?;
-    }
+    let db = pool.get().await?;
+    let sql = "SELECT pg_notify($1, word) FROM unnest($2::text[]) word";
+    db.execute(sql, &[&CHANNEL, &words]).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_name_can_be_told_and_is_heard_as_the_same() {
+        let long = "x".repeat(9000);
+        for name in [
+            "order",
+            "cache.a/b",
+            "two\nlines",
+            "a\0b",
+            "cache.a/b\0/c",
+            &long,
+        ] {
+            let topic = Topic::new(name);
+            let word = words(&BTreeSet::from([topic.clone()])).concat();
+            assert!(word.len() < LONGEST && !word.contains('\0'), "{word}");
+            assert_eq!(Said::of(&word), Said::Changed(Arc::new([topic].into())));
+        }
+        assert_ne!(Topic::new("a\0b"), Topic::new("a\0c"));
+    }
 }

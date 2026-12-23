@@ -8,8 +8,8 @@ use std::sync::Arc;
 use jiff::{SignedDuration, Timestamp};
 use roka_calls::{Outgoing, Refused};
 use roka_core::{
-    Account, Action, Caller, CallersOf, Context, Fault, Id, Reader, Record, Refusal, Result,
-    Schema, Tx, changed, refuse,
+    Account, Action, Caller, CallersOf, Choice, Context, Due, Fault, Id, Reader, Record, Refusal,
+    Result, Schema, Tx, changed, clear_out, refuse,
 };
 use roka_guard::{Place, Purpose};
 use roka_tasks::Enqueue as _;
@@ -18,14 +18,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{MANAGE, send::Send, sign};
+use crate::{
+    MANAGE,
+    changes::{Place as Read, horizon, since},
+    send::Send,
+    sign,
+};
 
 pub(crate) const SECRET: Place = Place {
     purpose: Purpose::Field,
     table: "roka_hooks.hook",
     id: "id",
     column: "secret",
-    find: false,
+    marked: false,
 };
 pub(crate) const OLDER: Place = Place {
     column: "older",
@@ -94,6 +99,7 @@ pub(crate) struct NewHook {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "HookMade")]
 pub(crate) struct Made {
     hook: HookSeen,
     /// What it is signed with, shown this once.
@@ -148,6 +154,7 @@ pub(crate) async fn add(tx: Tx, Json(input): Json<NewHook>) -> Result<roka_web::
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "HookInput")]
 pub(crate) struct Change {
     #[check(length = 1..=2000)]
     url: String,
@@ -226,7 +233,7 @@ pub(crate) async fn remove(tx: Tx, Path(id): Path<Id<Hook>>) -> Result<()> {
         )
         .await?;
     let [gone] = &gone[..] else {
-        return Err(refuse("hook_unknown"));
+        return Err(Refusal::not_found().into());
     };
     tx.about("hook", id);
     noted(&tx, &gone.url, Some(gone), None);
@@ -234,6 +241,7 @@ pub(crate) async fn remove(tx: Tx, Path(id): Path<Id<Hook>>) -> Result<()> {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "HookSecret")]
 pub(crate) struct NewSecret {
     /// Shown this once. The one before signs too for a day, so that the other side has time to take this one.
     secret: String,
@@ -271,7 +279,18 @@ struct Sealed {
     secret: Vec<u8>,
 }
 
+/// How far a delivery is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
+enum Stands {
+    Waiting,
+    Held,
+    Sent,
+    Failed,
+    NotSeen,
+}
+
 #[derive(Serialize, Schema, Record)]
+#[schema(name = "HookDelivery")]
 pub(crate) struct DeliverySeen {
     id: Id<Delivery>,
     kind: String,
@@ -279,9 +298,9 @@ pub(crate) struct DeliverySeen {
     op: String,
     version: Option<i64>,
     at: Timestamp,
-    /// waiting, held (the hook is off), sent, failed (given up; it can be sent again), not_seen (its account does not see it, or is
-    /// shut: `error` says `account_shut`).
-    state: String,
+    /// held: the hook is off; failed: given up, it can be sent again; not_seen: its account does not see it, or is shut (`error` says
+    /// `account_shut`).
+    state: Stands,
     tries: i32,
     status: Option<i32>,
     error: Option<String>,
@@ -331,12 +350,6 @@ struct Of {
 }
 
 #[derive(Record)]
-struct Cursor {
-    xid: String,
-    change_id: Uuid,
-}
-
-#[derive(Record)]
 struct Active {
     id: Id<Hook>,
     kinds: Vec<String>,
@@ -345,23 +358,12 @@ struct Active {
     created_at: Timestamp,
 }
 
-#[derive(Record)]
-struct Changed {
-    id: Uuid,
-    xid: String,
-    kind: String,
-    record_id: Uuid,
-    op: String,
-    at: Timestamp,
-    changes: Option<Value>,
-}
-
 /// Reads what became of records since the last time, and has it told to each hook that wants it: all that transactions finished
 /// before every one still under way did, so nothing that comes later is passed by.
-pub(crate) async fn tail(cx: Context) -> Result<()> {
+pub(crate) async fn tail(due: Due) -> Result<()> {
     // Rounds of a few hundred, each its own transaction, until it has caught up.
     for _ in 0..20 {
-        if !read_round(&cx, None).await? {
+        if !read_round(due.context(), None).await? {
             break;
         }
     }
@@ -386,7 +388,7 @@ pub(crate) async fn read_round(cx: &Context, up_to: Option<String>) -> Result<bo
             // passed by for good.
             let xmin = match up_to {
                 Some(at) => at,
-                None => tx.scalar("SELECT roka_hooks.horizon()::text", &[]).await?,
+                None => horizon(&tx).await?,
             };
             let more = tail_some(&tx, &xmin).await?;
             held_back(&tx).await?;
@@ -438,52 +440,18 @@ async fn tail_some(tx: &Tx, xmin: &str) -> Result<bool> {
     if hooks.is_empty() {
         return Ok(false);
     }
-    let mut cursor: Cursor = tx
+    let cursor: Read = tx
         .one(
-            "SELECT xid::text, change_id FROM roka_hooks.cursor WHERE name = 'out' FOR UPDATE",
+            "SELECT xid::text, change_id AS id FROM roka_hooks.cursor WHERE name = 'out' FOR UPDATE",
             &[],
         )
         .await?;
-    // Put back from a copy into another cluster, which counts its transactions anew: what was before is of moment 0 now.
-    let ahead: bool = tx
-        .scalar(
-            "SELECT $1::text::xid8 > pg_current_xact_id()",
-            &[&cursor.xid],
-        )
-        .await?;
-    if ahead {
-        tx.scalar::<i64>("SELECT roka.rebase_xids()", &[]).await?;
-        cursor.xid = "0".to_owned();
-        tx.execute(
-            "UPDATE roka_hooks.cursor SET xid = '0' WHERE name = 'out'",
-            &[],
-        )
-        .await?;
-    }
-    let kinds: Vec<&str> = hooks
-        .iter()
-        .flat_map(|h| h.kinds.iter().map(String::as_str))
-        .collect();
-    let changed: Vec<Changed> = tx
-        .all(
-            "SELECT id, xid::text, kind, record_id, op, at, changes FROM roka.audit
-             WHERE op IS NOT NULL AND (xid, id) > ($1::text::xid8, $2) AND xid < $5::text::xid8 AND kind = ANY ($3)
-             ORDER BY xid, id LIMIT $4",
-            &[&cursor.xid, &cursor.change_id, &kinds, &AT_ONCE, &xmin],
-        )
-        .await?;
-    let full = changed.len() as i64 == AT_ONCE;
-    if let Some(last) = changed.last().filter(|_| full) {
+    let kinds: Vec<String> = hooks.iter().flat_map(|h| h.kinds.clone()).collect();
+    let (changed, next, more) = since(tx, &cursor, xmin, &kinds, AT_ONCE).await?;
+    if (&next.xid, next.id) != (&cursor.xid, cursor.id) {
         tx.execute(
             "UPDATE roka_hooks.cursor SET xid = $1::text::xid8, change_id = $2 WHERE name = 'out'",
-            &[&last.xid, &last.id],
-        )
-        .await?;
-    } else {
-        // All before the oldest transaction under way was read, of the kinds that are wanted: what comes later is after it.
-        tx.execute(
-            "UPDATE roka_hooks.cursor SET xid = greatest(xid, $1::text::xid8), change_id = CASE WHEN xid < $1::text::xid8 THEN '00000000-0000-0000-0000-000000000000' ELSE change_id END WHERE name = 'out'",
-            &[&xmin],
+            &[&next.xid, &next.id],
         )
         .await?;
     }
@@ -519,7 +487,36 @@ async fn tail_some(tx: &Tx, xmin: &str) -> Result<bool> {
             tx.enqueue_at(Send { hook: hook.id }, at)?;
         }
     }
-    Ok(full)
+    Ok(more)
+}
+
+/// Where the database was put back from a copy into another cluster, which counts its transactions anew from below the numbers the
+/// copy brought along, how far was read is said by what was read last, before the lines of the audit are all put to moment 0
+/// (`roka.rebase_xids`): nothing that was not told yet is passed by, and what was told long ago is not told again.
+pub async fn after_a_copy(cx: &Context) -> Result<()> {
+    let action = Action {
+        audited: false,
+        ..Action::new("hooks.tail")
+    };
+    cx.transaction(&Caller::system("hooks"), &action, |tx| async move {
+        // Of what was read and what was not: the last of the first by its id that no other comes before.
+        tx.execute(
+            "WITH c AS (SELECT xid, change_id FROM roka_hooks.cursor WHERE name = 'out' AND xid > '0'::xid8 FOR UPDATE),
+             here AS (SELECT pg_snapshot_xmax(pg_current_snapshot()) AS xid),
+             last AS (SELECT xid, id FROM roka.audit WHERE op IS NOT NULL ORDER BY xid DESC, id DESC LIMIT 1),
+             rest AS MATERIALIZED (SELECT a.id FROM c JOIN roka.audit a ON a.op IS NOT NULL AND (a.xid, a.id) > (c.xid, c.change_id)),
+             first AS (SELECT id FROM rest ORDER BY id LIMIT 1),
+             done AS (SELECT a.id FROM roka.audit a WHERE NOT EXISTS (SELECT FROM first) OR a.id < (SELECT id FROM first) ORDER BY a.id DESC LIMIT 1)
+             UPDATE roka_hooks.cursor SET
+               xid = CASE WHEN last.xid < here.xid THEN last.xid ELSE '0' END,
+               change_id = coalesce(CASE WHEN last.xid < here.xid THEN last.id ELSE (SELECT id FROM done) END, '00000000-0000-0000-0000-000000000000')
+             FROM c, here LEFT JOIN last ON true WHERE name = 'out' AND (c.xid > here.xid OR last.xid >= here.xid)",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .await
 }
 
 /// What is to be told to whom, a column each.
@@ -539,15 +536,8 @@ pub(crate) fn version_of(column: Option<&str>, op: &str, changes: Option<&Value>
 }
 
 /// Lets go of how changes went once they are old.
-pub(crate) async fn forget_old(cx: Context) -> Result<()> {
-    let caller = Caller::system("hooks");
-    cx.transaction(&caller, &Action::new("hooks.forget_old"), |tx| async move {
-        tx.execute(
-            "DELETE FROM roka_hooks.delivery WHERE at < $1",
-            &[&(tx.now() - KEPT)],
-        )
-        .await?;
-        Ok(())
-    })
-    .await
+pub(crate) async fn forget_old(due: Due) -> Result<()> {
+    let cx = due.context();
+    let before = cx.now() - KEPT;
+    clear_out(cx, "roka_hooks.delivery", "at < $1", &[&before]).await
 }

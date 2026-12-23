@@ -14,7 +14,6 @@ use std::{
 };
 
 use roka::{
-    core::Context,
     prelude::*,
     tasks::{Job, Lane, Task},
 };
@@ -30,6 +29,8 @@ struct Seen {
     stock: AtomicU32,
     fails: AtomicBool,
     rounds: AtomicU32,
+    /// Under which number and which run each of the stock was done.
+    runs: std::sync::Mutex<Vec<(i64, uuid::Uuid)>>,
 }
 
 impl Seen {
@@ -42,6 +43,7 @@ impl Seen {
             stock: AtomicU32::new(0),
             fails: AtomicBool::new(false),
             rounds: AtomicU32::new(0),
+            runs: std::sync::Mutex::default(),
         })
     }
     /// One more has begun.
@@ -92,6 +94,7 @@ impl Task for Stock {
     async fn run(self, job: Job) -> Result<()> {
         let seen = went(&job)?;
         seen.stock.fetch_add(1, SeqCst);
+        seen.runs.lock().unwrap().push((job.id(), job.run_id()));
         if self.of == "held" {
             seen.begun.add_permits(1);
             seen.go.notified().await;
@@ -100,6 +103,44 @@ impl Task for Stock {
             return Err(std::io::Error::other("not today").into());
         }
         Ok(())
+    }
+}
+
+/// Puts in a quick one with its end: `held` after it was seen to have begun, `fails` not at all.
+#[derive(Serialize, Deserialize)]
+struct Last {
+    how: String,
+}
+impl Task for Last {
+    const NAME: &'static str = "queue.last";
+    const AGAIN: &'static [Duration] = &[Duration::from_mins(1)];
+    fn key(&self) -> Option<String> {
+        Some(self.how.clone())
+    }
+    async fn run(self, job: Job) -> Result<()> {
+        let seen = went(&job)?;
+        if self.how == "held" {
+            seen.begun.add_permits(1);
+            seen.go.notified().await;
+        }
+        if self.how == "fails" {
+            job.in_vain(|tx| async move {
+                tx.note("why", "a test");
+                Ok(())
+            })
+            .await?;
+        }
+        let fails = self.how == "fails";
+        job.finish(|tx| async move {
+            tx.enqueue(Quick {})?;
+            if fails {
+                return Err(std::io::Error::other("not today").into());
+            }
+            Ok(())
+        })
+        .await?;
+        // It stands as done, whatever becomes of the program that did it.
+        Err(std::io::Error::other("it ended here").into())
     }
 }
 
@@ -114,7 +155,12 @@ async fn puts_in(tx: Tx, Json(many): Json<Many>) -> Result<()> {
         match many.which.as_str() {
             "slow" => tx.enqueue(Slow {})?,
             "quick" => tx.enqueue(Quick {})?,
-            of => tx.enqueue(Stock { of: of.to_owned() })?,
+            of => match of.strip_prefix("last ") {
+                Some(how) => tx.enqueue(Last {
+                    how: how.to_owned(),
+                })?,
+                None => tx.enqueue(Stock { of: of.to_owned() })?,
+            },
         }
     }
     Ok(())
@@ -127,16 +173,21 @@ async fn start(seen: &Arc<Seen>) -> TestApp {
         .task::<Slow>()
         .task::<Quick>()
         .task::<Stock>()
-        .every(Duration::from_hours(3), "queue.round", move |_: Context| {
-            let seen = round.clone();
-            async move {
-                seen.rounds.fetch_add(1, SeqCst);
-                if seen.fails.load(SeqCst) {
-                    return Err(std::io::Error::other("not today").into());
+        .task::<Last>()
+        .round(Round::every(
+            Duration::from_hours(3),
+            "queue.round",
+            move |_| {
+                let seen = round.clone();
+                async move {
+                    seen.rounds.fetch_add(1, SeqCst);
+                    if seen.fails.load(SeqCst) {
+                        return Err(std::io::Error::other("not today").into());
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-        });
+            },
+        ));
     let app = App::new("queue", "0.1.0").module(module).share(Went(seen));
     TestApp::start(app, &[]).await
 }
@@ -248,6 +299,42 @@ async fn one_put_in_while_it_is_done_is_done_once_more() {
     }
 }
 
+/// Crossed off with what it changed: that is there once, though the program ends right after, and not at all where it failed.
+#[tokio::test]
+async fn the_last_of_a_task_is_done_with_crossing_it_off() {
+    let seen = Seen::new();
+    let app = start(&seen).await;
+    let there = async || {
+        let sql = "SELECT concat_ws(' ', name, key, tries) FROM roka_tasks.task ORDER BY name, key";
+        app.sql::<String>(sql, &[]).await
+    };
+    put_in(&app, "last fine", 1).await;
+    assert_eq!(app.work().await, 2, "the last one and the quick one");
+    assert_eq!(there().await, [""; 0]);
+    app.later(SignedDuration::from_hours(1));
+    assert_eq!(app.work().await, 0);
+
+    put_in(&app, "last held", 1).await;
+    let (queue, cx) = (app.program.queue.clone(), app.context().clone());
+    let works = tokio::spawn(async move { queue.work(&cx).await });
+    soon("it is taken up", seen.begun()).await;
+    put_in(&app, "last held", 1).await;
+    seen.go.notify_one();
+    soon("once more", seen.begun()).await;
+    seen.go.notify_one();
+    works.await.unwrap().unwrap();
+    app.work().await;
+    assert_eq!(there().await, [""; 0]);
+
+    put_in(&app, "last fails", 1).await;
+    assert_eq!(app.work().await, 1);
+    assert_eq!(there().await, ["queue.last fails 1"]);
+    // What is kept of a try that came to nothing stands in the audit as failed.
+    let sql =
+        "SELECT outcome FROM roka.audit WHERE action = 'queue.last' AND detail->>'why' = 'a test'";
+    assert_eq!(app.sql::<String>(sql, &[]).await, ["failed"]);
+}
+
 /// How a round stands: how long until it is due, in minutes, and since when it does not go well.
 async fn stands(app: &TestApp) -> (i64, Option<String>) {
     let due: Vec<i64> = app
@@ -333,4 +420,113 @@ async fn what_changes_nothing_is_not_in_the_audit() {
         app.work().await;
     }
     assert_eq!(lines().await, before);
+}
+
+/// What another system knows a piece of work by is the same at every try, and another once it is begun anew for something else: else the
+/// other side would take the second for the first, and not do it.
+#[tokio::test]
+async fn a_run_is_the_same_at_every_try_and_another_when_it_is_begun_anew() {
+    let seen = Seen::new();
+    let app = start(&seen).await;
+    let runs = || std::mem::take(&mut *seen.runs.lock().unwrap());
+    // Put in again while it was done.
+    put_in(&app, "held", 1).await;
+    let (queue, cx) = (app.program.queue.clone(), app.context().clone());
+    let works = tokio::spawn(async move { queue.work(&cx).await });
+    soon("it is taken up", seen.begun()).await;
+    put_in(&app, "held", 1).await;
+    seen.go.notify_one();
+    soon("once more", seen.begun()).await;
+    seen.go.notify_one();
+    works.await.unwrap().unwrap();
+    let done = runs();
+    assert_eq!(done.len(), 2);
+    assert_eq!(done[0].0, done[1].0, "it is one line of the queue");
+    assert_ne!(done[0].1, done[1].1, "and done for two things");
+    // It fails, is given up, and a person has it tried again: that is the same still. Put in again once given up, it is another.
+    seen.fails.store(true, SeqCst);
+    put_in(&app, "a", 1).await;
+    app.work().await;
+    app.later(SignedDuration::from_mins(2));
+    app.work().await;
+    app.context()
+        .transaction(
+            &Caller::system("test"),
+            &Action::new("test.retry"),
+            |tx| async move {
+                let queue = tx.shared::<roka::tasks::Queue>()?;
+                queue.resolve_all(&tx, "queue.stock", true, "test").await
+            },
+        )
+        .await
+        .unwrap();
+    app.work().await;
+    app.later(SignedDuration::from_mins(2));
+    app.work().await;
+    put_in(&app, "a", 1).await;
+    app.work().await;
+    let done: Vec<_> = runs().into_iter().map(|(_, run)| run).collect();
+    assert_eq!(done.len(), 5);
+    assert!(done[..4].iter().all(|run| *run == done[0]), "{done:?}");
+    assert_ne!(done[3], done[4]);
+}
+
+#[derive(Deserialize, Schema)]
+struct Them {
+    all: Vec<String>,
+}
+async fn puts_in_these(tx: Tx, Json(them): Json<Them>) -> Result<()> {
+    for of in them.all {
+        tx.enqueue(Stock { of })?;
+    }
+    Ok(())
+}
+
+/// Two who put in the same ones, the one the other way round, do not stand in each other's way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_put_in_the_other_way_round_blocks_nobody() {
+    let app = TestApp::start(
+        App::new("queue", "0.1.0")
+            .module(
+                Module::new("queue")
+                    .routes([post("/api/puts-in-these", SIGNED_IN, puts_in_these)])
+                    .task::<Stock>(),
+            )
+            .share(Went(Seen::new())),
+        &[],
+    )
+    .await;
+    let ann = app.admin().await;
+    let mut all = tokio::task::JoinSet::new();
+    for nth in 0..4 {
+        let mut of: Vec<String> = (0..12).map(|n| format!("s{n}")).collect();
+        if nth % 2 == 1 {
+            of.reverse();
+        }
+        let ann = ann.clone();
+        all.spawn(async move {
+            for _ in 0..15 {
+                ann.post("/api/puts-in-these", json!({"all": of}))
+                    .await
+                    .ok();
+            }
+        });
+    }
+    let begun = std::time::Instant::now();
+    while let Some(done) = all.join_next().await {
+        done.unwrap();
+    }
+    assert!(
+        begun.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        begun.elapsed()
+    );
+    let deadlocks: Vec<i64> = app
+        .sql(
+            "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+            &[],
+        )
+        .await;
+    assert_eq!(deadlocks, [0]);
+    assert_eq!(stocks(&app).await.len(), 12);
 }

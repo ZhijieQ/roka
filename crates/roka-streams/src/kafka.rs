@@ -7,7 +7,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use chrono::Utc;
 use futures_util::future::BoxFuture;
 use roka_calls::No;
 use roka_core::Error as Stop;
@@ -42,14 +41,6 @@ type Parts = Arc<Vec<PartitionClient>>;
 /// Looked for new parts so often.
 const PARTS: Duration = Duration::from_mins(1);
 const BYTES: i32 = 4 << 20;
-
-/// TLS against the certificates this machine trusts.
-fn tls() -> Result<rustls::ClientConfig> {
-    use rustls_platform_verifier::ConfigVerifierExt;
-    // An error says only that it has been set before, to the same.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    Ok(rustls::ClientConfig::with_platform_verifier()?)
-}
 
 impl Kafka {
     pub fn open(url: &str) -> Result<Self> {
@@ -107,7 +98,7 @@ impl Kafka {
         let made = async {
             let mut make = ClientBuilder::new(self.at.clone()).client_id("app");
             if self.tls {
-                make = make.tls_config(Arc::new(tls()?));
+                make = make.tls_config(Arc::new(crate::tls()?));
             }
             if let Some((name, password)) = &self.who {
                 make = make.sasl_config(SaslConfig::ScramSha512(Credentials::new(
@@ -167,7 +158,13 @@ impl Kafka {
 
     /// Says these to one topic: refused where Kafka answers that it takes no such thing.
     async fn produce(&self, topic: &str, all: &[Out]) -> Result<(), No<anyhow::Error>> {
-        let parts = self.there(topic).await.map_err(No::Broken)?;
+        let parts = self.there(topic).await.map_err(No::NotDone)?;
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "when Kafka gets it, by which it lets go of it"
+        )]
+        let now = jiff::Timestamp::now().as_millisecond();
+        let now = chrono::DateTime::from_timestamp_millis(now).unwrap_or_default();
         let mut to: BTreeMap<usize, Vec<Record>> = BTreeMap::new();
         for out in all {
             let nth = hash(out.key.as_bytes()) % (parts.len().max(1) as u64);
@@ -177,24 +174,20 @@ impl Kafka {
                 key: Some(out.key.clone().into_bytes()),
                 value: Some(out.body.clone()),
                 headers: BTreeMap::from([("mark".to_owned(), mark)]),
-                #[allow(
-                    clippy::disallowed_methods,
-                    reason = "when Kafka got it, by which it lets go of it"
-                )]
-                timestamp: Utc::now(),
+                timestamp: now,
             });
         }
         for (part, records) in to {
             let Some(there) = parts.get(part) else {
-                return Err(No::Broken(anyhow!("the topic {topic} has no part")));
+                return Err(No::NotDone(anyhow!("the topic {topic} has no part")));
             };
             let said = timeout(WITHIN, there.produce(records, Compression::NoCompression))
                 .await
                 .context("Kafka does not take it")
-                .map_err(No::Broken)
+                .map_err(No::Unknown)
                 .and_then(|said| said.map(drop).map_err(no));
             if let Err(why) = said {
-                if matches!(why, No::Broken(_)) {
+                if !matches!(why, No::Refused(_)) {
                     let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
                     known.remove(topic);
                 }
@@ -324,7 +317,7 @@ fn no(error: Error) -> No<anyhow::Error> {
     if refused {
         No::Refused(error.into())
     } else {
-        No::Broken(error.into())
+        No::Unknown(error.into())
     }
 }
 
@@ -360,10 +353,9 @@ fn gone(stop: Stop) -> anyhow::Error {
 }
 
 fn message(r: &RecordAndOffset) -> Message {
-    let words = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     Message {
-        mark: r.record.headers.get("mark").map(|m| words(m)),
-        key: r.record.key.as_deref().map(words).unwrap_or_default(),
+        mark: r.record.headers.get("mark").cloned(),
+        key: r.record.key.clone().unwrap_or_default(),
         body: r.record.value.clone().unwrap_or_default(),
     }
 }

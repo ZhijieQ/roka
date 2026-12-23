@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use anyhow::ensure;
 use roka_core::Needs;
 use roka_database::Connection;
 
@@ -21,9 +20,20 @@ const MISSING: &str = "SELECT nth FROM unnest($1::text[], $2::text[]) WITH ORDIN
   WHERE NOT EXISTS (SELECT FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
     WHERE i.indrelid = to_regclass(name) AND a.attname = col AND i.indisvalid AND i.indpred IS NULL)";
 
-/// Refuses to start while one of them is missing, and says which.
-pub(crate) async fn there(db: &Connection, wanted: Vec<Wanted>) -> anyhow::Result<()> {
+/// The indexes of these tables, column by column, each with whether it goes from the largest on; not those where what is empty
+/// stands at the other end than usual, which give no order a list has.
+const ORDERS: &str = "SELECT nth, ARRAY(SELECT coalesce(a.attname::text, '') FROM generate_series(0, i.indnkeyatts - 1) AS at
+      LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[at] ORDER BY at),
+    ARRAY(SELECT i.indoption[at] & 1 = 1 FROM generate_series(0, i.indnkeyatts - 1) AS at ORDER BY at)
+  FROM unnest($1::text[]) WITH ORDINALITY AS wanted(name, nth) JOIN pg_index i ON i.indrelid = to_regclass(name)
+  JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am m ON m.oid = c.relam AND m.amname = 'btree'
+  WHERE i.indisvalid AND i.indpred IS NULL
+    AND NOT EXISTS (SELECT FROM generate_series(0, i.indnkeyatts - 1) AS at WHERE i.indoption[at] NOT IN (0, 3))";
+
+/// Which of them are missing.
+pub(crate) async fn missing(db: &Connection, wanted: Vec<Wanted>) -> anyhow::Result<Vec<String>> {
     let (mut tables, mut columns, mut whose) = (Vec::new(), Vec::new(), Vec::new());
+    let mut orders: Vec<(&'static str, Vec<(String, bool)>, String)> = Vec::new();
     let mut missing = BTreeSet::new();
     for one in wanted {
         match one.needs {
@@ -32,6 +42,13 @@ pub(crate) async fn there(db: &Connection, wanted: Vec<Wanted>) -> anyhow::Resul
                 columns.push(column);
                 whose.push(one.whose);
             }
+            // One column goes both ways.
+            Needs::Order(each) if each.len() == 1 => {
+                tables.push(one.table);
+                columns.push(each[0].0.clone());
+                whose.push(one.whose);
+            }
+            Needs::Order(each) => orders.push((one.table, each, one.whose)),
             Needs::Pairs(expression) => {
                 if !searched_by_index(db, one.table, &expression).await? {
                     missing.insert(format!(
@@ -46,13 +63,46 @@ pub(crate) async fn there(db: &Connection, wanted: Vec<Wanted>) -> anyhow::Resul
         let nth = usize::try_from(row.try_get::<_, i64>(0)? - 1)?;
         missing.insert(format!("{}.{} ({})", tables[nth], columns[nth], whose[nth]));
     }
-    let missing: Vec<_> = missing.into_iter().collect();
-    ensure!(
-        missing.is_empty(),
-        "rows are looked up or put in order by what no index begins with: {}; add one in a migration",
-        missing.join(", ")
-    );
-    Ok(())
+    let named: Vec<&str> = orders.iter().map(|(table, ..)| *table).collect();
+    let mut there: Vec<(usize, Vec<(String, bool)>)> = Vec::new();
+    for row in db.query(ORDERS, &[&named]).await? {
+        let (columns, down): (Vec<String>, Vec<bool>) = (row.try_get(1)?, row.try_get(2)?);
+        let nth = usize::try_from(row.try_get::<_, i64>(0)? - 1)?;
+        there.push((nth, columns.into_iter().zip(down).collect()));
+    }
+    for (nth, (table, each, whose)) in orders.iter().enumerate() {
+        let mut its = there.iter().filter(|(of, _)| *of == nth);
+        if !its.any(|(_, index)| serves(index, each)) {
+            missing.insert(format!("{table} ({}) ({whose})", in_order(each)));
+        }
+    }
+    let told =
+        |one| format!("rows are looked up or put in order by what no index begins with: {one}");
+    Ok(missing.into_iter().map(told).collect())
+}
+
+/// Whether an index gives this order, read from its beginning or from its end.
+fn serves(index: &[(String, bool)], each: &[(String, bool)]) -> bool {
+    let goes = |other_way: bool| {
+        let same = |(there, wanted): (&(String, bool), &(String, bool))| {
+            there.0 == wanted.0 && (there.1 != other_way) == wanted.1
+        };
+        index.len() >= each.len() && index.iter().zip(each).all(same)
+    };
+    goes(false) || goes(true)
+}
+
+/// The columns as an index is made of them, with the id the way the last goes.
+pub(crate) fn in_order(each: &[(String, bool)]) -> String {
+    let way = |down: bool| if down { " DESC" } else { "" };
+    let mut all: Vec<_> = each
+        .iter()
+        .map(|(column, down)| format!("{column}{}", way(*down)))
+        .collect();
+    if let Some((_, down)) = each.last() {
+        all.push(format!("id{}", way(*down)));
+    }
+    all.join(", ")
 }
 
 /// Whether the pairs of letters are in an index. The database writes an expression in its own way: it is asked how it would look

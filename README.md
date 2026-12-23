@@ -7,8 +7,10 @@ for all of them.
 
 | Folder | What it is |
 | --- | --- |
-| `crates/roka` | `App`: a system put together, its command line (`serve`, `prepare`, `migrate`, `admin`, `check`, `openapi`, `env`, `keys rewrap`, `tasks`, `ready`), its settings |
+| `crates/roka` | `App`: a system put together, its command line (`serve`, `prepare`, `migrate`, `admin`, `check`, `openapi`, `client`, `env`, `keys rewrap`, `tasks`, `ready`), its settings |
 | `crates/roka-core` | Records and resources, rules that become SQL, permissions, roles and places (nested ones too), transactions, the audit, settings that change while it runs, retention |
+| `crates/roka-schema` | What a value looks like as JSON, and whether one is so |
+| `crates/roka-words` | What the program says to people, in their languages |
 | `crates/roka-web` | Routes and modules: who may call what, a request sent twice, live answers, the OpenAPI description |
 | `crates/roka-accounts` | Accounts, passwords, second factors (codes and passkeys), sessions, keys of programs, links by mail, OIDC |
 | `crates/roka-permissions` | Roles and grants as data, and records shared one by one |
@@ -31,7 +33,7 @@ echo "a long password" | cargo run -p shop -- admin ann@example.com
 cargo run -p shop -- serve
 ```
 
-`cargo run -p shop -- openapi` writes the description of the interface (OpenAPI 3.1).
+`cargo run -p shop -- openapi` writes the description of the interface (OpenAPI 3.1), `cargo run -p shop -- client` a client for it in TypeScript.
 
 ## Write a system
 

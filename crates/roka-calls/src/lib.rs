@@ -4,9 +4,10 @@
 
 mod outgoing;
 
-/// What [`inject`] writes the trace into: the headers of whatever HTTP library the call goes by.
+/// The trace of what is going on, for the headers of whatever HTTP library a call goes by.
 pub use opentelemetry::propagation::Injector;
 pub use outgoing::{Answer, Outgoing, Refused, Request, inward};
+pub use roka_telemetry::inject;
 
 use std::{
     sync::{LazyLock, Mutex, PoisonError},
@@ -20,8 +21,7 @@ use opentelemetry::{
     metrics::{Counter, Histogram},
 };
 use roka_guard::Breaker;
-use tracing::{Instrument, Span, field::Empty};
-use tracing_opentelemetry::OpenTelemetrySpanExt;
+use tracing::{Instrument, field::Empty};
 use url::Url;
 
 /// How a call came to nothing.
@@ -33,8 +33,17 @@ pub enum Failed<E> {
     TooLong,
     /// The other side answered, and the answer is no: it refused, the input was wrong. It is up.
     Refused(E),
-    /// It did not answer, or answered that something is wrong with it.
-    Broken(E),
+    /// It was not done, for sure: the other side was not reached, or said that it did not get to it.
+    NotDone(E),
+    /// It went out, and what became of it nobody knows: no answer, or none that says.
+    Unknown(E),
+}
+
+impl<E> Failed<E> {
+    /// Whether the other side may have done it all the same.
+    pub fn may_be_done(&self) -> bool {
+        matches!(self, Self::TooLong | Self::Unknown(_))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Failed<E> {
@@ -43,16 +52,45 @@ impl<E: std::fmt::Display> std::fmt::Display for Failed<E> {
             Self::Shut => write!(f, "the other side is down; not called"),
             Self::TooLong => write!(f, "it took too long"),
             Self::Refused(e) => write!(f, "refused: {e}"),
-            Self::Broken(e) => e.fmt(f),
+            Self::NotDone(e) | Self::Unknown(e) => e.fmt(f),
         }
     }
 }
 
-/// What the other side said of a call that did not go well.
+/// How a call did not go well, as whoever made it reads it.
 #[derive(Debug)]
 pub enum No<E> {
+    /// The other side says no: asking again is no better.
     Refused(E),
-    Broken(E),
+    /// It was not done, for sure: the other side was not reached, or said that it did not get to it.
+    NotDone(E),
+    /// It went out, and what became of it nobody knows: no answer, or none that says.
+    Unknown(E),
+}
+
+impl<E> No<E> {
+    pub fn map<F>(self, how: impl FnOnce(E) -> F) -> No<F> {
+        match self {
+            Self::Refused(e) => No::Refused(how(e)),
+            Self::NotDone(e) => No::NotDone(how(e)),
+            Self::Unknown(e) => No::Unknown(how(e)),
+        }
+    }
+}
+
+/// What it does to another side to be asked the same twice. Whoever asks has to say so: it decides whether something that went out
+/// and was not answered is asked again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Twice<'a> {
+    /// It knows it again by this key, and does it once: the number of the payment, of the parcel. It goes along as the
+    /// Idempotency-Key.
+    Known(&'a str),
+    /// It knows it again by something the request says of itself: the number of the order in what is sent, a header of its own.
+    InIt,
+    /// Nothing worse than once: it only looks, or a second one is no harm.
+    Harmless,
+    /// It does it twice. Once it went out and what became of it is not known, it is not asked again by itself.
+    Double,
 }
 
 /// Another program: its name, its breaker, and how long a call to it may take. Where it is, the call says.
@@ -127,7 +165,8 @@ impl Side {
         let (outcome, result) = match done {
             Ok(Ok(answer)) => ("done", Ok(answer)),
             Ok(Err(No::Refused(e))) => ("refused", Err(Failed::Refused(e))),
-            Ok(Err(No::Broken(e))) => ("failed", Err(Failed::Broken(e))),
+            Ok(Err(No::NotDone(e))) => ("failed", Err(Failed::NotDone(e))),
+            Ok(Err(No::Unknown(e))) => ("failed", Err(Failed::Unknown(e))),
             Err(_) => ("failed", Err(Failed::TooLong)),
         };
         let answered = outcome != "failed";
@@ -183,11 +222,6 @@ impl Side {
     }
 }
 
-/// Puts the trace of what is going on into the headers of a call (traceparent), so that the other side's spans join it.
-pub fn inject(headers: &mut dyn Injector) {
-    global::get_text_map_propagator(|p| p.inject_context(&Span::current().context(), headers));
-}
-
 /// The headers of a call, as the trace writes into them.
 struct Headers<'a>(&'a mut http::HeaderMap);
 
@@ -202,6 +236,9 @@ impl Injector for Headers<'_> {
     }
 }
 
+/// How long it may take until the other side is reached: after that it was not, and what was to be sent did not go out.
+const REACHED: Duration = Duration::from_secs(5);
+
 /// The HTTP client of calls at addresses the deployment sets: it follows no redirect (only the Side tries again), and takes no
 /// longer than the Side lets it.
 #[derive(Clone)]
@@ -212,6 +249,7 @@ impl Default for Http {
         Self(
             reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(REACHED)
                 .build()
                 .unwrap_or_default(),
         )
@@ -280,14 +318,36 @@ pub fn within(base: &str, asked: &http::Uri) -> Option<Url> {
     (rest.is_empty() || rest.starts_with('/')).then_some(to)
 }
 
+/// What went wrong on the way, by all that led to it (the name is not known, nobody listens there, its certificate): not done where
+/// the other side was not reached, else not known. It does not show where it went, for the address may hold what the deployment is
+/// known by there.
+pub fn on_the_way(error: reqwest::Error) -> No<String> {
+    let reached = !error.is_connect();
+    let error = error.without_url();
+    let mut said = error.to_string();
+    let mut from = std::error::Error::source(&error);
+    while let Some(error) = from {
+        let more = error.to_string();
+        if !said.contains(&more) {
+            said = format!("{said}: {more}");
+        }
+        from = error.source();
+    }
+    if reached {
+        No::Unknown(said)
+    } else {
+        No::NotDone(said)
+    }
+}
+
 /// Sends one request as it is, with the trace, and gives what came back whatever its status: `most` bytes of it, more is as good as
-/// no answer. An error does not show where it went, for the address may hold what the deployment is known by there.
+/// no answer.
 pub async fn send(
     http: &Http,
     to: Url,
     request: http::Request<Body>,
     most: usize,
-) -> Result<http::Response<Bytes>, String> {
+) -> Result<http::Response<Bytes>, No<String>> {
     let (parts, body) = request.into_parts();
     let mut headers = parts.headers;
     inject(&mut Headers(&mut headers));
@@ -301,40 +361,60 @@ pub async fn send(
             asked = asked.body(reqwest::Body::wrap_stream(coming));
         }
     }
-    let broken = |e: reqwest::Error| e.without_url().to_string();
-    let mut came = asked.headers(headers).send().await.map_err(broken)?;
-    let mut all = Vec::new();
-    while let Some(some) = came.chunk().await.map_err(broken)? {
-        if all.len() + some.len() > most {
-            return Err(format!("the answer is larger than {most} bytes"));
-        }
-        all.extend_from_slice(&some);
-    }
-    let mut answer = http::Response::new(Bytes::from(all));
+    let mut came = asked.headers(headers).send().await.map_err(on_the_way)?;
+    let all = read(&mut came, most).await.map_err(|cut| match cut {
+        Cut::Off(error) => on_the_way(error),
+        Cut::TooLarge => No::Unknown(format!("the answer is larger than {most} bytes")),
+    })?;
+    let mut answer = http::Response::new(all);
     *answer.status_mut() = came.status();
     *answer.headers_mut() = std::mem::take(came.headers_mut());
     Ok(answer)
 }
 
-/// What an answer is by its status, where the other side says no more by it than HTTP does: 2xx is one; a 4xx but 408 and 429 is a
-/// refusal ([`No::Refused`]: asking again is no better); anything else is broken ([`No::Broken`]: try later).
+/// Why an answer was not read to its end.
+enum Cut {
+    TooLarge,
+    Off(reqwest::Error),
+}
+
+/// Reads an answer: more than `most` bytes are not taken in, nor begun with where it says how long it is.
+async fn read(came: &mut reqwest::Response, most: usize) -> Result<Bytes, Cut> {
+    if came.content_length().is_some_and(|n| n > most as u64) {
+        return Err(Cut::TooLarge);
+    }
+    let mut all = Vec::new();
+    while let Some(some) = came.chunk().await.map_err(Cut::Off)? {
+        if all.len() + some.len() > most {
+            return Err(Cut::TooLarge);
+        }
+        all.extend_from_slice(&some);
+    }
+    Ok(all.into())
+}
+
+/// What an answer is by its status, where the other side says no more by it than HTTP does: 2xx is one; 429 was not done; 408 and 5xx
+/// say nothing of whether it was. Any other is a refusal, a redirect too: what is asked goes to one place, and asking it again is no
+/// better.
 pub fn usual(answer: http::Response<Bytes>) -> Result<http::Response<Bytes>, No<String>> {
     let status = answer.status();
-    let again = [
-        http::StatusCode::REQUEST_TIMEOUT,
-        http::StatusCode::TOO_MANY_REQUESTS,
-    ];
     if status.is_success() {
-        Ok(answer)
-    } else if status.is_client_error() && !again.contains(&status) {
-        let said: String = String::from_utf8_lossy(answer.body())
-            .chars()
-            .take(300)
-            .collect();
-        Err(No::Refused(format!("{status}: {said}")))
-    } else {
-        Err(No::Broken(status.to_string()))
+        return Ok(answer);
     }
+    let said = String::from_utf8_lossy(answer.body());
+    let said: String = said.trim().chars().take(300).collect();
+    let said = if said.is_empty() {
+        status.to_string()
+    } else {
+        format!("{status}: {said}")
+    };
+    Err(if status == http::StatusCode::TOO_MANY_REQUESTS {
+        No::NotDone(said)
+    } else if status.is_server_error() || status == http::StatusCode::REQUEST_TIMEOUT {
+        No::Unknown(said)
+    } else {
+        No::Refused(said)
+    })
 }
 
 #[cfg(test)]
@@ -402,7 +482,7 @@ mod tests {
         let made = RefCell::new(0);
         let fails = || {
             *made.borrow_mut() += 1;
-            std::future::ready(Err::<(), _>(No::Broken("down")))
+            std::future::ready(Err::<(), _>(No::Unknown("down")))
         };
         // The budget begins full: ten retries. The breaker stays open, for all of it is over within a second.
         for _ in 0..5 {
@@ -418,5 +498,63 @@ mod tests {
             ));
         }
         side.call(None, fine).await.unwrap();
+    }
+
+    #[test]
+    fn an_answer_is_told_by_its_status() {
+        let of = |status: u16| {
+            let mut answer = http::Response::new(Bytes::from_static(b"because"));
+            *answer.status_mut() = http::StatusCode::from_u16(status).unwrap();
+            match usual(answer) {
+                Ok(_) => "done",
+                Err(No::Refused(said)) => {
+                    assert!(said.ends_with(": because"), "{said}");
+                    "refused"
+                }
+                Err(No::NotDone(_)) => "not done",
+                Err(No::Unknown(_)) => "unknown",
+            }
+        };
+        for (status, is) in [
+            (204, "done"),
+            (301, "refused"),
+            (404, "refused"),
+            (408, "unknown"),
+            (429, "not done"),
+            (500, "unknown"),
+            (503, "unknown"),
+        ] {
+            assert_eq!(of(status), is, "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_that_is_not_reached_was_not_asked_and_says_why() {
+        // Bound and let go again: nobody listens there.
+        let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = there.local_addr().unwrap();
+        drop(there);
+        let to = Url::parse(&format!("http://{at}/secret")).unwrap();
+        let request = http::Request::post("/").body(().into()).unwrap();
+        let Err(No::NotDone(said)) = send(&Http::default(), to, request, 100).await else {
+            panic!("it was not reached")
+        };
+        assert!(
+            said.contains("refused") && !said.contains("secret"),
+            "{said}"
+        );
+        // Reached, and hung up on: it may have been done.
+        let there = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = Url::parse(&format!("http://{}/", there.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move {
+            let (mut one, _) = there.accept().await.unwrap();
+            let mut some = [0; 100];
+            tokio::io::AsyncReadExt::read(&mut one, &mut some)
+                .await
+                .unwrap();
+        });
+        let request = http::Request::post("/").body(().into()).unwrap();
+        let got = send(&Http::default(), to, request, 100).await;
+        assert!(matches!(got, Err(No::Unknown(_))), "{got:?}");
     }
 }

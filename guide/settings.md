@@ -5,12 +5,13 @@
 ```rust
 pub const SUPPORT_MAIL: EnvSetting = EnvSetting::new("SHOP_SUPPORT_MAIL", "Where customers write to").optional();
 
-let settings = tx.shared::<roka::Settings>()?;
-let mail = settings.get(&SUPPORT_MAIL);      // an Option<&str>
+let mail = tx.env(&SUPPORT_MAIL)?;           // an Option<String>; a context and a Job have it too
 ```
 
 `App::setting(SUPPORT_MAIL)` puts it in: it is read, checked and shown by `env` with Roka's. Without `.optional()` the system does not start where it is
 not set. `.secret()` is never shown.
+
+Each can come from a file: the same name with `_FILE` after it says which (`/run/secrets/mail`), and what stands in it is read. Set both ways, it does not start.
 
 ## While it runs
 
@@ -25,7 +26,8 @@ pub const MOST_ITEMS: Setting<i32> = Setting::new("orders.most_items", "Most ite
 
 ## What the system itself has
 
-- `App::share(it)` keeps one of a type; `tx.shared::<T>()` gets it.
+- `App::share(it)` keeps one of a type; `tx.shared::<T>()` gets it. One made of settings, or that takes a while: `App::share_made(|with| async move { … })`, with
+  `with.setting(&KEY)` and `with.shared::<T>()`; where it fails the program does not start.
 - `App::command(roka::Command { usage, about, run })` adds a command.
 - `App::language("de")` is the language where nobody says one.
 

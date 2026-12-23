@@ -11,9 +11,9 @@ use uuid::Uuid;
 use super::{
     locked,
     touched::PARTS,
-    write::{rows_into, written},
+    write::{columns_of, key_names, keyed, rows_into, written},
 };
-use crate::{Id, Params, Part, Reader, Refusal, Resource, Result, Tx, which::Sight};
+use crate::{Id, Moves, Params, Part, Reader, Refusal, Resource, Result, Tx, which::Sight};
 
 /// What a row writes to its columns, as the database is sent each value (none for an empty one).
 type Written = Vec<Option<Vec<u8>>>;
@@ -121,7 +121,7 @@ impl Tx {
     /// Puts `rows` in place of all the parts of a record this transaction locked or made (an order's lines, changed with it).
     /// Only what differs is written: rows that are no more are taken away, new ones put in, the same ones left as they are. What
     /// was taken away and put in stands in the audit of the record as `parts.<table>`, `{"removed": […], "added": […]}`, with
-    /// the parts' secret fields as nothing; where their personal fields are in it, it goes from the audit with whom the record
+    /// the parts' secret fields as nothing; one that is changed ([`Part::KEY`]) is in both; where their personal fields are in it, it goes from the audit with whom the record
     /// is about. Of a record it holds no lock on, or rows that say they belong to another, it is a mistake of the code.
     pub async fn replace_parts<P: Part + serde::Serialize>(
         &self,
@@ -162,6 +162,7 @@ impl Tx {
         if removed.is_empty() && added.is_empty() {
             return Ok(());
         }
+        let altered = altered::<P>(&mut removed, &mut added, &types)?;
         // A row taken away is found by all it holds: a part need have no id.
         let columns = P::columns().join(", ");
         let mut batch = Batch::default();
@@ -182,8 +183,43 @@ impl Tx {
                 with,
             );
         }
+        let key = columns_of::<P>(|field| P::KEY.contains(&field));
+        let rest = columns_of::<P>(|field| field != P::OF && !P::KEY.contains(&field));
+        for (_, now) in &altered {
+            let mut with = keyed(*now, &rest);
+            with.push(Box::new(of));
+            with.extend(keyed(*now, &key));
+            let marks = |from: usize, many: usize| {
+                let marks = (from..from + many).map(|n| format!("${n}"));
+                marks.collect::<Vec<_>>().join(", ")
+            };
+            let sql = format!(
+                "UPDATE {} SET ({}) = ROW ({}) WHERE {} = ${} AND ({}) = ({})",
+                P::TABLE,
+                key_names::<P>(&rest),
+                marks(1, rest.len()),
+                P::OF,
+                rest.len() + 1,
+                key_names::<P>(&key),
+                marks(rest.len() + 2, key.len()),
+            );
+            let what = format!("change a part of {of} in {}", P::TABLE);
+            batch.change(what, Some(1), sql, with);
+        }
         batch.append(rows_into::<P, _>(P::TABLE, &added, ""));
         self.send_changes(batch).await?;
+        for (was, now) in altered {
+            removed.push(was);
+            added.push(now);
+        }
+        let mut moves = Moves::of::<P::Of>();
+        let ids = |rows: &[P]| -> Vec<Uuid> {
+            let all = rows.iter().flat_map(|row| self.own(row));
+            all.map(|one| one.id).collect()
+        };
+        let now = rows.iter().flat_map(|row| self.own(row)).collect();
+        Self::owns(&mut moves, of.uuid(), ids(&before), now);
+        self.have_moved(moves).await?;
         self.parts_changed(of.uuid(), &removed, &added)
     }
 
@@ -199,12 +235,15 @@ impl Tx {
             added.entry(of).or_default().push(row);
         }
         self.send_changes(rows_into(P::TABLE, rows, "")).await?;
+        let mut moves = Moves::of::<P::Of>();
         for (of, added) in added {
             // Looked at only now: the record may be on its way with them.
             self.held::<P::Of>(of)?;
+            let now = added.iter().flat_map(|row| self.own(*row)).collect();
+            Self::owns(&mut moves, of, Vec::new(), now);
             self.parts_changed(of, &[], &added)?;
         }
-        Ok(())
+        self.have_moved(moves).await
     }
 
     /// Whose parts are changed was locked or made by this transaction.
@@ -268,11 +307,47 @@ impl Tx {
         changes
             .before
             .get(&(T::TABLE, id))?
+            .seen
             .get(column)?
             .as_str()?
             .parse()
             .ok()
     }
+}
+
+/// Of those that go and those that come, the ones that are the same by their key: what they were and what they are, no longer among
+/// either.
+fn altered<'a, P: Part>(
+    removed: &mut Vec<&'a P>,
+    added: &mut Vec<&'a P>,
+    types: &[Type],
+) -> Result<Vec<(&'a P, &'a P)>> {
+    if let Some(none) = P::KEY
+        .iter()
+        .find(|k| !P::fields().iter().any(|(f, _)| f == *k))
+    {
+        let table = P::TABLE;
+        return Err(anyhow!("{table} has no field {none}, which its KEY names").into());
+    }
+    let key = columns_of::<P>(|field| P::KEY.contains(&field));
+    if key.is_empty() {
+        return Ok(Vec::new());
+    }
+    let of = |row: &P| written(keyed(row, &key), key.iter().map(|nth| types[*nth].clone()));
+    let mut before: HashMap<Written, &'a P> = HashMap::new();
+    for row in removed.iter() {
+        if let Some(key) = of(row) {
+            before.insert(key, row);
+        }
+    }
+    let mut both = Vec::new();
+    added.retain(|now| {
+        let was = of(now).and_then(|key| before.remove(&key));
+        both.extend(was.map(|was| (was, *now)));
+        was.is_none()
+    });
+    removed.retain(|row| !both.iter().any(|(was, _)| std::ptr::eq(*was, *row)));
+    Ok(both)
 }
 
 fn as_written<P: Part>(row: &P, types: &[Type]) -> Option<Written> {

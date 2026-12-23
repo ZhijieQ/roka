@@ -12,6 +12,7 @@ CREATE TABLE roka_hooks.hook (
   on_since      timestamptz,    -- none: stopped, and what becomes of records is kept for when it is on again
   failing_since timestamptz,    -- the first failure since the last that went through
   failures      integer NOT NULL DEFAULT 0, -- tries that failed since then
+  rests_until   timestamptz,    -- until when none is sent, for the other side is down
   created_by    uuid NOT NULL,
   created_at    timestamptz NOT NULL,
   CHECK ((older IS NULL) = (older_until IS NULL))
@@ -32,10 +33,12 @@ CREATE TABLE roka_hooks.delivery (
   status    integer,            -- what the other side answered last
   error     text,               -- why it did not go through, in a few words
   sent_at   timestamptz,
+  next_at   timestamptz NOT NULL, -- when it is due: all that waits for a hook is sent by one task of the hook
   UNIQUE (hook_id, change_id)
 );
 CREATE INDEX delivery_hook ON roka_hooks.delivery (hook_id, id);
 CREATE INDEX delivery_held ON roka_hooks.delivery (hook_id) WHERE state = 'held';
+CREATE INDEX delivery_due ON roka_hooks.delivery (hook_id, next_at) WHERE state = 'waiting';
 CREATE INDEX delivery_at ON roka_hooks.delivery (at);
 
 -- How far the changes were read: all of transactions before `xid`, and of `xid` itself those up to `change_id`.
@@ -57,13 +60,46 @@ CREATE TABLE roka_hooks.source (
 CREATE TABLE roka_hooks.received (
   id       uuid PRIMARY KEY,
   source   text NOT NULL,
-  their_id text NOT NULL CHECK (length(their_id) BETWEEN 1 AND 300), -- the same thing sent again has the same
-  body     bytea NOT NULL,
-  headers  jsonb NOT NULL,
+  their_id text NOT NULL, -- what that system calls it
+  body     bytea,
+  sealed   bytea,         -- the same, where what this source sends is kept sealed
+  kept     jsonb NOT NULL, -- headers and the like that whoever does it asked for
   at       timestamptz NOT NULL,
-  state    text NOT NULL CHECK (state IN ('waiting', 'done', 'stuck')),
-  error    text,
-  UNIQUE (source, their_id)
+  state    text NOT NULL CHECK (state IN ('waiting', 'done', 'stuck', 'dropped')),
+  error    text,  -- why it was not done, for whoever reads the log
+  refusal  jsonb, -- the same where it was refused: the code, and what is missing
+  dropped  text,  -- why it is not wanted any more: it is known again where it comes once more, and not done
+  -- Of what stopped the module it belongs to is told, once for each reason and day: for which it was told last (the code; empty
+  -- where the program went wrong), and when.
+  told_of  text,
+  told_at  timestamptz,
+  CHECK ((dropped IS NOT NULL) = (state = 'dropped')),
+  CHECK ((body IS NULL) <> (sealed IS NULL))
 );
 CREATE INDEX received_stuck ON roka_hooks.received (source, id) WHERE state = 'stuck';
 CREATE INDEX received_at ON roka_hooks.received (at);
+
+-- That something came, by which it is known where it comes again: longer than what it was is kept.
+CREATE TABLE roka_hooks.known (
+  source   text NOT NULL,
+  their_id text NOT NULL CHECK (length(their_id) BETWEEN 1 AND 300), -- the same thing sent again has the same
+  until    timestamptz NOT NULL,
+  PRIMARY KEY (source, their_id)
+);
+CREATE INDEX known_until ON roka_hooks.known (until);
+
+-- How far what changed can be told: up to the oldest transaction still under way that writes in this database. The oldest of the
+-- whole server (pg_snapshot_xmin) would wait for another database's transactions too, which can never write here: another
+-- system's on a shared server, another test's. An in-progress transaction is of this database where a session here holds its
+-- xid (pg_stat_activity, by the low 32 bits of the xid8), or it is prepared here. Sessions of other logins show no xid: everything
+-- that writes the audit runs as the program's login.
+CREATE FUNCTION roka_hooks.horizon() RETURNS xid8 LANGUAGE sql STABLE AS $$
+  SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot()))
+  FROM pg_snapshot_xip(pg_current_snapshot()) AS x
+  WHERE (x::text::numeric % 4294967296)::text IN (
+    SELECT backend_xid::text FROM pg_stat_activity
+    WHERE datname = current_database() AND backend_xid IS NOT NULL AND pid <> pg_backend_pid()
+    UNION ALL
+    SELECT transaction::text FROM pg_prepared_xacts WHERE database = current_database()
+  )
+$$;

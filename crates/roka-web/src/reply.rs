@@ -1,16 +1,21 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use axum::{
     Json,
+    body::Body,
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
-use roka_core::{Page, Refusal, Result, Schema};
+use futures_util::StreamExt;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use roka_core::{Exported, Page, Refusal, Result, Schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::Problem;
 
-/// An answer, ready to be sent.
+/// An answer, ready to be sent: what an [`Output`] makes of itself.
 #[derive(Clone, Debug, Default)]
 pub struct Reply {
     pub(crate) status: u16,
@@ -19,9 +24,52 @@ pub struct Reply {
     /// What is in it is shown this once: it is not kept for the same request.
     pub(crate) secret: bool,
     pub(crate) replayed: bool,
+    /// Instead of a body: a file, sent as it is made. Only of what is asked for (GET), which is kept for nobody.
+    pub(crate) file: Option<File>,
+}
+
+/// It is sent once: whoever sends it takes it out.
+#[derive(Clone)]
+pub(crate) struct File(Arc<Mutex<Option<Exported>>>);
+impl std::fmt::Debug for File {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("File").finish_non_exhaustive()
+    }
+}
+
+impl File {
+    fn response(&self) -> Response {
+        let file = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let Some(file) = file else {
+            return Problem(anyhow::anyhow!("the file was sent already").into()).into_response();
+        };
+        let name = utf8_percent_encode(&file.name, NON_ALPHANUMERIC);
+        let headers = [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename*=UTF-8''{name}"),
+            ),
+        ];
+        let told = |one: Result<Bytes>| {
+            // He sees that it broke off, for the end is missing; why is in the log.
+            one.map_err(|error| {
+                tracing::error!(%error, "a file broke off while it was made");
+                std::io::Error::other("it broke off")
+            })
+        };
+        (headers, Body::from_stream(file.bytes.map(told))).into_response()
+    }
 }
 
 impl Reply {
+    pub(crate) fn file(it: Exported) -> Self {
+        Self {
+            status: 200,
+            file: Some(File(Arc::new(Mutex::new(Some(it))))),
+            ..Self::default()
+        }
+    }
     /// 204.
     pub fn empty() -> Self {
         Self {
@@ -48,6 +96,9 @@ impl Reply {
 
 impl IntoResponse for Reply {
     fn into_response(self) -> Response {
+        if let Some(file) = &self.file {
+            return file.response();
+        }
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::OK);
         let empty = self.body.is_empty();
         let mut response = (status, self.body).into_response();
@@ -187,6 +238,25 @@ impl<T: Serialize + Schema + Send + 'static> Output for Page<T> {
     }
 }
 
+/// A list, or the file of all of it, as it was asked for.
+pub(crate) enum Listed<T> {
+    Page(Page<T>),
+    File(Exported),
+}
+
+impl<T: Serialize + Schema + Send + 'static> Output for Listed<T> {
+    const STATUS: u16 = 200;
+    fn schema() -> Option<Value> {
+        <Page<T> as Output>::schema()
+    }
+    fn reply(self) -> Result<Reply> {
+        match self {
+            Self::Page(page) => page.reply(),
+            Self::File(file) => Ok(Reply::file(file)),
+        }
+    }
+}
+
 impl Output for () {
     const STATUS: u16 = 204;
     fn schema() -> Option<Value> {
@@ -194,15 +264,5 @@ impl Output for () {
     }
     fn reply(self) -> Result<Reply> {
         Ok(Reply::empty())
-    }
-}
-
-impl Output for Reply {
-    const STATUS: u16 = 204;
-    fn schema() -> Option<Value> {
-        None
-    }
-    fn reply(self) -> Result<Reply> {
-        Ok(self)
     }
 }

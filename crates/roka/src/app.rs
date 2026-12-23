@@ -1,5 +1,7 @@
-use std::{process::ExitCode, sync::Arc};
+use std::{process::ExitCode, sync::Arc, time::Duration};
 
+use anyhow::Context as _;
+use futures_util::future::BoxFuture;
 use roka_accounts::Deliver;
 use roka_core::{Migrations, Shared};
 use roka_web::Module;
@@ -9,6 +11,43 @@ use crate::{EnvSetting, commands};
 /// Makes one who vouches for people here out of the settings; none where the deployment does without.
 pub(crate) type LoginOf = fn(&crate::Settings) -> anyhow::Result<Option<roka_accounts::Elsewhere>>;
 
+/// Puts what was made beside the rest that is shared.
+pub(crate) type Put = Box<dyn FnOnce(&mut Shared) + Send>;
+/// Makes one of those ([`App::share_made`]).
+pub(crate) type Make =
+    Box<dyn FnOnce(Making) -> BoxFuture<'static, anyhow::Result<Put>> + Send + Sync>;
+
+/// How long the making of one may take.
+const MADE_WITHIN: Duration = Duration::from_secs(60);
+
+/// What there is to make something of at the start ([`App::share_made`]).
+#[derive(Clone)]
+pub struct Making {
+    pub(crate) settings: crate::Settings,
+    pub(crate) shared: Shared,
+}
+
+impl std::fmt::Debug for Making {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Making").finish_non_exhaustive()
+    }
+}
+
+impl Making {
+    /// What the deployment says of a setting that was put in ([`App::setting`]); none where it says nothing.
+    pub fn setting(&self, setting: &EnvSetting) -> Option<&str> {
+        self.settings.get(setting)
+    }
+    /// All settings, Roka's too.
+    pub fn settings(&self) -> &crate::Settings {
+        &self.settings
+    }
+    /// Something shared by its type: of Roka, by [`App::share`], or made before this one.
+    pub fn shared<T: Send + Sync + 'static>(&self) -> roka_core::Result<Arc<T>> {
+        self.shared.get()
+    }
+}
+
 /// A system, as it is put together: `App::new(..).migrations(..).module(..).run()`.
 pub struct App {
     pub(crate) name: &'static str,
@@ -17,6 +56,7 @@ pub struct App {
     pub(crate) modules: Vec<Module>,
     pub(crate) settings: Vec<EnvSetting>,
     pub(crate) shared: Shared,
+    pub(crate) made: Vec<Make>,
     /// What it says to whoever chose no language and asked for none it knows, where APP_LANGUAGE says nothing.
     pub(crate) language: &'static str,
     pub(crate) words: Vec<(&'static str, &'static [(&'static str, &'static str)])>,
@@ -38,6 +78,9 @@ pub struct App {
     #[cfg(feature = "streams")]
     pub(crate) streams: Option<roka_streams::Kept>,
     pub(crate) commands: Vec<Command>,
+    pub(crate) seeds: Vec<crate::seed::Seed>,
+    /// Who may read the description of the interface where the program runs, in production too.
+    pub(crate) interface: Option<roka_core::Access>,
     #[cfg(feature = "hooks")]
     pub(crate) inbound: Vec<roka_hooks::Inbound>,
 }
@@ -67,6 +110,7 @@ impl App {
             modules: Vec::new(),
             settings: Vec::new(),
             shared: Shared::default(),
+            made: Vec::new(),
             language: "en",
             words: Vec::new(),
             #[cfg(feature = "mail")]
@@ -84,6 +128,8 @@ impl App {
             #[cfg(feature = "streams")]
             streams: None,
             commands: Vec::new(),
+            seeds: Vec::new(),
+            interface: None,
             #[cfg(feature = "hooks")]
             inbound: Vec::new(),
         }
@@ -93,6 +139,22 @@ impl App {
     #[must_use]
     pub fn command(mut self, command: Command) -> Self {
         self.commands.push(command);
+        self
+    }
+
+    /// What a new database is filled with to look at, by the command `seed <name>`: people who do things by the interface, as
+    /// they would (`Seeding`). `.seed("demo", |seed| async move { let ann = seed.person("ann").await?; … Ok(()) })`.
+    #[must_use]
+    pub fn seed<Fut>(
+        mut self,
+        name: &'static str,
+        does: impl Fn(crate::Seeding) -> Fut + Send + Sync + 'static,
+    ) -> Self
+    where
+        Fut: Future<Output = roka_core::Result<()>> + Send + 'static,
+    {
+        let does = Arc::new(move |seeding| -> BoxFuture<'static, _> { Box::pin(does(seeding)) });
+        self.seeds.push(crate::seed::Seed { name, does });
         self
     }
 
@@ -129,6 +191,33 @@ impl App {
     #[must_use]
     pub fn share<T: Send + Sync + 'static>(mut self, it: T) -> Self {
         self.shared.add(Arc::new(it));
+        self
+    }
+
+    /// The same for what is made of the settings of the deployment, or takes a while: a client that knows its other side by a key of
+    /// its own, a list read from a file. It is made once at the start, before anything is answered, in the order they are put in;
+    /// where it cannot be, the program does not start: `App::share_made(|with| async move { Wecom::new(with.setting(&KEY)) })`.
+    #[must_use]
+    pub fn share_made<T, Fut>(
+        mut self,
+        make: impl FnOnce(Making) -> Fut + Send + Sync + 'static,
+    ) -> Self
+    where
+        T: Send + Sync + 'static,
+        Fut: Future<Output = roka_core::Result<T>> + Send + 'static,
+    {
+        self.made.push(Box::new(move |with| {
+            Box::pin(async move {
+                let made = tokio::time::timeout(MADE_WITHIN, make(with))
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("it takes too long").into()));
+                let it = made
+                    .map_err(roka_core::Error::into_anyhow)
+                    .with_context(|| format!("make the {}", std::any::type_name::<T>()))?;
+                let put: Put = Box::new(move |shared: &mut Shared| shared.add(Arc::new(it)));
+                Ok(put)
+            })
+        }));
         self
     }
 
@@ -178,6 +267,14 @@ impl App {
         self
     }
 
+    /// Who may read the description of the interface at `/api/openapi` (a page) and `/api/openapi.json`: in development everybody may,
+    /// in production nobody unless the system says who.
+    #[must_use]
+    pub fn interface(mut self, access: impl Into<roka_core::Access>) -> Self {
+        self.interface = Some(access.into());
+        self
+    }
+
     /// A way out for notices beside the inbox and mail: a messenger, a telephone. Each person chooses which he wants for what.
     #[must_use]
     pub fn channel(mut self, channel: Arc<dyn roka_notices::Channel>) -> Self {
@@ -201,7 +298,9 @@ impl App {
     /// system's, and `roka::partners::ask` reaches it. Two of one name do not start.
     #[must_use]
     pub fn partner(mut self, partner: crate::partners::Partner) -> Self {
-        self.settings.push(partner.address);
+        let others = partner.others.iter().map(|(_, setting)| *setting);
+        self.settings
+            .extend([partner.address].into_iter().chain(others));
         if let Some((key, _)) = partner.key
             && !self.settings.iter().any(|s| s.name == key.name)
         {
@@ -209,6 +308,13 @@ impl App {
         }
         self.partners.push(partner);
         self
+    }
+
+    /// A program beside this one that tasks run ([`crate::programs`]): its setting becomes the system's.
+    #[cfg(feature = "programs")]
+    #[must_use]
+    pub fn program(self, program: crate::programs::Program) -> Self {
+        self.setting(program.at)
     }
 
     /// What a setting is in this system where nobody set it, instead of what it is of itself: a setting of Roka's this system wants

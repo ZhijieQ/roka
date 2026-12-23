@@ -5,7 +5,10 @@ use futures_util::future::BoxFuture;
 use roka_core::{Access, ListQuery, Listing, Needs, Once, Reader, Resource, Result, Schema};
 use serde_json::Value;
 
-use crate::{Act, Described, Handler, Incoming, Look, Output, Reply, Visit, handler::Answered};
+use crate::{
+    Act, Described, Handler, Incoming, Look, Output, Reply, Visit, argument::AsFile,
+    handler::Answered, often::Often, old::Old, reply::Listed,
+};
 
 /// An address with what answers it and who it is for. `get`, `post`, `put`, `patch`, `delete` and `list` make one.
 pub struct Route {
@@ -27,8 +30,15 @@ pub(crate) struct Options {
     pub live: bool,
     pub confirmed: bool,
     pub before_second_factor: bool,
+    pub while_looking: bool,
     pub shown_once: bool,
+    pub scoped: bool,
+    pub tried: bool,
+    pub often: Option<Often>,
     pub body_limit: usize,
+    /// What it is refused with, besides what any route is ([`crate::codes`]).
+    pub refuses: Vec<&'static str>,
+    pub deprecated: Option<Old>,
     /// It is a tool an AI assistant may be given, and when to use it.
     pub assistants: Option<&'static str>,
 }
@@ -51,8 +61,15 @@ type Acts =
 
 #[derive(Clone)]
 pub(crate) enum Call {
-    Look(Arc<Looks>),
-    Act { once: bool, act: Arc<Acts> },
+    /// `by_itself`: with a [`Visit`], in no one transaction.
+    Look {
+        by_itself: bool,
+        look: Arc<Looks>,
+    },
+    Act {
+        once: bool,
+        act: Arc<Acts>,
+    },
 }
 
 impl Route {
@@ -74,8 +91,14 @@ impl Route {
                 live: false,
                 confirmed: false,
                 before_second_factor: false,
+                while_looking: false,
                 shown_once: false,
+                scoped: false,
+                tried: false,
+                often: None,
                 body_limit: BODY,
+                refuses: Vec::new(),
+                deprecated: None,
                 assistants: None,
             },
             prepare: Box::new(prepare),
@@ -144,10 +167,43 @@ impl Route {
         self.options.before_second_factor = true;
         self
     }
+    /// Also for who looks as another, though it is no read: to end that.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn while_looking(mut self) -> Self {
+        self.options.while_looking = true;
+        self
+    }
     /// There is something secret in the answer that is shown this once: the same request sent again is told so.
     #[must_use]
     pub fn shown_once(mut self) -> Self {
         self.options.shown_once = true;
+        self
+    }
+    /// What takes a [`Visit`] says by itself over which data the permission is needed (`require`, a rule with `may`, with its readers
+    /// and transactions), before it does anything. Without this only who holds it over everything comes in; and an answer for
+    /// which it was never asked is not given.
+    #[must_use]
+    pub fn scoped(mut self) -> Self {
+        self.options.scoped = true;
+        self
+    }
+    /// With `Try: true` it says what would come of it and leaves nothing behind ([`roka_core::Action::tried`]): 204, or why not. For
+    /// a form that wants to know before it is sent, and for many rows of a table. No refusal of a try is written down, so what
+    /// somebody could guess a secret by is not to be tried.
+    #[must_use]
+    pub fn can_be_tried(mut self) -> Self {
+        self.options.tried = true;
+        self
+    }
+    /// Each caller asks for it so many times at most in any stretch of time so long, over all instances: for what costs much, or
+    /// sends something to somebody. More of it is refused (429 `too_many_attempts`, with how long he waits). Who is signed in is
+    /// counted by his account, a program by its key, anybody else by the network he comes from; a try and what is refused for how it
+    /// was asked count nothing.
+    #[must_use]
+    pub fn at_most(mut self, times: u16, within: jiff::SignedDuration) -> Self {
+        let most = i32::from(times);
+        self.options.often = Some(Often { most, within });
         self
     }
     /// A tool an AI assistant may be given (MCP), with what it is for and when to use it, and when not: an AI reads it to choose.
@@ -155,6 +211,22 @@ impl Route {
     #[must_use]
     pub fn for_assistants(mut self, when: &'static str) -> Self {
         self.options.assistants = Some(when);
+        self
+    }
+    /// The codes it is refused with, for whoever calls it: the description of the interface names them, and what is generated from it
+    /// knows them. Those any route may answer (`not_allowed`, `input_invalid`) need not be said, nor those of the operation of a
+    /// record that this address does ([`roka_core::Operation::when`]). Outside of production one that is answered and was not said
+    /// is a mistake of the program: 500, which says so.
+    #[must_use]
+    pub fn refuses(mut self, codes: &[&'static str]) -> Self {
+        self.options.refuses.extend(codes);
+        self
+    }
+    /// It is to go, on this day (`"2027-06-01"`), for what is there now instead (`"/api/orders/{id}"`): each answer says so by its
+    /// headers (`Sunset`, `Link`), the description too, and `app.http.deprecated` counts which program still asks for it.
+    #[must_use]
+    pub fn deprecated(mut self, goes: &'static str, instead: &'static str) -> Self {
+        self.options.deprecated = Some(Old { goes, instead });
         self
     }
     /// How many bytes the body may have; two megabytes where nothing is said.
@@ -204,9 +276,10 @@ pub fn get<S: Look, A, H: Handler<S, A>>(
                 status: H::Answer::STATUS,
                 answer: H::Answer::schema(),
                 maybe: H::Answer::MAYBE,
-                call: Call::Look(Arc::new(move |visit, incoming| {
-                    S::look(visit, ready.clone(), incoming)
-                })),
+                call: Call::Look {
+                    by_itself: S::BY_ITSELF,
+                    look: Arc::new(move |visit, incoming| S::look(visit, ready.clone(), incoming)),
+                },
             })
         },
     )
@@ -268,7 +341,8 @@ pub fn delete<S: Act, A, H: Handler<S, A>>(
     act(Method::DELETE, path, access.into(), handler)
 }
 
-/// Answers with the records of a [`Resource`] that the caller may see, by pages or on and on, as the [`Listing`] allows.
+/// Answers with the records of a [`Resource`] that the caller may see, by pages or on and on, as the [`Listing`] allows; to who asks
+/// for `text/csv`, where it allows that, with all of them as a file ([`Listing::exported`]).
 pub fn list<T: Resource + Schema>(
     path: &str,
     access: impl Into<Access>,
@@ -277,9 +351,16 @@ pub fn list<T: Resource + Schema>(
     let listing = Arc::new(listing);
     let parameters = listing.parameters();
     let needs = listing.needs();
-    let handler = move |db: Reader, query: ListQuery| {
+    let exported = listing.is_exported();
+    let handler = move |db: Reader, query: ListQuery, AsFile(as_file): AsFile| {
         let listing = listing.clone();
-        async move { db.list(&listing, &query).await }
+        async move {
+            if as_file {
+                Ok(Listed::File(db.export(&listing, &query).await?))
+            } else {
+                Ok(Listed::Page(db.list(&listing, &query).await?))
+            }
+        }
     };
     let mut route = get(path, access, handler);
     let prepare = route.prepare;
@@ -287,6 +368,7 @@ pub fn list<T: Resource + Schema>(
     route.needs = needs;
     route.prepare = Box::new(move |mut described| {
         described.parameters.extend(parameters);
+        described.exported = exported;
         prepare(described)
     });
     route

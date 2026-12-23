@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::Time, tz::TimeZone};
-use roka_core::{Id, Reader, Record, Result, Schema, To, Topic, Tx, Words, refuse};
+use roka_core::{Id, Reader, Record, Result, Schema, Topic, Tx, refuse};
 use roka_web::{Json, Query};
+use roka_words::{To, Words};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,6 +13,7 @@ use crate::{Channels, Defaults, Kinds, out::say};
 
 /// A notice, as its owner sees it in his inbox.
 #[derive(Clone, Debug, Serialize, Schema)]
+#[schema(name = "NoticeShown")]
 pub struct Shown {
     id: Id<Shown>,
     kind: String,
@@ -59,7 +61,7 @@ pub(crate) async fn inbox(db: Reader, Query(page): Query<Older>) -> Result<Json<
     db.watch(Topic::of("notices", me.uuid()));
     let words: Arc<Words> = db.shared()?;
     let to = To {
-        language: db.caller().language(&words),
+        language: words.for_caller(db.caller()),
         zone: db.zone_here().await?,
     };
     let kept: Vec<Kept> = db
@@ -93,6 +95,7 @@ pub(crate) async fn inbox(db: Reader, Query(page): Query<Older>) -> Result<Json<
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "NoticesRead")]
 pub(crate) struct Read {
     /// Those; all of them where none are said.
     #[check(items = ..=500)]
@@ -111,12 +114,14 @@ pub(crate) async fn read(tx: Tx, Json(input): Json<Read>) -> Result<()> {
 }
 
 #[derive(Serialize, Deserialize, Schema, Record)]
+#[schema(name = "NoticeChoice")]
 struct Choice {
     kind: String,
     channel: String,
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "NoticeChoices")]
 pub(crate) struct Choices {
     /// The sorts of notices there are.
     kinds: Vec<String>,
@@ -126,6 +131,7 @@ pub(crate) struct Choices {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "NoticeWay")]
 struct Way {
     name: String,
     /// He has an address there; without one nothing goes out by it, whatever he chose.
@@ -142,7 +148,7 @@ pub(crate) async fn choices(db: Reader) -> Result<Json<Choices>> {
         )
         .await?;
     // Who never chose has what the system gives by default.
-    let chosen = if chose {
+    let mut chosen: Vec<Choice> = if chose {
         db.all(
             "SELECT kind, channel FROM roka_notices.choice WHERE account_id = $1 ORDER BY kind, channel",
             &[&me],
@@ -162,6 +168,10 @@ pub(crate) async fn choices(db: Reader) -> Result<Json<Choices>> {
             .collect()
     };
     let kinds: Arc<Kinds> = db.shared()?;
+    // Of a sort, or by a way, there is no more he chose nothing.
+    chosen.retain(|c: &Choice| {
+        kinds.0.contains(c.kind.as_str()) && channels.ways.contains_key(c.channel.as_str())
+    });
     let mut ways = Vec::new();
     for (name, channel) in &channels.ways {
         ways.push(Way {
@@ -177,6 +187,7 @@ pub(crate) async fn choices(db: Reader) -> Result<Json<Choices>> {
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "NoticesWanted")]
 pub(crate) struct Choose {
     /// All he chooses, instead of what he chose before.
     #[check(items = ..=200)]
@@ -191,6 +202,11 @@ pub(crate) async fn choose(tx: Tx, Json(input): Json<Choose>) -> Result<()> {
         .any(|c| !channels.ways.contains_key(c.channel.as_str()))
     {
         return Err(refuse("channel_unknown"));
+    }
+    let known: Arc<Kinds> = tx.shared()?;
+    let mut all = input.chosen.iter();
+    if all.any(|c| !known.0.contains(c.kind.as_str())) {
+        return Err(refuse("kind_unknown"));
     }
     let me = tx.account()?;
     let (kinds, ways): (Vec<&str>, Vec<&str>) = input

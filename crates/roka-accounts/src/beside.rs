@@ -82,7 +82,7 @@ struct Closed {
 pub async fn closed_since(db: &Reader, since: Timestamp) -> Result<Vec<Id<Account>>> {
     let all: Vec<Closed> = db
         .all(
-            "SELECT account_id FROM roka.removal WHERE what = 'account' AND at >= $1 AND account_id IS NOT NULL ORDER BY at",
+            "SELECT account_id FROM roka.removal WHERE what = 'account' AND at >= $1 AND account_id IS NOT NULL GROUP BY account_id ORDER BY min(at)",
             &[&since],
         )
         .await?;

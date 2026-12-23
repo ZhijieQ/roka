@@ -14,7 +14,7 @@ const NUMBER: Place = Place {
     table: "people.card",
     id: "id",
     column: "number",
-    find: true,
+    marked: true,
 };
 const ANN: Uuid = Uuid::from_u128(1);
 const BOB: Uuid = Uuid::from_u128(2);

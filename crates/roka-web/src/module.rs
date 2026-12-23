@@ -4,7 +4,7 @@ use axum::Router;
 use futures_util::future::BoxFuture;
 use roka_core::{
     Access, Context, Happening, Id, Permission, Place, Question, Reader, Resource, Result, Role,
-    Tx, may, owned,
+    Round, Tx, may, owned,
 };
 use roka_tasks::{Queue, Task};
 use uuid::Uuid;
@@ -13,19 +13,23 @@ use crate::Route;
 
 /// A part of a system, put together in one place: its routes, the roles and places it brings, its tasks. `App::module` takes it.
 #[derive(Default)]
-pub struct Module {
+pub struct Module(Brought);
+
+/// What a module brings, as whoever puts a system together takes it ([`Module::brings`]).
+#[derive(Default)]
+pub struct Brought {
     pub name: &'static str,
     pub routes: Vec<Route>,
-    /// Plain axum routers, each with who it is for; the door for assistants with what it answers who is not one of them
-    /// (`WWW-Authenticate`).
-    pub routers: Vec<(Access, Router, Option<String>)>,
+    pub routers: Vec<Plain>,
+    /// What those routers say of their addresses.
+    pub described: Vec<(&'static str, serde_json::Value)>,
     pub permissions: Vec<Permission>,
     pub roles: Vec<Role>,
     pub places: Vec<(Place, Option<roka_core::Tree>)>,
     /// SQL that gives the zone of the place an account belongs to.
     pub zone_by: Option<&'static str>,
     pub tasks: Vec<fn(&mut Queue) -> Result<(), String>>,
-    pub jobs: Vec<Job>,
+    pub rounds: Vec<Round>,
     /// Kinds of records that one can be shared of.
     pub shareable: Vec<Shareable>,
     /// Kinds of records that something else points to by name.
@@ -44,6 +48,17 @@ pub struct Module {
     pub notices: Vec<&'static str>,
     /// The types of files it has a use for, besides those a system takes anyway.
     pub files: Vec<FileType>,
+}
+
+/// A plain axum router, with who it is for.
+#[derive(Clone)]
+pub struct Plain {
+    pub access: Access,
+    pub router: Router,
+    /// The door for assistants: what it answers who is not one of them (`WWW-Authenticate`).
+    pub challenge: Option<String>,
+    /// Its handlers say over which data the permission is needed.
+    pub scoped: bool,
 }
 
 /// A type of files, and how one is told to be of it: by what it is, never by its name.
@@ -125,34 +140,53 @@ fn may_share<T: Resource>(
     })
 }
 
-/// Something that is done again and again while the system runs: by one instance at a time.
-#[derive(Clone)]
-pub struct Job {
-    pub name: &'static str,
-    pub when: roka_core::When,
-    pub run: Arc<dyn Fn(Context) -> BoxFuture<'static, Result<()>> + Send + Sync>,
-}
-
 impl Module {
     /// The name stands before that of each action: `orders` and `cancel` make `orders.cancel`.
     pub fn new(name: &'static str) -> Self {
-        Self {
+        Self(Brought {
             name,
-            ..Self::default()
-        }
+            ..Brought::default()
+        })
+    }
+
+    pub fn brought(&self) -> &Brought {
+        &self.0
+    }
+    /// All of it, for whoever puts the system together.
+    pub fn brings(self) -> Brought {
+        self.0
     }
 
     #[must_use]
     pub fn routes(mut self, routes: impl IntoIterator<Item = Route>) -> Self {
-        self.routes.extend(routes);
+        self.0.routes.extend(routes);
         self
     }
 
     /// Plain axum, for what no [`Route`] does: a download, a WebSocket, the program of somebody else. Its handlers can take a
-    /// [`crate::Visit`] to know who is calling; it is not in the OpenAPI description.
+    /// [`crate::Visit`] to know who is calling; in the OpenAPI description is what [`Module::describes`] says of it.
     #[must_use]
     pub fn axum(mut self, access: impl Into<Access>, router: Router) -> Self {
-        self.routers.push((access.into(), router, None));
+        self.0.routers.push(Plain {
+            access: access.into(),
+            router,
+            challenge: None,
+            scoped: false,
+        });
+        self
+    }
+
+    /// The same for a permission held in places ([`Permission::in_places`]): each of its handlers says over which data it is
+    /// needed, by its [`crate::Visit`] (`require`, a rule with `may`), before it does anything. Behind [`Module::axum`] only who holds
+    /// it over everything comes in. An answer for which it was never asked is not given.
+    #[must_use]
+    pub fn axum_scoped(mut self, permission: Permission, router: Router) -> Self {
+        self.0.routers.push(Plain {
+            access: permission.into(),
+            router,
+            challenge: None,
+            scoped: true,
+        });
         self
     }
 
@@ -165,28 +199,41 @@ impl Module {
         router: Router,
         challenge: String,
     ) -> Self {
-        self.routers.push((access.into(), router, Some(challenge)));
+        self.0.routers.push(Plain {
+            access: access.into(),
+            router,
+            challenge: Some(challenge),
+            scoped: false,
+        });
+        self
+    }
+
+    /// Says in the description of the interface what a plain axum router of this module answers at an address, `"GET /api/files/{id}"`:
+    /// an operation as OpenAPI has it, with `operationId`, `description`, `parameters` and `responses`.
+    #[must_use]
+    pub fn describes(mut self, address: &'static str, operation: serde_json::Value) -> Self {
+        self.0.described.push((address, operation));
         self
     }
 
     /// Permissions that stand at no route and in no role here: else they are known from there.
     #[must_use]
     pub fn permissions(mut self, permissions: &[Permission]) -> Self {
-        self.permissions.extend(permissions);
+        self.0.permissions.extend(permissions);
         self
     }
 
     /// A role the system comes with.
     #[must_use]
     pub fn role(mut self, role: Role) -> Self {
-        self.roles.push(role);
+        self.0.roles.push(role);
         self
     }
 
     /// It tells this to whoever hears it: `tx.tell(Received { … })`, in the transaction in which it happens.
     #[must_use]
     pub fn tells<H: Happening>(mut self) -> Self {
-        self.meets.tells::<H>();
+        self.0.meets.tells::<H>();
         self
     }
 
@@ -198,14 +245,14 @@ impl Module {
         F: Fn(Tx, Arc<H>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        self.meets.hears(does);
+        self.0.meets.hears(does);
         self
     }
 
     /// It asks this of whichever module knows: `db.ask(Ordered { product }).await?`. What no module answers does not start.
     #[must_use]
     pub fn asks<Q: Question>(mut self) -> Self {
-        self.meets.asks::<Q>();
+        self.0.meets.asks::<Q>();
         self
     }
 
@@ -216,7 +263,7 @@ impl Module {
         F: Fn(Reader, Arc<Q>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Q::Answer>> + Send + 'static,
     {
-        self.meets.answers(answers);
+        self.0.meets.answers(answers);
         self
     }
 
@@ -228,7 +275,7 @@ impl Module {
         F: Fn(roka_core::Reader, Id<roka_core::Account>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<serde_json::Value>> + Send + 'static,
     {
-        self.personal.push(Personal {
+        self.0.personal.push(Personal {
             name,
             about,
             stays: None,
@@ -245,7 +292,7 @@ impl Module {
         about: &'static str,
         why: &'static str,
     ) -> Self {
-        self.personal.push(Personal {
+        self.0.personal.push(Personal {
             name,
             about,
             stays: Some(why),
@@ -261,7 +308,8 @@ impl Module {
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Vec<String>>> + Send + 'static,
     {
-        self.checks
+        self.0
+            .checks
             .push((name, Arc::new(move |cx| Box::pin(look(cx)))));
         self
     }
@@ -270,7 +318,7 @@ impl Module {
     /// (`App::notices_by_default`).
     #[must_use]
     pub fn notices(mut self, kinds: &[&'static str]) -> Self {
-        self.notices.extend_from_slice(kinds);
+        self.0.notices.extend_from_slice(kinds);
         self
     }
 
@@ -278,14 +326,14 @@ impl Module {
     /// is built without keeping any it says nothing. What a page would run (HTML, SVG, scripts) does not start.
     #[must_use]
     pub fn files(mut self, types: &[FileType]) -> Self {
-        self.files.extend_from_slice(types);
+        self.0.files.extend_from_slice(types);
         self
     }
 
     /// A kind of place roles can be held in.
     #[must_use]
     pub fn place(mut self, place: Place) -> Self {
-        self.places.push((place, None));
+        self.0.places.push((place, None));
         self
     }
 
@@ -294,7 +342,8 @@ impl Module {
     /// the nearest it is within. Whoever moves one tells [`roka_core::PLACES_CHANGED`].
     #[must_use]
     pub fn nested_place(mut self, place: Place, parents: &'static str) -> Self {
-        self.places
+        self.0
+            .places
             .push((place, Some(roka_core::Tree::new(parents))));
         self
     }
@@ -304,21 +353,21 @@ impl Module {
     /// by the deployment's (`SELECT b.time_zone FROM member m JOIN branch b ON b.id = m.branch_id WHERE m.id = $1`).
     #[must_use]
     pub fn zone_by(mut self, sql: &'static str) -> Self {
-        self.zone_by = Some(sql);
+        self.0.zone_by = Some(sql);
         self
     }
 
     /// Lets other parts point to records of this kind by its name, and ask whether somebody sees one: files are attached to them.
     #[must_use]
     pub fn resource<T: Resource>(mut self) -> Self {
-        self.kinds.push(roka_core::Kind::of::<T>());
+        self.0.kinds.push(roka_core::Kind::of::<T>());
         self
     }
 
     /// Rows that belong to records of a resource, and are read as they are seen: `.part::<Line>()`.
     #[must_use]
     pub fn part<P: roka_core::Part + serde::Serialize>(mut self) -> Self {
-        self.parts.push(roka_core::PartKind::of::<P>());
+        self.0.parts.push(roka_core::PartKind::of::<P>());
         self
     }
 
@@ -331,35 +380,26 @@ impl Module {
                 "its Resource has to say so as well: const SHAREABLE: bool = true"
             )
         }
-        self.shareable.push(Shareable {
+        self.0.shareable.push(Shareable {
             kind: T::NAME,
             may_share: may_share::<T>,
         });
-        self.kinds.push(roka_core::Kind::of::<T>());
-        self.permissions.extend(T::visible().permissions());
+        self.0.kinds.push(roka_core::Kind::of::<T>());
+        self.0.permissions.extend(T::visible().permissions());
         self
     }
 
     /// Something the people who run the system may set while it runs: `tx.setting(&MOST, place)` reads it.
     #[must_use]
     pub fn setting(mut self, setting: &'static dyn roka_core::AnySetting) -> Self {
-        self.settings.push(setting);
+        self.0.settings.push(setting);
         self
     }
 
-    /// Does something by the calendar, as the system, by one instance: `When::Daily(time)` in the time zone of the deployment,
-    /// `When::WorkingDays(time)` on the days the firm works.
+    /// Something done again and again while the system runs, as the system, by one instance at a time.
     #[must_use]
-    pub fn at<F, Fut>(mut self, when: roka_core::When, name: &'static str, work: F) -> Self
-    where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
-    {
-        self.jobs.push(Job {
-            name,
-            when,
-            run: Arc::new(move |cx| Box::pin(work(cx))),
-        });
+    pub fn round(mut self, round: Round) -> Self {
+        self.0.rounds.push(round);
         self
     }
 
@@ -367,40 +407,24 @@ impl Module {
     /// setting says, in days; none there keeps them for good. Looked at every hour: all that are old enough go, a page of them in
     /// a transaction, each written into the audit. What another record still points to waits for that one.
     #[must_use]
-    pub fn keep<T: Resource>(
-        mut self,
-        column: roka_core::Column<T, jiff::Timestamp>,
+    pub fn keep<T: Resource, V: roka_core::Moment + 'static>(
+        self,
+        column: roka_core::Column<T, V>,
         days: &'static roka_core::Setting<Option<i64>>,
         may_go: fn() -> roka_core::Rule<T>,
     ) -> Self {
         let name: &'static str = Box::leak(format!("keep.{}", T::NAME).into_boxed_str());
-        self.jobs.push(Job {
-            name,
-            when: roka_core::When::Every(std::time::Duration::from_hours(1)),
-            run: Arc::new(move |cx| Box::pin(roka_core::let_old_go::<T>(cx, column, days, may_go))),
-        });
-        self
+        self.round(Round::every(HOUR, name, move |due| {
+            roka_core::let_old_go(due.context().clone(), column, days, may_go)
+        }))
     }
 
     /// A kind of work `tx.enqueue` can put in.
     #[must_use]
     pub fn task<T: Task>(mut self) -> Self {
-        self.tasks.push(Queue::add::<T>);
-        self
-    }
-
-    /// Does something again and again while the system runs, at most one instance at a time.
-    #[must_use]
-    pub fn every<F, Fut>(mut self, every: std::time::Duration, name: &'static str, work: F) -> Self
-    where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
-    {
-        self.jobs.push(Job {
-            name,
-            when: roka_core::When::Every(every),
-            run: Arc::new(move |cx| Box::pin(work(cx))),
-        });
+        self.0.tasks.push(Queue::add::<T>);
         self
     }
 }
+
+const HOUR: std::time::Duration = std::time::Duration::from_hours(1);

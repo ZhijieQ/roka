@@ -10,7 +10,4 @@ pub use clock::{Backward, Clock};
 pub use decimal::{Decimal, NoDecimal};
 pub use id::{least, made};
 pub use money::{Each, Money, NOT_CONFIGURED, NoRate, Other, Rate, decimals};
-pub use quantity::{Quantity, Round, Same, Unfit, Units, is_unit};
-
-#[doc(hidden)]
-pub use {serde, serde_json, tokio_postgres, uuid};
+pub use quantity::{Quantity, Rounding, Same, Unfit, Units, is_unit};

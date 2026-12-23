@@ -3,11 +3,12 @@
 
 use std::{sync::LazyLock, time::Instant};
 
+use futures_util::future::BoxFuture;
 use opentelemetry::{KeyValue, global, metrics::Histogram};
 use tokio_postgres::{Error, Row, types::ToSql};
 use tracing::{Instrument, Span, field::Empty};
 
-use crate::{Connection, Pool};
+use crate::{Connection, Pool, Status};
 
 static TOOK: LazyLock<Histogram<f64>> = LazyLock::new(|| {
     global::meter("app")
@@ -54,14 +55,25 @@ pub(crate) async fn measured<O>(
 }
 
 /// The rows of a query of one's own, on a connection: prepared once on each, and measured.
-pub async fn rows(
-    db: &Connection,
-    sql: &str,
-    with: &[&(dyn ToSql + Sync)],
-) -> Result<Vec<Row>, Error> {
-    let prepared = db.prepared(sql).await?;
-    trip();
-    measured(sql, db.query(&prepared, with)).await
+pub fn rows<'a>(
+    db: &'a Connection,
+    sql: &'a str,
+    with: &'a [&'a (dyn ToSql + Sync)],
+) -> BoxFuture<'a, Result<Vec<Row>, Error>> {
+    Box::pin(async move {
+        let asking = db.asking();
+        let done = async {
+            let prepared = db.prepared(sql).await?;
+            trip();
+            measured(sql, db.query(&prepared, with)).await
+        };
+        let done = done.await;
+        asking.answered();
+        if let Err(error) = &done {
+            db.went_wrong(sql, error);
+        }
+        done
+    })
 }
 
 static TRIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -80,7 +92,7 @@ pub fn trips() -> u64 {
 /// Measures how the connections of a pool stand, for as long as the program runs.
 pub fn watch(pool: &Pool, name: &'static str) {
     let meter = global::meter("app");
-    let gauge = |called: &'static str, what: &'static str, read: fn(deadpool::Status) -> usize| {
+    let gauge = |called: &'static str, what: &'static str, read: fn(Status) -> usize| {
         let pool = pool.clone();
         meter
             .u64_observable_gauge(called)
@@ -90,18 +102,16 @@ pub fn watch(pool: &Pool, name: &'static str) {
             })
             .build();
     };
-    gauge("app.db.connections.used", "connections in use", |s| {
-        s.size - s.available.min(s.size)
-    });
+    gauge("app.db.connections.used", "connections in use", |s| s.used);
     gauge(
         "app.db.connections.idle",
         "connections open and idle",
-        |s| s.available,
+        |s| s.idle,
     );
     gauge(
         "app.db.connections.max",
         "connections the pool may open",
-        |s| s.max_size,
+        |s| s.most,
     );
     gauge(
         "app.db.connections.waiting",

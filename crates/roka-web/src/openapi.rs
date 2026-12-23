@@ -2,24 +2,38 @@
 
 use std::sync::Arc;
 
-use roka_core::Access;
+use roka_core::{
+    __private::{ABOUT, is_nullable},
+    Access,
+};
 use serde_json::{Map, Value, json};
 
-use crate::endpoint::Endpoint;
+use crate::{codes::GENERAL, endpoint::Endpoint};
 
-/// The description of these routes.
-pub fn openapi(title: &str, version: &str, endpoints: &[Arc<Endpoint>]) -> Value {
+/// The description of these routes, and of the addresses plain axum routers describe themselves.
+pub fn openapi(
+    title: &str,
+    version: &str,
+    endpoints: &[Arc<Endpoint>],
+    described: &[(&str, Value)],
+) -> Value {
     let mut schemas = Map::new();
     schemas.insert("Problem".to_owned(), problem());
+    schemas.insert("AnyCode".to_owned(), json!({"type": "string", "description": "What any address may be refused with.", "enum": GENERAL}));
     let mut paths = Map::new();
+    let mut put = |method: &str, path: &str, operation| {
+        let path = paths.entry(path.to_owned()).or_insert_with(|| json!({}));
+        if let Some(path) = path.as_object_mut() {
+            path.insert(method.to_lowercase(), operation);
+        }
+    };
     for endpoint in endpoints {
         let operation = operation(endpoint, &mut schemas);
-        let path = paths
-            .entry(endpoint.path.clone())
-            .or_insert_with(|| json!({}));
-        if let Some(path) = path.as_object_mut() {
-            path.insert(endpoint.method.as_str().to_lowercase(), operation);
-        }
+        put(endpoint.method.as_str(), &endpoint.path, operation);
+    }
+    for (at, operation) in described {
+        let (method, path) = at.split_once(' ').unwrap_or(("GET", at));
+        put(method, path, operation.clone());
     }
     json!({
         "openapi": "3.1.0",
@@ -38,11 +52,19 @@ pub fn openapi(title: &str, version: &str, endpoints: &[Arc<Endpoint>]) -> Value
 fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>) -> Value {
     let name: &str = &endpoint.action.name;
     let module = name.split('.').next().unwrap_or_default();
-    let problem = json!({"description": "It came to nothing.", "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}});
+    let mut problem = reference("Problem");
+    if !endpoint.options.refuses.is_empty() {
+        let code = json!({"anyOf": [reference("AnyCode"), {"enum": endpoint.options.refuses}]});
+        problem = json!({"allOf": [problem, {"properties": {"code": code}}]});
+    }
+    let problem = json!({"description": "It came to nothing.", "content": {"application/problem+json": {"schema": problem}}});
     let mut answer = json!({"description": if endpoint.answer.is_some() { "Done." } else { "Done; nothing to say." }});
     if let Some(schema) = &endpoint.answer {
         let schema = named(open(schema.clone()), schemas, "");
         answer["content"] = json!({"application/json": {"schema": schema.clone()}});
+        if endpoint.described.exported {
+            answer["content"]["text/csv"] = json!({"schema": {"type": "string"}, "description": "All of them, as a file for a spreadsheet."});
+        }
         if endpoint.options.live {
             answer["content"]["text/event-stream"] = json!({"schema": schema, "description": "Each event holds the answer as it has become."});
         }
@@ -54,9 +76,30 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>) -> Value {
             "description": "The same request sent again with the same key gets the same answer and does nothing. Another request needs another."
         }));
     }
+    if endpoint.versioned {
+        parameters.push(json!({
+            "name": "If-Match", "in": "header", "required": false, "schema": {"type": "string", "examples": ["\"3\""]},
+            "description": "The version of the record that was seen, in quotes: where it has changed since, 409 changed_meanwhile."
+        }));
+    }
+    if endpoint.options.tried {
+        parameters.push(json!({
+            "name": "Try", "in": "header", "required": false, "schema": {"type": "string", "enum": ["true"]},
+            "description": "Says what would come of it, and leaves nothing behind: 204, or why not. It takes no Idempotency-Key."
+        }));
+    }
     let mut all = json!({"operationId": name, "tags": [module], "responses": {endpoint.status.to_string(): answer, "default": problem}});
+    if let Some(old) = endpoint.options.deprecated {
+        all["deprecated"] = true.into();
+        all["description"] =
+            format!("Goes on {}: {} is there instead.", old.goes, old.instead).into();
+    }
     if endpoint.maybe {
         all["responses"]["204"] = json!({"description": "Done; it is not his to see any more."});
+    }
+    if endpoint.options.tried && all["responses"].get("204").is_none() {
+        all["responses"]["204"] =
+            json!({"description": "It was only tried, and would be done.", "x-tried": true});
     }
     if !parameters.is_empty() {
         all["parameters"] = parameters.into();
@@ -76,18 +119,25 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>) -> Value {
         Access::SignedIn => all["security"] = signed_in,
         Access::Needs(permission) => {
             all["security"] = signed_in;
-            all["description"] = format!(
+            let needs = format!(
                 "Needs the permission `{}`: {}.",
                 permission.name, permission.title
-            )
-            .into();
+            );
+            let before = all["description"].as_str().map(|said| format!("{said} "));
+            all["description"] = format!("{}{needs}", before.unwrap_or_default()).into();
             all["x-permission"] = permission.name.into();
         }
     }
     all
 }
 
-/// What is sent may get more fields one day: who reads it is not told that there are no others.
+/// How [`crate::Module::describes`] says what an address answers where it comes to nothing.
+pub fn refused() -> Value {
+    json!({"description": "It came to nothing.", "content": {"application/problem+json": {"schema": reference("Problem")}}})
+}
+
+/// What is sent, for who reads it: it may get more fields one day, so he is not told that there are no others; and what may be `null`
+/// is there in any case, for what is left out never is.
 fn open(mut schema: Value) -> Value {
     match &mut schema {
         Value::Object(all) => {
@@ -96,6 +146,15 @@ fn open(mut schema: Value) -> Value {
             }
             for inner in all.values_mut() {
                 *inner = open(inner.take());
+            }
+            let fields = all.get("properties").and_then(Value::as_object);
+            let fields = fields.into_iter().flatten();
+            let there: Vec<_> = fields
+                .filter(|(_, field)| is_nullable(field))
+                .map(|(name, _)| Value::from(name.as_str()))
+                .collect();
+            if let Some(Value::Array(required)) = all.get_mut("required") {
+                required.extend(there);
             }
         }
         Value::Array(all) => {
@@ -116,6 +175,14 @@ fn named(mut schema: Value, schemas: &mut Map<String, Value>, behind: &str) -> V
             for inner in all.values_mut() {
                 *inner = named(inner.take(), schemas, behind);
             }
+            let about = all.remove(ABOUT);
+            let there = |name: &str| {
+                let mut one = reference(name);
+                if let Some(about) = &about {
+                    one["description"] = about.clone();
+                }
+                one
+            };
             let Some(title) = all.get("title").and_then(Value::as_str).map(str::to_owned) else {
                 return schema;
             };
@@ -126,10 +193,10 @@ fn named(mut schema: Value, schemas: &mut Map<String, Value>, behind: &str) -> V
             {
                 match schemas.get(&name) {
                     Some(there) if *there != schema => {}
-                    Some(_) => return reference(&name),
+                    Some(_) => return there(&name),
                     None => {
                         schemas.insert(name.clone(), schema);
-                        return reference(&name);
+                        return there(&name);
                     }
                 }
             }
@@ -154,12 +221,12 @@ fn problem() -> Value {
         "type": "object", "required": ["type", "title", "status"], "description": "RFC 9457",
         "properties": {
             "type": {"type": "string"}, "title": {"type": "string"}, "status": {"type": "integer"},
-            "code": {"type": "string", "description": "For programs: what it is."},
+            "code": {"type": "string", "description": "For programs: what it is. Each address says its own, besides those of AnyCode."},
             "reason": {"type": "string", "description": "Why it is not allowed: no_permission, out_of_scope (he has it, but not here), not_yours, field_not_yours, not_yours_to_give."},
             "permission": {"type": "string", "description": "The one that is missing."},
             "faults": {"type": "array", "items": {"type": "object", "required": ["field", "code"], "properties": {
                 "field": {"type": "string", "description": "The way to it, such as lines.0.quantity."},
-                "code": {"type": "string", "enum": ["required", "invalid", "too_long", "too_short", "too_large", "too_small", "unknown"]},
+                "code": {"type": "string", "description": "required, invalid, too_long, too_short, too_large, too_small, unknown, or one of the field's own."},
                 "given": {"type": "string", "description": "What was given there, where the code says so."}
             }}},
             "trace": {"type": "string", "description": "The number under which the failure is in the log."}

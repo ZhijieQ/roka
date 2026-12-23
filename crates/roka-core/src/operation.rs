@@ -70,6 +70,10 @@ impl<T> Operation<T> {
     pub fn name(&self) -> &'static str {
         self.name
     }
+    /// Its name, and what it is refused with where that does not hold.
+    pub(crate) fn codes(&self) -> (&'static str, Vec<&'static str>) {
+        (self.name, self.when.iter().map(|one| one.code).collect())
+    }
     /// What is wrong with how its rules were made.
     fn broken(&self) -> Option<&str> {
         let when = self.when.iter().map(|one| &one.holds);

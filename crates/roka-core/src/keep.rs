@@ -2,18 +2,22 @@
 //! the audit.
 
 use jiff::Timestamp;
+use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
-use crate::{Action, Caller, Column, Context, Params, Reader, Resource, Result, Rule, Setting};
+use crate::{
+    Action, Caller, Column, Context, Moment, Params, Reader, Resource, Result, Rule, Setting,
+};
 
 /// How many go in one transaction: what else is done to them waits no longer than these take.
 const TOGETHER: i64 = 200;
 
 /// Deletes all of a kind that the rule lets go and that are older than the setting says, however many. What another record
 /// still points to stays until that one has gone, and holds up none of the others.
-pub async fn let_old_go<T: Resource>(
+/// One without that time stays.
+pub async fn let_old_go<T: Resource, V: Moment>(
     cx: Context,
-    column: Column<T, Timestamp>,
+    column: Column<T, V>,
     days: &'static Setting<Option<i64>>,
     may_go: fn() -> Rule<T>,
 ) -> Result<()> {
@@ -25,38 +29,77 @@ pub async fn let_old_go<T: Resource>(
     let Some(days) = begin().await?.setting(days, None).await? else {
         return Ok(());
     };
+    // Older than time itself is nothing.
+    let kept = jiff::SignedDuration::from_hours(days.max(0).saturating_mul(24));
+    let Ok(before) = cx.now().checked_sub(kept) else {
+        return Ok(());
+    };
     let old = Old {
         cx: &cx,
         caller: &caller,
         column: column.name,
-        before: cx.now() - jiff::SignedDuration::from_hours(days.max(0).saturating_mul(24)),
+        before,
         may_go,
     };
-    let mut after = None;
+    let (mut after, mut wrong) = (None, None);
     loop {
         // Each page in a transaction of its own: one over all of them would hold up the cleaning of every table.
         let page = old.page(&begin().await?, after).await?;
         let Some(last) = page.last() else {
-            return Ok(());
+            return wrong.map_or(Ok(()), Err);
         };
         after = Some((last.at, last.id));
-        let ids: Vec<Uuid> = page.iter().map(|one| one.id).collect();
-        if old.go(&ids).await.is_ok() {
-            continue;
-        }
-        // Not all of them can go: each by itself, so that those that can do.
-        for id in ids {
-            match old.go(&[id]).await {
+        // Where not all of them can go they are tried in halves: those that can do in few transactions, and one that cannot is
+        // found by itself.
+        let mut some: Vec<Vec<Uuid>> = vec![page.iter().map(|one| one.id).collect()];
+        while let Some(mut ids) = some.pop() {
+            match old.go(&ids).await {
                 Ok(()) => {}
-                // Something still points to it: it waits for that to go.
-                Err(error)
-                    if error
-                        .refusal()
-                        .is_some_and(|no| no.code == "reference_unknown") => {}
-                Err(error) => {
-                    tracing::error!(%error, kind = T::NAME, %id, "what was kept long enough did not go")
+                Err(error) if error.is_database_away() => return Err(error),
+                Err(_) if ids.len() > 1 => {
+                    let more = ids.split_off(ids.len() / 2);
+                    some.extend([more, ids]);
                 }
+                // It waits for what still points to it to go.
+                Err(error) if points_to_it(&error) => {}
+                // It is told when the others are gone.
+                Err(error) => wrong = wrong.or(Some(error)),
             }
+        }
+    }
+}
+
+fn points_to_it(error: &crate::Error) -> bool {
+    error
+        .refusal()
+        .is_some_and(|no| no.code == "reference_unknown")
+}
+
+/// How many rows of a table go in one statement ([`clear_out`]).
+const AT_ONCE: i64 = 5000;
+
+/// Lets go of the rows of a table of one's own (no record's) that `which` says, however many: some thousand in a transaction of their
+/// own, until none is left, for one statement over all of them would hold up the cleaning of every table, and where it takes longer
+/// than a statement may, none of them ever go. Nothing of it is in the audit. `which` is SQL, its parameters `with`.
+pub async fn clear_out(
+    cx: &Context,
+    table: &str,
+    which: &str,
+    with: &[&(dyn ToSql + Sync)],
+) -> Result<()> {
+    let nth = with.len() + 1;
+    let sql = format!(
+        "DELETE FROM {table} WHERE ctid = ANY (ARRAY(SELECT ctid FROM {table} WHERE {which} LIMIT ${nth}))"
+    );
+    let mut with = with.to_vec();
+    with.push(&AT_ONCE);
+    loop {
+        let gone = {
+            let db = cx.write.get().await?;
+            db.execute(&sql, &with).await?
+        };
+        if gone < AT_ONCE.unsigned_abs() {
+            return Ok(());
         }
     }
 }

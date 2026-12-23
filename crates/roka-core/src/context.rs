@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use futures_util::future::BoxFuture;
 use uuid::Uuid;
 
-use crate::{Events, Id, Places, Reader, Resource, Result, Topic};
+use crate::{Events, Id, Places, Pointer, Reader, Resource, Result, Topic};
 
 /// What is told where something was put in to be done in the background, so that nobody waits until he looks by himself.
 pub const WOKEN: &str = "roka.woken";
@@ -55,14 +55,21 @@ pub struct Kind {
     pub table: &'static str,
     /// Another look at the rows of another kind ([`Resource::SHOWN_ONLY`]).
     pub shown_only: bool,
+    /// Its fields that hold the id of another record.
+    pub points: fn() -> &'static [Pointer],
     /// Its fields, as the code names them.
     pub fields: fn() -> Vec<&'static str>,
+    /// What the columns of its table have to be.
+    pub kept: fn() -> Vec<crate::Kept>,
     pub sees: fn(Reader, Uuid) -> BoxFuture<'static, Result<bool>>,
     /// Which of these he sees, in one statement.
     pub which: fn(Reader, Vec<Uuid>) -> BoxFuture<'static, Result<Vec<Uuid>>>,
-    /// Whether he would have seen one that is gone, by what the audit kept of it: field by field as it was (`{"status": "paid"}`).
-    /// What the audit does not keep is as if it were empty, so a rule that needs it says no.
-    pub saw: fn(Reader, serde_json::Value) -> BoxFuture<'static, Result<bool>>,
+    /// Which of these others see one, in their order ([`Reader::lets_each`]).
+    pub seen_by_each: fn(Reader, Uuid, Vec<crate::Caller>) -> BoxFuture<'static, Result<Vec<bool>>>,
+    /// Which of these that are gone he would have seen, by what the audit kept of them, in one statement: field by field as each was,
+    /// its id with them (`{"id": "…", "status": "paid"}`). What the audit does not keep is as if it were empty, so a rule that
+    /// needs it says no.
+    pub saw: fn(Reader, Vec<serde_json::Value>) -> BoxFuture<'static, Result<Vec<Uuid>>>,
     /// Where it keeps something sealed, for the keys.
     pub sealed: fn() -> Vec<roka_guard::Place>,
     /// The column of its version, where it has one ([`Resource::version`]).
@@ -77,6 +84,10 @@ pub struct Kind {
         fn(Reader, Id<crate::Account>) -> BoxFuture<'static, Result<Vec<serde_json::Value>>>,
     /// Empties his personal data in those that are his, when he goes.
     pub forget: fn(crate::Tx, Id<crate::Account>) -> BoxFuture<'static, Result<u64>>,
+    /// What can be done with one, each with what it is refused with where that does not hold ([`crate::Operation::when`]).
+    pub operations: fn() -> Vec<(&'static str, Vec<&'static str>)>,
+    /// SQL of what the caller may see of it, each column with this before it.
+    pub visible: fn(&Reader, &str, &mut crate::Params) -> String,
     /// The columns of other tables its rule looks rows up by (table, column): each wants an index ([`crate::through`]).
     pub searched: fn() -> Vec<(&'static str, &'static str)>,
     /// The permissions by which somebody sees one, over it and over others it is seen through, and by which what was done to it:
@@ -102,16 +113,31 @@ impl Kind {
             type_name: type_name::<T>(),
             table: T::TABLE,
             shown_only: T::SHOWN_ONLY,
+            points: T::points,
             fields: || T::fields().iter().map(|(name, _)| *name).collect(),
+            kept: || {
+                let mut kept = T::kept();
+                for rule in T::fields_seen().iter().filter(|rule| rule.hides()) {
+                    let its = kept.iter_mut().filter(|one| one.field == rule.name());
+                    its.for_each(|one| one.hidden = true);
+                }
+                kept
+            },
             sees: |db, id| {
                 Box::pin(async move { Ok(db.find_maybe(Id::<T>::new(id)).await?.is_some()) })
             },
             which: |db, ids| Box::pin(async move { db.which_visible::<T>(ids).await }),
-            saw: |db, was| Box::pin(async move { db.would_have_seen::<T>(was).await }),
+            seen_by_each: |db, id, callers| {
+                Box::pin(async move {
+                    let one = Id::<T>::new(id);
+                    db.lets_each(&T::visible(), one, &callers).await
+                })
+            },
+            saw: |db, were| Box::pin(async move { db.would_have_seen::<T>(were).await }),
             sealed: || {
                 T::SEALED
                     .iter()
-                    .map(|column| crate::sealed_place(T::TABLE, column))
+                    .map(|(column, marked)| crate::sealed_place(T::TABLE, column, *marked))
                     .collect()
             },
             version: T::version().map(|c| c.name),
@@ -120,6 +146,13 @@ impl Kind {
             owned: |db, account| Box::pin(async move { db.count_owned::<T>(account).await }),
             export: |db, account| Box::pin(async move { db.export_owned::<T>(account).await }),
             forget: |tx, account| Box::pin(async move { tx.forget_owned::<T>(account).await }),
+            operations: || {
+                T::operations()
+                    .iter()
+                    .map(crate::Operation::codes)
+                    .collect()
+            },
+            visible: |db, prefix, params| db.rule(&T::visible(), prefix, params),
             searched: || T::visible().searched().to_vec(),
             seen_by: || T::visible().names(),
             history_by: || T::history().map(|who| who.names()),
@@ -140,6 +173,15 @@ pub struct PartKind {
     pub table: &'static str,
     /// The kind they belong to.
     pub of: &'static str,
+    /// Their fields that hold the id of another record.
+    pub points: fn() -> &'static [Pointer],
+    /// What the columns of their table have to be.
+    pub kept: fn() -> Vec<crate::Kept>,
+    /// The column with the id of what they belong to, by which they are always read.
+    pub by: &'static str,
+    /// The columns that tell one from all others: that of what they belong to, and theirs ([`crate::Part::KEY`]); empty where they
+    /// say none.
+    pub key: fn() -> Vec<&'static str>,
     /// Their fields that are personal data of whom the record they belong to is about.
     pub personal: &'static [&'static str],
     /// Whether what they belong to says whom it is about ([`Resource::subject`]): their personal fields are of him.
@@ -158,6 +200,14 @@ impl PartKind {
         Self {
             table: P::TABLE,
             of: <P::Of as Resource>::NAME,
+            points: P::points,
+            kept: P::kept,
+            by: P::OF,
+            key: || match P::KEY {
+                [] => Vec::new(),
+                ["id"] => vec!["id"],
+                key => [&[P::OF], key].concat(),
+            },
             personal: P::PERSONAL,
             about: <P::Of as Resource>::subject().is_some(),
             owned: |db, account| Box::pin(async move { db.count_owned_parts::<P>(account).await }),
@@ -181,12 +231,40 @@ pub struct Along {
     pub sql: &'static str,
 }
 
+/// What belongs to the one record that names it in a field, and to no other: a file. It becomes that record's when the field is
+/// filled in, and nobody's when the field names it no more.
+#[derive(Clone, Copy)]
+pub struct Belonging {
+    /// Its type, as the code calls it.
+    pub type_name: &'static str,
+    /// Has them come and go, in the transaction in which the records are written.
+    pub moves: fn(crate::Tx, Moves) -> BoxFuture<'static, Result<()>>,
+}
+
+/// What is named by records of one kind that was not before, and what is not named any more.
+pub struct Moves {
+    pub kind: &'static str,
+    pub comes: Vec<Comes>,
+    /// The record that named it, and its id.
+    pub goes: Vec<(Uuid, Uuid)>,
+}
+
+pub struct Comes {
+    /// The record that names it.
+    pub to: Uuid,
+    pub id: Uuid,
+    /// Where it does, and what that field takes.
+    pub field: &'static str,
+    pub types: Option<&'static [&'static str]>,
+}
+
 /// All kinds of records a system has said can be pointed to, and the tables of rows that belong to them ([`crate::Part`]).
 #[derive(Clone, Default)]
 pub struct Kinds {
     all: HashMap<&'static str, Kind>,
     parts: Vec<PartKind>,
     along: Vec<Along>,
+    belongs: Option<Belonging>,
 }
 
 impl Kinds {
@@ -199,12 +277,46 @@ impl Kinds {
     pub fn add_along(&mut self, along: Along) {
         self.along.push(along);
     }
+    pub fn set_belonging(&mut self, it: Belonging) {
+        self.belongs = Some(it);
+    }
+    /// The fields of a record that name something which is then its own.
+    pub(crate) fn owning(
+        &self,
+        points: &'static [Pointer],
+    ) -> impl Iterator<Item = &'static Pointer> {
+        let to = self.belongs.map(|it| it.type_name);
+        let of_it = move |one: &&Pointer| !one.elsewhere && Some(one.to) == to;
+        points.iter().filter(of_it)
+    }
+    pub(crate) fn belonging(&self) -> Option<Belonging> {
+        self.belongs
+    }
+    /// Fields that say of a file what only a file can be, and hold none.
+    pub fn no_files(&self) -> Vec<String> {
+        let kinds = self.all.values().map(|kind| (kind.table, kind.points));
+        let parts = self.parts.iter().map(|part| (part.table, part.points));
+        let to = self.belongs.map(|it| it.type_name);
+        let mut all = Vec::new();
+        for (table, points) in kinds.chain(parts) {
+            let no = points()
+                .iter()
+                .filter(|p| (p.types.is_some() || p.elsewhere) && Some(p.to) != to);
+            all.extend(no.map(|p| format!("{table}.{}", p.field)));
+        }
+        all.sort();
+        all
+    }
     /// What goes with a record that goes.
     pub(crate) fn along(&self) -> &[Along] {
         &self.along
     }
     pub fn get(&self, name: &str) -> Option<Kind> {
         self.all.get(name).copied()
+    }
+    /// The one that is this type in the code.
+    pub fn of_type(&self, type_name: &str) -> Option<Kind> {
+        self.all().find(|kind| kind.type_name == type_name).copied()
     }
     pub fn all(&self) -> impl Iterator<Item = &Kind> {
         self.all.values()
@@ -253,7 +365,7 @@ impl Deref for Context {
 }
 
 /// One of each type, for who needs it later: a client of another system, a setting.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Shared(HashMap<TypeId, Arc<dyn Any + Send + Sync>>);
 
 impl Shared {

@@ -59,11 +59,12 @@ impl Kept {
             state.refused.remove(key);
         }
     }
-    /// The keys of what was said to a topic, in the order it came.
+    /// The keys of what was said to a topic, in the order it came, in words.
     pub fn said(&self, topic: &str) -> Vec<String> {
         let state = self.state();
         let all = state.said.get(topic).into_iter().flatten();
-        all.map(|m| m.key.clone()).collect()
+        all.map(|m| String::from_utf8_lossy(&m.key).into_owned())
+            .collect()
     }
     /// Somebody else says something to a topic.
     pub fn tell(&self, topic: &str, one: Message) {
@@ -102,15 +103,15 @@ impl Other for Kept {
             {
                 let mut state = self.state();
                 if state.missing.contains(topic) {
-                    return Err(No::Broken(anyhow::anyhow!("there is no topic {topic}")));
+                    return Err(No::NotDone(anyhow::anyhow!("there is no topic {topic}")));
                 }
                 if let Some(no) = all.iter().find(|out| state.refused.contains(&out.key)) {
                     return Err(No::Refused(anyhow::anyhow!("{} is not taken", no.key)));
                 }
                 let said = state.said.entry(topic.to_owned()).or_default();
                 said.extend(all.iter().map(|out| Message {
-                    mark: Some(out.mark.to_string()),
-                    key: out.key.clone(),
+                    mark: Some(out.mark.to_string().into_bytes()),
+                    key: out.key.clone().into_bytes(),
                     body: out.body.clone(),
                 }));
             }

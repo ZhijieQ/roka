@@ -3,17 +3,18 @@
 //! begun by it alone has not shown that it is he (what asks for that asks for his password or a passkey), and nobody signs up by
 //! it. Whoever asks for a code is told the same whether the number is somebody's or not.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{
-    Account, Caller, Context, Event, Id, Outcome, Record, Refusal, Result, Schema, Text, Tx, Words,
+    Account, Caller, Context, Event, Id, Outcome, Record, Refusal, Result, Schema, Secret, Tx,
     check,
 };
 use roka_database::{Batch, Got, Mode, Tx as Db};
 use roka_guard::{Place, Purpose as For};
 use roka_tasks::{Enqueue, Job, Task};
-use roka_web::{Json, Reply, Visit};
+use roka_web::{Json, Visit};
+use roka_words::{Text, Words};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -22,14 +23,14 @@ use crate::{
     Accounts,
     factors::{forget, only_this_session},
     message::{What, told},
-    sessions::{self, Opening},
-    signing_in::{ACCOUNT_LOCK, Second, alone, second},
+    sessions::{self, By, Opening, Showed, SignedIn, admit},
+    signing_in::{ACCOUNT_LOCK, Second, himself, second, until_old},
 };
 
 /// Gets a few words to a telephone number once the transaction is committed: a service for texts, which a system brings. They may hold
-/// a code: they stand in no log.
+/// a code: they stand in no log, and are sealed until they go out.
 pub trait Texts: Send + Sync {
-    fn text(&self, tx: &Tx, number: &str, words: &str) -> Result<()>;
+    fn text(&self, tx: &Tx, number: &str, words: &Secret) -> Result<()>;
 }
 
 /// How far a deployment goes with it.
@@ -56,7 +57,7 @@ const CODE: Place = Place {
     table: "roka_accounts.text_code",
     id: "id",
     column: "code",
-    find: true,
+    marked: true,
 };
 
 /// What goes when somebody closes his account, or lost his telephone.
@@ -87,10 +88,11 @@ enum Purpose {
 
 #[derive(Record)]
 struct Counted {
-    minute: i64,
-    day: i64,
-    mine: i64,
-    there: i64,
+    /// When the last went there, and those that have to grow old before there is room again.
+    last: Option<Timestamp>,
+    fills: Option<Timestamp>,
+    mine: Option<Timestamp>,
+    there: Option<Timestamp>,
 }
 
 impl Accounts {
@@ -112,27 +114,36 @@ impl Accounts {
         let me = me.filter(|_| purpose == Purpose::Number);
         let source = me.is_none().then(|| tx.caller().origin.network());
         tx.one_at_a_time(&format!("texts to {number}")).await?;
+        let (minute, hour, day) = (
+            SignedDuration::from_mins(1),
+            SignedDuration::from_hours(1),
+            SignedDuration::from_hours(24),
+        );
         let lately: Counted = tx
             .one(
-                "SELECT (SELECT count(*) FROM roka_accounts.text_code WHERE number = $1 AND at > $2) AS minute, (SELECT count(*) FROM roka_accounts.text_code WHERE number = $1 AND at > $3) AS day, (SELECT count(*) FROM roka_accounts.text_code WHERE account_id = $4 AND purpose = 'number' AND at > $3) AS mine, (SELECT count(*) FROM roka_accounts.text_code WHERE source = $5 AND at > $6) AS there",
+                "SELECT (SELECT max(at) FROM roka_accounts.text_code WHERE number = $1 AND at > $2) AS last, (SELECT at FROM roka_accounts.text_code WHERE number = $1 AND at > $3 ORDER BY at DESC OFFSET $7 LIMIT 1) AS fills, (SELECT at FROM roka_accounts.text_code WHERE account_id = $4 AND purpose = 'number' AND at > $3 ORDER BY at DESC OFFSET $7 LIMIT 1) AS mine, (SELECT at FROM roka_accounts.text_code WHERE source = $5 AND at > $6 ORDER BY at DESC OFFSET $8 LIMIT 1) AS there",
                 &[
                     &number,
-                    &(now - SignedDuration::from_mins(1)),
-                    &(now - SignedDuration::from_hours(24)),
+                    &(now - minute),
+                    &(now - day),
                     &me,
                     &source,
-                    &(now - SignedDuration::from_hours(1)),
+                    &(now - hour),
+                    &(MOST_CODES - 1),
+                    &(MOST_FROM - 1),
                 ],
             )
             .await?;
-        let wait = if lately.day >= MOST_CODES || lately.mine >= MOST_CODES {
-            Some(Duration::from_hours(24))
-        } else if lately.there >= MOST_FROM {
-            Some(Duration::from_hours(1))
-        } else {
-            (lately.minute > 0).then(|| Duration::from_mins(1))
-        };
-        if let Some(wait) = wait {
+        let waits = [
+            (lately.fills, day),
+            (lately.mine, day),
+            (lately.there, hour),
+            (lately.last, minute),
+        ];
+        let waits = waits
+            .into_iter()
+            .filter_map(|(at, window)| Some(until_old(at?, window, now)));
+        if let Some(wait) = waits.max() {
             return Err(Refusal::new(429, "too_many_attempts").again_in(wait).into());
         }
         let id = tx.new_id::<Asked>();
@@ -164,6 +175,7 @@ impl Accounts {
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "NumberInput")]
 pub(crate) struct Number {
     /// As it is dialled from abroad: +49 151 1234567.
     #[check(length = 1..=40)]
@@ -172,6 +184,7 @@ pub(crate) struct Number {
 
 /// What a code is shown with.
 #[derive(Serialize, Schema)]
+#[schema(name = "CodeSent")]
 pub(crate) struct Asked {
     id: Id<Asked>,
 }
@@ -269,7 +282,7 @@ async fn send_code(tx: &Tx, id: Uuid, languages: &[String]) -> Result<()> {
         Purpose::Number => "roka.text.number_code",
     };
     let said = accounts.say(&words, language, key, Some(&code));
-    texts.text(tx, &waiting.number, &said)
+    texts.text(tx, &waiting.number, &tx.context().secret(&said)?)
 }
 
 /// A code somebody shows, found and held until the transaction is over.
@@ -346,6 +359,7 @@ fn wrong() -> Refusal {
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "TextLogin")]
 pub(crate) struct Login {
     /// What asking for the code gave.
     id: Uuid,
@@ -361,7 +375,7 @@ pub(crate) struct Login {
 
 /// Lets in whoever shows the code; who has a second factor shows it too. A wrong one of either counts, and is the same as one that is
 /// used up, old, or was never sent.
-pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Reply> {
+pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<SignedIn> {
     let (cx, caller) = (visit.context(), visit.caller());
     let accounts: Arc<Accounts> = cx.shared()?;
     accounts.reach()?;
@@ -387,17 +401,10 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Repl
         return refused().await;
     };
     // The account may be shut since, or the number another's.
-    let mut still = Batch::default();
-    still.read(
-        "a texted code",
-        "SELECT 1 FROM roka_accounts.account a JOIN roka_accounts.number n ON n.account_id = a.id WHERE a.id = $1 AND n.value = $2 AND a.state = 'active'",
-        vec![Box::new(account), Box::new(shown.number)],
-    );
-    let still = tx.send(still).await?.pop().map(Got::rows);
-    if still.is_none_or(|rows| rows.is_empty()) {
+    let Some(admitted) = admit(&tx, account, By::Number(shown.number)).await? else {
         drop(tx);
         return refused().await;
-    }
+    };
     let mut last = Batch::default();
     let both = match second(cx, &tx, account, input.code.as_deref(), now).await? {
         Second::None => false,
@@ -412,15 +419,16 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Repl
             return refused().await;
         }
     };
-    let (secret, opening) = (sessions::random(), Opening::of(caller, input.device));
-    sessions::begin(&mut last, &secret, account, now, both, &opening);
-    if !both {
-        sessions::not_confirmed(&mut last, &secret);
-    }
+    let opening = Opening::of(caller, input.device);
+    let showed = Showed {
+        second: both,
+        himself: both,
+    };
+    sessions::begin(&mut last, &opening, admitted, now, showed);
     used(&mut last, account, now);
     Event::new("accounts.text_login", Outcome::Done).write(&mut last, &who, now);
     tx.commit(last).await?;
-    opening.reply(&secret)
+    Ok(opening.done())
 }
 
 /// Sends a code to the number that is to be his.
@@ -431,6 +439,7 @@ pub(crate) async fn change(tx: Tx, Json(input): Json<Number>) -> Result<Json<Ask
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "NumberCode")]
 pub(crate) struct Verify {
     /// What asking for the code gave.
     id: Uuid,
@@ -474,7 +483,7 @@ pub(crate) async fn verify(visit: Visit, Json(input): Json<Verify>) -> Result<()
 }
 
 async fn is_his(tx: &Tx, me: Id<Account>, number: &str) -> Result<()> {
-    alone(tx, me).await?;
+    himself(tx).await?;
     let before = number_of(tx, me).await?;
     // Whoever had it reads no more what is sent there. He is not named to the one who has it now.
     let other: Option<Uuid> = tx
@@ -505,11 +514,12 @@ async fn is_his(tx: &Tx, me: Id<Account>, number: &str) -> Result<()> {
 
 /// He signs in by it no more. His other sessions are over; he is told by mail, and by a text to it.
 pub(crate) async fn remove(tx: Tx) -> Result<()> {
-    let me = tx.account()?;
-    alone(&tx, me).await?;
+    let accounts: Arc<Accounts> = tx.shared()?;
+    let me = himself(&tx).await?;
     let number = number_of(&tx, me).await?;
     let number = number.ok_or_else(|| Refusal::new(404, "no_number"))?;
     forget(&tx, me, &OF_THE_NUMBER).await?;
+    accounts.gets_in(&tx, me).await?;
     tx.about("account", me);
     told(&tx, me, What::NumberRemoved).await?;
     goodbye(&tx, &number)?;
@@ -526,11 +536,8 @@ fn goodbye(tx: &Tx, number: &str) -> Result<()> {
     let caller = tx.caller();
     let languages = caller.language.iter().chain(&caller.origin.languages);
     let language = words.pick(languages.map(String::as_str));
-    texts.text(
-        tx,
-        number,
-        &accounts.say(&words, language, "roka.text.number_gone", None),
-    )
+    let said = accounts.say(&words, language, "roka.text.number_gone", None);
+    texts.text(tx, number, &tx.context().secret(&said)?)
 }
 
 async fn number_of(db: &roka_core::Reader, account: Id<Account>) -> Result<Option<String>> {

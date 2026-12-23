@@ -4,7 +4,6 @@ use jiff::Timestamp;
 use roka_database::{Batch, Got, Param};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use sha2::{Digest, Sha256};
 use tokio_postgres::types;
 use uuid::Uuid;
 
@@ -34,24 +33,22 @@ impl Once {
         if !(1..=255).contains(&key.len()) || !key.bytes().all(plain) {
             return None;
         }
-        let mut print = Sha256::new();
-        for part in content {
-            print.update(part.len().to_le_bytes());
-            print.update(part);
-        }
+        // With how long each is: what is in one cannot be taken for a piece of the next.
+        let sizes: Vec<[u8; 8]> = content.iter().map(|p| p.len().to_le_bytes()).collect();
+        let parts = sizes.iter().zip(content);
+        let print = roka_guard::print_of(parts.flat_map(|(size, part)| [size.as_slice(), part]));
         Some(Self {
             // Who is not signed in is known by where he comes from: the same key from another network is another request.
             who: caller.account.map_or_else(
                 || {
                     let network = caller.origin.network().to_string();
-                    let print = Sha256::digest(network.as_bytes());
-                    Uuid::from_slice(&print[..16]).unwrap_or_default()
+                    roka_guard::id_of_print(&roka_guard::print_of([network.as_bytes()]))
                 },
                 Uuid::from,
             ),
             action: action.to_owned(),
             key: key.to_owned(),
-            print: print.finalize().to_vec(),
+            print: print.to_vec(),
         })
     }
 

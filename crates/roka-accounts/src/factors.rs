@@ -6,12 +6,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Accounts,
+    elsewhere::OF_ELSEWHERE,
     factor::{self, PENDING, RECOVERY, SECRET},
     message::{What, told},
     sessions,
+    signing_in::himself,
+    texts::OF_THE_NUMBER,
 };
 
 #[derive(Serialize, Schema)]
+#[schema(name = "FactorBegun")]
 pub(crate) struct Begun {
     /// In letters, to type into the telephone.
     secret: String,
@@ -22,8 +26,7 @@ pub(crate) struct Begun {
 /// Makes a secret for his telephone. It counts only once he has shown a code of it; one he has stays good until then.
 pub(crate) async fn begin(tx: Tx) -> Result<Json<Begun>> {
     let accounts = tx.shared::<Accounts>()?;
-    let account = tx.account()?;
-    may_add(&tx, account).await?;
+    let account = may_add(&tx).await?;
     let secret = factor::random_secret();
     let sealed = tx.context().keys.seal(&PENDING, account.uuid(), &secret)?;
     let login: String = tx
@@ -43,6 +46,7 @@ pub(crate) async fn begin(tx: Tx) -> Result<Json<Begun>> {
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "FactorCode")]
 pub(crate) struct Verify {
     code: String,
 }
@@ -55,8 +59,7 @@ pub(crate) struct RecoveryCodes {
 
 /// He has shown that his telephone has it: from now on it is asked of him. His other sessions are over, and he is told by mail.
 pub(crate) async fn verify(tx: Tx, Json(input): Json<Verify>) -> Result<Json<RecoveryCodes>> {
-    let (account, now) = (tx.account()?, tx.now());
-    may_add(&tx, account).await?;
+    let (account, now) = (may_add(&tx).await?, tx.now());
     let pending: Option<Vec<u8>> = tx
         .scalar(
             "SELECT pending FROM roka_accounts.factor WHERE account_id = $1 FOR UPDATE",
@@ -121,9 +124,8 @@ fn not_begun() -> Refusal {
 /// and he is told by mail.
 pub(crate) async fn remove(tx: Tx) -> Result<()> {
     let accounts: std::sync::Arc<crate::Accounts> = tx.shared()?;
-    let me = tx.account()?;
+    let me = himself(&tx).await?;
     if accounts.settings().second_factor {
-        one_change(&tx, me).await?;
         one_left(&tx, me, false).await?;
     }
     let had = tx
@@ -140,14 +142,24 @@ pub(crate) async fn remove(tx: Tx) -> Result<()> {
 }
 
 /// What there is of the code of a telephone, and of passkeys: with both gone, an account has no second factor.
-pub(crate) const OF_THE_TELEPHONE: [&str; 2] = [
+const OF_THE_TELEPHONE: [&str; 2] = [
     "DELETE FROM roka_accounts.factor WHERE account_id = $1",
     "DELETE FROM roka_accounts.recovery_code WHERE account_id = $1",
 ];
-pub(crate) const OF_PASSKEYS: [&str; 2] = [
-    "DELETE FROM roka_accounts.passkey WHERE account_id = $1",
-    "DELETE FROM roka_accounts.ceremony WHERE account_id = $1",
-];
+const OF_PASSKEYS: [&str; 1] = ["DELETE FROM roka_accounts.passkey WHERE account_id = $1"];
+
+/// Every way he comes in by beside his password is gone.
+pub(crate) async fn forget_every_way(tx: &Tx, account: Id<Account>) -> Result<()> {
+    for what in [
+        &OF_THE_TELEPHONE[..],
+        &OF_PASSKEYS,
+        &OF_ELSEWHERE,
+        &OF_THE_NUMBER,
+    ] {
+        forget(tx, account, what).await?;
+    }
+    Ok(())
+}
 
 pub(crate) async fn forget(tx: &Tx, account: Id<Account>, what: &[&str]) -> Result<()> {
     for sql in what {
@@ -158,32 +170,18 @@ pub(crate) async fn forget(tx: &Tx, account: Id<Account>, what: &[&str]) -> Resu
 
 /// Whether he may set up a second factor here. Whoever came by a password alone where a second factor is wanted sets up the first
 /// there is; one that is there already he shows instead, or whoever has the password would only have to add one of his own.
-pub(crate) async fn may_add(tx: &Tx, me: Id<Account>) -> Result<()> {
-    if !tx.caller().second_factor_missing {
-        return Ok(());
-    }
-    one_change(tx, me).await?;
-    if has_one(tx, me, true).await? {
+pub(crate) async fn may_add(tx: &Tx) -> Result<Id<Account>> {
+    let me = himself(tx).await?;
+    if tx.caller().second_factor_missing && has_one(tx, me, true).await? {
         return Err(Refusal::new(403, "second_factor_missing").passing().into());
     }
-    Ok(())
+    Ok(me)
 }
 
 /// How he shows that it is he is another now.
 pub(crate) fn only_this_session(tx: &Tx) -> Result<()> {
     let (account, session) = (tx.account()?, tx.caller().session.clone());
     tx.with_commit(|last| sessions::end(last, account, session));
-    Ok(())
-}
-
-/// One change of his factors at a time, so that two taken away at once do not leave him none, and two set up at once are not both
-/// the first.
-pub(crate) async fn one_change(tx: &Tx, me: Id<Account>) -> Result<()> {
-    tx.execute(
-        "SELECT FROM roka_accounts.account WHERE id = $1 FOR UPDATE",
-        &[&me],
-    )
-    .await?;
     Ok(())
 }
 

@@ -1,31 +1,18 @@
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::net::IpAddr;
 
 use axum::{
-    Router,
-    body::{Body, to_bytes},
-    extract::ConnectInfo,
-    http::{HeaderMap, Method, Request, header},
+    body::Body,
+    http::{HeaderMap, Method},
 };
+use roka::visitor::{Answered, Asked, Visitor};
 use serde_json::Value;
-use tower::ServiceExt;
 
 use crate::{TestApp, on_heap};
 
 /// Somebody who uses the system, as a browser or a program does: with the cookie he was given, or his key, from an address of his
 /// own. Each request that changes something comes with a new `Idempotency-Key`.
 #[derive(Clone)]
-pub struct Client {
-    router: Router,
-    /// What the browser keeps, by name.
-    jar: Arc<Mutex<std::collections::BTreeMap<String, String>>>,
-    key: Option<String>,
-    from: IpAddr,
-    /// Sent with every request besides: what a proxy in front adds.
-    headers: Vec<(String, String)>,
-}
+pub struct Client(Visitor);
 
 /// What came back.
 #[derive(Clone, Debug)]
@@ -36,6 +23,13 @@ pub struct Answer {
 }
 
 impl Answer {
+    fn of(answered: Answered) -> Self {
+        Self {
+            status: answered.status.as_u16(),
+            body: answered.json(),
+            headers: answered.headers,
+        }
+    }
     /// What came back, where it went well; else the test ends with what it was.
     #[track_caller]
     pub fn ok(self) -> Value {
@@ -61,79 +55,34 @@ impl Answer {
 impl Client {
     pub(crate) fn new(app: &TestApp) -> Self {
         let n: [u8; 3] = rand_bytes();
-        Self {
-            router: app.router(),
-            jar: Arc::default(),
-            key: None,
-            headers: Vec::new(),
-            from: IpAddr::from([10, n[0], n[1], n[2]]),
-        }
+        Self(Visitor::new(
+            app.router(),
+            IpAddr::from([10, n[0], n[1], n[2]]),
+        ))
     }
 
     /// The same at another key: a program.
     #[must_use]
-    pub fn with_key(mut self, key: &str) -> Self {
-        self.key = Some(key.to_owned());
-        self
+    pub fn with_key(self, key: &str) -> Self {
+        Self(self.0.with_key(key))
     }
 
     /// The same, with a header a proxy in front adds to every request.
     #[must_use]
-    pub fn with_header(mut self, name: &str, value: &str) -> Self {
-        self.headers.push((name.to_owned(), value.to_owned()));
-        self
+    pub fn with_header(self, name: &str, value: &str) -> Self {
+        Self(self.0.with_header(name, value))
     }
 
     /// Another browser with what this one keeps now: one that stole it.
     #[must_use]
     pub fn copied(&self) -> Self {
-        let jar = self
-            .jar
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        Self {
-            jar: Arc::new(Mutex::new(jar)),
-            ..self.clone()
-        }
+        Self(self.0.copied())
     }
 
     /// The cookie of his session, as a browser sends it.
     pub fn cookie(&self) -> Option<String> {
-        let jar = self.jar.lock().unwrap_or_else(PoisonError::into_inner);
-        jar.get("__Host-session")
-            .map(|v| format!("__Host-session={v}"))
-    }
-
-    /// All he keeps, as a browser sends it.
-    fn cookies(&self) -> Option<String> {
-        let jar = self.jar.lock().unwrap_or_else(PoisonError::into_inner);
-        (!jar.is_empty()).then(|| {
-            jar.iter()
-                .map(|(n, v)| format!("{n}={v}"))
-                .collect::<Vec<_>>()
-                .join("; ")
-        })
-    }
-
-    /// Keeps what an answer has him keep.
-    fn keep(&self, headers: &axum::http::HeaderMap) {
-        let mut jar = self.jar.lock().unwrap_or_else(PoisonError::into_inner);
-        for set in headers
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-        {
-            let pair = set.split(';').next().unwrap_or_default();
-            let Some((name, value)) = pair.split_once('=') else {
-                continue;
-            };
-            if set.contains("Max-Age=0") || value.is_empty() {
-                jar.remove(name);
-            } else {
-                jar.insert(name.to_owned(), value.to_owned());
-            }
-        }
+        let kept = self.0.cookie("__Host-session")?;
+        Some(format!("__Host-session={kept}"))
     }
 
     /// His account.
@@ -180,21 +129,17 @@ impl Client {
 
     /// Asks for an answer that comes again whenever it has become another.
     pub async fn live(&self, path: &str) -> Live {
-        let mut request = Request::builder()
-            .method(Method::GET)
-            .uri(path)
-            .header(header::ACCEPT, "text/event-stream");
-        if let Some(cookie) = self.cookies() {
-            request = request.header(header::COOKIE, cookie);
-        }
-        let mut request = request.body(Body::empty()).unwrap();
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::new(self.from, 40000)));
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), 200);
+        let asked = Asked {
+            method: Method::GET,
+            path,
+            body: None,
+            key: None,
+            live: true,
+        };
+        let answer = self.0.open(asked).await.unwrap();
+        assert_eq!(answer.status(), 200);
         Live {
-            body: response.into_body().into_data_stream(),
+            body: answer.into_body().into_data_stream(),
             left: String::new(),
         }
     }
@@ -226,44 +171,9 @@ impl Client {
         body: Body,
         kind: &str,
     ) -> (Answer, Vec<u8>) {
-        on_heap(|| self.raw_now(method, path, body, kind)).await
-    }
-    async fn raw_now(
-        &self,
-        method: Method,
-        path: &str,
-        body: Body,
-        kind: &str,
-    ) -> (Answer, Vec<u8>) {
-        let mut request = Request::builder().method(method).uri(path);
-        if let Some(cookie) = self.cookies() {
-            request = request.header(header::COOKIE, cookie);
-        }
-        for (name, value) in &self.headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        if !kind.is_empty() {
-            request = request.header(header::CONTENT_TYPE, kind);
-        }
-        let mut request = request.body(body).unwrap();
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::new(self.from, 40000)));
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        let (status, headers) = (response.status().as_u16(), response.headers().clone());
-        let bytes = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec();
-        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        (
-            Answer {
-                status,
-                headers,
-                body,
-            },
-            bytes,
-        )
+        let answered = self.asked(method, path, Some((kind, body)), None).await;
+        let bytes = answered.body.to_vec();
+        (Answer::of(answered), bytes)
     }
 
     /// A request as it is, with the cookie and the key of this one.
@@ -274,54 +184,24 @@ impl Client {
         body: Option<Value>,
         key: Option<&str>,
     ) -> Answer {
-        on_heap(|| self.send_now(method, path, body, key)).await
+        let body = body.map(|body| ("application/json", body.to_string().into()));
+        Answer::of(self.asked(method, path, body, key).await)
     }
-    async fn send_now(
+    async fn asked(
         &self,
         method: Method,
         path: &str,
-        body: Option<Value>,
+        body: Option<(&str, Body)>,
         key: Option<&str>,
-    ) -> Answer {
-        let mut request = Request::builder().method(method).uri(path);
-        if let Some(cookie) = self.cookies() {
-            request = request.header(header::COOKIE, cookie);
-        }
-        if let Some(secret) = &self.key {
-            request = request.header(header::AUTHORIZATION, format!("Bearer {secret}"));
-        }
-        for (name, value) in &self.headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        if let Some(key) = key {
-            request = request.header("idempotency-key", key);
-        }
-        let body = match body {
-            Some(body) => {
-                request = request.header(header::CONTENT_TYPE, "application/json");
-                Body::from(serde_json::to_vec(&body).unwrap())
-            }
-            None => Body::empty(),
-        };
-        let mut request = request.body(body).unwrap();
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::new(self.from, 40000)));
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        let (status, headers) = (response.status().as_u16(), response.headers().clone());
-        self.keep(&headers);
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
-        };
-        Answer {
-            status,
-            headers,
+    ) -> Answered {
+        let asked = Asked {
+            method,
+            path,
             body,
-        }
+            key,
+            live: false,
+        };
+        on_heap(|| self.0.ask(asked)).await.unwrap()
     }
 }
 

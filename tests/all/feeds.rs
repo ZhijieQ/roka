@@ -1,4 +1,4 @@
-//! One system outside sends all its messages to one address, and their types belong to different modules (`Inbound::events`):
+//! One system outside sends all its messages to one address, and their types belong to different modules (`Inbound::by_type`):
 //! each goes to the module it is of, one of a type nobody takes is refused, and what does not fit together does not start.
 #![allow(
     clippy::unwrap_used,
@@ -8,7 +8,7 @@
 use std::sync::Mutex;
 
 use roka::{
-    hooks::{Arrived, Inbound, Received, Stopped, Verify},
+    hooks::{Answer, Arrival, Arrived, Inbound, Judge as _, Message, Received, Stopped, Verify},
     prelude::*,
 };
 use roka_testing::{Body, Method, SignedDuration, TestApp, json};
@@ -23,20 +23,15 @@ fn taker(module: &'static str) -> impl Fn(Tx, Received) -> std::future::Ready<Re
     }
 }
 
+fn source() -> Inbound {
+    Inbound::by_type("payments", Verify::StandardWebhooks, "type")
+}
 fn payments() -> Inbound {
-    Inbound::events(
-        "payments",
-        Verify::StandardWebhooks,
-        "type",
-        &["payment.succeeded"],
-        taker("orders"),
-    )
+    Inbound::types("payments", &["payment.succeeded"], taker("orders"))
 }
 fn refunds() -> Inbound {
-    Inbound::events(
+    Inbound::types(
         "payments",
-        Verify::StandardWebhooks,
-        "type",
         &["refund.succeeded", "refund.failed"],
         taker("aftersales"),
     )
@@ -66,6 +61,7 @@ async fn sent(app: &TestApp, secret: &str, id: &str, body: serde_json::Value) ->
 #[tokio::test]
 async fn each_type_of_one_source_s_messages_goes_to_its_own_module() {
     let app = App::new("feeds", "0.1.0")
+        .inbound(source())
         .inbound(payments())
         .inbound(refunds());
     let app = TestApp::start(app, &[]).await;
@@ -121,16 +117,13 @@ async fn whose_message_stopped_is_told_once_for_a_reason_and_a_day() {
         TOLD.lock().unwrap().push(format!("{id} {about} {code}"));
         std::future::ready(Ok(()))
     };
-    let orders = Inbound::events(
-        "payments",
-        Verify::StandardWebhooks,
-        "type",
-        &["order.placed"],
-        |_tx, _got| std::future::ready(Err(refuse(*NO.lock().unwrap()))),
-    )
+    let orders = Inbound::types("payments", &["order.placed"], |_tx, _got| {
+        std::future::ready(Err(refuse(*NO.lock().unwrap())))
+    })
     .about("/order/id")
     .stopped(told);
     let app = App::new("feeds", "0.1.0")
+        .inbound(source())
         .inbound(orders)
         .inbound(refunds());
     let app = TestApp::start(app, &[]).await;
@@ -193,16 +186,11 @@ async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
         )
     };
     let needs = [roka::READ_AUDIT, roka::MANAGE_TASKS];
-    let orders = Inbound::events(
-        "payments",
-        Verify::StandardWebhooks,
-        "type",
-        &["order.placed"],
-        no,
-    )
-    .about("/order/id")
-    .needs(&needs);
+    let orders = Inbound::types("payments", &["order.placed"], no)
+        .about("/order/id")
+        .needs(&needs);
     let app = App::new("feeds", "0.1.0")
+        .inbound(source())
         .inbound(orders)
         .inbound(refunds());
     let app = TestApp::start(app, &[]).await;
@@ -241,14 +229,11 @@ async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
 #[tokio::test]
 #[should_panic(expected = "the messages refund.failed of the source payments go to two")]
 async fn one_type_taken_by_two_modules_does_not_start() {
-    let twice = Inbound::events(
-        "payments",
-        Verify::StandardWebhooks,
-        "type",
-        &["refund.failed"],
-        taker("other"),
-    );
-    let app = App::new("feeds", "0.1.0").inbound(refunds()).inbound(twice);
+    let twice = Inbound::types("payments", &["refund.failed"], taker("other"));
+    let app = App::new("feeds", "0.1.0")
+        .inbound(source())
+        .inbound(refunds())
+        .inbound(twice);
     TestApp::start(app, &[]).await;
 }
 
@@ -257,28 +242,25 @@ async fn one_type_taken_by_two_modules_does_not_start() {
 async fn one_source_given_whole_and_by_type_does_not_start() {
     let whole = Inbound::new("payments", Verify::StandardWebhooks, taker("all"));
     let app = App::new("feeds", "0.1.0")
-        .inbound(payments())
-        .inbound(whole);
+        .inbound(whole)
+        .inbound(payments());
     TestApp::start(app, &[]).await;
 }
 
 #[tokio::test]
-#[should_panic(expected = "the source payments is seen to be itself in two ways")]
+#[should_panic(expected = "the source payments is given twice")]
 async fn one_source_seen_two_ways_does_not_start() {
-    let other = Inbound::events(
-        "payments",
-        Verify::Token {
-            header: "x-token",
-            id: "/id",
-        },
-        "type",
-        &["refund.failed"],
-        taker("aftersales"),
-    );
     let app = App::new("feeds", "0.1.0")
+        .inbound(source())
         .inbound(payments())
-        .inbound(other);
+        .inbound(source());
     TestApp::start(app, &[]).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "how the source payments is seen to be itself is said by nobody")]
+async fn types_of_a_source_nobody_says_do_not_start() {
+    TestApp::start(App::new("feeds", "0.1.0").inbound(refunds()), &[]).await;
 }
 
 /// What stands behind an address under this name.
@@ -287,64 +269,190 @@ fn behind<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     all.find(|(n, _)| *n == name).map(|(_, said)| said)
 }
 
-/// One that signs nothing: its secret stands behind the address, it wants to hear "success", and before it sends anything it asks
-/// whether the address is ours.
-fn parcels() -> Inbound {
-    let its_id = |came: &Arrived<'_>| {
-        let body: serde_json::Value = serde_json::from_slice(came.body).ok()?;
-        let id = body["id"].as_str().map(str::to_owned);
-        id.filter(|_| behind(came.query, "key") == Some(came.secret))
+/// What opens what the parcels' source seals: made at the start, by its own client.
+struct Opens(u8);
+
+/// One that signs nothing: its secret stands behind the address, it seals what it sends, wants to hear "success" and the number, and
+/// before it sends anything it asks whether the address is ours.
+fn parcels(sealed: bool) -> Inbound {
+    let seen = |got: &Arrived<'_>| {
+        if behind(got.query, "key") != Some(got.secret) {
+            return Arrival::NotFromThere;
+        }
+        if let Some(word) = behind(got.query, "echo") {
+            return Arrival::Hello(Answer::text(word));
+        }
+        let Ok(key) = got.shared::<Opens>() else {
+            return Arrival::NotFromThere;
+        };
+        let open: Vec<u8> = got.body.iter().map(|byte| byte ^ key.0).collect();
+        let body: serde_json::Value = serde_json::from_slice(&open).unwrap_or_default();
+        let Some(id) = body["id"].as_str() else {
+            return Arrival::NotFromThere;
+        };
+        let (answer, kind) = (json!({"success": id}), behind(got.query, "kind"));
+        Arrival::Message(
+            Message::new(id, open.clone())
+                .keep("kind", kind.unwrap_or_default())
+                .answered(Answer::json(&answer).unwrap()),
+        )
     };
-    Inbound::new("parcels", Verify::Own(its_id), taker("shipping"))
-        .thanks("text/plain", "success")
-        .greets(|came| {
-            let known = behind(came.query, "key") == Some(came.secret);
-            let word = behind(came.query, "echo").filter(|_| known);
-            word.map(str::to_owned)
-        })
+    let take = |_tx, got: Received| {
+        let body: serde_json::Value = got.json().unwrap();
+        let kept = got
+            .kept
+            .into_iter()
+            .map(|(name, value)| format!("{name}={value}"));
+        let kept = kept.collect::<Vec<_>>().join(" ");
+        let said = format!("{} {} {kept}", got.id, body["what"]);
+        TAKEN.lock().unwrap().push(said);
+        std::future::ready(check(body["what"] != "lost", "parcel_lost"))
+    };
+    let source = Inbound::new("parcels", seen, take)
+        .keeps(&["x-attempt"])
+        .about("/number");
+    if sealed { source.sealed() } else { source }
 }
 
-#[tokio::test]
-async fn one_who_asks_first_and_wants_to_hear_its_own_word_is_answered_so() {
-    let app = App::new("feeds", "0.1.0").inbound(parcels());
+async fn with_parcels(sealed: bool) -> (TestApp, String) {
+    let app = App::new("feeds", "0.1.0")
+        .share(Opens(7))
+        .inbound(parcels(sealed));
     let app = TestApp::start(app, &[]).await;
     let (_, account) = app.program("parcels").await;
     let secret = "a-secret-behind-the-address-1234";
     let set = json!({"account_id": account.to_string(), "secret": secret});
     let admin = app.admin().await;
     admin.put("/api/inbound/sources/parcels", set).await.ok();
-    let ask = async |method: Method, behind: &str, body: &'static str| {
-        let path = format!("/api/inbound/parcels{behind}");
-        let outside = app.anyone();
-        let sent = outside.raw(method, &path, Body::from(body), "application/json");
-        let (answer, said) = sent.await;
-        (answer.status, String::from_utf8(said).unwrap())
-    };
-    let good = format!("?key={secret}");
-    // It asks whether the address is ours: its word comes back; one who does not know the secret hears nothing of it.
-    let hears = ask(Method::GET, &format!("{good}&echo=8812"), "").await;
-    assert_eq!(hears, (200, "8812".to_owned()));
-    assert_eq!(ask(Method::GET, "?key=guess&echo=8812", "").await.0, 401);
-    assert_eq!(ask(Method::GET, &good, "").await.0, 401);
-    // What it sends is taken once, and each time it hears its word.
-    let body = r#"{"id": "p1"}"#;
-    for _ in 0..2 {
-        assert_eq!(
-            ask(Method::POST, &good, body).await,
-            (200, "success".to_owned())
-        );
-    }
-    assert_eq!(ask(Method::POST, "?key=guess", body).await.0, 401);
-    app.work().await;
-    let taken = TAKEN.lock().unwrap().clone();
-    assert_eq!(taken, ["shipping p1"]);
+    (app, format!("?key={secret}"))
+}
+
+async fn asks(app: &TestApp, method: Method, behind: &str, body: &str) -> (u16, String) {
+    let path = format!("/api/inbound/parcels{behind}");
+    let body: Vec<u8> = body.bytes().map(|byte| byte ^ 7).collect();
+    let outside = app
+        .anyone()
+        .with_header("x-attempt", "2")
+        .with_header("x-secret-thing", "of-theirs");
+    let sent = outside.raw(method, &path, Body::from(body), "application/octet-stream");
+    let (answer, said) = sent.await;
+    (answer.status, String::from_utf8(said).unwrap())
 }
 
 #[tokio::test]
-#[should_panic(expected = "what the source payments is answered is said by two modules")]
-async fn one_source_answered_by_two_modules_does_not_start() {
-    let app = App::new("feeds", "0.1.0")
-        .inbound(payments().thanks("text/plain", "ok"))
-        .inbound(refunds().thanks("text/plain", "success"));
-    TestApp::start(app, &[]).await;
+async fn one_with_a_way_of_its_own_is_seen_opened_and_answered_by_its_own_code() {
+    let (app, good) = with_parcels(false).await;
+    // It asks whether the address is ours: its word comes back; one who does not know the secret hears nothing of it.
+    let hears = asks(&app, Method::GET, &format!("{good}&echo=8812"), "").await;
+    assert_eq!(hears, (200, "8812".to_owned()));
+    assert_eq!(
+        asks(&app, Method::GET, "?key=guess&echo=8812", "").await.0,
+        401
+    );
+    assert_eq!(asks(&app, Method::GET, &good, "").await.0, 401);
+    // What it sends is opened, taken once, and each time it hears its answer.
+    let body = r#"{"id": "p1", "what": "there", "number": 77}"#;
+    for _ in 0..2 {
+        assert_eq!(
+            asks(&app, Method::POST, &format!("{good}&kind=moved"), body).await,
+            (200, r#"{"success":"p1"}"#.to_owned())
+        );
+    }
+    app.work().await;
+    let taken = TAKEN.lock().unwrap().clone();
+    assert_eq!(taken, [r#"p1 "there" kind=moved x-attempt=2"#]);
+    // Of what stood beside it only what was asked for is kept: a header or a word behind the address may be what gives the right.
+    let kept: Vec<String> = app
+        .sql("SELECT r::text FROM roka_hooks.received r", &[])
+        .await;
+    assert_eq!(kept.len(), 1);
+    assert!(
+        !kept[0].contains("of-theirs") && !kept[0].contains("a-secret"),
+        "{}",
+        kept[0]
+    );
+    // The audit has the one that was taken, and points to what is there.
+    let about = "SELECT count(*) FROM roka.audit a WHERE action = 'hooks.arrive' AND kind = 'received' AND EXISTS (SELECT FROM roka_hooks.received r WHERE r.id = a.record_id)";
+    let all = "SELECT count(*) FROM roka.audit WHERE action = 'hooks.arrive' AND kind = 'received'";
+    let counted = (
+        app.sql::<i64>(about, &[]).await,
+        app.sql::<i64>(all, &[]).await,
+    );
+    assert_eq!(counted, (vec![1], vec![1]));
+    // Months later the message itself is gone, and it is known all the same; its way of showing itself says no time.
+    app.later(SignedDuration::from_hours(24 * 90));
+    app.rounds().await;
+    let left = "SELECT count(*) FROM roka_hooks.received";
+    assert_eq!(app.sql::<i64>(left, &[]).await, [0]);
+    assert_eq!(asks(&app, Method::POST, &good, body).await.0, 200);
+    assert_eq!(app.sql::<i64>(left, &[]).await, [0]);
+}
+
+#[tokio::test]
+async fn what_a_source_sends_can_be_kept_sealed() {
+    let (app, good) = with_parcels(true).await;
+    let body = r#"{"id": "p2", "what": "lost", "number": 78}"#;
+    assert_eq!(asks(&app, Method::POST, &good, body).await.0, 200);
+    app.work().await;
+    assert!(TAKEN.lock().unwrap()[0].starts_with(r#"p2 "lost""#));
+    let kept: Vec<String> = app
+        .sql(
+            "SELECT encode(coalesce(body, sealed), 'escape') FROM roka_hooks.received",
+            &[],
+        )
+        .await;
+    assert!(!kept[0].contains("lost"), "{}", kept[0]);
+    // Whoever looks at what stopped sees which one it is, and not what it said.
+    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok();
+    let one = &stuck[0];
+    assert_eq!(
+        (&one["about"], &one["sealed"], &one["body"]),
+        (&json!("78"), &json!(true), &json!(""))
+    );
+    assert_eq!(one["refusal"]["code"], "parcel_lost");
+}
+
+/// Anybody can send something to the address of a source: what is not from there does not fill the audit.
+#[tokio::test]
+async fn what_is_not_from_there_is_in_the_audit_once_a_minute() {
+    let (app, _) = with_parcels(false).await;
+    let told = async || -> Vec<i64> {
+        app.sql(
+            "SELECT (detail->>'times')::bigint FROM roka.audit WHERE action = 'hooks.arrive' AND outcome = 'refused' ORDER BY id",
+            &[],
+        )
+        .await
+    };
+    for _ in 0..5 {
+        assert_eq!(asks(&app, Method::POST, "?key=guess", "{}").await.0, 401);
+    }
+    assert_eq!(told().await, [1]);
+    app.later(SignedDuration::from_mins(2));
+    asks(&app, Method::POST, "?key=guess", "{}").await;
+    assert_eq!(told().await, [1, 5]);
+}
+
+/// One of the usual ways, answered with a word of its own.
+#[tokio::test]
+async fn a_usual_way_can_be_answered_otherwise() {
+    const WAY: Verify = Verify::Token {
+        header: "x-token",
+        id: "/id",
+    };
+    let seen = |got: &Arrived<'_>| WAY.judge(got).answered(Answer::text("OK"));
+    let app = App::new("feeds", "0.1.0").inbound(Inbound::new("texts", seen, taker("texts")));
+    let app = TestApp::start(app, &[]).await;
+    let (_, account) = app.program("texts").await;
+    let set = json!({"account_id": account.to_string(), "secret": "a long enough one"});
+    let admin = app.admin().await;
+    admin.put("/api/inbound/sources/texts", set).await.ok();
+    let sends = async |token: &str| {
+        let outside = app.anyone().with_header("x-token", token);
+        let body = Body::from(r#"{"id": 5}"#);
+        let sent = outside.raw(Method::POST, "/api/inbound/texts", body, "application/json");
+        let (answer, said) = sent.await;
+        (answer.status, String::from_utf8(said).unwrap())
+    };
+    assert_eq!(sends("a long enough one").await, (200, "OK".to_owned()));
+    assert_eq!(sends("a guess").await.0, 401);
 }

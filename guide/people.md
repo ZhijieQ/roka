@@ -46,13 +46,17 @@ As the caller would, and only as far as he may: `roka::permissions::give_as_call
   `Module::personal(name, about, export)`; what stays for a reason, `Module::personal_stays(name, about, why)`.
 - Somebody's address was shown to be his: hear `Verified`.
 - The account that calls: `db.account()?`.
+- Whoever holds `accounts.look_as` sees the system for an hour at most as somebody else does who holds no more than he, and changes nothing
+  (`POST /api/accounts/{id}/look`). `db.account()?` is the other one then, `db.caller().acting` the one who looks. What a `get` shows only after
+  `.confirmed()` stays shut to him.
 
 ## Other ways in
 
 - A platform that does not speak OIDC: implement `roka::accounts::Vouches`: `issuer`, what people are tied to, always the same; `way`,
   where to send him; `who`, who he is who comes back. Give it by `App::login(|settings| Ok(settings.get(&CHAT).map(|_| Elsewhere { … })))`, a
   `roka::accounts::Elsewhere`, none where its settings are not set; the button, the addresses and the ties are Roka's.
-- Links by something else than mail: `App::deliver(Arc::new(…))`.
+- Links by something else than mail: `App::deliver(Arc::new(…))`; the link of a `Message` is a `Secret`: hand it to a task as it is, and open it with
+  `cx.reveal(&link)?` where it goes out.
 - Codes to telephones: a `Channel` that `texts()` ([traces](traces.md)); `roka::accounts::number_of_account(cx, account)` gives a number to a channel.
 
 ## Fields only some see

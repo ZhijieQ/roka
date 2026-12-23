@@ -8,6 +8,7 @@ use serde_json::Value as Json;
 use uuid::Uuid;
 
 use crate::{Fault, PlaceAt, Reader, Result, Schema, Shape, memory::InMemory};
+use roka_schema::in_place;
 
 /// One of them: `const MOST: Setting<i32> = Setting::new("orders.most_items", "Most items in one order", || 50).least(1);`
 pub struct Setting<T: 'static> {
@@ -114,6 +115,7 @@ impl<T: Schema + Serialize + DeserializeOwned + Send + Sync + 'static> AnySettin
     fn schema(&self) -> Json {
         let mut schema = T::schema();
         bounded(&mut schema, self.least, self.most);
+        in_place(&mut schema);
         schema
     }
     fn faults(&self, value: &Json) -> Vec<Fault> {

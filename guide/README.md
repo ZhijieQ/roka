@@ -30,7 +30,7 @@ fn main() -> std::process::ExitCode {
 ```
 
 It depends on the crate `roka`; beside it on `serde`, `jiff`, `tokio` where it names them, in the versions Roka has: another `jiff` has other days. Features: `mail`, `files`, `cache`, `passkeys`, `oidc`, `hooks` are on; `kafka`, `rabbitmq`,
-`assistants`, `profiling` are asked for.
+`redis`, `assistants`, `programs`, `profiling` are asked for.
 
 A module has its file, and one function that says all it brings:
 
@@ -47,12 +47,37 @@ pub fn module() -> Module {
 
 ## In what order
 
-1. The migration: the tables with their constraints, an index for each filter, order and search.
+1. The migration: the tables with their constraints, an index for each filter, order and search. Or the struct first: then
+   `tables <kind>` prints a draft of them.
 2. The struct, its `Resource`, who sees it; permissions and roles.
 3. Operations: who, when, refused by which code.
 4. Routes and their functions: lock, `check`, change, `save`.
 5. The module into `app()`; `check` says what does not fit.
 6. A test of it from outside, as below.
+
+## A database to look at
+
+`.seed("demo", demo::demo)` in the system, and `seed demo` on the command line fills a new database. It does what people would have done, by the
+interface and as they would: the permissions hold, the numbers run on, the history says who.
+
+```rust
+pub async fn demo(seed: Seeding) -> Result<()> {
+    seed.at(seed.now() - SignedDuration::from_hours(30 * 24)); // it has a past
+    let ann = seed.person("ann@example.com").await?;
+    let store = ann.post("/api/stores", json!({"name": "Corner"})).await?;
+    seed.later(SignedDuration::from_hours(24));
+    …
+    seed.work().await?; // the rounds and tasks that have come due
+    Ok(())
+}
+```
+
+- `seed.admin()` may do all, `seed.grant(&ann, "clerk", Some(("store", &store["id"])))` gives a role. Where a module makes the account itself,
+  `seed.who(&id, "ann")` is the one it is of. What is refused ends the seed and says who asked for what.
+- Each has a password, the same for all, which the command says at the end; it comes out of the keys of the deployment.
+- Done once: again it does nothing. One that broke off begins on a new database.
+- Never in production, and not where people have accounts that no seed made. Mail is not sent.
+- A test runs it too, so that it follows the system: `app.program.seed("demo").await`.
 
 ## Tests
 

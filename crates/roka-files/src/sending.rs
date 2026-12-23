@@ -4,7 +4,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -13,15 +13,20 @@ use anyhow::Context as _;
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use jiff::SignedDuration;
-use roka_core::{Context, Error, Id, Record, Refusal, Result, Schema, Tx, refuse};
+use roka_core::{Account, Context, Error, Id, Record, Refusal, Result, Schema, Tx, refuse};
 use roka_web::{Created, Json, Path, Upload, Visit};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::types::ToSql;
 
-use crate::{File, Files, called, clean, cleaning::remove, coming, kind::HEAD, photo, small};
-
-/// How long one waits for room to send.
-const PATIENCE: Duration = Duration::from_secs(2);
+use crate::{
+    File, Files, called, clean,
+    cleaning::{gone, remove},
+    coming,
+    kind::HEAD,
+    photo,
+    room::{self, PATIENCE},
+    small,
+};
 
 /// Why the bytes of one do not come to their end.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
@@ -30,6 +35,8 @@ enum Stopped {
     TooLarge,
     #[error("files: the upload broke off")]
     BrokeOff,
+    #[error("files: he was the slowest, and there was no room for others")]
+    GaveWay,
 }
 
 /// What stopped is the sender's; all else is ours.
@@ -40,6 +47,7 @@ fn stopped(error: Error) -> Error {
     match why.chain().find_map(|e| e.downcast_ref()) {
         Some(Stopped::TooLarge) => Refusal::new(413, "file_too_large").into(),
         Some(Stopped::BrokeOff) => refuse("upload_broken"),
+        Some(Stopped::GaveWay) => Refusal::new(408, "body_too_slow").into(),
         None => error,
     }
 }
@@ -50,19 +58,29 @@ pub(crate) async fn upload(visit: Visit, upload: Upload) -> Result<Created<File>
     let cx = visit.context();
     let files: Arc<Files> = cx.shared()?;
     let account = visit.caller().account()?;
-    let largest = files.largest;
-    let _room = tokio::time::timeout(PATIENCE, files.taken_in.acquire())
-        .await
-        .map_err(|_| Refusal::new(503, "busy").again_in(PATIENCE))?;
-    let size = Arc::new(AtomicUsize::new(0));
-    let count = size.clone();
-    let mut sent = upload.body.into_data_stream().map(move |some| {
-        let some = some.map_err(|_| Stopped::BrokeOff)?;
-        if count.fetch_add(some.len(), Ordering::Relaxed) + some.len() > largest {
-            return Err(Stopped::TooLarge.into());
+    let largest = files.largest as u64;
+    let sending = room::enter(&files, account).await?;
+    // How much came, once all has: the row says it.
+    let size = Arc::new(AtomicU64::new(0));
+    let counted = size.clone();
+    let from = (upload.body.into_data_stream(), sending);
+    let mut sent = Box::pin(stream::try_unfold(from, move |(mut body, sending)| {
+        let size = counted.clone();
+        async move {
+            let some = tokio::select! {
+                () = sending.gives_way() => return Err(Stopped::GaveWay.into()),
+                some = body.next() => some,
+            };
+            let Some(some) = some else { return Ok(None) };
+            let some = some.map_err(|_| Stopped::BrokeOff)?;
+            let all = sending.came(some.len());
+            if all > largest {
+                return Err(Stopped::TooLarge.into());
+            }
+            size.store(all, Ordering::Relaxed);
+            Ok(Some((some, (body, sending))))
         }
-        Ok(some)
-    });
+    }));
     let mut head = BytesMut::new();
     while head.len() < HEAD
         && let Some(some) = sent.next().await
@@ -75,8 +93,9 @@ pub(crate) async fn upload(visit: Visit, upload: Upload) -> Result<Created<File>
     // Written down before it is there: whatever becomes of it from here on, what nobody has a use for is found and goes.
     visit
         .transaction_as("files.send", |tx| {
-            let name = name.clone();
+            let (name, files) = (name.clone(), files.clone());
             async move {
+                no_more_loose(&tx, account, files.loose).await?;
                 tx.execute(
                     "INSERT INTO roka_files.file (id, name, type, sent_by, sent_at) VALUES ($1, $2, $3, $4, $5)",
                     &[&id, &name, &kind, &account, &tx.now()],
@@ -90,8 +109,15 @@ pub(crate) async fn upload(visit: Visit, upload: Upload) -> Result<Created<File>
     let kept = async {
         let all = stream::iter([Ok(head.freeze())]).chain(sent);
         files.place.put(&id.to_string(), Box::pin(all)).await?;
-        let file = looked_at(&files, id, name, told, size.load(Ordering::Relaxed)).await?;
-        let db = cx.write.get().await.map_err(roka_database::Error::from)?;
+        let file = looked_at(
+            &files,
+            id,
+            name,
+            told,
+            usize::try_from(size.load(Ordering::Relaxed)).unwrap_or(usize::MAX),
+        )
+        .await?;
+        let db = cx.write.get().await?;
         if db.execute(WHOLE, &file.with()).await? == 0 {
             return Err(Refusal::not_found().into());
         }
@@ -117,7 +143,7 @@ struct Whole {
 }
 
 /// Says of the row of one that it is whole.
-const WHOLE: &str = "UPDATE roka_files.file SET name = $2, type = $3, size = $4, width = $5, height = $6, small = $7 WHERE id = $1 AND size IS NULL";
+const WHOLE: &str = "UPDATE roka_files.file SET name = $2, type = $3, size = $4, width = $5, height = $6, small = $7 WHERE id = $1 AND size IS NULL AND NOT goes";
 
 impl Whole {
     fn with(&self) -> [&(dyn ToSql + Sync); 7] {
@@ -171,13 +197,15 @@ async fn looked_at(
     while let Some(some) = sent.try_next().await.context("files: read")? {
         all.extend_from_slice(&some);
     }
+    let no = |wrong| match wrong {
+        photo::Wrong::Broken => Refusal::new(422, "picture_unreadable"),
+        photo::Wrong::TooLarge => Refusal::new(413, "file_too_large"),
+    };
+    let weight = photo::weight(&all, format, how).map_err(no)?;
+    let weighs = files.memory.acquire_many(weight).await;
+    let _weighs = weighs.context("files: picture")?;
     let kept = tokio::task::spawn_blocking(move || photo::keep(all, format, how)).await;
-    let kept = kept
-        .context("files: picture")?
-        .map_err(|wrong| match wrong {
-            photo::Wrong::Broken => Refusal::new(422, "picture_unreadable"),
-            photo::Wrong::TooLarge => Refusal::new(413, "file_too_large"),
-        })?;
+    let kept = kept.context("files: picture")?.map_err(no)?;
     let name = if kept.kind == kind {
         name
     } else {
@@ -197,13 +225,44 @@ async fn looked_at(
     })
 }
 
-/// How many put straight to the bucket one may have that are not looked at yet.
+/// What one has here that no record has yet is no more than so many bytes: whoever sends on and on fills the disk for all.
+async fn no_more_loose(tx: &Tx, account: Id<Account>, most: usize) -> Result<()> {
+    let sql = "SELECT coalesce(sum(size), 0)::bigint FROM roka_files.file WHERE sent_by = $1 AND record_id IS NULL AND NOT kept AND NOT goes";
+    let has: i64 = tx.scalar(sql, &[&account]).await?;
+    if usize::try_from(has).unwrap_or_default() >= most {
+        return Err(Refusal::new(429, "too_many_loose").into());
+    }
+    Ok(())
+}
+
+/// Takes away what he sent himself and no record has: he chose another, or none.
+pub(crate) async fn let_go(visit: Visit, Path(id): Path<Id<File>>) -> Result<()> {
+    let cx = visit.context();
+    let files: Arc<Files> = cx.shared()?;
+    visit
+        .transaction(|tx| async move {
+            let sql = "UPDATE roka_files.file SET goes = true, sent_at = '-infinity' WHERE id = $1 AND sent_by = $2 AND record_id IS NULL AND NOT kept AND NOT goes";
+            if tx.execute(sql, &[&id, &tx.account()?]).await? == 0 {
+                return Err(Refusal::not_found().into());
+            }
+            tx.about("file", id);
+            Ok(())
+        })
+        .await?;
+    if let Err(error) = gone(cx, &files, id.uuid()).await {
+        tracing::warn!(error = format!("{error:#}"), file = %id, "what was let go of is left for later");
+    }
+    Ok(())
+}
+
+/// How many put straight to the bucket one may have at once that are not looked at yet.
 const MOST_UNSENT: i64 = 5;
 
 /// How long the address to put a file to oneself is good.
 const DIRECT_FOR: Duration = Duration::from_mins(15);
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "SendDirectly")]
 pub(crate) struct Direct {
     #[check(length = 1..=200)]
     name: String,
@@ -226,11 +285,14 @@ pub(crate) async fn direct(tx: Tx, Json(asked): Json<Direct>) -> Result<Json<Put
         .place
         .put_by_sender(&coming(id.uuid()), DIRECT_FOR)
         .ok_or_else(|| Refusal::new(503, "direct_upload_unavailable"))?;
+    no_more_loose(&tx, tx.account()?, files.loose_direct).await?;
     // The bucket takes what it is sent to such an address whatever its size: a few at a time.
+    let good_since =
+        tx.now() - SignedDuration::try_from(DIRECT_FOR).map_err(anyhow::Error::from)?;
     let unsent: i64 = tx
         .scalar(
-            "SELECT count(*) FROM roka_files.file WHERE sent_by = $1 AND size IS NULL AND type = ''",
-            &[&tx.account()?],
+            "SELECT count(*) FROM roka_files.file WHERE sent_by = $1 AND size IS NULL AND type = '' AND sent_at > $2",
+            &[&tx.account()?, &good_since],
         )
         .await?;
     if unsent >= MOST_UNSENT {
@@ -248,8 +310,12 @@ pub(crate) async fn direct(tx: Tx, Json(asked): Json<Direct>) -> Result<Json<Put
     }))
 }
 
-/// Longer than one request may take to look at what was put into the bucket: whoever was at it is not any more.
+/// Whoever looks at what was put into the bucket says so again and again, for some gigabytes take their time; nobody has said so for
+/// so long, he is not at it any more.
 const GIVEN_UP: SignedDuration = SignedDuration::from_mins(2);
+const SAID_EVERY: Duration = Duration::from_secs(30);
+/// Whoever says that it is there waits for so long to hear what became of it; then he asks again.
+const WAITED_FOR: Duration = Duration::from_secs(5);
 
 /// One put into the bucket by its sender, as he finds it when he says that it is there.
 #[derive(Record)]
@@ -271,9 +337,9 @@ pub(crate) async fn sent(visit: Visit, Path(id): Path<Id<File>>) -> Result<Json<
     let account = visit.caller().account()?;
     let now = cx.now();
     let found = {
-        let db = cx.write.get().await.map_err(roka_database::Error::from)?;
-        let mine = "WITH mine AS (UPDATE roka_files.file SET looked_at = $3 WHERE id = $1 AND sent_by = $2 AND size IS NULL AND type = '' AND (looked_at IS NULL OR looked_at < $4) RETURNING id)
-            SELECT id, name, type, size, width, height, EXISTS (SELECT FROM mine) AS mine FROM roka_files.file WHERE id = $1 AND sent_by = $2 AND (size IS NOT NULL OR type = '')";
+        let db = cx.write.get().await?;
+        let mine = "WITH mine AS (UPDATE roka_files.file SET looked_at = $3 WHERE id = $1 AND sent_by = $2 AND size IS NULL AND type = '' AND NOT goes AND (looked_at IS NULL OR looked_at < $4) RETURNING id)
+            SELECT id, name, type, size, width, height, EXISTS (SELECT FROM mine) AS mine FROM roka_files.file WHERE id = $1 AND sent_by = $2 AND NOT goes AND (size IS NOT NULL OR type = '')";
         let row = db
             .query_opt(mine, &[&id, &account, &now, &(now - GIVEN_UP)])
             .await?
@@ -290,17 +356,38 @@ pub(crate) async fn sent(visit: Visit, Path(id): Path<Id<File>>) -> Result<Json<
             height: found.height,
         }));
     }
+    let busy = || Refusal::new(409, "file_being_looked_at").again_in(PATIENCE);
     if !found.mine {
-        let busy = Refusal::new(409, "file_being_looked_at").again_in(PATIENCE);
-        return Err(busy.into());
+        return Err(busy().into());
     }
-    match put_there(&visit, &files, id, found.name).await {
+    let looks = tokio::spawn(looks_at(visit.clone(), files, id, found.name));
+    match visit.aside(tokio::time::timeout(WAITED_FOR, looks)).await {
+        Ok(done) => done.context("files: looking")?.map(Json),
+        Err(_) => Err(busy().into()),
+    }
+}
+
+/// Goes on though whoever asked has gone.
+async fn looks_at(visit: Visit, files: Arc<Files>, id: Id<File>, name: String) -> Result<File> {
+    let cx = visit.context();
+    let looked = {
+        let mut looked = std::pin::pin!(put_there(&visit, &files, id, name));
+        loop {
+            if let Ok(looked) = tokio::time::timeout(SAID_EVERY, &mut looked).await {
+                break looked;
+            }
+            let still = "UPDATE roka_files.file SET looked_at = $2 WHERE id = $1 AND size IS NULL";
+            let db = cx.write.get().await?;
+            db.execute(still, &[&id, &cx.now()]).await?;
+        }
+    };
+    match looked {
         Ok(file) => {
             // What is left where he put it is nobody's: the next round finds it too.
             if let Err(error) = files.place.remove(&coming(id.uuid())).await {
                 tracing::warn!(error = format!("{error:#}"), file = %id, "what was looked at is left where it was put");
             }
-            Ok(Json(file))
+            Ok(file)
         }
         Err(error) => {
             let error = stopped(error);

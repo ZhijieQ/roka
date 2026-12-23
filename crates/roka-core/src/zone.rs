@@ -35,27 +35,46 @@ pub struct Zones {
 impl Reader {
     /// The zone an account is told moments in; of nobody, the deployment's.
     pub async fn zone_of(&self, account: Option<Id<Account>>) -> Result<Zone> {
-        let zones = self.shared::<Zones>()?;
-        let known = [
-            (ByZone::Place, zones.place),
-            (ByZone::Browser, Some(zones.browser)),
-        ];
-        for (by, sql) in known {
-            let (Some(account), Some(sql)) = (account, sql) else {
-                continue;
-            };
-            let name: Option<String> = self
-                .scalar_of(&format!("SELECT ({sql})"), &[&account])
-                .await?;
-            // One that is known no more (a list of zones taken back) is none.
-            if let Some(zone) = name.and_then(|name| TimeZone::get(&name).ok()) {
-                return Ok(Zone { zone, by });
-            }
+        let mut zones = self.zones_of(account.as_slice()).await?;
+        Ok(zones.pop().unwrap_or_else(|| self.zone_of_system()))
+    }
+
+    /// The same of many, in their order: as many trips as for one.
+    pub async fn zones_of(&self, accounts: &[Id<Account>]) -> Result<Vec<Zone>> {
+        if accounts.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(Zone {
+        let zones = self.shared::<Zones>()?;
+        // What is written for one account asks each of these.
+        let of = |sql: &str| format!("({})::text", sql.replace("$1", "told_to.id"));
+        let place = zones.place.map_or_else(|| "NULL::text".to_owned(), of);
+        let sql = format!(
+            "SELECT {place}, {} FROM unnest($1::uuid[]) WITH ORDINALITY AS told_to (id, nth) ORDER BY told_to.nth",
+            of(zones.browser)
+        );
+        let mut all = Vec::with_capacity(accounts.len());
+        for row in self.rows_of(&sql, &[&accounts]).await? {
+            let known = [
+                (ByZone::Place, row.try_get(0)?),
+                (ByZone::Browser, row.try_get(1)?),
+            ];
+            // One that is known no more (a list of zones taken back) is none.
+            let known = known
+                .into_iter()
+                .find_map(|(by, name): (_, Option<String>)| {
+                    let zone = TimeZone::get(&name?).ok()?;
+                    Some(Zone { zone, by })
+                });
+            all.push(known.unwrap_or_else(|| self.zone_of_system()));
+        }
+        Ok(all)
+    }
+
+    fn zone_of_system(&self) -> Zone {
+        Zone {
             zone: self.context().zone.clone(),
             by: ByZone::System,
-        })
+        }
     }
 
     /// The zone of whoever asks: what he calls today, and the days he looks for, are by it.

@@ -1,19 +1,19 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, ensure};
+use futures_util::FutureExt as _;
 use roka_accounts::Accounts;
-use roka_core::{CHANNEL, Context, Events, Needs, Parts, Places, Said, Topic, WOKEN};
+use roka_core::{CHANNEL, Context, Events, Needs, Parts, Round, Said, Topic, WOKEN};
 use roka_database::Set;
-use roka_permissions::{ADMINISTRATOR, Permissions};
+use roka_permissions::Permissions;
 use roka_tasks::{Late, Queue};
-use roka_web::{Job, Server};
+use roka_web::{Brought, Module, Server};
 use tokio::{net::TcpListener, sync::watch};
 
-use crate::{App, Settings, identify::Identifier, indexes::Wanted, rounds::Rounds};
+use crate::{
+    App, Settings, gathered::Gathered, identify::Identifier, indexes::Wanted, late::Lates,
+    rounds::Rounds,
+};
 
 /// A system, put together and ready to run: what `serve` runs, and what a test drives.
 pub struct Program {
@@ -31,43 +31,7 @@ pub struct Program {
     pub(crate) rounds: Arc<Rounds>,
     /// What the modules say of how they stand, for `check`.
     pub(crate) checks: Vec<(&'static str, roka_web::Check)>,
-}
-
-/// What a permission is told from another of its name by.
-fn told(one: &roka_core::Permission) -> String {
-    match one.places {
-        roka_core::HeldIn::None => one.title.to_owned(),
-        roka_core::HeldIn::Any => format!("{} (in any place)", one.title),
-        roka_core::HeldIn::These(kinds) => {
-            let kinds: Vec<_> = kinds.iter().map(|kind| kind.name).collect();
-            format!("{} (in a {})", one.title, kinds.join(", "))
-        }
-    }
-}
-
-/// Whose each name is. A name is one thing in the whole system: of two that have one, the later would take the place of the earlier
-/// without a word, and the records of the one be judged by the rule of the other.
-#[derive(Default)]
-struct Names(BTreeMap<(&'static str, &'static str), (String, &'static str)>);
-
-impl Names {
-    /// `what` tells two things of one name apart; the same thing may be given by several. Gives what is wrong where the name is
-    /// another's already.
-    fn take(
-        &mut self,
-        sort: &'static str,
-        name: &'static str,
-        what: &str,
-        module: &'static str,
-    ) -> Option<String> {
-        let (there, whose) = self
-            .0
-            .entry((sort, name))
-            .or_insert_with(|| (what.to_owned(), module));
-        (there != what).then(|| {
-            format!("the {sort} {name} is there twice: {there} in the module {whose}, and {what} in the module {module}")
-        })
-    }
+    pub(crate) seeds: Vec<crate::seed::Seed>,
 }
 
 /// Those who vouch for people here by the settings alone.
@@ -100,11 +64,113 @@ fn by_oidc(settings: &Settings) -> anyhow::Result<Vec<roka_accounts::Elsewhere>>
     }
 }
 
+/// The ways notices go out by beside the inbox.
+fn ways_out(
+    settings: &Settings,
+    channels: Vec<Arc<dyn roka_notices::Channel>>,
+    defaults: &roka_notices::Defaults,
+) -> anyhow::Result<roka_notices::Channels> {
+    let mut out = roka_notices::Channels {
+        at: settings.public_url.clone(),
+        ..Default::default()
+    };
+    #[cfg(feature = "mail")]
+    out.ways
+        .insert("mail", Arc::new(crate::letters::MailChannel));
+    for channel in channels {
+        let name = channel.name();
+        ensure!(
+            out.ways.insert(name, channel).is_none(),
+            "two ways out of notices are called {name}"
+        );
+    }
+    for (kind, ways) in &defaults.ways {
+        if let Some(way) = ways.iter().find(|way| !out.ways.contains_key(**way)) {
+            anyhow::bail!("notices of {kind} go by {way} by default, and there is no such way out");
+        }
+    }
+    Ok(out)
+}
+
+/// What the program says to people, in each language there is.
+fn words_of(
+    name: &'static str,
+    settings: &Settings,
+    language: &str,
+    texts: Vec<(&'static str, &'static [(&'static str, &'static str)])>,
+) -> anyhow::Result<roka_words::Words> {
+    let spoken = settings.language.as_deref().unwrap_or(language);
+    let mut words = roka_words::Words::new(spoken);
+    for (language, texts) in texts {
+        words.add(language, texts);
+    }
+    words.named(name);
+    if let Some(fault) = words.faults().first() {
+        anyhow::bail!("the text {fault}");
+    }
+    ensure!(
+        words.knows(spoken),
+        "APP_LANGUAGE is {spoken}, and the system has no words in it: {}",
+        words.languages().join(", ")
+    );
+    Ok(words)
+}
+
+/// Who may sign in, and how: as the settings say, and what the system adds to them.
+async fn accounts_of(
+    settings: &Settings,
+    name: String,
+    deliver: Option<Arc<dyn roka_accounts::Deliver>>,
+    logins: Vec<crate::app::LoginOf>,
+    by_text: Option<Arc<dyn roka_notices::Channel>>,
+) -> anyhow::Result<Accounts> {
+    #[cfg(feature = "mail")]
+    let deliver = deliver.or_else(|| Some(Arc::new(crate::letters::ByMail)));
+    let accounts = Accounts::new(
+        roka_accounts::Settings {
+            name,
+            registration: settings.registration,
+            public_url: settings.public_url.clone(),
+            session_idle: settings.session_idle,
+            session_longest: settings.session_longest,
+            second_factor: settings.second_factor,
+            mail_sign_in: settings.mail_sign_in,
+            own_keys: settings.own_keys,
+        },
+        deliver,
+    )
+    .await
+    .map_err(roka_core::Error::into_anyhow)?;
+    let mut elsewhere = by_oidc(settings)?;
+    for one in logins {
+        elsewhere.extend(one(settings)?);
+    }
+    let accounts = accounts.with_elsewhere(elsewhere)?;
+    let Some(reach) = settings.texts.clone() else {
+        return Ok(accounts);
+    };
+    let by = by_text.context(
+        "APP_TEXT_SIGN_IN is set, and the system has no channel that sends texts to a number: App::channel",
+    )?;
+    Ok(accounts.with_texts(reach, Arc::new(ByText(by))))
+}
+
+/// The codes people sign in by go out as the notices of this channel do.
+struct ByText(Arc<dyn roka_notices::Channel>);
+
+impl roka_accounts::Texts for ByText {
+    fn text(
+        &self,
+        tx: &roka_core::Tx,
+        number: &str,
+        words: &roka_core::Secret,
+    ) -> roka_core::Result<()> {
+        self.0.text(tx, number, words)
+    }
+}
+
 /// How long what is under way may take to finish as the program stops.
 const LAST: Duration = Duration::from_secs(20);
-/// How often it is looked how much waits, for the metrics.
-const MEASURED_EVERY: Duration = Duration::from_secs(15);
-
 impl Program {
     /// Puts it together, with the settings of the environment.
     pub async fn from_env(app: App) -> anyhow::Result<Self> {
@@ -113,16 +179,34 @@ impl Program {
         Self::new(app, settings).await
     }
 
+    /// Puts it together only to be described: with settings that say nothing, and a database that nobody asks.
+    #[cfg_attr(
+        not(feature = "streams"),
+        allow(unused_mut, reason = "only what tells others is put in")
+    )]
+    pub async fn described(mut app: App) -> anyhow::Result<Self> {
+        #[cfg(feature = "streams")]
+        app.streams.get_or_insert_default();
+        let settings =
+            Settings::unset(&app.settings).map_err(|wrong| anyhow::anyhow!("{wrong}"))?;
+        Self::new(app, settings).await
+    }
+
+    /// The interface as a client in TypeScript, one file with all its types: what the command `client` writes.
+    pub fn client(&self) -> anyhow::Result<String> {
+        crate::client::typescript(&self.server.describe(self.name, self.version))
+    }
+
     /// Puts it together. Where the routes, the roles or the tasks do not fit, all of that is told.
     pub async fn new(app: App, settings: Settings) -> anyhow::Result<Self> {
-        let mut app = app;
-        let deliver = deliverer(&mut app, &settings)?;
         let App {
             name,
             version,
             migrations,
             mut modules,
             mut shared,
+            made,
+            deliver,
             channels,
             notice_defaults,
             usual,
@@ -130,10 +214,14 @@ impl Program {
             logins,
             words: texts,
             language,
+            seeds,
+            #[cfg(feature = "mail")]
+            mailer,
             #[cfg(feature = "hooks")]
             inbound,
             #[cfg(feature = "streams")]
             ears,
+            interface,
             #[cfg(feature = "streams")]
                 streams: kept,
             #[cfg(feature = "files")]
@@ -146,7 +234,7 @@ impl Program {
             "migrations that cargo has not seen yet: {}; change a file of the crate and build again",
             missed.join(", ")
         );
-        let write = roka_database::open(&settings.database, settings.connections).await?;
+        let write = roka_database::open(&settings.database, settings.connections)?;
         let reports = match &settings.database_reports {
             Some(url) => Some((
                 roka_database::open_copy(url, settings.connections)?,
@@ -158,7 +246,7 @@ impl Program {
         {
             let mut files = roka_files::Files::open(&settings.files)?;
             for module in &modules {
-                files.add(&module.files);
+                files.add(&module.brought().files);
             }
             if let Some(set) = takes {
                 set(&mut files);
@@ -178,227 +266,105 @@ impl Program {
         }
         // The door for assistants is there only where a route is given to them.
         #[cfg(feature = "assistants")]
-        if modules
-            .iter()
-            .any(|m| m.routes.iter().any(roka_web::Route::is_for_assistants))
-        {
+        if modules.iter().any(|m| {
+            m.brought()
+                .routes
+                .iter()
+                .any(roka_web::Route::is_for_assistants)
+        }) {
             modules.push(roka_mcp::module(&settings.public_url));
         }
         shared.add(Arc::new(roka_web::Served::default()));
-        modules.push(roka_accounts::module());
-        modules.push(crate::adjust::module());
-        modules.push(crate::work_days::module());
-        modules.push(roka_notices::module());
-        let mut ways = roka_notices::Channels {
-            at: settings.public_url.clone(),
-            ..Default::default()
-        };
-        #[cfg(feature = "mail")]
-        ways.ways
-            .insert("mail", Arc::new(crate::letters::MailChannel));
         let by_text = channels.iter().find(|channel| channel.texts()).cloned();
-        for channel in channels {
-            ways.ways.insert(channel.name(), channel);
-        }
-        if let Some((kind, way)) = notice_defaults
-            .ways
-            .iter()
-            .flat_map(|(kind, ways)| ways.iter().map(move |w| (kind, w)))
-            .find(|(_, way)| !ways.ways.contains_key(**way))
-        {
-            anyhow::bail!("notices of {kind} go by {way} by default, and there is no such way out");
-        }
-        shared.add(Arc::new(ways));
-        let mut notice_kinds = roka_notices::Kinds::default();
-        modules.push(roka_permissions::module());
-        modules.push(crate::known::module());
-        modules.push(crate::looked_up::module());
-        modules.push(crate::given_up::module());
-        let mut places = Places::default();
-        let mut kinds = roka_core::Kinds::default();
-        let mut indexes = Vec::new();
-        kinds.add_along(roka_permissions::GO_ALONG);
-        #[cfg(feature = "files")]
-        kinds.add_along(roka_files::GO_ALONG);
-        let mut settings_known = Vec::new();
-        let mut checks = Vec::new();
-        let mut personal = Vec::new();
-        let mut meetings = roka_core::Meetings::default();
-        let mut zone_by = None;
-        let (mut queue, mut known, mut roles, mut shareable, mut jobs) = (
-            Queue::default(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
-        #[cfg(feature = "mail")]
-        queue.add::<roka_mail::Mail>().map_err(anyhow::Error::msg)?;
-        #[cfg(feature = "streams")]
-        roka_streams::tasks(&mut queue).map_err(anyhow::Error::msg)?;
-        let mut wrong = Vec::new();
-        let mut names = Names::default();
-        let mut whose_role = BTreeMap::from([(ADMINISTRATOR.name, "permissions")]);
-        for module in &mut modules {
-            let at_routes = module.routes.iter().filter_map(roka_web::Route::permission);
-            let permissions: Vec<_> = module.permissions.drain(..).chain(at_routes).collect();
-            let in_roles = module.roles.iter().flat_map(|r| r.permissions);
-            for one in permissions.iter().chain(in_roles) {
-                wrong.extend(names.take("permission", one.name, &told(one), module.name));
-            }
-            for role in &module.roles {
-                // Not even the same one: who gives it says what is in it.
-                if let Some(whose) = whose_role.insert(role.name, module.name) {
-                    wrong.push(format!(
-                        "the role {} is there twice: in the module {whose} and in the module {}",
-                        role.name, module.name
-                    ));
-                }
-            }
-            for route in &module.routes {
-                indexes.extend(route.needs().iter().map(|(table, needs)| Wanted {
-                    table,
-                    needs: needs.clone(),
-                    whose: route.at(),
-                }));
-            }
-            for kind in &module.kinds {
-                wrong.extend(names.take("resource", kind.name, kind.type_name, module.name));
-            }
-            for (place, tree) in module.places.drain(..) {
-                wrong.extend(places.add(place, tree).err());
-            }
-            for add in module.tasks.drain(..) {
-                if let Err(why) = add(&mut queue) {
-                    wrong.push(why);
-                }
-            }
-            known.extend(permissions);
-            roles.append(&mut module.roles);
-            shareable.append(&mut module.shareable);
-            module.kinds.drain(..).for_each(|kind| kinds.add(kind));
-            for part in module.parts.drain(..) {
-                // personal data of nobody in particular: whom to empty it for, export it to, cannot be told
-                if !part.personal.is_empty() && !part.about {
-                    wrong.push(format!(
-                        "{} has personal fields, and {} says of nobody whom it is about (Resource::subject)",
-                        part.table, part.of
-                    ));
-                }
-                kinds.add_part(part);
-            }
-            for setting in module.settings.drain(..) {
-                if settings_known
-                    .iter()
-                    .any(|s: &&dyn roka_core::AnySetting| s.name() == setting.name())
-                {
-                    wrong.push(format!("the setting {} is there twice", setting.name()));
-                }
-                settings_known.push(setting);
-            }
-            meetings.add(module.name, std::mem::take(&mut module.meets));
-            jobs.append(&mut module.jobs);
-            if let Some(sql) = module.zone_by
-                && zone_by.replace(sql).is_some()
-            {
-                wrong.push("two modules say by which clock people are told moments".to_owned());
-            }
-            checks.append(&mut module.checks);
-            personal.append(&mut module.personal);
-            notice_kinds.0.extend(module.notices.drain(..));
-        }
-        let all = known.iter().chain(roles.iter().flat_map(|r| r.permissions));
-        for one in all {
-            let roka_core::HeldIn::These(kinds) = one.places else {
-                continue;
-            };
-            for kind in kinds.iter().filter(|kind| !places.knows(kind.name)) {
-                wrong.push(format!(
-                    "{} can be held in a {}, which is no kind of place here",
-                    one.name, kind.name
-                ));
-            }
-        }
-        wrong.extend(meetings.wrong());
-        ensure!(wrong.is_empty(), "{}", wrong.join("\n"));
+        shared.add(Arc::new(ways_out(&settings, channels, &notice_defaults)?));
+        modules.extend([
+            roka_accounts::module(),
+            crate::adjust::module(),
+            crate::work_days::module(),
+            roka_notices::module(),
+            roka_permissions::module(),
+            crate::known::module(),
+            crate::looked_up::module(),
+            crate::given_up::module(),
+            crate::clock::module(),
+            crate::work::module(),
+        ]);
+        let anybody = (settings.environment != crate::Environment::Production)
+            .then_some(roka_core::Access::Public);
+        modules.extend(anybody.or(interface).map(crate::described::module));
+        let mut modules: Vec<Brought> = modules.into_iter().map(Module::brings).collect();
+        let Gathered {
+            places,
+            kinds,
+            indexes,
+            settings: settings_known,
+            checks,
+            personal,
+            meetings,
+            zone_by,
+            queue,
+            permissions,
+            roles,
+            shareable,
+            rounds,
+            notices,
+        } = Gathered::of(&mut modules, &notice_defaults, &usual)?;
+        let (places, queue) = (Arc::new(places), Arc::new(queue));
         shared.add(Arc::new(meetings));
-        if let Some(kind) = notice_defaults
-            .ways
-            .keys()
-            .chain(notice_defaults.quiet.keys())
-            .find(|kind| !notice_kinds.0.contains(**kind))
-        {
-            anyhow::bail!(
-                "notices of {kind} have something by default, and no module sends them: Module::notices"
-            );
-        }
-        if let Some((kind, _)) = notice_defaults
-            .quiet
-            .iter()
-            .find(|(_, (from, to))| from == to)
-        {
-            anyhow::bail!("the quiet hours of notices of {kind} begin where they end");
-        }
         shared.add(Arc::new(notice_defaults));
-        shared.add(Arc::new(notice_kinds));
-        let places = Arc::new(places);
-        let spoken = settings.language.as_deref().unwrap_or(language);
-        let mut words = roka_core::Words::new(spoken);
-        for (language, texts) in texts {
-            words.add(language, texts);
-        }
-        words.named(name);
-        if !words.knows(spoken) {
-            anyhow::bail!(
-                "APP_LANGUAGE is {spoken}, and the system has no words in it: {}",
-                words.languages().join(", ")
-            );
-        }
-        let accounts = Accounts::new(
-            roka_accounts::Settings {
-                name: words.system(spoken),
-                registration: settings.registration,
-                public_url: settings.public_url.clone(),
-                session_idle: settings.session_idle,
-                session_longest: settings.session_longest,
-                second_factor: settings.second_factor,
-            },
-            deliver.0,
-        )
-        .await
-        .map_err(roka_core::Error::into_anyhow)?;
-        let mut elsewhere = by_oidc(&settings)?;
-        for one in logins {
-            elsewhere.extend(one(&settings)?);
-        }
-        let mut accounts = accounts.with_elsewhere(elsewhere)?;
-        if let Some(reach) = settings.texts.clone() {
-            let by = by_text.context(
-                "APP_TEXT_SIGN_IN is set, and the system has no channel that sends texts to a number: App::channel",
-            )?;
-            accounts = accounts.with_texts(reach, Arc::new(ByText(by)));
-        }
-        let accounts = Arc::new(accounts);
+        shared.add(Arc::new(notices));
+        shared.add(queue.clone());
+        shared.add(Arc::new(crate::adjust::Known(settings_known)));
+        shared.add(Arc::new(crate::known::Known(personal)));
+        shared.add(Arc::new(roka_core::Zones {
+            place: zone_by,
+            browser: roka_accounts::ZONE_OF_BROWSER,
+        }));
+        let usual = usual.into_iter().map(|(name, value, _)| (name, value));
+        shared.add(Arc::new(roka_core::Usual(usual.collect())));
+        shared.add(Arc::new(roka_core::Values::default()));
+        shared.add(Arc::new(roka_core::WorkDays::default()));
+
+        let words = words_of(name, &settings, language, texts)?;
+        let accounts = Arc::new(
+            accounts_of(
+                &settings,
+                words.system(words.usual()),
+                deliver,
+                logins,
+                by_text,
+            )
+            .await?,
+        );
+        shared.add(accounts.clone());
+        shared.add(Arc::new(words));
         settings.keys.keeps(&roka_accounts::SEALED);
+        settings.keys.keeps(&[crate::tokens::SEALED]);
         #[cfg(feature = "hooks")]
         settings.keys.keeps(&roka_hooks::SEALED);
         for kind in kinds.all() {
             settings.keys.keeps(&(kind.sealed)());
         }
-        let permissions = Arc::new(Permissions::new(known, roles, places.clone(), shareable));
-        let queue = Arc::new(queue);
-        shared.add(accounts.clone());
+        let permissions = Arc::new(Permissions::new(
+            permissions,
+            roles,
+            places.clone(),
+            shareable,
+        ));
         shared.add(permissions.clone());
         shared.add(Arc::new(roka_core::CallersOf(Box::new(
             crate::identify::Holders(permissions.clone()),
         ))));
-        shared.add(Arc::new(roka_core::Zones {
-            place: zone_by,
-            browser: roka_accounts::ZONE_OF_BROWSER,
-        }));
-        shared.add(queue.clone());
-        let rounds = Arc::new(Rounds::new(own_rounds(accounts.clone()), jobs)?);
+        let rounds = Arc::new(Rounds::new(own_rounds(accounts.clone()), rounds)?);
         shared.add(rounds.clone());
+
+        #[cfg(feature = "mail")]
+        {
+            shared.add(Arc::new(crate::letters::mailer(mailer, &settings)?));
+            shared.add(Arc::new(roka_mail::AddressBook(Box::new(
+                crate::letters::AccountMail,
+            ))));
+        }
         #[cfg(feature = "streams")]
         match (kept, &settings.streams) {
             (Some(kept), _) => shared.add(Arc::new(roka_streams::Streams::kept(kept, ears))),
@@ -408,56 +374,33 @@ impl Program {
             }
             (None, None) => {}
         }
-        #[cfg(feature = "cache")]
+        #[cfg(all(feature = "cache", not(feature = "redis")))]
+        shared.add(Arc::new(roka_cache::Caches::default()));
+        #[cfg(feature = "redis")]
         {
             // The database is the system's own: its name keeps what this one keeps in a shared service apart from others'.
-            let whose = settings
-                .database
-                .rsplit('/')
-                .next()
-                .and_then(|db| db.split('?').next())
-                .unwrap_or(name);
+            let database: tokio_postgres::Config = settings.database.parse()?;
+            let whose = database.get_dbname().unwrap_or(name);
             shared.add(Arc::new(roka_cache::Caches::new(roka_cache::Shared::open(
                 settings.cache.as_deref(),
                 whose,
             )?)));
         }
-        let mut ours = roka_core::Usual::default();
-        for (name, value, fits) in usual {
-            ensure!(
-                settings_known.iter().any(|s| s.name() == name),
-                "the system says what {name} is where nobody set it, and no module has such a setting"
-            );
-            ensure!(
-                fits,
-                "the system says {name} is {value} where nobody set it, which it may not be"
-            );
-            ours.0.insert(name, value);
-        }
-        shared.add(Arc::new(ours));
-        let mut names: Vec<&str> = partners.iter().map(|p| p.name).collect();
-        names.sort_unstable();
-        if let Some(twice) = names.windows(2).find(|w| w[0] == w[1]) {
-            anyhow::bail!("the partner {} is put in twice", twice[0]);
-        }
         shared.add(Arc::new(crate::partners::Partners::of(
             &partners, &settings,
-        )));
-        shared.add(Arc::new(crate::adjust::Known(settings_known)));
-        shared.add(Arc::new(crate::known::Known(personal)));
-        shared.add(Arc::new(roka_core::Values::default()));
-        shared.add(Arc::new(roka_core::WorkDays::default()));
-        #[cfg(feature = "mail")]
-        if let Some(mailer) = deliver.1 {
-            shared.add(Arc::new(mailer));
-            shared.add(Arc::new(roka_mail::AddressBook(Box::new(AccountMail))));
-        }
-        shared.add(Arc::new(words));
+        )?));
         shared.add(Arc::new(
             roka_calls::Outgoing::new(&settings.outgoing_allow)
                 .map_err(|wrong| anyhow::anyhow!("APP_OUTGOING_ALLOW: {wrong}"))?,
         ));
         shared.add(Arc::new(settings.clone()));
+        for make in made {
+            let with = crate::app::Making {
+                settings: settings.clone(),
+                shared: shared.clone(),
+            };
+            make(with).await?(&mut shared);
+        }
         let cx = Context::new(Parts {
             name,
             version,
@@ -483,6 +426,7 @@ impl Program {
             address_header: settings.address_header.clone(),
             cors: settings.cors.clone(),
             pages: settings.pages.clone(),
+            strict: settings.environment != crate::Environment::Production,
         };
         let server = Server::new(cx.clone(), identify, web, modules)?;
         let sets = crate::commands::sets(&migrations);
@@ -504,24 +448,31 @@ impl Program {
             indexes,
             rounds,
             checks,
+            seeds,
         })
     }
 
     /// Where the database was put back from a copy into another cluster, which counts its transactions anew from below the numbers
-    /// the audit brought along, those are set to 0: what was done before stays before what is done now, and what tells others of it goes on.
-    pub async fn rebase_transactions(&self) -> anyhow::Result<()> {
+    /// the audit brought along, those are set to 0: what was done before stays before what is done now, and what tells others of it
+    /// goes on. Asked at every start, which takes a look at one line; nothing is written before it is through.
+    pub async fn after_a_copy(&self) -> anyhow::Result<()> {
+        #[cfg(feature = "hooks")]
+        roka_hooks::after_a_copy(&self.cx)
+            .await
+            .map_err(roka_core::Error::into_anyhow)?;
         let db = self.cx.write.get().await?;
-        let ahead = roka_database::rows(
-            &db,
-            "SELECT EXISTS (SELECT FROM roka.audit WHERE xid > pg_current_xact_id())",
-            &[],
-        )
-        .await?;
-        if ahead.first().is_some_and(|r| r.get::<_, bool>(0)) {
-            let moved = roka_database::rows(&db, "SELECT roka.rebase_xids()", &[]).await?;
-            let moved: i64 = moved.first().map_or(0, |r| r.get(0));
+        let mut lines = 0;
+        loop {
+            let moved = roka_database::rows(&db, "SELECT roka.rebase_xids(5000)", &[]).await?;
+            let moved: i64 = moved.first().map_or(Ok(0), |row| row.try_get(0))?;
+            if moved == 0 {
+                break;
+            }
+            lines += moved;
+        }
+        if lines > 0 {
             tracing::warn!(
-                lines = moved,
+                lines,
                 "the database came from another cluster: the transactions of the audit are of moment 0 now"
             );
         }
@@ -529,7 +480,8 @@ impl Program {
     }
 
     /// The database has every migration this program has.
-    pub async fn check_tables(&self) -> anyhow::Result<()> {
+    /// What fits only as long as no row is otherwise comes back: `check` tells it, and the log where it starts.
+    pub async fn check_tables(&self) -> anyhow::Result<Vec<String>> {
         let db = self.cx.write.get().await?;
         let behind = roka_database::behind(&**db, &self.migrations).await?;
         ensure!(
@@ -549,6 +501,31 @@ impl Program {
             "rules that cannot be made: {}",
             broken.join("; ")
         );
+        let mut unlike = crate::tables::unlike(&db, &self.cx.kinds).await?;
+        let mut wrong = std::mem::take(&mut unlike.wrong);
+        wrong.extend(crate::indexes::missing(&db, self.wanted()).await?);
+        // While a later program takes over, this one goes on with what is there, and may even start again: its tables are ahead.
+        if !roka_database::ahead(&**db, &self.migrations)
+            .await?
+            .is_empty()
+        {
+            unlike.loose.append(&mut wrong);
+        }
+        ensure!(
+            wrong.is_empty(),
+            "the tables are not as the code has them: write a migration (the command tables gives a draft)\n  {}",
+            wrong.join("\n  ")
+        );
+        Ok(unlike.loose)
+    }
+
+    /// The tables of this kind of record as a migration would make them: a draft. None where there is no such kind.
+    pub fn draft_of_tables(&self, kind: &str) -> Option<String> {
+        crate::tables::draft(&self.cx.kinds, kind, &self.wanted())
+    }
+
+    /// The indexes its rules and lists need.
+    fn wanted(&self) -> Vec<Wanted> {
         let mut wanted = self.indexes.clone();
         for kind in self.cx.kinds.all() {
             wanted.extend((kind.searched)().into_iter().map(|(table, column)| Wanted {
@@ -557,13 +534,20 @@ impl Program {
                 whose: format!("the rule of {}", kind.name),
             }));
         }
-        crate::indexes::there(&db, wanted).await
+        wanted.extend(self.cx.kinds.parts().map(|part| Wanted {
+            table: part.table,
+            needs: Needs::Column(part.by.to_owned()),
+            whose: format!("what belongs to {}", part.of),
+        }));
+        wanted
     }
 
     /// Answers and does what is due until `stop` is over.
     pub async fn serve(&self, stop: impl Future<Output = ()>) -> anyhow::Result<()> {
-        self.check_tables().await?;
-        self.rebase_transactions().await?;
+        for loose in self.check_tables().await? {
+            tracing::warn!("{loose}");
+        }
+        self.after_a_copy().await?;
         self.permissions
             .bring_up_to_date(&self.cx.write)
             .await
@@ -591,34 +575,39 @@ impl Program {
         } else {
             self.server.health()
         };
-        let web = tokio::spawn(roka_web::serve(listener, router, web_stops, LAST));
-        let events = self.spawn_events();
+        let mut web = tokio::spawn(roka_web::serve(
+            listener,
+            router,
+            web_stops,
+            LAST,
+            self.settings.address_header.is_none(),
+        ));
+        let mut events = self.spawn_events();
+        events.push(tokio::spawn(self.late().said()));
         let (queue, cx, lanes, stops) = (
             self.queue.clone(),
             self.cx.clone(),
             part.lanes.clone(),
             work_stops.clone(),
         );
-        let work = tokio::spawn(async move { queue.run(&cx, &lanes, &stops).await });
+        // What goes on for as long as the program does, by what is said where it does not end in time.
+        let mut works = Vec::new();
+        if !lanes.is_empty() {
+            let run = async move { queue.run(&cx, &lanes, &stops).await };
+            works.push(("the tasks under way", tokio::spawn(run)));
+        }
         #[cfg(feature = "streams")]
-        let streams = self
-            .cx
-            .shared::<roka_streams::Streams>()
-            .ok()
-            .filter(|_| part.rounds);
-        let (cx, stops) = (self.cx.clone(), work_stops.clone());
-        let streams = tokio::spawn(async move {
-            #[cfg(feature = "streams")]
-            if let Some(streams) = streams {
-                streams.run(&cx, &stops).await;
-            }
-            #[cfg(not(feature = "streams"))]
-            let _ = (cx, stops);
-        });
-        let rounds = part
-            .rounds
-            .then(|| tokio::spawn(self.rounds.clone().run(self.cx.clone(), work_stops.clone())));
-        let late = self.late();
+        if let Ok(streams) = self.cx.shared::<roka_streams::Streams>()
+            && part.rounds
+        {
+            let (cx, stops) = (self.cx.clone(), work_stops.clone());
+            let run = async move { streams.run(&cx, &stops).await };
+            works.push(("the messages under way", tokio::spawn(run)));
+        }
+        if part.rounds {
+            let run = self.rounds.clone().run(self.cx.clone(), work_stops.clone());
+            works.push(("the rounds under way", tokio::spawn(run)));
+        }
         roka_database::watch(&self.cx.write, "write");
         #[cfg(feature = "profiling")]
         let profiles = self.settings.admin_listen.map(|at| {
@@ -630,29 +619,34 @@ impl Program {
                 }
             })
         });
-        let measures = tokio::spawn(late.said());
         tracing::info!(address = at, part = ?part, "serving");
-        stop.await;
+        let parts = works.iter_mut().map(|(_, work)| work);
+        let ended = ended_by_itself(stop, parts.chain(&mut events).chain([&mut web])).await;
+        if ended {
+            tracing::error!(
+                "a part of the program ended by itself: all of it stops, to be begun anew"
+            );
+        }
         // Stopping, in order: not ready, so that the proxy sends nothing more; the requests under way finished; no new work taken
         // up and what is under way finished; then the connections go. Each step has its limit.
         self.server.drain();
         tracing::info!(drain = ?self.settings.drain, "stopping");
         tokio::time::sleep(self.settings.drain).await;
         stop_web.send_replace(true);
-        web.await?;
-        stop_work.send_replace(true);
-        if tokio::time::timeout(LAST, work).await.is_err() {
-            tracing::error!("the tasks under way did not finish in time");
+        if !web.is_finished() {
+            web.await?;
         }
-        let _ = tokio::time::timeout(LAST, streams).await;
-        if let Some(rounds) = rounds {
-            let _ = tokio::time::timeout(LAST, rounds).await;
+        stop_work.send_replace(true);
+        for (what, work) in works {
+            if !work.is_finished() && tokio::time::timeout(LAST, work).await.is_err() {
+                tracing::error!("{what} did not finish in time");
+            }
         }
         #[cfg(feature = "profiling")]
         if let Some(profiles) = profiles {
             profiles.abort();
         }
-        for task in events.into_iter().chain([measures]) {
+        for task in events {
             task.abort();
         }
         // What was done last is told too: the instances that go on would keep what was before.
@@ -663,6 +657,7 @@ impl Program {
         if let Some((copy, _)) = &self.cx.reports {
             copy.close();
         }
+        ensure!(!ended, "a part of the program ended by itself");
         Ok(())
     }
 
@@ -709,87 +704,31 @@ impl Program {
     pub async fn run_round(&self, name: &str) -> anyhow::Result<()> {
         let round = self.rounds.0.iter().find(|r| r.name == name);
         let round = round.ok_or_else(|| anyhow::anyhow!("there is no round {name}"))?;
-        (round.run)(self.cx.clone())
-            .await
-            .map_err(roka_core::Error::into_anyhow)
-    }
-}
-
-/// Looks for what nobody does.
-struct Lates {
-    cx: Context,
-    queue: Arc<Queue>,
-    rounds: Arc<Rounds>,
-}
-
-/// The same is said again in the log no sooner than after this.
-const SAID_AGAIN: Duration = Duration::from_mins(10);
-
-impl Lates {
-    async fn all(&self) -> roka_core::Result<Vec<Late>> {
-        let mut all = self.queue.measure(&self.cx).await?;
-        all.extend(self.rounds.late(&self.cx).await?);
-        #[cfg(feature = "streams")]
-        if let Ok(streams) = self.cx.shared::<roka_streams::Streams>() {
-            all.extend(streams.late(&self.cx).await?);
-        }
-        Ok(all)
-    }
-
-    /// Looks now and then, in every instance, for one that does it may be the one that is missing.
-    async fn said(self) {
-        let mut said = BTreeMap::<String, Instant>::new();
-        // The rounds are known from here on, though no instance does any.
-        if let Err(error) = self.rounds.known(&self.cx).await {
-            tracing::warn!(%error, "rounds");
-        }
-        loop {
-            match self.all().await {
-                Ok(all) => {
-                    said.retain(|_, at| at.elapsed() < SAID_AGAIN);
-                    for one in all {
-                        if said.contains_key(&one.what) {
-                            continue;
-                        }
-                        tracing::error!(
-                            what = one.what,
-                            due = one.due,
-                            oldest = one.oldest,
-                            why = %one.why,
-                            "this is not done"
-                        );
-                        said.insert(one.what, Instant::now());
-                    }
-                }
-                Err(error) => tracing::warn!(%error, "what waits cannot be measured"),
-            }
-            tokio::time::sleep(MEASURED_EVERY).await;
-        }
+        let done = round.go(&self.cx, self.cx.now()).await;
+        done.map_err(roka_core::Error::into_anyhow)
     }
 }
 
 /// What Roka itself does again and again; its crates bring the rest with their modules.
-fn own_rounds(accounts: Arc<Accounts>) -> Vec<Job> {
-    vec![Job {
-        name: "roka.prune",
-        when: roka_core::When::Every(Duration::from_hours(1)),
-        run: Arc::new(move |cx| {
+fn own_rounds(accounts: Arc<Accounts>) -> Vec<Round> {
+    vec![Round::every(
+        Duration::from_hours(1),
+        "roka.prune",
+        move |due| {
             let accounts = accounts.clone();
-            Box::pin(async move {
-                accounts.prune(&cx).await?;
-                prune_requests(&cx).await
-            })
-        }),
-    }]
+            async move {
+                accounts.prune(due.context()).await?;
+                roka_web::prune(due.context()).await?;
+                prune_requests(due.context()).await
+            }
+        },
+    )]
 }
 
 /// What a request was answered with is kept a day: after that the same request is another.
 async fn prune_requests(cx: &Context) -> roka_core::Result<()> {
-    let db = cx.write.get().await.map_err(roka_database::Error::from)?;
     let day = cx.now() - jiff::SignedDuration::from_hours(24);
-    db.execute("DELETE FROM roka.request WHERE at < $1", &[&day])
-        .await?;
-    Ok(())
+    roka_core::clear_out(cx, "roka.request", "at < $1", &[&day]).await
 }
 
 /// Has what this instance keeps in memory read anew where another says it changed, or where something may have been missed: before
@@ -812,6 +751,18 @@ async fn see_to(cx: &Context, said: &Said) {
     #[cfg(feature = "cache")]
     if let Ok(caches) = cx.shared::<roka_cache::Caches>() {
         caches.hear(said).await;
+    }
+}
+
+/// Waits until it is to stop, or until one of the parts that go on for as long as the program does is over, which gives true.
+async fn ended_by_itself<'a>(
+    stop: impl Future<Output = ()>,
+    parts: impl Iterator<Item = &'a mut tokio::task::JoinHandle<()>>,
+) -> bool {
+    let parts = parts.map(|part| part.map(drop).boxed());
+    tokio::select! {
+        () = stop => false,
+        _ = futures_util::future::select_all(parts) => true,
     }
 }
 
@@ -846,88 +797,18 @@ async fn listen(cx: Context, url: String) {
     }
 }
 
-#[cfg(feature = "mail")]
-type Ways = (
-    Option<Arc<dyn roka_accounts::Deliver>>,
-    Option<roka_mail::Mailer>,
-);
-#[cfg(not(feature = "mail"))]
-type Ways = (Option<Arc<dyn roka_accounts::Deliver>>, Option<()>);
+#[cfg(test)]
+mod tests {
+    use std::future::{pending, ready};
 
-/// How messages about accounts reach people: as the system says, else by mail, where Roka has it.
-fn deliverer(app: &mut App, settings: &Settings) -> anyhow::Result<Ways> {
-    #[cfg(feature = "mail")]
-    {
-        let mailer = match (app.mailer.take(), &settings.mail, settings.environment) {
-            (Some(mailer), _, _) => Some(mailer),
-            (None, Some((url, from)), _) => Some(roka_mail::Mailer::smtp(url, from)?),
-            (None, None, crate::Environment::Development) => Some(roka_mail::Mailer::Log),
-            (None, None, crate::Environment::Production) => Some(roka_mail::Mailer::None),
-        };
-        let deliver: Arc<dyn roka_accounts::Deliver> = match &app.deliver {
-            Some(deliver) => deliver.clone(),
-            None => Arc::new(crate::letters::ByMail),
-        };
-        Ok((Some(deliver), mailer))
-    }
-    #[cfg(not(feature = "mail"))]
-    {
-        let _ = settings;
-        Ok((app.deliver.clone(), None))
-    }
-}
-
-/// The codes people sign in by go out as the notices of this channel do.
-struct ByText(Arc<dyn roka_notices::Channel>);
-
-impl roka_accounts::Texts for ByText {
-    fn text(&self, tx: &roka_core::Tx, number: &str, words: &str) -> roka_core::Result<()> {
-        self.0.text(tx, number, words)
-    }
-}
-
-/// Where an account gets its mail.
-#[cfg(feature = "mail")]
-struct AccountMail;
-
-#[cfg(feature = "mail")]
-impl roka_mail::Addresses for AccountMail {
-    fn mail_of<'a>(
-        &'a self,
-        db: &'a roka_core::Reader,
-        account: roka_core::Id<roka_core::Account>,
-    ) -> futures_util::future::BoxFuture<'a, roka_core::Result<Option<(String, Option<String>)>>>
-    {
-        Box::pin(roka_accounts::address_of_account(db, account))
-    }
-    fn whose<'a>(
-        &'a self,
-        db: &'a roka_core::Reader,
-        address: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        roka_core::Result<Option<(roka_core::Id<roka_core::Account>, Option<String>)>>,
-    > {
-        Box::pin(roka_accounts::account_at(db, address))
-    }
-    fn bounced<'a>(
-        &'a self,
-        cx: &'a Context,
-        account: roka_core::Id<roka_core::Account>,
-        address: &'a str,
-    ) -> futures_util::future::BoxFuture<'a, roka_core::Result<()>> {
-        Box::pin(async move {
-            let caller = roka_core::Caller::system("mail");
-            let action = roka_core::Action::new("mail.bounced");
-            cx.transaction(&caller, &action, |tx| async move {
-                // Only where it is still his: he may have given another since.
-                let his = roka_accounts::address_of_account(&tx, account).await?;
-                if his.is_some_and(|(at, _)| at.eq_ignore_ascii_case(address)) {
-                    crate::letters::address_bounced(&tx, address).await?;
-                }
-                Ok(())
-            })
-            .await
-        })
+    #[tokio::test]
+    async fn one_part_that_ends_ends_all_of_it() {
+        let mut goes_on = tokio::spawn(pending::<()>());
+        let all = [&mut goes_on];
+        assert!(!super::ended_by_itself(ready(()), all.into_iter()).await);
+        let mut gone = tokio::spawn(async { panic!("planted") });
+        let all = [&mut goes_on, &mut gone];
+        assert!(super::ended_by_itself(pending(), all.into_iter()).await);
+        assert!(gone.is_finished());
     }
 }

@@ -13,16 +13,16 @@ use axum::{
     routing::post as axum_post,
 };
 use jiff::SignedDuration;
-use roka_core::{Caller, Refusal, Result, Way};
+use roka_core::{Caller, Error, Refusal, Result, Way};
 use roka_notices::{Notice, Notify as _};
-use roka_web::{Asked, Endpoint, Served, Server, Visit};
+use roka_web::{Asked, Endpoint, Problem, Served, Server, Visit};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::waiting::{self, Waiting};
 
-/// The versions of MCP it speaks, the newest first.
-const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
+/// The versions of MCP it speaks, the newest first. Those before had several messages in one request, which it does not take.
+const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18"];
 /// How much of an answer an assistant is given.
 const MOST: usize = 100 << 10;
 /// How long a change waits for the person.
@@ -36,20 +36,25 @@ pub(crate) fn router() -> Router {
     Router::new().route("/mcp", axum_post(message).get(no_stream).delete(no_stream))
 }
 
+/// For the description of the interface.
+pub(crate) fn described() -> Value {
+    json!({
+        "operationId": "assistants.mcp",
+        "description": "The door for AI assistants: the Model Context Protocol, one message a request.",
+        "tags": ["assistants"],
+        "security": [{"key": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}}},
+        "responses": {
+            "200": {"description": "The answer to the message.", "content": {"application/json": {"schema": {"type": "object"}}}},
+            "202": {"description": "Heard: it wants no answer."},
+            "default": roka_web::refused(),
+        },
+    })
+}
+
 /// No stream of messages from here: each answer comes with its question.
 async fn no_stream() -> Response {
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
-}
-
-/// Nobody, or not an assistant: where it finds how to be let in.
-fn who_are_you(visit: &Visit) -> Response {
-    let base = visit
-        .context()
-        .shared::<roka_accounts::Accounts>()
-        .map(|a| a.settings().public_url.trim_end_matches('/').to_owned())
-        .unwrap_or_default();
-    let said = format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource\"");
-    (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, said)]).into_response()
 }
 
 fn answer(id: &Value, result: Value) -> Response {
@@ -63,7 +68,8 @@ fn error(id: &Value, code: i64, message: &str) -> Response {
 
 async fn message(visit: Visit, body: Bytes) -> Response {
     if visit.caller().way != Way::Assistant {
-        return who_are_you(&visit);
+        // Nobody, or not an assistant: the door says with it where he finds how to be let in.
+        return Problem::from(Refusal::not_signed_in()).into_response();
     }
     let Ok(said) = serde_json::from_slice::<Value>(&body) else {
         return error(&Value::Null, -32700, "not JSON");
@@ -100,7 +106,7 @@ async fn message(visit: Visit, body: Bytes) -> Response {
         "ping" => answer(&id, json!({})),
         "tools/list" => match tools(&visit) {
             Ok(tools) => answer(&id, json!({ "tools": tools })),
-            Err(e) => error(&id, -32603, &e.to_string()),
+            Err(e) => broken(&id, e),
         },
         "tools/call" => {
             let name = params
@@ -114,11 +120,17 @@ async fn message(visit: Visit, body: Bytes) -> Response {
             match call(&visit, name, arguments).await {
                 Ok(Some(result)) => answer(&id, result),
                 Ok(None) => error(&id, -32602, "no such tool, or not given"),
-                Err(e) => error(&id, -32603, &e.to_string()),
+                Err(e) => broken(&id, e),
             }
         }
         _ => error(&id, -32601, "no such method"),
     }
+}
+
+/// What went wrong with us is for our log: he is told the number it is found under there, as over HTTP.
+fn broken(id: &Value, e: Error) -> Response {
+    let said = Problem(e).json();
+    error(id, -32603, &String::from_utf8_lossy(&said))
 }
 
 fn server(visit: &Visit) -> Result<Arc<Server>> {
@@ -225,7 +237,7 @@ async fn call(visit: &Visit, name: &str, arguments: Value) -> Result<Option<Valu
     };
     if tool.reads() {
         let (status, body) = match tool.run(&server, caller.clone(), &asked, None).await {
-            Ok(done) => done,
+            Ok(came) => (came.status, came.body),
             Err(error) => problem(error),
         };
         return Ok(Some(data(status, &body)));
@@ -268,13 +280,7 @@ async fn call(visit: &Visit, name: &str, arguments: Value) -> Result<Option<Valu
             }
         })
         .await?;
-    let base = visit
-        .context()
-        .shared::<roka_accounts::Accounts>()?
-        .settings()
-        .public_url
-        .trim_end_matches('/')
-        .to_owned();
+    let base = crate::oauth::base(visit.context())?;
     Ok(Some(json!({
         "content": [{"type": "text", "text": format!("Not done yet: it waits ten minutes at most for the person to confirm it at {base}/assistant/waiting/{id}. Ask {OUTCOME} with the id {id} what became of it.")}],
         "structuredContent": {"waiting": id, "until": visit.context().now() + WAITS},

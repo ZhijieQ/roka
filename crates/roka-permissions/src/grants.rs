@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, Choice, Event, Fault, Id, Outcome, Permission, Reader, Record, Refusal, Result, Role,
-    Schema, Scope, Tx, check, refuse,
+    Account, Choice, Event, Id, Outcome, Permission, Reader, Record, Refusal, Result, Role, Schema,
+    Scope, Tx, check, refuse,
 };
 use roka_web::{Created, Json, Path, Query};
 use serde::{Deserialize, Serialize};
@@ -104,6 +104,9 @@ impl Permit for Tx {
         let scope = scope.into();
         let (scope, kind, id, _) = parts(&scope);
         let role = role.name;
+        if role == ADMINISTRATOR.name && scope == "everything" {
+            keep_one_administrator(self, account).await?;
+        }
         let gone = self
             .execute(
                 "DELETE FROM roka_permissions.grant WHERE account_id = $1 AND role = $2 AND scope = $3 AND place_kind IS NOT DISTINCT FROM $4 AND place_id IS NOT DISTINCT FROM $5",
@@ -111,9 +114,6 @@ impl Permit for Tx {
             )
             .await?;
         if gone > 0 {
-            if role == ADMINISTRATOR.name {
-                keep_one_administrator(self, account).await?;
-            }
             let detail = json!({"role": role, "scope": scope, "place_kind": kind, "place_id": id});
             audited(self, "permissions.take_role", account, detail);
         }
@@ -246,7 +246,8 @@ pub(crate) struct WhichGrants {
     /// Those of this account.
     account: Option<Id<Account>>,
     /// Those of these accounts, with commas between: at most a hundred.
-    accounts: Option<String>,
+    #[check(length = ..=100)]
+    accounts: Option<Vec<Id<Account>>>,
     /// Those in this place, with its kind.
     place_kind: Option<String>,
     place_id: Option<Uuid>,
@@ -270,10 +271,9 @@ pub(crate) async fn grants(
 ) -> Result<Json<GrantPage>> {
     db.require_anywhere(MANAGE_GRANTS)?;
     let reach = db.reach(MANAGE_GRANTS);
-    let several = which.accounts.as_deref().map(ids).transpose()?;
-    let (mut kinds, mut ids) = (Vec::new(), Vec::new());
-    for (kind, places) in reach.places {
-        kinds.extend(std::iter::repeat_n(kind, places.len()));
+    let (mut kinds, mut ids) = (Vec::<&str>::new(), Vec::<Uuid>::new());
+    for (kind, places) in &reach.places {
+        kinds.extend(std::iter::repeat_n(kind.as_str(), places.len()));
         ids.extend(places);
     }
     let sql = format!(
@@ -291,7 +291,7 @@ pub(crate) async fn grants(
                 &which.place_kind,
                 &which.place_id,
                 &which.after,
-                &several,
+                &which.accounts,
             ],
         )
         .await?;
@@ -301,21 +301,9 @@ pub(crate) async fn grants(
     Ok(Json(GrantPage { data, next }))
 }
 
-/// The ids of `a,b`.
-fn ids(said: &str) -> Result<Vec<Uuid>> {
-    let ids: Vec<Uuid> = said
-        .split(',')
-        .map(str::parse)
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|_| Refusal::invalid(vec![Fault::new("accounts", "invalid")]))?;
-    if ids.len() > PAGE {
-        return Err(Refusal::invalid(vec![Fault::new("accounts", "too_long")]).into());
-    }
-    Ok(ids)
-}
-
 /// A role to be given to somebody who is said elsewhere.
 #[derive(Clone, Debug, Serialize, Deserialize, Schema, Record)]
+#[schema(name = "GivenRole")]
 pub struct Given {
     pub role: String,
     pub scope: Over,
@@ -329,6 +317,7 @@ pub struct Given {
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "GiveRole")]
 pub(crate) struct Give {
     account_id: Id<Account>,
     role: String,
@@ -358,8 +347,9 @@ struct Asked<'a> {
 }
 
 /// Refuses where the caller may not give or take this: he has to give roles there, and to hold there himself whatever is in the
-/// role; where it is to count in the places within too, there as well. Only an administrator makes another.
-async fn may_give(tx: &Tx, asked: &Asked<'_>) -> Result<Vec<Permission>> {
+/// role; where it is to count in the places within too, there as well. Only an administrator makes another. What is in the role, and
+/// what he has to hold for it.
+async fn may_give(tx: &Tx, asked: &Asked<'_>) -> Result<(InRole, Vec<Permission>)> {
     let all: Arc<Permissions> = tx.shared()?;
     let place = match (asked.scope, asked.place) {
         (Over::Place, Some((kind, id))) => {
@@ -412,7 +402,7 @@ async fn may_give(tx: &Tx, asked: &Asked<'_>) -> Result<Vec<Permission>> {
         // Held only by who holds every permission, those that nobody has named yet too.
         let one = Permission::new("permissions.all", "Everything");
         tx.require_everywhere(one)?;
-        return Ok(vec![one]);
+        return Ok((role, vec![one]));
     }
     let mut needed = vec![MANAGE_GRANTS];
     for name in &role.permissions {
@@ -427,7 +417,7 @@ async fn may_give(tx: &Tx, asked: &Asked<'_>) -> Result<Vec<Permission>> {
         holds(permission)?;
         needed.push(permission);
     }
-    Ok(needed)
+    Ok((role, needed))
 }
 
 #[derive(Record)]
@@ -454,7 +444,7 @@ async fn lasts(
     let all: Arc<Permissions> = tx.shared()?;
     let mine: Vec<Mine> = tx
         .all(
-            "SELECT g.scope, g.place_kind, g.place_id, g.below, g.until, r.everything, r.permissions FROM roka_permissions.grant g JOIN roka_permissions.role r ON r.name = g.role WHERE g.account_id = $1 AND (g.until IS NULL OR g.until > $2)",
+            "SELECT g.scope, g.place_kind, g.place_id, g.below, g.until, r.everything, r.permissions FROM roka_permissions.grant g JOIN roka_permissions.role r ON r.name = g.role AND r.disabled_at IS NULL WHERE g.account_id = $1 AND (g.until IS NULL OR g.until > $2)",
             &[&me, &tx.now()],
         )
         .await?;
@@ -498,22 +488,13 @@ async fn lasts(
     Ok(least)
 }
 
-/// Refuses a role that would do nothing in that place, for none of its permissions can be held there.
-async fn does_something(tx: &Tx, asked: &Asked<'_>) -> Result<()> {
+/// Refuses a role that is not for one place: none of its permissions can be held there, or it is that of who can do everything.
+fn for_place(all: &Permissions, asked: &Asked<'_>, role: &InRole) -> Result<()> {
     let Some((kind, _)) = asked.place else {
         return Ok(());
     };
-    let all: Arc<Permissions> = tx.shared()?;
-    let role: InRole = tx
-        .one(
-            "SELECT everything, permissions FROM roka_permissions.role WHERE name = $1",
-            &[&asked.role],
-        )
-        .await?;
-    check(
-        role.everything || role.permissions.is_empty() || all.any_held_in(&role.permissions, kind),
-        "role_not_for_place",
-    )
+    let there = role.permissions.is_empty() || all.any_held_in(&role.permissions, kind);
+    check(!role.everything && there, "role_not_for_place")
 }
 
 pub(crate) async fn give(tx: Tx, Json(input): Json<Give>) -> Result<Created<GrantRow>> {
@@ -547,8 +528,8 @@ async fn given_to(tx: &Tx, account: Id<Account>, input: &Given) -> Result<GrantR
         place,
         below,
     };
-    let needed = may_give(tx, &asked).await?;
-    does_something(tx, &asked).await?;
+    let (role, needed) = may_give(tx, &asked).await?;
+    for_place(&*tx.shared::<Permissions>()?, &asked, &role)?;
     check(
         input.until.is_none_or(|until| until > tx.now()),
         "until_has_passed",
@@ -564,6 +545,10 @@ async fn given_to(tx: &Tx, account: Id<Account>, input: &Given) -> Result<GrantR
     };
     if longer {
         return Err(Refusal::not_allowed("longer_than_his", MANAGE_GRANTS.name).into());
+    }
+    // Given anew till a day, the one that was for good is no more.
+    if input.role == ADMINISTRATOR.name && input.until.is_some() {
+        keep_one_administrator(tx, account).await?;
     }
     let grant: GrantRow = tx
         .one(
@@ -609,7 +594,8 @@ pub(crate) async fn take_back(tx: Tx, Path(id): Path<Id<GrantRow>>) -> Result<()
             Some(no) if no.reason != "not_yours_to_give" => hidden().into(),
             Some(_) | None => error,
         })?;
-    if grant.role == ADMINISTRATOR.name {
+    if grant.role == ADMINISTRATOR.name && grant.scope == Over::Everything && grant.until.is_none()
+    {
         keep_one_administrator(&tx, grant.account_id).await?;
     }
     tx.execute("DELETE FROM roka_permissions.grant WHERE id = $1", &[&id])
@@ -619,7 +605,8 @@ pub(crate) async fn take_back(tx: Tx, Path(id): Path<Id<GrantRow>>) -> Result<()
     Ok(())
 }
 
-/// Refuses where nobody else could still do everything.
+/// Before the role of who can do everything goes from him, everywhere and for good as he has it: refused where he is the last who has
+/// it so.
 pub(crate) async fn keep_one_administrator(tx: &Tx, but: Id<Account>) -> Result<()> {
     // One after the other: two who take each other's away at once would leave none.
     tx.execute(
@@ -627,28 +614,18 @@ pub(crate) async fn keep_one_administrator(tx: &Tx, but: Id<Account>) -> Result<
         &[&ADMINISTRATOR.name],
     )
     .await?;
-    let another: bool = tx
+    let last: bool = tx
         .scalar(
-            "SELECT EXISTS (SELECT FROM roka_permissions.grant g JOIN roka_accounts.account a ON a.id = g.account_id WHERE g.role = $1 AND g.scope = 'everything' AND g.until IS NULL AND g.account_id <> $2 AND a.state = 'active')",
+            "SELECT coalesce(bool_and(g.account_id = $2), false) FROM roka_permissions.grant g JOIN roka_accounts.account a ON a.id = g.account_id WHERE g.role = $1 AND g.scope = 'everything' AND g.until IS NULL AND a.state = 'active'",
             &[&ADMINISTRATOR.name, &but],
         )
         .await?;
-    check(another, "last_administrator")
+    check(!last, "last_administrator")
 }
 
 impl Permissions {
     /// Refuses to let the last administrator go: for who closes or disables an account, or takes back all it holds.
     pub async fn may_go(tx: &Tx, account: Id<Account>) -> Result<()> {
-        let is: bool = tx
-            .scalar(
-                "SELECT EXISTS (SELECT FROM roka_permissions.grant WHERE account_id = $1 AND role = $2)",
-                &[&account, &ADMINISTRATOR.name],
-            )
-            .await?;
-        if is {
-            keep_one_administrator(tx, account).await
-        } else {
-            Ok(())
-        }
+        keep_one_administrator(tx, account).await
     }
 }

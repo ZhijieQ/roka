@@ -25,11 +25,11 @@ impl<D: AsRef<Reader>> Unchecked<'_, D> {
     }
     pub async fn find_maybe<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<Option<T>> {
         let db = self.db.as_ref();
-        db.find_one(which.into(), Sight::Whole, "").await
+        db.find_one(which.into(), Sight::Whole).await
     }
     pub async fn find_all<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<Vec<T>> {
         let db = self.db.as_ref();
-        db.find_them(which.into(), Sight::Whole, "").await
+        db.find_them(which.into(), Sight::Whole).await
     }
     pub async fn count<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<i64> {
         self.db

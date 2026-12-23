@@ -48,7 +48,7 @@ impl Schema for History {
                 "action": {"type": "string"},
                 "op": {"type": "string", "enum": ["insert", "update", "delete"]},
                 "account_id": Option::<Uuid>::schema(),
-                "way": {"type": "string", "description": "person, program, assistant or system"},
+                "way": {"type": "string", "enum": ["person", "program", "assistant", "system"]},
                 "changes": {"type": "object", "description": "By field: what it was and what it became. A field the caller does not see whole is left out.", "additionalProperties": {"type": "array"}},
                 "notes": {"type": "object", "description": "What was said of it as it was done, by name: why.", "additionalProperties": true}
             }}},

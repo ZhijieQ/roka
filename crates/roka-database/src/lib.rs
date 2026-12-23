@@ -5,14 +5,17 @@ mod migrate;
 mod open;
 mod pool;
 mod roles;
+mod tls;
 mod tx;
 
 pub use measure::{rows, trips, watch};
-pub use migrate::{File, KEPT, Set, behind, migrate, ran};
+pub use migrate::{File, KEPT, Set, ahead, behind, migrate, ran, what_blocks};
 pub use open::{listen, login_of, open, open_copy, single, single_at};
-pub use pool::{Connection, Pool};
+pub use pool::{Connection, Pool, Status};
 pub use roles::make;
 pub use tx::{Ask, Batch, Got, Mode, Param, Tx, sure};
+
+use std::time::Duration;
 
 pub use tokio_postgres::Client;
 
@@ -24,8 +27,12 @@ pub enum Error {
         doing: String,
         source: tokio_postgres::Error,
     },
-    #[error("{0}")]
-    Pool(#[from] pool::PoolError),
+    #[error("connect to the database: {}", said(.0))]
+    Connect(#[source] tokio_postgres::Error),
+    #[error("none of the {0} connections to the database came free within {1:?}")]
+    Busy(usize, Duration),
+    #[error("the database does not answer within {0:?}")]
+    Unreached(Duration),
     #[error("{0}")]
     Wrong(String),
 }
@@ -42,10 +49,8 @@ impl Error {
     /// What PostgreSQL said, if it did.
     pub fn db(&self) -> Option<&tokio_postgres::error::DbError> {
         match self {
-            Self::Database { source, .. } | Self::Pool(pool::PoolError::Backend(source)) => {
-                source.as_db_error()
-            }
-            Self::Pool(_) | Self::Wrong(_) => None,
+            Self::Database { source, .. } | Self::Connect(source) => source.as_db_error(),
+            Self::Busy(..) | Self::Unreached(_) | Self::Wrong(_) => None,
         }
     }
 
@@ -54,11 +59,25 @@ impl Error {
         self.db().map(tokio_postgres::error::DbError::code)
     }
 
+    /// Whether it goes well when the whole transaction is done once more: two stood in each other's way, or a table became another
+    /// under a statement prepared before.
+    pub fn is_well_again(&self) -> bool {
+        use tokio_postgres::error::SqlState;
+        let Self::Database { source, .. } = self else {
+            return false;
+        };
+        let ended = [
+            SqlState::T_R_DEADLOCK_DETECTED,
+            SqlState::T_R_SERIALIZATION_FAILURE,
+        ];
+        source.code().is_some_and(|code| ended.contains(code)) || is_another_table(source)
+    }
+
     /// Whether it could not be reached, or went away meanwhile: it may answer again in a moment, or another in its place.
     pub fn is_away(&self) -> bool {
         match self {
             Self::Database { source, .. } => is_away(source),
-            Self::Pool(_) => true,
+            Self::Connect(_) | Self::Busy(..) | Self::Unreached(_) => true,
             Self::Wrong(_) => false,
         }
     }
@@ -70,15 +89,27 @@ pub fn is_away(error: &tokio_postgres::Error) -> bool {
     use tokio_postgres::error::SqlState;
     match error.code() {
         // It is stopping, has crashed, is starting; or it is one that follows another now, and cannot be written.
-        Some(code) => [
-            SqlState::ADMIN_SHUTDOWN,
-            SqlState::CRASH_SHUTDOWN,
-            SqlState::CANNOT_CONNECT_NOW,
-            SqlState::READ_ONLY_SQL_TRANSACTION,
-        ]
-        .contains(code),
+        Some(code) => {
+            [
+                SqlState::ADMIN_SHUTDOWN,
+                SqlState::CRASH_SHUTDOWN,
+                SqlState::CANNOT_CONNECT_NOW,
+                SqlState::READ_ONLY_SQL_TRANSACTION,
+            ]
+            .contains(code)
+                || is_another_table(error)
+        }
         None => error.is_closed() || error.source().is_some_and(|e| e.is::<std::io::Error>()),
     }
+}
+
+/// A table is another than when the statement was prepared (an upgrade gave it a column): asked again it is prepared anew.
+pub(crate) fn is_another_table(error: &tokio_postgres::Error) -> bool {
+    // The same code says many other things.
+    error.code() == Some(&tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED)
+        && error
+            .as_db_error()
+            .is_some_and(|said| said.routine() == Some("RevalidateCachedQuery"))
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

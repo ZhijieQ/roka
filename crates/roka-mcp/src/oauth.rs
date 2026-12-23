@@ -13,7 +13,7 @@ use axum::{
 };
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use jiff::SignedDuration;
-use roka_core::{Action, Caller, Context, Id, Reader, Record, Refusal, Result, Schema, Tx, check};
+use roka_core::{Context, Due, Id, Reader, Record, Refusal, Result, Schema, Tx, check, clear_out};
 use roka_web::{Created, Json, Query, Served, Visit};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -30,13 +30,9 @@ const UNUSED: SignedDuration = SignedDuration::from_hours(90 * 24);
 /// The program of an assistant, for its id.
 pub enum Client {}
 
-fn base(cx: &Context) -> Result<String> {
-    let settings: Arc<roka_accounts::Accounts> = cx.shared()?;
-    Ok(settings
-        .settings()
-        .public_url
-        .trim_end_matches('/')
-        .to_owned())
+pub(crate) fn base(cx: &Context) -> Result<String> {
+    let accounts: Arc<roka_accounts::Accounts> = cx.shared()?;
+    Ok(accounts.settings().public_url.clone())
 }
 
 /// What is told before anybody signs in: where the assistant finds the rest.
@@ -52,6 +48,38 @@ pub(crate) fn router() -> Router {
             axum_get(authorization),
         )
         .route("/api/oauth/token", axum_post(token))
+}
+
+/// For the description of the interface, of what OAuth 2.1 itself says how it looks.
+pub(crate) fn described(which: &str) -> serde_json::Value {
+    let answer = json!({"description": "As the standard has it.", "content": {"application/json": {"schema": {"type": "object"}}}});
+    let mut all = json!({
+        "operationId": format!("assistants.{which}"),
+        "tags": ["assistants"],
+        "responses": {"200": answer},
+        "description": match which {
+            "token" => "A code, or a token to renew by, for tokens (OAuth 2.1).",
+            "resource" => "Who lets assistants in here (RFC 9728).",
+            _ => "Where an assistant asks to be let in (RFC 8414).",
+        },
+    });
+    if which == "token" {
+        all["requestBody"] = json!({"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+            "type": "object",
+            "required": ["grant_type", "client_id"],
+            "properties": {
+                "grant_type": {"type": "string", "enum": ["authorization_code", "refresh_token"]},
+                "client_id": {"type": "string", "format": "uuid"},
+                "code": {"type": "string"},
+                "code_verifier": {"type": "string"},
+                "redirect_uri": {"type": "string"},
+                "refresh_token": {"type": "string"},
+            },
+        }}}});
+        all["responses"]["400"] =
+            json!({"description": "No: `error` says why, as OAuth names it."});
+    }
+    all
 }
 
 async fn protected(visit: Visit) -> Response {
@@ -83,10 +111,14 @@ async fn authorization(visit: Visit) -> Response {
     }
 }
 
+/// What else the standard has (RFC 7591: `grant_types`, `scope`, `logo_uri` and more) is let be, as it says: the answer tells what
+/// the program gets.
 #[derive(Deserialize, Schema)]
+#[schema(open)]
 pub(crate) struct Registering {
+    /// What it calls itself; one that does not say is called by where it sends people back to.
     #[check(length = 1..=100)]
-    client_name: String,
+    client_name: Option<String>,
     /// Where the person is sent back with the code: https, or a loopback address of a program on his own machine.
     #[check(items = 1..=10)]
     redirect_uris: Vec<String>,
@@ -133,15 +165,17 @@ pub(crate) async fn register(
         )])
         .into());
     }
-    let (name, uris) = (input.client_name, input.redirect_uris);
+    let uris = input.redirect_uris;
+    let name = input.client_name.or_else(|| Some(goes_to(uris.first()?)));
+    let name: String = name.unwrap_or_default().chars().take(100).collect();
     let id = visit
         .transaction_as("assistants.register", |tx| {
-            let (name, uris) = (name.clone(), uris.clone());
+            let (name, uris) = (&name, &uris);
             async move {
                 let id = tx.new_id::<Client>();
                 tx.execute(
                     "INSERT INTO roka_mcp.client (id, name, redirect_uris, created_at) VALUES ($1, $2, $3, $4)",
-                    &[&id, &name, &uris, &tx.now()],
+                    &[&id, name, uris, &tx.now()],
                 )
                 .await?;
                 tx.about("client", id);
@@ -308,8 +342,8 @@ pub(crate) async fn yes(tx: Tx, Json(input): Json<Yes>) -> Result<Json<Back>> {
     }
     let code = hex::encode(rand::random::<[u8; 32]>());
     tx.execute(
-        "INSERT INTO roka_mcp.code (digest, client_id, account_id, redirect_uri, challenge, tools, until) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        &[&roka_accounts::digest(&code), &asking.client_id, &me, &asking.redirect_uri, &asking.code_challenge, &input.tools, &(tx.now() + CODE)],
+        "INSERT INTO roka_mcp.code (digest, client_id, account_id, redirect_uri, challenge, tools, until, said_in) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        &[&roka_accounts::digest(&code), &asking.client_id, &me, &asking.redirect_uri, &asking.code_challenge, &input.tools, &(tx.now() + CODE), &tx.caller().session],
     )
     .await?;
     tx.execute(
@@ -335,6 +369,7 @@ struct Code {
     redirect_uri: String,
     challenge: String,
     tools: Vec<String>,
+    said_in: Vec<u8>,
     name: String,
 }
 
@@ -402,7 +437,7 @@ async fn by_code(
                 // Good once: taken as it is read. Shown again, what it was taken for ends too (OAuth 2.1).
                 let found: Option<Code> = tx
                     .maybe(
-                        "WITH taken AS (UPDATE roka_mcp.code SET session_id = '00000000-0000-0000-0000-000000000000' WHERE digest = $1 AND until > $2 AND session_id IS NULL RETURNING *) SELECT t.client_id, t.account_id, t.redirect_uri, t.challenge, t.tools, c.name FROM taken t JOIN roka_mcp.client c ON c.id = t.client_id",
+                        "WITH taken AS (UPDATE roka_mcp.code SET session_id = '00000000-0000-0000-0000-000000000000' WHERE digest = $1 AND until > $2 AND session_id IS NULL RETURNING *) SELECT t.client_id, t.account_id, t.redirect_uri, t.challenge, t.tools, t.said_in, c.name FROM taken t JOIN roka_mcp.client c ON c.id = t.client_id",
                         &[&roka_accounts::digest(&code), &tx.now()],
                     )
                     .await?;
@@ -418,7 +453,9 @@ async fn by_code(
                 if found.client_id != client || found.redirect_uri != redirect || found.challenge != challenge {
                     return Ok(None);
                 }
-                let given = roka_accounts::let_in_assistant(&tx, found.account_id, client, &found.name, &found.tools).await?;
+                let said_in = found.said_in;
+                let given = roka_accounts::let_in_assistant(&tx, (found.account_id, said_in), client, &found.name, &found.tools).await?;
+                let Some(given) = given else { return Ok(None) };
                 tx.execute(
                     "UPDATE roka_mcp.code SET session_id = $2 WHERE digest = $1",
                     &[&roka_accounts::digest(&code), &given.session],
@@ -431,36 +468,24 @@ async fn by_code(
 }
 
 /// Lets go of codes nobody took.
-pub(crate) async fn forget_codes(cx: Context) -> Result<()> {
-    cx.transaction(
-        &Caller::system("assistants"),
-        &Action::new("assistants.forget_codes"),
-        |tx| async move {
-            tx.execute("DELETE FROM roka_mcp.code WHERE until < $1", &[&tx.now()])
-                .await?;
-            Ok(())
-        },
-    )
-    .await
+pub(crate) async fn forget_codes(due: Due) -> Result<()> {
+    let cx = due.context();
+    clear_out(cx, "roka_mcp.code", "until < $1", &[&cx.now()]).await?;
+    Ok(())
 }
 
 /// Lets go of programs nobody let in within a day, and of those nobody has in any more, long after: anybody may say he is one, and
 /// one that comes again says it again.
-pub(crate) async fn forget_clients(cx: Context) -> Result<()> {
-    cx.transaction(
-        &Caller::system("assistants"),
-        &Action::new("assistants.forget_clients"),
-        |tx| async move {
-            tx.execute(
-                "DELETE FROM roka_mcp.client c WHERE CASE WHEN let_in_at IS NULL THEN created_at < $1 ELSE let_in_at < $2 END
-                   AND NOT EXISTS (SELECT FROM roka_mcp.code WHERE client_id = c.id) AND NOT EXISTS (SELECT FROM roka_accounts.session WHERE client_id = c.id)",
-                &[&(tx.now() - NEW), &(tx.now() - UNUSED)],
-            )
-            .await?;
-            Ok(())
-        },
+pub(crate) async fn forget_clients(due: Due) -> Result<()> {
+    let cx = due.context();
+    clear_out(
+        cx,
+        "roka_mcp.client",
+        "CASE WHEN let_in_at IS NULL THEN created_at < $1 ELSE let_in_at < $2 END AND NOT EXISTS (SELECT FROM roka_mcp.code WHERE client_id = client.id) AND NOT EXISTS (SELECT FROM roka_accounts.session WHERE client_id = client.id)",
+        &[&(cx.now() - NEW), &(cx.now() - UNUSED)],
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -166,7 +166,7 @@ async fn rename(
     let sent = input.weight.map(|_| "weight");
     let mut it = tx.lock(id, renaming().given(sent)).await?;
     it.name = input.name;
-    tx.save(&it).await?;
+    tx.save(&mut it).await?;
     Ok(Json(it))
 }
 
@@ -238,7 +238,7 @@ async fn what_is_done_and_not_his_to_see_any_more_is_answered_with_nothing() {
     let hand = async |tx: Tx, Path(id): Path<Id<Handed>>, Json(to): Json<Renamed>| {
         let mut it: Handed = tx.lock(id, Operation::new("hand", anyone())).await?;
         it.name = to.name;
-        tx.save(&it).await?;
+        tx.save(&mut it).await?;
         Ok(tx.open_maybe(id).await?.map(Json))
     };
     let module = Module::new("handing").resource::<Handed>().routes([post(

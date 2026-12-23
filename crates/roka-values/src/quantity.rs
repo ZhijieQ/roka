@@ -99,7 +99,7 @@ pub struct Same {
 
 /// What is done with what does not come out even.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Round {
+pub enum Rounding {
     /// The half away from zero.
     Nearest,
     /// Away from zero: how many cases it takes.
@@ -175,7 +175,7 @@ impl Units {
         quantity: &Quantity,
         to: &str,
         places: u32,
-        round: Round,
+        round: Rounding,
     ) -> Result<Quantity, Unfit> {
         let ratio = if quantity.unit == to {
             Ratio::ONE
@@ -195,10 +195,10 @@ impl Units {
                 Ratio::new(digits, ratio.den).times(Ratio::new(ratio.num, 1).times(ten)?)?;
             let (n, d) = (whole.num, whole.den);
             let amount = match round {
-                Round::Nearest => over(n, d),
-                Round::Down => n / d,
-                Round::Up if n % d == 0 => n / d,
-                Round::Up => n / d + n.signum(),
+                Rounding::Nearest => over(n, d),
+                Rounding::Down => n / d,
+                Rounding::Up if n % d == 0 => n / d,
+                Rounding::Up => n / d + n.signum(),
             };
             Decimal::of_parts(amount, places)
         };
@@ -304,7 +304,7 @@ mod tests {
             turned.map(|q| q.amount.to_string())
         };
         let near =
-            |amount, from, to, places| turn(amount, from, to, places, Round::Nearest).unwrap();
+            |amount, from, to, places| turn(amount, from, to, places, Rounding::Nearest).unwrap();
         assert_eq!(near("1.5", "kg", "g", 0), "1500");
         assert_eq!(near("1", "lb", "g", 5), "453.59237");
         assert_eq!(near("453.59237", "g", "lb", 3), "1.000");
@@ -320,20 +320,20 @@ mod tests {
             ("-25", "-3", "-2", "-2"),
         ] {
             let cases = |round| turn(amount, "piece", "case", 0, round).unwrap();
-            let got = [Round::Up, Round::Down, Round::Nearest].map(cases);
+            let got = [Rounding::Up, Rounding::Down, Rounding::Nearest].map(cases);
             assert_eq!(got, [up, down, nearest], "{amount}");
         }
         assert!(matches!(
-            turn("1", "kg", "piece", 0, Round::Up),
+            turn("1", "kg", "piece", 0, Rounding::Up),
             Err(Unfit::Unknown(..))
         ));
         assert!(matches!(
-            turn("1", "kg", "m", 0, Round::Up),
+            turn("1", "kg", "m", 0, Rounding::Up),
             Err(Unfit::Unknown(..))
         ));
         let most = "9999999999999999999999999999";
-        assert_eq!(turn(most, "kg", "g", 0, Round::Up), Err(Unfit::TooLarge));
-        assert_eq!(turn("1", "kg", "g", 60, Round::Up), Err(Unfit::TooLarge));
+        assert_eq!(turn(most, "kg", "g", 0, Rounding::Up), Err(Unfit::TooLarge));
+        assert_eq!(turn("1", "kg", "g", 60, Rounding::Up), Err(Unfit::TooLarge));
     }
 
     #[test]

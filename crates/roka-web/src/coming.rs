@@ -25,7 +25,7 @@ use tokio::{
 use crate::Problem;
 
 /// How long one request is worked on at most; waiting for its sender does not count.
-const LONGEST: Duration = Duration::from_mins(1);
+pub(crate) const LONGEST: Duration = Duration::from_mins(1);
 /// A body is mostly there with its head or right behind it: so long the place is kept.
 const RIGHT_BEHIND: Duration = Duration::from_millis(10);
 /// A sender who stops for so long is not waited for.
@@ -46,6 +46,7 @@ enum Cut {
 
 /// What a request has of the gate, and what is known of its sender.
 pub(crate) struct Coming {
+    begun: Instant,
     gate: Arc<Gate>,
     what: What,
     kept: Arc<Semaphore>,
@@ -75,9 +76,27 @@ impl Coming {
     }
 
     /// How long its sender has been waited for.
-    fn waited(&self) -> Duration {
+    pub(crate) fn waited(&self) -> Duration {
         let s = self.state();
         s.waited + s.waits_since.map_or(Duration::ZERO, |at| at.elapsed())
+    }
+
+    /// How much longer it is worked on.
+    pub(crate) fn left(&self) -> Duration {
+        LONGEST.saturating_sub(self.begun.elapsed().saturating_sub(self.waited()))
+    }
+
+    /// Its place is another's while something elsewhere is waited for. Afterwards it has one again or, where there is none, goes on
+    /// all the same: what was done elsewhere is not to be thrown away.
+    pub(crate) async fn aside<O>(&self, other: impl Future<Output = O>) -> O {
+        let pass = self.state().pass.take();
+        let had = pass.is_some();
+        drop(pass);
+        let done = other.await;
+        if had && let Ok(pass) = self.gate.enter(self.what).await {
+            self.state().pass = Some(pass);
+        }
+        done
     }
 
     fn cut(&self, why: Cut) -> Cut {
@@ -183,12 +202,12 @@ pub(crate) async fn worked_on<F: Future<Output = Response>>(
     work: impl FnOnce(Request) -> F,
 ) -> Response {
     let coming = Arc::new(Coming {
+        begun: Instant::now(),
         gate: gate.clone(),
         what,
         kept: kept.clone(),
         state: Mutex::default(),
     });
-    let begun = Instant::now();
     if let Err(why) = coming.enter().await {
         return refused(why);
     }
@@ -200,12 +219,11 @@ pub(crate) async fn worked_on<F: Future<Output = Response>>(
                 let some = coming.next(&mut body).await?;
                 anyhow::Ok(some.map(|some| (some, (body, coming))))
             }));
-        request.extensions_mut().insert(coming.clone());
     }
+    request.extensions_mut().insert(coming.clone());
     let mut work = pin!(work(request));
     let response = loop {
-        let worked = begun.elapsed().saturating_sub(coming.waited());
-        let left = LONGEST.saturating_sub(worked);
+        let left = coming.left();
         if left.is_zero() {
             return Problem::from(Refusal::new(503, "took_too_long")).into_response();
         }

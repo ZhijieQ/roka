@@ -17,7 +17,7 @@ use std::{
 use roka::{
     prelude::*,
     streams::{Kept, Message, Streams},
-    tasks::{Failed, Job, No, Side, Task},
+    tasks::{Failed, Job, No, Side, Task, Twice},
 };
 use roka_testing::{Answer, SignedDuration, TestApp, Value, json};
 use tokio::sync::Notify;
@@ -86,8 +86,8 @@ impl Task for Calls {
     const AGAIN: &'static [Duration] = &[Duration::from_mins(1)];
     async fn run(self, job: Job) -> Result<()> {
         let bank: Arc<Bank> = job.shared()?;
-        job.call(&bank.0, || async {
-            Err::<(), _>(No::Broken(std::io::Error::other("503").into()))
+        job.call(&bank.0, Twice::InIt, || async {
+            Err::<(), _>(No::Unknown(std::io::Error::other("503").into()))
         })
         .await
     }
@@ -203,9 +203,11 @@ async fn one_that_ends_the_program_is_not_taken_up_for_ever() {
 #[tokio::test]
 async fn what_is_tried_again_by_itself_is_seen_and_can_be_tried_at_once() {
     let bank = Bank(Side::new("bank", Duration::from_secs(1)));
-    let failing = Module::new("rounds").every(Duration::from_hours(1), "ends.round", |_| async {
-        Err(std::io::Error::other("no paper").into())
-    });
+    let failing = Module::new("ends").round(Round::every(
+        Duration::from_hours(1),
+        "ends.round",
+        |_| async { Err(std::io::Error::other("no paper").into()) },
+    ));
     let app = with(app().module(failing).share(bank), "calls").await;
     let ann = app.admin().await;
     let seen = || async { ann.get("/api/tasks/failing").await.ok()["data"].clone() };
@@ -376,7 +378,10 @@ async fn while_the_other_side_is_down_no_try_is_used_up() {
     let app = with(app().share(bank), "calls").await;
     let bank: Arc<Bank> = app.context().shared().unwrap();
     // Down for so long that it is not called.
-    let down = || bank.0.call(None, || async { Err::<(), _>(No::Broken(())) });
+    let down = || {
+        bank.0
+            .call(None, || async { Err::<(), _>(No::Unknown(())) })
+    };
     while !matches!(down().await, Err(Failed::Shut)) {}
     for _ in 0..5 {
         app.work().await;
@@ -447,10 +452,13 @@ fn says_and_hears(kept: &Kept, took: &Arc<Mutex<Vec<String>>>, bad: &Arc<AtomicU
     let ear = Ear::new("heard", "ends", move |_, all| {
         let (took, bad) = (took.clone(), bad.clone());
         async move {
-            if bad.load(Ordering::SeqCst) == 1 && all.iter().any(|m| m.key == "bad") {
+            if bad.load(Ordering::SeqCst) == 1 && all.iter().any(|m| m.key.ends_with(b"bad")) {
                 return Err(refuse("bad"));
             }
-            took.lock().unwrap().extend(all.into_iter().map(|m| m.key));
+            took.lock().unwrap().extend(
+                all.iter()
+                    .map(|m| m.key_in_words().unwrap().replace('\0', "")),
+            );
             Ok(())
         }
     });
@@ -511,8 +519,9 @@ async fn one_that_cannot_be_taken_in_waits_for_a_person_and_is_taken_in_once() {
         kept.tell(
             "heard",
             Message {
-                mark: Some(key.to_owned()),
-                key: key.to_owned(),
+                // Neither need be words, nor what the database keeps as such.
+                mark: Some([key.as_bytes(), b"\xff\0"].concat()),
+                key: [b"\0", key.as_bytes()].concat(),
                 body: b"\xff\0".to_vec(),
             },
         );

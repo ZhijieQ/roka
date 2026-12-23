@@ -87,6 +87,7 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
         #[automatically_derived]
         impl #private::Single for #name {
             const FEW: bool = true;
+            const WORDS: &'static [&'static str] = &[#(#words),*];
             fn parse(raw: &str) -> ::std::option::Option<Self> {
                 raw.parse().ok()
             }

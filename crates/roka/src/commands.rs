@@ -4,26 +4,34 @@ use std::io::{BufRead, IsTerminal};
 
 use anyhow::{Context as _, anyhow, bail, ensure};
 use roka_accounts::first_administrator;
-use roka_core::{Action, Caller, Migrations, Reader, Scope};
+use roka_core::{Account, Action, Caller, Id, Migrations, Reader, Scope};
 use roka_database::Set;
 use roka_permissions::{ADMINISTRATOR, Permit};
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::{App, EnvSetting, Program, Settings, settings::ALL};
+use crate::{App, EnvSetting, Program, Settings, clock::Does, settings::ALL};
 
 const HELP: &str = "what there is to do:
   serve                 answer requests and do what is due (what is done where nothing is said)
   prepare               make the logins and the database as the addresses say, with APP_DATABASE_URL_ADMIN
   migrate               bring the tables to what this program needs, with APP_DATABASE_URL_OWNER
   admin <login>         make the first administrator, with the password on stdin; a login with an @ is an address
+  seed <name>           fill a new database by a seed of the system, to look at; only in development. No name: which there are
   check                 read the settings, and look whether the database is as this program needs it
+  tables [<kind>]       write the tables of a kind of record, or of all, as a migration would make them: a draft to go through
   openapi               write the description of the interface (OpenAPI 3.1)
+  openapi --since <released.json>    what of it was taken away, renamed or made required since that one was written: any fails
+  client                write the interface as a client in TypeScript, one file with all its types
   parts                 write what the system is made of, as JSON: operations and who may, records, settings, notices, rounds, tasks
   env                   write all settings with what they are, and new keys: the beginning of a .env
   keys rewrap           seal anew by the first key of APP_KEYS what older ones sealed
+  rounds                list what is done by the clock: when each is due, and how it last went
+  rounds now|pause|resume|skip <name> <who> <why>    have one done now, have it wait, let it go on, pass over the time that is due
   tasks                 list the tasks that wait for a person
   tasks retry <id> <who> <why>    try one again, from the last part of it that was done; with the name of a kind, all of it
   tasks drop <id> <who> <why>     give one up, or all of a kind
+  tasks kinds           how it stands with each kind of task: due, for later, under way, failing, given up, and whether it waits
+  tasks pause|resume <kind> <who> <why>    have a kind wait on all instances, let it go on
   ready [<url>]         whether the running program says it is ready: by default the one listening here (a health check)";
 
 pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
@@ -33,9 +41,14 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
             .enable_all()
             .build()
     };
+    // What a command warns of is said as it is while it serves: on stderr.
+    let _logs = match words.first() {
+        None | Some(&("serve" | "help" | "--help" | "-h" | "env" | "ready")) => None,
+        Some(_) => Some(roka_telemetry::start(None, app.name, app.version)?),
+    };
     match words.as_slice() {
         ["help" | "--help" | "-h"] => {
-            println!("{HELP}");
+            println!("{}", help(&app));
             Ok(())
         }
         ["env"] => {
@@ -46,10 +59,19 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
         ["prepare"] => works()?.block_on(prepare(&app)),
         ["migrate"] => works()?.block_on(migrate(&app)),
         ["admin", login] => works()?.block_on(admin(app, login)),
+        ["seed"] => {
+            app.seeds.iter().for_each(|seed| println!("{}", seed.name));
+            Ok(())
+        }
+        ["seed", name] => works()?.block_on(seed(app, name)),
         ["check"] => works()?.block_on(check(app)),
-        ["openapi"] => works()?.block_on(openapi(app)),
+        ["tables", rest @ ..] => works()?.block_on(tables(app, rest)),
+        ["openapi"] => works()?.block_on(openapi(app, None)),
+        ["openapi", "--since", released] => works()?.block_on(openapi(app, Some(released))),
+        ["client"] => works()?.block_on(client(app)),
         ["parts"] => works()?.block_on(parts(app)),
         ["keys", "rewrap"] => works()?.block_on(rewrap(app)),
+        ["rounds", rest @ ..] => works()?.block_on(rounds(app, rest)),
         ["tasks", rest @ ..] => works()?.block_on(tasks(app, rest)),
         ["ready"] => works()?.block_on(ready(None)),
         ["ready", url] => works()?.block_on(ready(Some(url))),
@@ -59,14 +81,15 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
             let rest = rest.iter().map(|w| (*w).to_owned()).collect();
             works()?.block_on((command.run)(app, rest))
         }
-        _ => {
-            let mut all = HELP.to_owned();
-            for command in &app.commands {
-                all.push_str(&format!("\n  {:<21} {}", command.usage, command.about));
-            }
-            bail!("{all}")
-        }
+        _ => bail!("{}", help(&app)),
     }
+}
+
+/// What there is to do, what the system adds with it.
+fn help(app: &App) -> String {
+    let own = app.commands.iter();
+    let own = own.map(|c| format!("\n  {:<21} {}", c.usage, c.about));
+    [HELP.to_owned()].into_iter().chain(own).collect()
 }
 
 /// Asks the running program whether it is ready, with nothing but the standard library: the image has no curl.
@@ -74,12 +97,14 @@ async fn ready(url: Option<&str>) -> anyhow::Result<()> {
     let at = match url {
         Some(url) => url.to_owned(),
         None => {
-            let listen = std::env::var("APP_LISTEN").unwrap_or_else(|_| ":8080".to_owned());
-            let port = listen
-                .rsplit_once(':')
-                .map_or(listen.as_str(), |(_, p)| p)
-                .to_owned();
-            format!("http://127.0.0.1:{port}/readyz")
+            let listens = Settings::listens();
+            let (host, port) = listens.rsplit_once(':').unwrap_or(("", &listens));
+            // One that listens everywhere listens here.
+            let host = match host {
+                "" | "0.0.0.0" | "[::]" => "127.0.0.1",
+                one => one,
+            };
+            format!("http://{host}:{port}/readyz")
         }
     };
     let rest = at
@@ -159,6 +184,7 @@ pub(crate) fn missed(migrations: &[Migrations]) -> Vec<String> {
 fn all_of(migrations: &[Migrations]) -> Vec<Migrations> {
     let mut all = vec![
         roka_core::MIGRATIONS,
+        roka_web::MIGRATIONS,
         roka_accounts::MIGRATIONS,
         roka_permissions::MIGRATIONS,
         roka_tasks::MIGRATIONS,
@@ -168,8 +194,6 @@ fn all_of(migrations: &[Migrations]) -> Vec<Migrations> {
     all.push(roka_streams::MIGRATIONS);
     #[cfg(feature = "files")]
     all.push(roka_files::MIGRATIONS);
-    #[cfg(feature = "mail")]
-    all.push(roka_mail::MIGRATIONS);
     #[cfg(feature = "hooks")]
     all.push(roka_hooks::MIGRATIONS);
     #[cfg(feature = "assistants")]
@@ -241,6 +265,30 @@ pub async fn migrate_at(app: &App, owner: &str, runs: &str) -> anyhow::Result<()
 }
 
 async fn admin(app: App, login: &str) -> anyhow::Result<()> {
+    let password = password_from_stdin()?;
+    let program = program(app).await?;
+    let made = program.first_administrator(login, &password).await?;
+    println!("{login} is administrator, account {made}");
+    Ok(())
+}
+
+async fn seed(app: App, name: &str) -> anyhow::Result<()> {
+    let mut settings = settings(&app)?;
+    // It asks for more in a moment than a person in a day, and by a clock that stands.
+    settings.rate = (u32::MAX, u32::MAX);
+    #[cfg(feature = "mail")]
+    let app = app.mailer(roka_mail::Mailer::Kept(std::sync::Mutex::default()));
+    let program = Program::new(app, settings).await?;
+    match program.seed(name).await? {
+        Some(password) => println!("done: everybody in it signs in with {password}"),
+        None => println!("the seed {name} is there already"),
+    }
+    Ok(())
+}
+
+/// The password a command is given: the first line of what is on stdin, so that it stands neither in a list of processes nor in what
+/// a shell remembers.
+pub fn password_from_stdin() -> anyhow::Result<String> {
     if std::io::stdin().is_terminal() {
         eprintln!("the password:");
     }
@@ -249,21 +297,25 @@ async fn admin(app: App, login: &str) -> anyhow::Result<()> {
         .lock()
         .read_line(&mut password)
         .context("the password on stdin")?;
-    let password = password.trim_end_matches(['\r', '\n']);
-    let program = program(app).await?;
-    program.check_tables().await?;
-    program
-        .permissions
-        .bring_up_to_date(&program.cx.write)
-        .await
-        .map_err(roka_core::Error::into_anyhow)?;
-    let made = first_administrator(&program.cx, login, password, |tx, account| {
-        Box::pin(tx.grant(account, &ADMINISTRATOR, Scope::Everything))
-    })
-    .await
-    .map_err(|e| anyhow!("{e}"))?;
-    println!("{login} is administrator, account {made}");
-    Ok(())
+    password.truncate(password.trim_end_matches(['\r', '\n']).len());
+    Ok(password)
+}
+
+impl Program {
+    /// Makes the first who can do everything, once the tables and the roles are as this program needs them; refused where there is one.
+    pub async fn first_administrator(
+        &self,
+        login: &str,
+        password: &str,
+    ) -> anyhow::Result<Id<Account>> {
+        self.check_tables().await?;
+        let roles = self.permissions.bring_up_to_date(&self.cx.write).await;
+        roles.map_err(roka_core::Error::into_anyhow)?;
+        let made = first_administrator(&self.cx, login, password, |tx, account| {
+            Box::pin(tx.grant(account, &ADMINISTRATOR, Scope::Everything))
+        });
+        made.await.map_err(roka_core::Error::into_anyhow)
+    }
 }
 
 async fn check(app: App) -> anyhow::Result<()> {
@@ -273,13 +325,12 @@ async fn check(app: App) -> anyhow::Result<()> {
         "ok   {} routes fit together",
         program.server.endpoints().len()
     );
-    program.check_tables().await?;
+    let loose = program.check_tables().await?;
     println!("ok   the tables are this program's");
-    let mut older = 0;
-    for place in program.cx.keys.places() {
-        older += crate::sealed_by_older(&program.cx, &place).await?;
+    for one in loose {
+        println!("--   {one}");
     }
-    match older {
+    match program.sealed_by_older().await? {
         0 => println!("ok   all that is sealed is sealed by the first key"),
         n => println!("--   {n} sealed by older keys: keys rewrap seals them by the first"),
     }
@@ -305,8 +356,7 @@ async fn check(app: App) -> anyhow::Result<()> {
 async fn rewrap(app: App) -> anyhow::Result<()> {
     let program = program(app).await?;
     let mut shut = 0;
-    for place in program.cx.keys.places() {
-        let done = crate::rewrap(&program.cx, &place).await?;
+    for (place, done) in program.seal_anew().await? {
         println!("{place}: {} sealed anew", done.rows);
         for id in &done.shut {
             println!("  {id}: no key there is opens it");
@@ -317,16 +367,84 @@ async fn rewrap(app: App) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn openapi(app: App) -> anyhow::Result<()> {
-    let program = program(app).await?;
+/// The tables as a migration would make them.
+async fn tables(app: App, rest: &[&str]) -> anyhow::Result<()> {
+    let program = Program::described(app).await?;
+    let mut names: Vec<_> = program.cx.kinds.all().map(|kind| kind.name).collect();
+    names.sort_unstable();
+    let asked = if rest.is_empty() { &names } else { rest };
+    let mut all = Vec::new();
+    for name in asked {
+        let draft = program.draft_of_tables(name);
+        let known = || format!("there is no kind {name}; there are {}", names.join(", "));
+        all.push(draft.with_context(known)?);
+    }
+    say(all.join("\n").trim_end());
+    Ok(())
+}
+
+async fn openapi(app: App, since: Option<&str>) -> anyhow::Result<()> {
+    let program = Program::described(app).await?;
     let all = program.server.describe(program.name, program.version);
-    say(&serde_json::to_string_pretty(&all)?);
+    let Some(released) = since else {
+        say(&serde_json::to_string_pretty(&all)?);
+        return Ok(());
+    };
+    let before = std::fs::read(released).with_context(|| released.to_owned())?;
+    let before = serde_json::from_slice(&before).with_context(|| released.to_owned())?;
+    let broken = crate::since::broken(&before, &all);
+    ensure!(
+        broken.is_empty(),
+        "whoever was made for {released} comes to harm:\n{}",
+        broken.join("\n")
+    );
+    println!("nothing that stands in {released} was taken away");
+    Ok(())
+}
+
+async fn client(app: App) -> anyhow::Result<()> {
+    let program = Program::described(app).await?;
+    say(program.client()?.trim_end());
     Ok(())
 }
 
 async fn parts(app: App) -> anyhow::Result<()> {
-    let program = program(app).await?;
+    let program = Program::described(app).await?;
     say(&serde_json::to_string_pretty(&program.parts()?)?);
+    Ok(())
+}
+
+async fn rounds(app: App, rest: &[&str]) -> anyhow::Result<()> {
+    let program = program(app).await?;
+    let (cx, all) = (&program.cx, &program.rounds);
+    let fail = |e: roka_core::Error| anyhow!("{e}");
+    all.known(cx).await.map_err(fail)?;
+    let (does, name, who, why) = match rest {
+        [] => {
+            let caller = Caller::system("command rounds");
+            let db = Reader::begin(cx, caller, Action::new("command.rounds")).await;
+            for one in all.seen(&db.map_err(fail)?).await.map_err(fail)? {
+                say(&one.to_string());
+            }
+            return Ok(());
+        }
+        ["now", name, who, why] => (Does::Now, name, who, why),
+        ["pause", name, who, why] => (Does::Pause, name, who, why),
+        ["resume", name, who, why] => (Does::Resume, name, who, why),
+        ["skip", name, who, why] => (Does::Skip, name, who, why),
+        _ => bail!("{HELP}"),
+    };
+    let (caller, said) = (
+        Caller::system(format!("{who}: {why}")),
+        format!("{who}: {why}"),
+    );
+    let action = Action::new(format!("rounds.{}", rest[0]));
+    let work = |tx| {
+        let said = said.clone();
+        async move { all.change(&tx, name, does, &said).await }
+    };
+    cx.transaction(&caller, &action, work).await.map_err(fail)?;
+    println!("{} done: {name}", rest[0]);
     Ok(())
 }
 
@@ -342,7 +460,8 @@ async fn tasks(app: App, rest: &[&str]) -> anyhow::Result<()> {
             if all.is_empty() {
                 println!("nothing waits for a person");
             }
-            for one in all {
+            for mut one in all {
+                roka_core::hide(&mut one.input);
                 println!(
                     "{}  {}  since {}\n  {}\n  {}",
                     one.id, one.name, one.at, one.input, one.failed
@@ -369,6 +488,40 @@ async fn tasks(app: App, rest: &[&str]) -> anyhow::Result<()> {
             println!("{what} done: {which}, {many}");
             Ok(())
         }
+        ["kinds"] => {
+            let caller = Caller::system("command tasks");
+            let db = Reader::begin(cx, caller, Action::new("command.tasks")).await;
+            for one in queue.stand(&db.map_err(fail)?).await.map_err(fail)? {
+                println!(
+                    "{}  due {}, later {}, under way {}, failing {}, given up {}",
+                    one.name, one.due, one.later, one.doing, one.failing, one.stopped
+                );
+                if let (Some(at), Some(why)) = (one.paused_at, one.paused_why) {
+                    println!("  waits since {at}: {why}");
+                }
+            }
+            Ok(())
+        }
+        [what @ ("pause" | "resume"), name, who, why] => {
+            let (caller, action) = (
+                Caller::system(format!("{who}: {why}")),
+                Action::new(format!("tasks.{what}")),
+            );
+            let why = format!("{who}: {why}");
+            let work = |tx| {
+                let why = why.clone();
+                async move {
+                    if *what == "pause" {
+                        queue.pause(&tx, name, &why).await
+                    } else {
+                        queue.resume(&tx, name, &why).await
+                    }
+                }
+            };
+            cx.transaction(&caller, &action, work).await.map_err(fail)?;
+            println!("{what} done: {name}");
+            Ok(())
+        }
         _ => bail!("{HELP}"),
     }
 }
@@ -380,7 +533,8 @@ fn env(app: &App) {
     let name = app.name;
     let _ = writeln!(
         out,
-        "# The settings of {name}: in the environment, and in development also in a .env beside the program."
+        "# The settings of {name}: in the environment, and in development also in a .env in the folder it runs in. Each may stand in a \
+         file instead, which <NAME>_FILE says."
     );
     for EnvSetting {
         name: setting,

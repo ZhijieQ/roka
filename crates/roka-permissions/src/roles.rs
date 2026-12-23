@@ -1,7 +1,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use jiff::Timestamp;
-use roka_core::{Reader, Record, Refusal, Result, ResultExt, Schema, Tx, changed, check, refuse};
+use roka_core::{
+    Reach, Reader, Record, Refusal, Result, ResultExt, Schema, Tx, changed, check, refuse,
+};
 use roka_web::{Created, Json, Path};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -10,43 +12,58 @@ use uuid::Uuid;
 use crate::{ADMINISTRATOR, MANAGE_GRANTS, MANAGE_ROLES, Permissions, store::changed_roles};
 
 #[derive(Serialize, Schema)]
+#[schema(name = "MyPermissions")]
 pub(crate) struct Mine {
     /// What he may do at all, for a page to draw its menu by. Whether he may do it with one record is said with the record.
     permissions: Vec<Reaches>,
+    /// Places, by their kind: each once, however many permissions reach just these.
+    places: Vec<BTreeMap<String, Vec<Uuid>>>,
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "PermissionReaches")]
 struct Reaches {
     name: String,
     /// Over everything there is.
     everything: bool,
     /// Over what is his own.
     own: bool,
-    /// In these places, by their kind.
-    places: BTreeMap<String, Vec<Uuid>>,
+    /// In places: which of `places`, counted from 0.
+    places: Option<usize>,
 }
 
 pub(crate) async fn mine(db: Reader) -> Result<Json<Mine>> {
     let all: Arc<Permissions> = db.shared()?;
     let held = &db.caller().held;
-    let each = held
-        .permissions(all.known.keys().copied())
-        .into_iter()
-        .map(|name| {
-            let reach = held.reach(name);
-            Reaches {
-                name: name.to_owned(),
-                everything: reach.everything,
-                own: reach.own,
-                places: reach.places.into_iter().collect(),
-            }
-        });
+    let names = held.permissions(all.known.keys().copied());
+    let reaches = held.reaches(&names);
+    let mut places: Vec<Arc<Reach>> = Vec::new();
+    let one = |(name, reach): (&str, Arc<Reach>)| Reaches {
+        name: name.to_owned(),
+        everything: reach.everything,
+        own: reach.own,
+        places: (!reach.places.is_empty()).then(|| {
+            let there = places.iter().position(|p| p.places == reach.places);
+            there.unwrap_or_else(|| {
+                places.push(reach);
+                places.len() - 1
+            })
+        }),
+    };
+    let permissions = names.into_iter().zip(reaches).map(one).collect();
+    let by_kind = |reach: Arc<Reach>| {
+        let each = reach.places.iter();
+        each.map(|(kind, ids)| (kind.clone(), ids.clone()))
+            .collect()
+    };
     Ok(Json(Mine {
-        permissions: each.collect(),
+        permissions,
+        places: places.into_iter().map(by_kind).collect(),
     }))
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "PermissionSeen")]
 pub(crate) struct Known {
     name: String,
     title: String,

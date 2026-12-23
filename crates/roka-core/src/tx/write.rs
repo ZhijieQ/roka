@@ -1,19 +1,30 @@
 //! Changing records: locked, made, saved and taken away, one or many in the same number of trips, each with its line in the audit.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::anyhow;
 use jiff::Timestamp;
 use roka_database::{Batch, Got, Param};
 use serde_json::{Map, Value as Json};
-use tokio_postgres::{Row, types::Type};
+use tokio_postgres::{
+    Row,
+    types::{Kind, Type},
+};
 use uuid::Uuid;
 
-use super::{Touched, locked, read::only_one};
+use super::{Before, Touched, locked, read::only_one};
 use crate::{
-    Column, Fault, Field, Operation, Params, Reader, Record, Refusal, Resource, Result, Rule,
-    Topic, Tx, Which, audit::difference, field::select, which::Sight,
+    Column, Fault, Field, Moves, Operation, Params, Reader, Record, Refusal, Resource, Result,
+    Rule, Topic, Tx, Which,
+    audit::difference,
+    field::select,
+    many::{MANY, Many},
+    record::{BytesMut, IsNull},
+    which::Sight,
 };
+
+/// So often it is tried to make or to lock what somebody else takes away meanwhile.
+const ROUNDS: usize = 5;
 
 /// Fields that together are of no two records: [`Tx::insert_or_lock`]. A column, or several: `(Stock::store_id, Stock::product_id)`.
 pub trait Key<T> {
@@ -36,9 +47,6 @@ macro_rules! keys {
 keys!(A 0, B 1);
 keys!(A 0, B 1, C 2);
 keys!(A 0, B 1, C 2, D 3);
-
-/// How the rows of a key are told apart: what is sent to the database for each of its columns.
-type KeyOf = Vec<Vec<u8>>;
 
 impl Reader {
     /// The types of the columns of a table, in the order of the fields of its rows.
@@ -68,19 +76,20 @@ impl Tx {
         self.hold_them(which.into(), Sight::His).await
     }
     pub(super) async fn hold_one<T: Resource>(&self, which: Which<T>, sight: Sight) -> Result<T> {
-        self.find_one(which, sight, " FOR SHARE")
-            .await?
-            .ok_or_else(|| Refusal::not_found().into())
+        let mut found = self.hold_them(which.only_one(), sight).await?;
+        only_one(&found)?;
+        found.pop().ok_or_else(|| Refusal::not_found().into())
     }
     pub(super) async fn hold_them<T: Resource>(
         &self,
         which: Which<T>,
         sight: Sight,
     ) -> Result<Vec<T>> {
-        let named = which.named();
-        let found = self.find_them(which, sight, " FOR SHARE").await?;
-        all_there(found.len(), named)?;
-        Ok(found)
+        let columns =
+            |params: &mut Params| Ok(select::<T>(self, params, false, sight == Sight::Whole));
+        let rows = self.kept(&which, sight, "FOR SHARE", columns).await?;
+        all_there(rows.len(), which.named())?;
+        Ok(rows.iter().map(T::read).collect::<Result<_, _>>()?)
     }
 
     /// Opens one to change it, if the rule lets the caller: 404 for what he does not see, 403 for what he sees and may not change.
@@ -129,37 +138,91 @@ impl Tx {
         why: Option<&'static str>,
     ) -> Result<Vec<T>> {
         const { is_written::<T>() };
-        let mut params = Params::default();
-        let meant = self.meant(&which, sight, &mut params)?;
-        let columns = self.asked_of(operation, sight, &mut params)?;
-        let table = T::TABLE;
-        let sql = if which.is_sorted() {
-            // Locked in the order of their ids all the same.
-            let first = if which.is_limited() {
-                format!(
-                    " AND id IN (SELECT id FROM {table} WHERE {meant}{})",
-                    which.tail()
-                )
-            } else {
-                String::new()
-            };
-            format!(
-                "WITH locked AS MATERIALIZED (SELECT {columns} FROM {table} WHERE {meant}{first} ORDER BY id FOR NO KEY UPDATE) SELECT * FROM locked ORDER BY {}",
-                which.order()
-            )
-        } else {
-            format!(
-                "SELECT {columns} FROM {table} WHERE {meant}{} FOR NO KEY UPDATE",
-                which.tail()
-            )
-        };
+        let columns = |params: &mut Params| self.asked_of(operation, sight, params);
         let rows = self
-            .rows_of(&sql, &params.refs().collect::<Vec<_>>())
+            .kept(&which, sight, "FOR NO KEY UPDATE", columns)
             .await?;
         all_there(rows.len(), which.named())?;
         rows.iter()
             .map(|row| self.locked(row, operation, sight, why))
             .collect()
+    }
+
+    /// Keeps the rows that are meant (`lock`: FOR SHARE, FOR NO KEY UPDATE) and gives these columns of them, in their order.
+    ///
+    /// Whoever waits for a row goes on with the row as it is by then, but a statement sees all other rows as they were when it
+    /// began, before the wait. So what is asked of other rows too (its parts, a record it points to) is asked by a second
+    /// statement, once the rows are kept: in the same trip where they were named by their ids.
+    async fn kept<T: Resource>(
+        &self,
+        which: &Which<T>,
+        sight: Sight,
+        lock: &str,
+        columns: impl Fn(&mut Params) -> Result<String>,
+    ) -> Result<Vec<Row>> {
+        let table = T::TABLE;
+        let mut params = Params::default();
+        let meant = self.meant(which, sight, &mut params)?;
+        // Kept in the order of their ids, whatever order they are given in.
+        let first = if which.is_sorted() && which.is_limited() {
+            format!(
+                " AND id IN (SELECT id FROM {table} WHERE {meant}{})",
+                which.tail()
+            )
+        } else {
+            String::new()
+        };
+        let asked = columns(&mut params)?;
+        if !looks_elsewhere(&meant) && !looks_elsewhere(&asked) {
+            let sql = if which.is_sorted() {
+                format!(
+                    "WITH kept AS MATERIALIZED (SELECT {asked} FROM {table} WHERE {meant}{first} ORDER BY id {lock}) SELECT * FROM kept ORDER BY {}",
+                    which.order()
+                )
+            } else {
+                format!(
+                    "SELECT {asked} FROM {table} WHERE {meant}{} {lock}",
+                    which.tail()
+                )
+            };
+            return self.rows_of(&sql, &params.refs().collect::<Vec<_>>()).await;
+        }
+        let read = |ids: Vec<Uuid>| -> Result<(String, Vec<Param>)> {
+            let mut params = Params::default();
+            let these = params.add(ids);
+            let meant = self.meant(which, sight, &mut params)?;
+            let asked = columns(&mut params)?;
+            let sql = format!(
+                "SELECT {asked} FROM {table} WHERE id = ANY ({these}) AND {meant} ORDER BY {}",
+                which.order()
+            );
+            Ok((sql, params.into_vec()))
+        };
+        let mut batch = Batch::default();
+        let ids = if let Some(ids) = which.ids() {
+            let sql = format!("SELECT FROM {table} WHERE id = ANY ($1) ORDER BY id {lock}");
+            batch.read("keep", sql, vec![Box::new(ids.clone())]);
+            ids
+        } else {
+            let mut params = Params::default();
+            let meant = self.meant(which, sight, &mut params)?;
+            let tail = if which.is_sorted() {
+                format!("{first} ORDER BY id")
+            } else {
+                which.tail()
+            };
+            let sql = format!("SELECT id FROM {table} WHERE {meant}{tail} {lock}");
+            let rows = self
+                .rows_of(&sql, &params.refs().collect::<Vec<_>>())
+                .await?;
+            rows.iter()
+                .map(|row| row.try_get(0))
+                .collect::<Result<_, _>>()?
+        };
+        let (sql, with) = read(ids)?;
+        batch.read("read what is kept", sql, with);
+        let mut got = self.send_batch(batch).await?;
+        Ok(got.pop().map(Got::rows).unwrap_or_default())
     }
 
     /// The columns of a record to be locked, and behind them whether each thing the operation asks of it holds.
@@ -170,6 +233,10 @@ impl Tx {
         params: &mut Params,
     ) -> Result<String> {
         let mut all = vec![select::<T>(self, params, true, sight == Sight::Whole)];
+        let whole = sees_not_all::<T>(sight).then(|| {
+            let each = T::columns().iter();
+            each.map(|column| format!("{column} AS \"whole {column}\""))
+        });
         all.push(format!(
             "({}) IS TRUE AS allowed",
             self.rule(&operation.who, "", params)
@@ -186,6 +253,7 @@ impl Tx {
             let who = self.rule(who, "", params);
             all.push(format!("({who}) IS TRUE AS \"only {field}\""));
         }
+        all.extend(whole.into_iter().flatten());
         Ok(all.join(", "))
     }
 
@@ -212,20 +280,26 @@ impl Tx {
         }
         let it = T::read(row)?;
         let id = identified(&it)?;
-        let mut before = serde_json::to_value(&it)?;
-        if let Some(version) = T::version() {
-            let was: i64 = row.try_get("roka version")?;
-            if let Some(expected) = &self.0.action.if_match
-                && expected.ids.contains(&id)
-                && self.changes().matched.insert(id)
-                && expected.version != was
-            {
-                return Err(Refusal::conflict("changed_meanwhile").into());
-            }
-            if let Some(field) = before.get_mut(version.name) {
-                *field = Json::from(was);
-            }
+        let seen = serde_json::to_value(&it)?;
+        if let Some(version) = T::version()
+            && let Some(expected) = &self.0.action.if_match
+            && expected.ids.contains(&id)
+            && self.changes().matched.insert(id)
+            && Some(expected.version) != seen.get(version.name).and_then(Json::as_i64)
+        {
+            return Err(Refusal::conflict("changed_meanwhile").into());
         }
+        let whole = if sees_not_all::<T>(sight) {
+            Some(serde_json::to_value(T::read_whole(row)?)?)
+        } else {
+            None
+        };
+        let sealed = T::SEALED.iter().map(|(field, _)| row.try_get(*field));
+        let before = Before {
+            seen,
+            whole,
+            sealed: sealed.collect::<Result<_, _>>()?,
+        };
         for (nth, when) in operation.when.iter().enumerate() {
             if !holds(format!("when {nth}"))? {
                 return Err(crate::refuse(when.code));
@@ -263,10 +337,12 @@ impl Tx {
             self.mine(T::TABLE, *id);
         }
         self.send_changes(rows_into(T::TABLE, all, "")).await?;
-        for id in ids {
+        let mut moves = Moves::of::<T>();
+        for (id, it) in ids.into_iter().zip(all) {
             self.touched::<T>(id, None, None, "insert");
+            self.names_first(&mut moves, id, it);
         }
-        Ok(())
+        self.have_moved(moves).await
     }
 
     /// Makes a record, or opens the one that is there already with the same `key` to change it: `insert_or_lock(&empty,
@@ -322,169 +398,267 @@ impl Tx {
         let at: Vec<usize> = (0..types.len())
             .filter(|nth| key.contains(&T::columns()[*nth]))
             .collect();
-        let key_of = |it: &T| -> Result<KeyOf> {
-            let columns = at.iter().map(|nth| types[*nth].clone());
-            let key: Option<KeyOf> =
-                written(keyed(it, &at), columns).and_then(|values| values.into_iter().collect());
-            key.ok_or_else(|| {
-                anyhow!(
-                    "a {} without all of its key ({})",
-                    T::NAME,
-                    key_names::<T>(&at)
-                )
-                .into()
-            })
-        };
-        let keys = all.iter().map(key_of).collect::<Result<Vec<_>>>()?;
-        // In the order of their keys, whoever makes them, so that no two wait for each other.
-        let mut wanted: BTreeMap<&KeyOf, &T> = keys.iter().zip(all).collect();
-        if wanted.len() != all.len() {
-            return Err(anyhow!(
-                "two {} to be made have the same {}",
-                T::NAME,
-                key_names::<T>(&at)
-            )
-            .into());
+        let of_key: Vec<Type> = at.iter().map(|nth| types[*nth].clone()).collect();
+        let mut wanted = Vec::with_capacity(all.len());
+        for (nth, it) in all.iter().enumerate() {
+            let key = written(keyed(it, &at), of_key.iter().cloned());
+            let Some(key) = key.and_then(|key| key.into_iter().collect::<Option<Vec<_>>>()) else {
+                let key = key_names::<T>(&at);
+                return Err(anyhow!("a {} without all of its key ({key})", T::NAME).into());
+            };
+            wanted.push((key, nth));
         }
-        let mut have: HashMap<KeyOf, T> = HashMap::new();
-        while !wanted.is_empty() {
-            let rows: Vec<&T> = wanted.values().copied().collect();
-            let made = format!(
+        // In the order of their keys, whoever makes them, so that no two wait for each other.
+        wanted.sort_unstable();
+        let mut wanted: Vec<usize> = wanted.into_iter().map(|(_, nth)| nth).collect();
+        let mut have: Vec<Option<T>> = all.iter().map(|_| None).collect();
+        let mut ids = HashSet::new();
+        // One neither made nor found was there when it was to be made, and is gone now: it is made in the next round.
+        for _ in 0..ROUNDS {
+            if wanted.is_empty() {
+                break;
+            }
+            let rows: Vec<&T> = wanted.iter().map(|nth| &all[*nth]).collect();
+            let behind = format!(
                 " ON CONFLICT ({}) DO NOTHING RETURNING {}",
                 key_names::<T>(&at),
                 T::columns().join(", ")
             );
-            let mut batch = rows_into::<T, _>(T::TABLE, &rows, &made);
+            let mut batch = rows_into::<T, _>(T::TABLE, &rows, &behind);
             let makes = batch.statements().count();
-            for some in in_pieces(&rows, at.len()) {
-                batch.append(self.lock_by_key(some, &at, operation, sight)?);
-            }
+            batch.append(self.lock_by_key(&rows, &at, &of_key, operation, sight)?);
             let mut answers = self.send_changes(batch).await?.into_iter();
+            let (mut made, mut moves) = (HashMap::new(), Moves::of::<T>());
             for row in answers.by_ref().take(makes).flat_map(Got::rows) {
                 let it = T::read(&row)?;
                 let id = identified(&it)?;
                 self.changes().created.insert((T::TABLE, id));
                 self.mine(T::TABLE, id);
                 self.touched::<T>(id, None, None, "insert");
-                have.insert(key_of(&it)?, it);
+                self.names_first(&mut moves, id, &it);
+                made.insert(id, it);
             }
+            self.have_moved(moves).await?;
             for row in answers.flat_map(Got::rows) {
-                let key = key_of(&T::read(&row)?)?;
-                if have.contains_key(&key) {
-                    continue;
+                // Which of them it is says the database: it alone knows which two keys are the same (1.5 and 1.50).
+                let nth: i64 = row.try_get("roka nth")?;
+                let nth = usize::try_from(nth - 1).ok().and_then(|n| wanted.get(n));
+                let nth = *nth.ok_or_else(|| anyhow!("a {} nobody asked for", T::NAME))?;
+                let id: Uuid = row.try_get("id")?;
+                if !ids.insert(id) {
+                    let key = key_names::<T>(&at);
+                    return Err(anyhow!("two {} to be made have the same {key}", T::NAME).into());
                 }
-                if !row.try_get::<_, bool>("roka seen")? {
-                    return Err(Refusal::not_found().into());
-                }
-                have.insert(key, self.locked(&row, operation, sight, why)?);
+                have[nth] = Some(match made.remove(&id) {
+                    Some(made) => made,
+                    None if !row.try_get::<_, bool>("roka seen")? => {
+                        return Err(Refusal::not_found().into());
+                    }
+                    None => self.locked(&row, operation, sight, why)?,
+                });
             }
-            // One neither made nor found was there when it was to be made, and is gone now: it is made in the next round.
-            wanted.retain(|key, _| !have.contains_key(*key));
+            wanted.retain(|nth| have[*nth].is_none());
         }
-        let given = keys.iter().filter_map(|key| have.remove(key));
-        Ok(given.collect())
+        let given: Option<Vec<T>> = have.into_iter().collect();
+        given.ok_or_else(|| anyhow!("a {} goes each time before it can be locked", T::NAME).into())
     }
 
-    /// Locks those with the keys of these, seen or not: whether he sees each is said beside it.
+    /// Locks those with the keys of these, seen or not, all in the order of their ids: which of these each is, and whether he sees
+    /// it, is said beside it.
     fn lock_by_key<T: Resource>(
         &self,
-        some: &[&T],
+        rows: &[&T],
         at: &[usize],
+        types: &[Type],
         operation: &Operation<T>,
         sight: Sight,
     ) -> Result<Batch> {
+        let these = |params: &mut Params| {
+            let by_column = columns_of_rows(rows, at);
+            let (mut given, mut names, mut same) = (Vec::new(), Vec::new(), Vec::new());
+            for (nth, (column, ty)) in by_column.into_iter().zip(types).enumerate() {
+                let mark = params.push(column);
+                given.push(format!("{mark}::{}", array_of(ty)));
+                names.push(format!("\"roka key {nth}\""));
+                same.push(format!("{} = \"roka key {nth}\"", T::columns()[at[nth]]));
+            }
+            format!(
+                "FROM {} JOIN unnest({}) WITH ORDINALITY AS \"roka these\" ({}, \"roka nth\") ON {} ORDER BY id",
+                T::TABLE,
+                given.join(", "),
+                names.join(", "),
+                same.join(" AND ")
+            )
+        };
         let mut params = Params::default();
         let columns = self.asked_of(operation, sight, &mut params)?;
         let seen = match sight {
             Sight::His => self.rule(&T::visible(), "", &mut params),
             Sight::Whole => "true".to_owned(),
         };
-        let keys: Vec<String> = some
-            .iter()
-            .map(|it| {
-                let values = keyed(*it, at).into_iter().map(|value| params.push(value));
-                format!("({})", values.collect::<Vec<_>>().join(", "))
-            })
-            .collect();
-        let sql = format!(
-            "SELECT {columns}, ({seen}) IS TRUE AS \"roka seen\" FROM {} WHERE ({}) IN ({}) ORDER BY id FOR NO KEY UPDATE",
-            T::TABLE,
-            key_names::<T>(at),
-            keys.join(", ")
+        // Beside them, and before the columns that are read from behind.
+        let read = format!(
+            "SELECT \"roka nth\", ({seen}) IS TRUE AS \"roka seen\", {columns} {}",
+            these(&mut params)
         );
         let mut batch = Batch::default();
-        batch.read(format!("lock {}", T::NAME), sql, params.into_vec());
+        if looks_elsewhere(&read) {
+            // As in [`Tx::kept`]: kept first, and then asked.
+            let mut only = Params::default();
+            let sql = format!("SELECT {} FOR NO KEY UPDATE", these(&mut only));
+            batch.change(format!("keep {}", T::NAME), None, sql, only.into_vec());
+            batch.read(format!("read {}", T::NAME), read, params.into_vec());
+        } else {
+            let sql = format!("{read} FOR NO KEY UPDATE");
+            batch.read(format!("lock {}", T::NAME), sql, params.into_vec());
+        }
         Ok(batch)
     }
 
     /// Puts rows into a table of one's own, in one trip: none of them is in the audit by itself. Those of a [`Resource`] go in by
     /// [`Tx::insert_all`], those of a [`crate::Part`] by [`Tx::insert_parts`].
     pub async fn insert_rows<R: Record>(&self, table: &str, rows: &[R]) -> Result<()> {
-        self.over_none(table, None)?;
+        self.over_none(table, &[])?;
         self.send_changes(rows_into(table, rows, "")).await?;
         Ok(())
     }
     /// The same, but one that is there already, by whatever lets no two be there, stays as it is. How many were put in.
     pub async fn insert_missing<R: Record>(&self, table: &str, rows: &[R]) -> Result<u64> {
-        self.over_none(table, None)?;
+        self.over_none(table, &[])?;
         let batch = rows_into(table, rows, " ON CONFLICT DO NOTHING");
         let got = self.send_changes(batch).await?;
         Ok(got.iter().map(changed).sum())
     }
 
-    /// Writes back what was locked and then changed. What is another now is in the audit, and told to whoever looks.
-    pub async fn save<T: Resource>(&self, it: &T) -> Result<()> {
-        self.save_all(std::slice::from_ref(it)).await
+    /// Writes back what was locked and then changed. What is another now is in the audit, and told to whoever looks; one that is as it
+    /// was is not written. Its version ([`Resource::version`]) is one more then, in `it` too.
+    pub async fn save<T: Resource>(&self, it: &mut T) -> Result<()> {
+        self.save_all(std::slice::from_mut(it)).await
     }
-    /// The same for many, in one trip: each has its own line in the audit, and one that is as it was is not written.
-    pub async fn save_all<T: Resource>(&self, all: &[T]) -> Result<()> {
-        let (mut batch, mut touched) = (Batch::default(), Vec::new());
+    /// The same for many, in one trip: each has its own line in the audit.
+    pub async fn save_all<T: Resource>(&self, all: &mut [T]) -> Result<()> {
+        // Those of which the same fields are others are written together.
+        let (mut alike, mut touched) = (BTreeMap::<Vec<usize>, Vec<&T>>::new(), Vec::new());
+        let mut moves = Moves::of::<T>();
         for it in all {
             let id = identified(it)?;
-            if self.changes().created.contains(&(T::TABLE, id)) {
+            let writes = if self.changes().created.contains(&(T::TABLE, id)) {
                 // Made in this transaction: written whole, and in the audit once, as made.
-                update(&mut batch, it, id, |_| true);
-                continue;
+                self.names_first(&mut moves, id, it);
+                columns_of::<T>(|_| true)
+            } else {
+                let (changed, named) = self.changed_of(it, id)?;
+                let writes = columns_of::<T>(|field| changed.contains_key(field));
+                if !changed.is_empty() {
+                    let mut now = self.own(it);
+                    // One he does not see is not among them, and stays.
+                    now.retain(|one| changed.contains_key(one.field) || named.contains(&one.id));
+                    Self::owns(&mut moves, id, named, now);
+                    touched.push((id, changed, owner_of(it)));
+                }
+                writes
+            };
+            if !writes.is_empty() {
+                alike.entry(writes).or_default().push(it);
             }
-            let changed = self.changed_of(it, id)?;
-            // What is kept sealed cannot be compared from outside: it is written every time.
-            if !changed.is_empty() || !T::SEALED.is_empty() {
-                update(&mut batch, it, id, |field| {
-                    changed.contains_key(field) || T::SEALED.contains(&field)
-                });
-            }
-            if !changed.is_empty() {
-                touched.push((id, changed, owner_of(it)));
+        }
+        let mut batch = Batch::default();
+        for (writes, rows) in alike {
+            let types = if rows.len() < MANY {
+                None
+            } else {
+                Some(self.types::<T>(T::TABLE).await?)
+            };
+            match types {
+                // An array of arrays the database would take apart.
+                Some(types) if !writes.iter().any(|nth| is_array(&types[*nth])) => {
+                    update_all(&mut batch, &rows, &writes, &types)?;
+                }
+                _ => rows
+                    .iter()
+                    .for_each(|row| update(&mut batch, *row, &writes)),
             }
         }
         self.send_changes(batch).await?;
         for (id, changed, owner) in touched {
             self.touched::<T>(id, Some(changed), owner, "update");
         }
-        Ok(())
+        self.have_moved(moves).await
     }
 
-    /// What of a locked record is another now. What he does not see whole he does not change: what he was given of it is not what
-    /// is there.
-    fn changed_of<T: Resource>(&self, it: &T, id: Uuid) -> Result<Map<String, Json>> {
-        let now = serde_json::to_value(it)?;
+    /// What a record made in this transaction names that is then its own, beside what it named when it was last written here.
+    fn names_first<T: Resource>(&self, moves: &mut Moves, id: Uuid, it: &T) {
+        let now = self.own(it);
         let mut changes = self.changes();
-        let before = changes.before.insert((T::TABLE, id), now.clone());
-        let before = before
+        let ids: Vec<Uuid> = now.iter().map(|one| one.id).collect();
+        let before = if ids.is_empty() {
+            changes.named.remove(&(T::TABLE, id))
+        } else {
+            changes.named.insert((T::TABLE, id), ids)
+        };
+        drop(changes);
+        Self::owns(moves, id, before.unwrap_or_default(), now);
+    }
+
+    /// What of a locked record is another now, its version with it. What he does not see whole he does not change: what he was given
+    /// of it is not what is there. Beside it what the fields that are others now named before, of what was its own.
+    fn changed_of<T: Resource>(
+        &self,
+        it: &mut T,
+        id: Uuid,
+    ) -> Result<(Map<String, Json>, Vec<Uuid>)> {
+        let mut changes = self.changes();
+        let not_his = changes.not_his.get(&(T::TABLE, id)).cloned();
+        let before = changes
+            .before
+            .get_mut(&(T::TABLE, id))
             .ok_or_else(|| anyhow!("{} {id} is saved without having been locked", T::NAME))?;
-        let changed = difference(&before, &now, T::SECRET);
-        let not_his: Vec<&'static str> = changes
-            .not_his
-            .get(&(T::TABLE, id))
+        // The version is Roka's to count, whatever the code put there.
+        let version = T::version().and_then(|v| Some((v.name, before.seen.get(v.name)?.as_i64()?)));
+        let set_version = |it: &mut T, to: i64| {
+            if let Some((name, _)) = version
+                && let Some(at) = it.number_in(name)
+            {
+                *at = to;
+            }
+        };
+        if let Some((_, was)) = version {
+            set_version(it, was);
+        }
+        let mut now = serde_json::to_value(&*it)?;
+        let mut changed = difference(&before.seen, &now, T::SECRET);
+        let sealed = sealed_in(it);
+        for (nth, (field, _)) in T::SEALED.iter().enumerate() {
+            if before.sealed.get(nth) != sealed.get(nth) {
+                // That it is another, as with a secret one: never what it is.
+                let said = |it: Option<&Json>| it.cloned().unwrap_or(Json::Null);
+                let both = vec![said(before.seen.get(*field)), said(now.get(*field))];
+                changed.insert((*field).to_owned(), Json::Array(both));
+            }
+        }
+        let not_his: Vec<&'static str> = not_his
             .into_iter()
             .flatten()
-            .copied()
             .filter(|field| changed.contains_key(*field))
             .collect();
         if !not_his.is_empty() {
             return Err(not_his_fields(not_his));
         }
-        Ok(changed)
+        if let (Some((name, was)), false) = (version, changed.is_empty()) {
+            set_version(it, was + 1);
+            changed.insert(name.to_owned(), serde_json::json!([was, was + 1]));
+            if let Some(at) = now.get_mut(name) {
+                *at = Json::from(was + 1);
+            }
+        }
+        let own = self.context().kinds.owning(T::points());
+        let named = own
+            .filter(|p| changed.contains_key(p.field))
+            .filter_map(|p| before.seen.get(p.field)?.as_str()?.parse().ok())
+            .collect();
+        before.seen = now;
+        before.sealed = sealed;
+        Ok((changed, named))
     }
 
     /// Takes away what was locked.
@@ -511,9 +685,12 @@ impl Tx {
                     anyhow!("{} {id} is deleted without having been locked", T::NAME).into(),
                 );
             }
-            // What it was is in the audit, as what changed would be: secrets as nothing, his personal data his. Of what this
-            // transaction made, nobody saw anything.
-            let was = before.map(|before| crate::audit::gone(&before, T::SECRET));
+            // What it was is in the audit, as what changed would be, whole, whatever he sees of it: secrets as nothing, his
+            // personal data his. Of what this transaction made, nobody saw anything.
+            let was = before.map(|before| {
+                let whole = before.whole.unwrap_or(before.seen);
+                crate::audit::gone(&whole, T::SECRET)
+            });
             touched.push((was, owner_of(it)));
             ids.push(id);
         }
@@ -653,6 +830,13 @@ fn changed(got: &Got) -> u64 {
     }
 }
 
+/// Whether what is asked of a row is asked of other rows too.
+fn looks_elsewhere(sql: &str) -> bool {
+    sql.as_bytes()
+        .windows(6)
+        .any(|word| word.eq_ignore_ascii_case(b"select"))
+}
+
 fn all_there(found: usize, named: Option<usize>) -> Result<()> {
     if named.is_some_and(|named| found < named) {
         return Err(Refusal::not_found().into());
@@ -681,31 +865,107 @@ fn owner_of<T: Resource>(it: &T) -> Option<Uuid> {
     it.uuid_in(T::subject()?.name)
 }
 
-/// The change of one record, of those of its fields that are to be written.
-fn update<T: Resource>(batch: &mut Batch, it: &T, id: Uuid, writes: impl Fn(&str) -> bool) {
+/// Whether he may not see all fields of each of a kind: what is there is read beside what he sees.
+fn sees_not_all<T: Resource>(sight: Sight) -> bool {
+    sight == Sight::His && !T::fields_seen().is_empty()
+}
+
+/// What it keeps sealed, by the names in [`Record::SEALED`].
+fn sealed_in<T: Resource>(it: &T) -> Vec<Option<Vec<u8>>> {
+    if T::SEALED.is_empty() {
+        return Vec::new();
+    }
     let mut all: Vec<Param> = Vec::new();
     it.write(&mut all);
-    let fields = T::fields().iter();
+    let of = |(field, _): &(&'static str, bool)| {
+        let at = T::columns().iter().position(|column| column == field)?;
+        let mut out = BytesMut::new();
+        match all.get(at)?.to_sql_checked(&Type::BYTEA, &mut out).ok()? {
+            IsNull::Yes => None,
+            IsNull::No => Some(out.to_vec()),
+        }
+    };
+    T::SEALED.iter().map(of).collect()
+}
+
+/// The columns of the fields that are to be written.
+pub(super) fn columns_of<R: Record>(writes: impl Fn(&str) -> bool) -> Vec<usize> {
+    let fields = R::fields().iter();
     let fields = fields.flat_map(|(field, count)| std::iter::repeat_n(*field, *count));
-    let (mut sets, mut with) = (Vec::new(), Vec::new());
-    for ((field, column), value) in fields.zip(T::columns()).zip(all) {
-        if writes(field) {
-            with.push(value);
-            sets.push(format!("{column} = ${}", with.len()));
+    let each = fields.enumerate().filter(|(_, field)| writes(field));
+    each.map(|(nth, _)| nth).collect()
+}
+
+/// The change of one record, of these of its columns.
+fn update<T: Resource>(batch: &mut Batch, it: &T, writes: &[usize]) {
+    let mut with = keyed(it, writes);
+    let sets: Vec<String> = writes
+        .iter()
+        .zip(1..)
+        .map(|(nth, mark)| format!("{} = ${mark}", T::columns()[*nth]))
+        .collect();
+    with.push(Box::new(it.id()));
+    let sql = format!(
+        "UPDATE {} SET {} WHERE id = ${}",
+        T::TABLE,
+        sets.join(", "),
+        with.len()
+    );
+    batch.change(format!("save {}", T::NAME), Some(1), sql, with);
+}
+
+/// The same of many, in one statement.
+fn update_all<T: Resource>(
+    batch: &mut Batch,
+    rows: &[&T],
+    writes: &[usize],
+    types: &[Type],
+) -> Result<()> {
+    let ids = rows.iter().map(|row| identified(*row));
+    let ids: Vec<Uuid> = ids.collect::<Result<_>>()?;
+    let mut by_column = columns_of_rows(rows, writes);
+    let names: Vec<&str> = writes
+        .iter()
+        .map(|nth| T::columns()[*nth].as_str())
+        .collect();
+    let sets = names
+        .iter()
+        .map(|name| format!("{name} = \"roka new\".{name}"));
+    let arrays = writes.iter().zip(1..);
+    let arrays = arrays.map(|(nth, mark)| format!("${mark}::{}", array_of(&types[*nth])));
+    let sql = format!(
+        "UPDATE {table} SET {} FROM unnest({}, ${}::uuid[]) AS \"roka new\" ({}, \"roka id\") WHERE {table}.id = \"roka id\"",
+        sets.collect::<Vec<_>>().join(", "),
+        arrays.collect::<Vec<_>>().join(", "),
+        writes.len() + 1,
+        names.join(", "),
+        table = T::TABLE,
+    );
+    by_column.push(Box::new(ids));
+    let what = format!("save {}", T::NAME);
+    batch.change(what, Some(rows.len() as u64), sql, by_column);
+    Ok(())
+}
+
+/// The values of these columns of rows, by column.
+fn columns_of_rows<T: Record>(rows: &[&T], at: &[usize]) -> Vec<Param> {
+    let mut all: Vec<Vec<Param>> = at.iter().map(|_| Vec::with_capacity(rows.len())).collect();
+    for row in rows {
+        for (column, value) in all.iter_mut().zip(keyed(*row, at)) {
+            column.push(value);
         }
     }
-    with.push(Box::new(id));
-    batch.change(
-        format!("save {} {id}", T::NAME),
-        Some(1),
-        format!(
-            "UPDATE {} SET {} WHERE id = ${}",
-            T::TABLE,
-            sets.join(", "),
-            with.len()
-        ),
-        with,
-    );
+    all.into_iter()
+        .map(|column| Box::new(Many(column)) as Param)
+        .collect()
+}
+
+fn is_array(ty: &Type) -> bool {
+    matches!(ty.kind(), Kind::Array(_))
+}
+/// The type of an array of these, as SQL has it.
+fn array_of(ty: &Type) -> String {
+    format!("\"{}\".\"{}\"[]", ty.schema(), ty.name())
 }
 
 /// `INSERT INTO … VALUES …` of so many rows.
@@ -760,7 +1020,7 @@ fn in_pieces<B>(rows: &[B], width: usize) -> impl Iterator<Item = &[B]> {
 }
 
 /// The values of these columns of a row.
-fn keyed<R: Record>(row: &R, at: &[usize]) -> Vec<Param> {
+pub(super) fn keyed<R: Record>(row: &R, at: &[usize]) -> Vec<Param> {
     let mut all: Vec<Param> = Vec::new();
     row.write(&mut all);
     let all = all.into_iter().enumerate();
@@ -769,7 +1029,7 @@ fn keyed<R: Record>(row: &R, at: &[usize]) -> Vec<Param> {
         .collect()
 }
 
-fn key_names<R: Record>(at: &[usize]) -> String {
+pub(super) fn key_names<R: Record>(at: &[usize]) -> String {
     let names: Vec<&str> = at.iter().map(|nth| R::columns()[*nth].as_str()).collect();
     names.join(", ")
 }
@@ -781,10 +1041,10 @@ pub(super) fn written(
     types: impl Iterator<Item = Type>,
 ) -> Option<Vec<Option<Vec<u8>>>> {
     let each = values.iter().zip(types).map(|(value, ty)| {
-        let mut out = crate::record::BytesMut::new();
+        let mut out = BytesMut::new();
         match value.to_sql_checked(&ty, &mut out).ok()? {
-            crate::record::IsNull::Yes => Some(None),
-            crate::record::IsNull::No => Some(Some(out.to_vec())),
+            IsNull::Yes => Some(None),
+            IsNull::No => Some(Some(out.to_vec())),
         }
     });
     each.collect()

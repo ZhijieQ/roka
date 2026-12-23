@@ -3,10 +3,10 @@
 //! as the audit kept it. Nothing new: an empty page at once; whoever wants to wait asks for it live (`Accept: text/event-stream`)
 //! and is sent it again when one of the kinds changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use jiff::Timestamp;
-use roka_core::{Reader, Record, Refusal, Result, Schema, Topic};
+use roka_core::{Error, Reader, Record, Refusal, Result, Schema, Topic};
 use roka_web::{Json, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -26,6 +26,7 @@ pub(crate) struct Asked {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "ChangesSeen")]
 pub(crate) struct Changes {
     data: Vec<Change>,
     /// What to ask with next.
@@ -33,6 +34,7 @@ pub(crate) struct Changes {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "ChangeSeen")]
 pub(crate) struct Change {
     kind: String,
     id: Uuid,
@@ -42,20 +44,68 @@ pub(crate) struct Change {
     at: Timestamp,
 }
 
-#[derive(Record)]
-struct Line {
-    id: Uuid,
-    xid: String,
-    kind: String,
-    record_id: Uuid,
-    op: String,
-    at: Timestamp,
-    changes: Option<Value>,
+/// Where somebody has read to: all of the transactions before `xid`, and of `xid` itself the changes up to `id`.
+#[derive(Clone, Debug, Record)]
+pub(crate) struct Place {
+    pub xid: String,
+    pub id: Uuid,
 }
 
+/// One line of the audit that says what became of a record.
 #[derive(Record)]
-struct Now {
-    xid: String,
+pub(crate) struct Line {
+    pub id: Uuid,
+    pub xid: String,
+    pub kind: String,
+    pub record_id: Uuid,
+    pub op: String,
+    pub at: Timestamp,
+    pub changes: Option<Value>,
+}
+
+/// How far what changed can be told by now. What is read up to there has to be read by a later look than this one: a transaction
+/// that was under way for this one and has ended since is not behind the point given, and its changes are not in what this one sees.
+pub(crate) async fn horizon(db: &Reader) -> Result<String> {
+    db.scalar("SELECT roka_hooks.horizon()::text", &[]).await
+}
+
+/// What became of records of these kinds from `from` on up to a [`horizon`] taken before, `most` at once; with where to go on from,
+/// and whether there may be more by then.
+pub(crate) async fn since(
+    db: &Reader,
+    from: &Place,
+    up_to: &str,
+    kinds: &[String],
+    most: i64,
+) -> Result<(Vec<Line>, Place, bool)> {
+    let lines: Vec<Line> = db
+        .all(
+            "SELECT id, xid::text, kind, record_id, op, at, changes FROM roka.audit
+             WHERE op IS NOT NULL AND (xid, id) > ($1::text::xid8, $2) AND xid < $3::text::xid8 AND kind = ANY ($4)
+             ORDER BY xid, id LIMIT $5",
+            &[&from.xid, &from.id, &up_to, &kinds, &most],
+        )
+        .await?;
+    let more = i64::try_from(lines.len()).unwrap_or(i64::MAX) >= most;
+    let next = match lines.last() {
+        Some(last) if more => Place {
+            xid: last.xid.clone(),
+            id: last.id,
+        },
+        // All before the point was read, of the kinds that are wanted: what comes later is after it.
+        _ => {
+            let number = |xid: &str| xid.parse::<u64>().unwrap_or_default();
+            if number(up_to) > number(&from.xid) {
+                Place {
+                    xid: up_to.to_owned(),
+                    id: Uuid::nil(),
+                }
+            } else {
+                from.clone()
+            }
+        }
+    };
+    Ok((lines, next, more))
 }
 
 pub(crate) async fn changes(db: Reader, Query(asked): Query<Asked>) -> Result<Json<Changes>> {
@@ -71,85 +121,66 @@ pub(crate) async fn changes(db: Reader, Query(asked): Query<Asked>) -> Result<Js
         }
         db.watch(Topic::new(kind.clone()));
     }
+    let written = |at: Place| format!("{}:{}", at.xid, at.id);
+    let up_to = horizon(&db).await?;
     let Some(after) = &asked.after else {
         // From now on: all that comes after the oldest transaction still under way.
-        let now: Now = db
-            .one("SELECT roka_hooks.horizon()::text AS xid", &[])
-            .await?;
+        let now = Place {
+            xid: up_to,
+            id: Uuid::nil(),
+        };
         return Ok(Json(Changes {
             data: Vec::new(),
-            after: format!("{}:{}", now.xid, Uuid::nil()),
+            after: written(now),
         }));
     };
-    let (xid, id) = after
+    let mut from = after
         .split_once(':')
         .and_then(|(x, i)| Some((x.parse::<u64>().ok()?, i.parse::<Uuid>().ok()?)))
+        .map(|(xid, id)| Place {
+            xid: xid.to_string(),
+            id,
+        })
         .ok_or_else(|| Refusal::new(422, "after_invalid"))?;
+    db.look_anew()?;
     // A cursor from before the database was put back into another cluster, which counts its transactions anew: what it had read
     // is of moment 0 there now.
     let ahead: bool = db
         .scalar(
             "SELECT $1::text::xid8 > pg_snapshot_xmax(pg_current_snapshot())",
-            &[&xid.to_string()],
+            &[&from.xid],
         )
         .await?;
-    let xid = if ahead {
-        "0".to_owned()
-    } else {
-        xid.to_string()
-    };
-    let lines: Vec<Line> = db
-        .all(
-            "SELECT id, xid::text, kind, record_id, op, at, changes FROM roka.audit
-             WHERE op IS NOT NULL AND (xid, id) > ($1::text::xid8, $2) AND xid < roka_hooks.horizon() AND kind = ANY ($3)
-             ORDER BY xid, id LIMIT $4",
-            &[&xid, &id, &kinds, &PAGE],
-        )
-        .await?;
-    let next = match lines.last() {
-        Some(last) if lines.len() as i64 == PAGE => format!("{}:{}", last.xid, last.id),
-        _ => {
-            let now: Now = db
-                .one(
-                    "SELECT greatest($1::text::xid8, roka_hooks.horizon())::text AS xid",
-                    &[&xid],
-                )
-                .await?;
-            let at = if now.xid == xid {
-                lines.last().map_or(id, |l| l.id)
-            } else {
-                Uuid::nil()
-            };
-            format!("{}:{at}", now.xid)
-        }
-    };
+    if ahead {
+        "0".clone_into(&mut from.xid);
+    }
+    let (lines, next, _) = since(&db, &from, &up_to, &kinds, PAGE).await?;
     // Those he sees as they are, kind by kind in one statement; the deleted by what the audit kept of them.
     let mut alive: BTreeMap<&str, Vec<Uuid>> = BTreeMap::new();
-    for line in lines.iter().filter(|l| l.op != "delete") {
-        alive.entry(&line.kind).or_default().push(line.record_id);
+    let mut gone: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    for line in &lines {
+        if line.op == "delete" {
+            let was = as_it_was(line.changes.as_ref(), line.record_id);
+            gone.entry(&line.kind).or_default().push(was);
+        } else {
+            alive.entry(&line.kind).or_default().push(line.record_id);
+        }
     }
-    let mut seen = std::collections::HashSet::new();
+    let kind_of = |name: &str| {
+        let kind = db.context().kinds.get(name);
+        kind.ok_or_else(|| Error::from(Refusal::not_found()))
+    };
+    let (mut seen, mut saw) = (HashSet::new(), HashSet::new());
     for (name, ids) in alive {
-        let kind = db
-            .context()
-            .kinds
-            .get(name)
-            .ok_or_else(Refusal::not_found)?;
-        seen.extend((kind.which)(db.clone(), ids).await?);
+        seen.extend((kind_of(name)?.which)(db.clone(), ids).await?);
+    }
+    for (name, were) in gone {
+        saw.extend((kind_of(name)?.saw)(db.clone(), were).await?);
     }
     let mut data = Vec::new();
     for line in lines {
-        let sees = if line.op == "delete" {
-            let kind = db
-                .context()
-                .kinds
-                .get(&line.kind)
-                .ok_or_else(Refusal::not_found)?;
-            (kind.saw)(db.clone(), as_it_was(line.changes.as_ref(), line.record_id)).await?
-        } else {
-            seen.contains(&line.record_id)
-        };
-        if sees {
+        let of = if line.op == "delete" { &saw } else { &seen };
+        if of.contains(&line.record_id) {
             data.push(Change {
                 version: crate::out::version_of(
                     db.context().kinds.get(&line.kind).and_then(|k| k.version),
@@ -163,7 +194,10 @@ pub(crate) async fn changes(db: Reader, Query(asked): Query<Asked>) -> Result<Js
             });
         }
     }
-    Ok(Json(Changes { data, after: next }))
+    Ok(Json(Changes {
+        data,
+        after: written(next),
+    }))
 }
 
 /// A record that is gone, field by field as the audit kept it.

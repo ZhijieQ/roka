@@ -117,7 +117,9 @@ fn parcels() -> App {
                 .routes([
                     post("/api/consignments/{id}/sheet", SIGNED_IN, sheet),
                     post("/api/consignments/{id}/adopt", SIGNED_IN, adopt),
-                    post("/api/consignments/{id}/letter", SIGNED_IN, letter),
+                    post("/api/consignments/{id}/letter", SIGNED_IN, letter)
+                        .refuses(roka::mail::SENDING)
+                        .refuses(roka::mail::SENDING),
                 ]),
         )
 }

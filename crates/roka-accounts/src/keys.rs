@@ -1,4 +1,6 @@
-//! The keys of programs: sessions of a program, which an administrator gives out. An account of a program signs in by nothing else.
+//! The keys of programs: sessions of a program, which an administrator gives out; an account of a program signs in by nothing else.
+//! And those a person gives out himself for a script of his own: it does what he may, or a part of it, and nothing that asks that it is
+//! he. Setting a password, or being shut out, ends them with his sessions.
 
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{
@@ -8,10 +10,16 @@ use roka_core::{
 use roka_web::{Created, Json, Path};
 use serde::{Deserialize, Serialize};
 
-use crate::{MANAGE_ACCOUNTS, sessions};
+use crate::{
+    Accounts, MANAGE_ACCOUNTS,
+    message::{What, told},
+    sessions,
+    signing_in::himself,
+};
 
 /// What is to be seen of a key: not the key.
 #[derive(Clone, Debug, Serialize, Schema, Record)]
+#[schema(name = "AccessKey")]
 pub(crate) struct Key {
     id: Id<Key>,
     account_id: Id<Account>,
@@ -28,23 +36,25 @@ const COLUMNS: &str = "id, account_id, name, permissions, until, begun_at AS cre
 pub(crate) async fn keys(db: Reader, Path(account): Path<Id<Account>>) -> Result<Json<Vec<Key>>> {
     db.require_everywhere(MANAGE_ACCOUNTS)?;
     let sql = format!(
-        "SELECT {COLUMNS} FROM roka_accounts.session WHERE account_id = $1 AND kind = 'program' ORDER BY id"
+        "SELECT {COLUMNS} FROM roka_accounts.session WHERE account_id = $1 AND kind IN ('program', 'own') ORDER BY id"
     );
     db.all(&sql, &[&account]).await.map(Json)
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "NewAccessKey")]
 pub(crate) struct NewKey {
     /// What it is for: `gateway in the cellar`.
     #[check(length = 1..=100)]
     name: String,
     #[check(items = 1..=100)]
     permissions: Option<Vec<String>>,
-    /// At most two years from now.
+    /// At most two years from now, and one for a key of one's own.
     until: Timestamp,
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "GivenAccessKey")]
 pub(crate) struct GivenKey {
     /// Shown this once: `Authorization: Bearer …`.
     secret: String,
@@ -59,17 +69,8 @@ pub(crate) async fn add_key(
     Json(input): Json<NewKey>,
 ) -> Result<Created<GivenKey>> {
     tx.require_everywhere(MANAGE_ACCOUNTS)?;
+    fits(&tx, &input, LONGEST)?;
     let callers = tx.shared::<CallersOf>()?;
-    let unknown: Vec<Fault> = (0..)
-        .zip(input.permissions.iter().flatten())
-        .filter(|(_, name)| !callers.0.knows(name))
-        .map(|(nth, _): (usize, _)| Fault::new(format!("permissions.{nth}"), "unknown"))
-        .collect();
-    if !unknown.is_empty() {
-        return Err(Refusal::invalid(unknown).into());
-    }
-    check(input.until > tx.now(), "until_has_passed")?;
-    check(input.until <= tx.now() + LONGEST, "until_too_late")?;
     let kind: Option<AccountKind> = tx
         .maybe(
             "SELECT kind FROM roka_accounts.account WHERE id = $1 AND state = 'active'",
@@ -85,10 +86,34 @@ pub(crate) async fn add_key(
     callers
         .no_more_than_caller(&tx, account, MANAGE_ACCOUNTS)
         .await?;
+    insert(&tx, "program", account, &input).await
+}
+
+/// What is asked for is known, and ends in time.
+fn fits(tx: &Tx, input: &NewKey, longest: SignedDuration) -> Result<()> {
+    let callers = tx.shared::<CallersOf>()?;
+    let unknown: Vec<Fault> = (0..)
+        .zip(input.permissions.iter().flatten())
+        .filter(|(_, name)| !callers.0.knows(name))
+        .map(|(nth, _): (usize, _)| Fault::new(format!("permissions.{nth}"), "unknown"))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(Refusal::invalid(unknown).into());
+    }
+    check(input.until > tx.now(), "until_has_passed")?;
+    check(input.until <= tx.now() + longest, "until_too_late")
+}
+
+async fn insert(
+    tx: &Tx,
+    kind: &str,
+    account: Id<Account>,
+    input: &NewKey,
+) -> Result<Created<GivenKey>> {
     let secret = sessions::new_key();
     let key: Key = tx
         .one(
-            &format!("INSERT INTO roka_accounts.session (id, digest, kind, account_id, name, permissions, until, begun_at, seen_at, created_by) VALUES ($1, $2, 'program', $3, $4, $5, $6, $7, $7, $8) RETURNING {COLUMNS}"),
+            &format!("INSERT INTO roka_accounts.session (id, digest, kind, account_id, name, permissions, until, begun_at, seen_at, created_by) VALUES ($1, $2, $9, $3, $4, $5, $6, $7, $7, $8) RETURNING {COLUMNS}"),
             &[
                 &tx.new_id::<Key>(),
                 &sessions::digest(&secret),
@@ -98,12 +123,62 @@ pub(crate) async fn add_key(
                 &input.until,
                 &tx.now(),
                 &tx.caller().account,
+                &kind,
             ],
         )
         .await?;
     tx.about("account", account);
     tx.note("key", serde_json::to_value(&key)?);
     Ok(Created(GivenKey { secret, key }))
+}
+
+/// How long one of his own lasts at most.
+const HIS_LONGEST: SignedDuration = SignedDuration::from_hours(366 * 24);
+/// So many somebody has at once.
+const MOST_OF_HIS: i64 = 20;
+
+fn given_out(db: &Reader) -> Result<()> {
+    if db.shared::<Accounts>()?.settings().own_keys {
+        return Ok(());
+    }
+    Err(Refusal::new(403, "own_keys_off").into())
+}
+
+/// The keys he gave out himself.
+pub(crate) async fn mine(db: Reader) -> Result<Json<Vec<Key>>> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM roka_accounts.session WHERE account_id = $1 AND kind = 'own' ORDER BY id"
+    );
+    db.all(&sql, &[&db.account()?]).await.map(Json)
+}
+
+/// A key for a script of his own. It never does more than he may at that moment, and he is told of it by mail: whoever sat at his
+/// desk could have made it.
+pub(crate) async fn add_mine(tx: Tx, Json(input): Json<NewKey>) -> Result<Created<GivenKey>> {
+    given_out(&tx)?;
+    fits(&tx, &input, HIS_LONGEST)?;
+    let me = himself(&tx).await?;
+    let there: i64 = tx
+        .scalar(
+            "SELECT count(*) FROM roka_accounts.session WHERE account_id = $1 AND kind = 'own' AND until > $2",
+            &[&me, &tx.now()],
+        )
+        .await?;
+    check(there < MOST_OF_HIS, "too_many_keys")?;
+    let given = insert(&tx, "own", me, &input).await?;
+    told(&tx, me, What::KeyAdded).await?;
+    Ok(given)
+}
+
+pub(crate) async fn revoke_mine(tx: Tx, Path(id): Path<Id<Key>>) -> Result<()> {
+    let me = tx.account()?;
+    let sql = format!(
+        "DELETE FROM roka_accounts.session WHERE id = $1 AND account_id = $2 AND kind = 'own' RETURNING {COLUMNS}"
+    );
+    let key: Key = tx.one(&sql, &[&id, &me]).await?;
+    tx.about("account", me);
+    tx.note("key", serde_json::to_value(&key)?);
+    Ok(())
 }
 
 #[derive(Record)]
@@ -121,7 +196,7 @@ pub enum Kind {
 pub(crate) async fn revoke_key(tx: Tx, Path(id): Path<Id<Key>>) -> Result<()> {
     tx.require_everywhere(MANAGE_ACCOUNTS)?;
     let sql = format!(
-        "DELETE FROM roka_accounts.session WHERE id = $1 AND kind = 'program' RETURNING {COLUMNS}"
+        "DELETE FROM roka_accounts.session WHERE id = $1 AND kind IN ('program', 'own') RETURNING {COLUMNS}"
     );
     let key: Key = tx.one(&sql, &[&id]).await?;
     tx.about("account", key.account_id);
@@ -148,7 +223,7 @@ pub(crate) struct Signed {
 pub(crate) async fn sessions_of_mine(db: Reader) -> Result<Json<Vec<Signed>>> {
     let this = db.caller().session.clone();
     db.all(
-        "SELECT id, kind, name, agent, begun_at, seen_at, digest IS NOT DISTINCT FROM $2 AS this FROM roka_accounts.session WHERE account_id = $1 AND kind <> 'program' ORDER BY seen_at DESC",
+        "SELECT id, kind, name, agent, begun_at, seen_at, digest IS NOT DISTINCT FROM $2 AS this FROM roka_accounts.session WHERE account_id = $1 AND kind NOT IN ('program', 'own') ORDER BY seen_at DESC",
         &[&db.account()?, &this],
     )
     .await
@@ -166,7 +241,7 @@ pub(crate) async fn end_others(tx: Tx) -> Result<()> {
 pub(crate) async fn end_mine(tx: Tx, Path(id): Path<Id<Signed>>) -> Result<()> {
     let n = tx
         .execute(
-            "DELETE FROM roka_accounts.session WHERE id = $1 AND account_id = $2 AND kind <> 'program'",
+            "DELETE FROM roka_accounts.session WHERE id = $1 AND account_id = $2 AND kind NOT IN ('program', 'own')",
             &[&id, &tx.account()?],
         )
         .await?;

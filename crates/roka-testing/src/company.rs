@@ -30,6 +30,8 @@ pub struct Company {
     says: Mutex<Value>,
     /// It says the address is seen to be his.
     verifies: AtomicBool,
+    /// It says when he last showed who he is, and says that it does.
+    times: AtomicBool,
 }
 
 impl Company {
@@ -53,8 +55,16 @@ impl Company {
             key: EncodingKey::from_ec_der(der.as_ref()),
             says: Mutex::default(),
             verifies: AtomicBool::new(true),
+            times: AtomicBool::new(true),
         });
         let said = json!({"issuer": at, "authorization_endpoint": format!("{at}/go"), "token_endpoint": format!("{at}/token"), "jwks_uri": format!("{at}/keys")});
+        let said = async move |State(c): State<Arc<Self>>| {
+            let mut said = said;
+            if !c.times.load(Ordering::Relaxed) {
+                said["claims_supported"] = json!(["sub", "email"]);
+            }
+            Json(said)
+        };
         let keys = json!({"keys": [jwk]});
         let token = async |State(c): State<Arc<Self>>| {
             let says = c
@@ -66,10 +76,7 @@ impl Company {
             Json(json!({"id_token": token}))
         };
         let app = Router::new()
-            .route(
-                "/.well-known/openid-configuration",
-                get(async move || Json(said)),
-            )
+            .route("/.well-known/openid-configuration", get(said))
             .route("/keys", get(async move || Json(keys)))
             .route("/token", post(token))
             .with_state(company.clone());
@@ -80,6 +87,11 @@ impl Company {
     /// Whether it says, from now on, that it has seen to it that the address is his; where not, it says nothing of it.
     pub fn verifies(&self, yes: bool) {
         self.verifies.store(yes, Ordering::Relaxed);
+    }
+
+    /// From now on it does not say when he last showed who he is, nor do its own words about itself: as Google's do not.
+    pub fn tells_no_times(&self) {
+        self.times.store(false, Ordering::Relaxed);
     }
 
     /// The settings of a system that these vouch for people to, with more for each of them: `("TRUST_ADDRESS", "yes")`.

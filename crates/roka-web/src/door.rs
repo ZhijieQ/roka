@@ -13,10 +13,14 @@ pub(crate) struct Door<'a> {
     pub reads: bool,
     /// Open to who has not shown the second factor that is wanted.
     pub before_second_factor: bool,
+    /// Also for who looks as another, though it is no read.
+    pub while_looking: bool,
     /// He has to have shown lately that it is he.
     pub confirmed: bool,
     /// An assistant may come here: it is their door, or one of the tools it was given.
     pub assistants: bool,
+    /// Only who holds the permission over everything comes in: what is behind it does not say over which data it is needed.
+    pub everywhere: bool,
 }
 
 impl Door<'_> {
@@ -46,6 +50,20 @@ impl Door<'_> {
             }
         };
         self.same_site(server, headers, &caller)?;
+        if caller.former && !self.only_looks(headers) {
+            return Err(Refusal::not_signed_in().into());
+        }
+        // Who looks as another changes nothing in his name, and does not see what that one would have to show again that it is he for.
+        let looks = caller.acting.is_some();
+        if looks && !self.while_looking && (self.confirmed || !self.only_looks(headers)) {
+            let error = Refusal::not_allowed("only_looking", "").into();
+            let name = &self.action.name;
+            server
+                .cx
+                .record_error(&caller, name, !self.reads, &error)
+                .await;
+            return Err(error);
+        }
         self.lets_in(server, &caller).await?;
         Ok(caller)
     }
@@ -80,19 +98,30 @@ impl Door<'_> {
             Access::SignedIn => caller.account().map(drop),
             Access::Needs(permission) => {
                 caller.account()?;
-                if caller.held.has(permission.name) {
+                let held = caller.held.has(permission.name);
+                if held && (!self.everywhere || caller.reach(permission).everything) {
                     return Ok(());
                 }
-                Err(Refusal::not_allowed("no_permission", permission.name).into())
+                let why = if held {
+                    "out_of_scope"
+                } else {
+                    "no_permission"
+                };
+                Err(Refusal::not_allowed(why, permission.name).into())
             }
         }
+    }
+
+    /// A connection that goes on as another (a WebSocket) is asked for by a GET, and then says whatever it likes.
+    fn only_looks(&self, headers: &HeaderMap) -> bool {
+        self.reads && !headers.contains_key(header::UPGRADE)
     }
 
     /// Refuses a write a cookie lets in that comes from another site's page. A device or a program shows its token, which no
     /// other site makes it send; a listed site asks with a token, or as nobody (to sign in on a device).
     fn same_site(&self, server: &Server, headers: &HeaderMap, caller: &Caller) -> Result<()> {
         let listed = caller.session.is_none() && server.lists(headers);
-        if self.reads || caller.bearer || listed {
+        if self.only_looks(headers) || caller.bearer || listed {
             return Ok(());
         }
         around::same_site(headers)

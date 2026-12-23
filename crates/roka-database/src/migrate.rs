@@ -3,7 +3,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sha2::{Digest, Sha256};
 use tokio_postgres::{GenericClient, error::SqlState};
 
 use crate::{Doing, Error, Result, open};
@@ -26,6 +25,26 @@ pub struct Set {
 /// statement and is written so that it can be run again: breaking off in it leaves no record that it ran.
 const ALONE: &str = "-- no transaction";
 
+/// The oldest PostgreSQL the statements of Roka are written for.
+const OLDEST: i32 = 16;
+
+/// Refuses a database that is too old: otherwise the first statement it does not know would say it, in the middle of something.
+pub(crate) async fn new_enough(db: &impl GenericClient) -> Result<()> {
+    let sql =
+        "SELECT current_setting('server_version_num')::integer, current_setting('server_version')";
+    let doing = || "ask the version of the database".to_owned();
+    let row = db.query_one(sql, &[]).await.doing(doing)?;
+    let (number, said): (i32, String) =
+        (row.try_get(0).doing(doing)?, row.try_get(1).doing(doing)?);
+    too_old(number, &said).map_or(Ok(()), |why| Err(Error::Wrong(why)))
+}
+
+fn too_old(number: i32, said: &str) -> Option<String> {
+    (number / 10_000 < OLDEST).then(|| {
+        format!("the database is PostgreSQL {said}, and this program needs {OLDEST} or later: nothing was done")
+    })
+}
+
 /// Where what ran is kept: it goes into a database before the first migration. Who keeps copies of migrated databases names
 /// them after it as well as after the migrations.
 pub const KEPT: &str = "SET client_min_messages = warning;
@@ -38,7 +57,49 @@ pub const KEPT: &str = "SET client_min_messages = warning;
 /// Runs what has not run yet, each file in a transaction with the record that it ran. Two programs doing so at once take
 /// turns. While the program goes on beside it, a file that finds a table in use lets go of all it holds and is run again. `runs` are the logins of the running program: they may read how far the migrations are.
 pub async fn migrate(url: &str, sets: &[Set], runs: &[&str]) -> Result<()> {
+    all_through(url, sets, runs, None).await
+}
+
+/// Runs them all on an empty database, and says which of them would hold up whoever works with a table that is there already and
+/// has grown: where nobody can write to a table while one is read whole, or all of it is written anew. Seen by what the database
+/// did, not by what the file says; nothing need be in the tables. `released` are the last file of each set that is installed
+/// somewhere, `shop/0004_paid.sql`: what comes after them is looked at, and of a set that is not named nothing, for its tables are
+/// new. A line `-- may lock shop.stores: why` in a file lets that be.
+pub async fn what_blocks(url: &str, sets: &[Set], released: &[&str]) -> Result<Vec<String>> {
+    let of = |last: &&str| {
+        let (set, file) = last.split_once('/')?;
+        let set = sets.iter().find(|one| one.name == set)?;
+        let nth = set.files.iter().position(|one| one.name == file)?;
+        Some((set.name, nth))
+    };
+    let mut known = HashMap::new();
+    for last in released {
+        let (set, nth) =
+            of(last).ok_or_else(|| Error::Wrong(format!("there is no migration {last}")))?;
+        known.insert(set, nth);
+    }
+    let mut watch = Watch {
+        released: known,
+        found: Vec::new(),
+    };
+    all_through(url, sets, &[], Some(&mut watch)).await?;
+    Ok(watch.found)
+}
+
+struct Watch<'a> {
+    /// Of each set the last file that is installed somewhere.
+    released: HashMap<&'a str, usize>,
+    found: Vec<String>,
+}
+
+async fn all_through(
+    url: &str,
+    sets: &[Set],
+    runs: &[&str],
+    mut watch: Option<&mut Watch<'_>>,
+) -> Result<()> {
     let mut db = open::single(url).await?;
+    new_enough(&db).await?;
     let doing = || "migrate".to_owned();
     // The lock goes with the connection.
     db.execute("SELECT pg_advisory_lock($1)", &[&720_261_214_i64])
@@ -51,8 +112,22 @@ pub async fn migrate(url: &str, sets: &[Set], runs: &[&str]) -> Result<()> {
             db.batch_execute(file.sql).await.doing(what)?;
             record(&db, set, file).await.doing(what)?;
         } else {
+            let nth = set.files.iter().position(|one| one.name == file.name);
+            let mut found = match watch.as_deref_mut() {
+                Some(w)
+                    if w.released
+                        .get(set.name)
+                        .is_some_and(|last| nth > Some(*last)) =>
+                {
+                    Some(&mut w.found)
+                }
+                _ => None,
+            };
             let begun = Instant::now();
-            while !ran_through(&mut db, set, file).await.doing(what)? {
+            while !ran_through(&mut db, set, file, found.as_deref_mut())
+                .await
+                .doing(what)?
+            {
                 if begun.elapsed() > GIVEN_UP {
                     return Err(Error::Wrong(format!(
                         "migrate {}/{}: a table it changes was in use all the time; nothing of the file is done, run it again",
@@ -87,11 +162,20 @@ async fn ran_through(
     db: &mut tokio_postgres::Client,
     set: &Set,
     file: &File,
+    found: Option<&mut Vec<String>>,
 ) -> std::result::Result<bool, tokio_postgres::Error> {
     let tx = db.transaction().await?;
     let ran = async {
         tx.batch_execute(WAITS).await?;
-        tx.batch_execute(file.sql).await?;
+        if let Some(found) = found {
+            let before = tables(&tx).await?;
+            tx.batch_execute(file.sql).await?;
+            let after = tables(&tx).await?;
+            let told = blocked(&before, &after, file.sql);
+            found.extend(told.map(|why| format!("{}/{}: {why}", set.name, file.name)));
+        } else {
+            tx.batch_execute(file.sql).await?;
+        }
         record(&tx, set, file).await
     };
     match ran.await {
@@ -106,6 +190,7 @@ async fn ran_through(
 /// Says what this program needs and the database has not run: a program does not serve on
 /// tables older than it expects. Newer ones are fine: an upgrade migrates before the old program stops.
 pub async fn behind(db: &impl GenericClient, sets: &[Set]) -> Result<Vec<String>> {
+    new_enough(db).await?;
     Ok(pending(db, sets)
         .await?
         .into_iter()
@@ -120,6 +205,19 @@ pub async fn ran(db: &impl GenericClient) -> Result<Vec<String>> {
     let rows = rows.doing(|| "migrations".to_owned())?;
     let one = |row: &tokio_postgres::Row| row.try_get(0).doing(|| "migrations".to_owned());
     rows.iter().map(one).collect()
+}
+
+/// What has run of these sets that this program does not have: a later one has been here, and it is being replaced.
+pub async fn ahead(db: &impl GenericClient, sets: &[Set]) -> Result<Vec<String>> {
+    let there = ran(db).await?.into_iter();
+    let ours = |one: &String| {
+        let known = |set: &Set| {
+            let name = one.strip_prefix(set.name)?.strip_prefix('/')?;
+            Some(set.files.iter().any(|file| file.name == name))
+        };
+        sets.iter().find_map(known) == Some(false)
+    };
+    Ok(there.filter(ours).collect())
 }
 
 /// What has not run, in order. A file that ran and reads differently now is an error: deployments would come to differ
@@ -162,6 +260,81 @@ async fn pending<'a>(db: &impl GenericClient, sets: &'a [Set]) -> Result<Vec<(&'
     Ok(pending)
 }
 
+/// How a table stands: where it lies, how often this connection has read it whole, and whether it keeps others from writing to it.
+struct Stands {
+    name: String,
+    lies: u32,
+    read: i64,
+    held: bool,
+}
+
+/// All tables, by what the database knows them by.
+async fn tables(
+    db: &impl GenericClient,
+) -> std::result::Result<HashMap<u32, Stands>, tokio_postgres::Error> {
+    let sql = "SELECT c.oid, c.oid::regclass::text, c.relfilenode, pg_stat_get_xact_numscans(c.oid),
+        EXISTS (SELECT FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted
+          AND l.mode IN ('ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock'))
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind = 'r' AND n.nspname !~ '^(pg_|information_schema)'";
+    let rows = db.query(sql, &[]).await?;
+    let one = |row: &tokio_postgres::Row| {
+        let stands = Stands {
+            name: row.try_get(1)?,
+            lies: row.try_get(2)?,
+            read: row.try_get(3)?,
+            held: row.try_get(4)?,
+        };
+        Ok((row.try_get(0)?, stands))
+    };
+    rows.iter().map(one).collect()
+}
+
+/// What of the tables that were there before a file would hold others up for as long as they are large.
+fn blocked<'a>(
+    before: &'a HashMap<u32, Stands>,
+    after: &'a HashMap<u32, Stands>,
+    sql: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    let let_be = move |name: &str| {
+        let mut lines = sql.lines().filter_map(|l| l.strip_prefix("-- may lock "));
+        lines.any(|l| {
+            l.split_once(':')
+                .is_some_and(|(table, why)| table == name && !why.trim().is_empty())
+        })
+    };
+    let mut there: Vec<_> = before
+        .iter()
+        .filter_map(|(oid, was)| Some((was, after.get(oid)?)))
+        .collect();
+    there.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    let read: Vec<&str> = there
+        .iter()
+        .filter(|(was, is)| is.read > was.read)
+        .map(|(_, is)| is.name.as_str())
+        .collect();
+    let read = read.join(", ");
+    there.into_iter().filter_map(move |(was, is)| {
+        if was.lies != is.lies {
+            (!let_be(&was.name)).then(|| {
+                format!(
+                    "all of {} is written anew, and nobody reads or writes it meanwhile",
+                    was.name
+                )
+            })
+        } else if is.held && !read.is_empty() {
+            (!let_be(&was.name)).then(|| {
+                format!(
+                    "nobody writes to {} while {read} is read whole: let the reading be a file of its own (NOT VALID, then VALIDATE; an index CONCURRENTLY)",
+                    was.name
+                )
+            })
+        } else {
+            None
+        }
+    })
+}
+
 async fn record(
     db: &impl GenericClient,
     set: &Set,
@@ -175,5 +348,23 @@ async fn record(
 }
 
 fn hash_of(file: &File) -> String {
-    hex::encode(Sha256::digest(file.sql.as_bytes()))
+    hex::encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        file.sql.as_bytes(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_that_is_too_old_is_told() {
+        let told = too_old(150_004, "15.4 (Debian 15.4-1)");
+        assert!(
+            told.is_some_and(|why| why.contains("PostgreSQL 15.4") && why.contains("16 or later"))
+        );
+        assert_eq!(too_old(160_000, "16.0"), None);
+        assert_eq!(too_old(180_001, "18.1"), None);
+    }
 }

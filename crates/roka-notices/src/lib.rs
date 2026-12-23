@@ -17,11 +17,12 @@ use std::{
 use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, civil::Time};
 use roka_core::{
-    Account, Action, Caller, Context, Departure, Id, Leaves, Reader, Resource, Result, Setting,
-    Text, Tx,
+    Account, Departure, Due, Id, Leaves, Reader, Resource, Result, Round, Secret, Setting, Tx,
+    clear_out,
 };
 use roka_tasks::Enqueue as _;
 use roka_web::{Module, SIGNED_IN, delete, get, post, put};
+use roka_words::Text;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -37,7 +38,8 @@ pub const KEEP_SENT: Setting<Option<i64>> = Setting::new(
     "Days it is kept where each notice went",
     || Some(90),
 )
-.least(1);
+.least(1)
+.most(36_500);
 
 /// How long a notice stays in the inbox, read or not: none, for ever.
 pub const KEEP: Setting<Option<i64>> = Setting::new(
@@ -45,7 +47,8 @@ pub const KEEP: Setting<Option<i64>> = Setting::new(
     "Days a notice stays in the inbox",
     || Some(365),
 )
-.least(1);
+.least(1)
+.most(36_500);
 
 /// What somebody is told.
 #[derive(Clone, Debug)]
@@ -102,8 +105,9 @@ pub trait Channel: Send + Sync {
     fn texts(&self) -> bool {
         false
     }
-    /// Has these words go to a number (`+491511234567`) once the transaction is committed. A code may be in them: they stand in no log.
-    fn text(&self, _: &Tx, _number: &str, _words: &str) -> Result<()> {
+    /// Has these words go to a number (`+491511234567`) once the transaction is committed. A code may be in them: the task that sends
+    /// them keeps them as they are given, and opens them ([`roka_core::Context::reveal`]) only as they go out; they stand in no log.
+    fn text(&self, _: &Tx, _number: &str, _words: &Secret) -> Result<()> {
         Err(anyhow::anyhow!("{} sends nothing to a number", self.name()).into())
     }
 }
@@ -120,7 +124,7 @@ impl Channels {
     fn whole(&self, link: Option<&str>) -> Option<String> {
         link.map(|link| {
             if link.starts_with('/') {
-                format!("{}{link}", self.at.trim_end_matches('/'))
+                format!("{}{link}", self.at)
             } else {
                 link.to_owned()
             }
@@ -167,6 +171,14 @@ impl Notify for Tx {
             return Err(anyhow::anyhow!(
                 "a notice of {}, which no module sends: Module::notices",
                 notice.kind
+            )
+            .into());
+        }
+        if let Some((about, _)) = notice.about
+            && self.context().kinds.get(about).is_none()
+        {
+            return Err(anyhow::anyhow!(
+                "a notice about a {about} that is no resource of a module: Module::resource"
             )
             .into());
         }
@@ -228,44 +240,45 @@ pub fn module() -> Module {
         .task::<Gather>()
         .setting(&KEEP)
         .setting(&KEEP_SENT)
-        .every(Duration::from_hours(1), "notices.forget_old", forget_old)
+        .round(Round::every(
+            Duration::from_hours(1),
+            "notices.forget_old",
+            forget_old,
+        ))
         .routes([
             get("/api/me/notices", SIGNED_IN, mine::inbox).live(),
             post("/api/me/notices/read", SIGNED_IN, mine::read)
                 .repeatable("what is read once is read"),
             get("/api/me/notices/choices", SIGNED_IN, mine::choices),
-            put("/api/me/notices/choices", SIGNED_IN, mine::choose),
+            put("/api/me/notices/choices", SIGNED_IN, mine::choose)
+                .refuses(&["channel_unknown", "kind_unknown"]),
             get("/api/me/notices/quiet", SIGNED_IN, mine::quiet),
-            put("/api/me/notices/quiet", SIGNED_IN, mine::be_quiet),
+            put("/api/me/notices/quiet", SIGNED_IN, mine::be_quiet)
+                .refuses(&["quiet_empty", "zone_unknown"]),
             delete("/api/me/notices/quiet", SIGNED_IN, mine::no_quiet),
         ])
 }
 
 /// Lets go of notices, and of where they went, once they are older than the settings say. What waits to go out stays until it went.
-async fn forget_old(cx: Context) -> Result<()> {
-    let caller = Caller::system("notices");
-    cx.transaction(
-        &caller,
-        &Action::new("notices.forget_old"),
-        |tx| async move {
-            if let Some(days) = tx.setting(&KEEP, None).await? {
-                tx.execute(
-                    "DELETE FROM roka_notices.notice n WHERE at < $1 AND NOT EXISTS (SELECT FROM roka_notices.sent s WHERE s.notice_id = n.id AND s.outcome = 'held')",
-                    &[&(tx.now() - SignedDuration::from_hours(24 * days))],
-                )
-                .await?;
-            }
-            if let Some(days) = tx.setting(&KEEP_SENT, None).await? {
-                tx.execute(
-                    "DELETE FROM roka_notices.sent WHERE at < $1 AND outcome <> 'held'",
-                    &[&(tx.now() - SignedDuration::from_hours(24 * days))],
-                )
-                .await?;
-            }
-            Ok(())
-        },
-    )
-    .await
+async fn forget_old(due: Due) -> Result<()> {
+    let (keep, keep_sent) = {
+        let db = due.read().await?;
+        (
+            db.setting(&KEEP, None).await?,
+            db.setting(&KEEP_SENT, None).await?,
+        )
+    };
+    let cx = due.context();
+    let before = |days: i64| cx.now() - SignedDuration::from_hours(24 * days);
+    if let Some(days) = keep {
+        let old = "at < $1 AND NOT EXISTS (SELECT FROM roka_notices.sent s WHERE s.notice_id = notice.id AND s.outcome = 'held')";
+        clear_out(cx, "roka_notices.notice", old, &[&before(days)]).await?;
+    }
+    if let Some(days) = keep_sent {
+        let old = "at < $1 AND outcome <> 'held'";
+        clear_out(cx, "roka_notices.sent", old, &[&before(days)]).await?;
+    }
+    Ok(())
 }
 
 /// The tables of this crate.

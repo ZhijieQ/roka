@@ -40,7 +40,7 @@ impl TestApp {
             if !path.contains('{') {
                 continue;
             }
-            for (method, _) in methods.as_object().cloned().unwrap_or_default() {
+            for (method, operation) in methods.as_object().cloned().unwrap_or_default() {
                 let method = method.to_uppercase();
                 let Ok(asked) = Method::from_bytes(method.as_bytes()) else {
                     continue;
@@ -64,7 +64,10 @@ impl TestApp {
                         found
                             .let_in
                             .push(format!("{method} {path} {}", answer.status));
-                    } else if !matches!(answer.status, 401 | 403 | 404) {
+                    } else if !matches!(answer.status, 401 | 403 | 404)
+                        // What only sends a browser on somewhere looks nothing up.
+                        && !((300..400).contains(&answer.status) && operation["responses"].get(answer.status.to_string()).is_some())
+                    {
                         found
                             .not_reached
                             .push(format!("{method} {path} {}", answer.status));

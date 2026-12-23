@@ -4,9 +4,13 @@
     reason = "a test stops where something is not as it should be"
 )]
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
-use roka::prelude::*;
+use futures_util::future::BoxFuture;
+use roka::{notices::Channel, prelude::*};
 use roka_testing::{Receiver, TestApp, Value, json};
 
 async fn tell(tx: Tx, Json(whom): Json<Vec<Id<Account>>>) -> Result<()> {
@@ -19,6 +23,168 @@ fn fair() -> App {
         SIGNED_IN,
         tell,
     )]))
+}
+
+/// A way out that only keeps what went by it.
+#[derive(Default)]
+struct Paper(Mutex<Vec<String>>);
+impl Channel for Paper {
+    fn name(&self) -> &'static str {
+        "paper"
+    }
+    fn reaches<'a>(&'a self, _: &'a Reader, _: Id<Account>) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+    fn send(&self, _: &Tx, _: Id<Account>, text: &str, _: Option<&str>) -> Result<()> {
+        self.0.lock().unwrap().push(text.to_owned());
+        Ok(())
+    }
+}
+impl Paper {
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+#[derive(Deserialize, Schema)]
+struct Arrived {
+    whom: Vec<Id<Account>>,
+    crates: usize,
+}
+
+/// Tells these people of crates that came, of each by itself.
+async fn arrived(tx: Tx, Json(input): Json<Arrived>) -> Result<()> {
+    for n in 0..input.crates {
+        let id = tx.new_id();
+        let name = format!("crate {n}");
+        let said = Notice::new("crate.came", format!("{name} came")).about(id);
+        tx.insert(&Consignment { id, name }).await?;
+        tx.notify_all(&input.whom, said)?;
+    }
+    Ok(())
+}
+
+/// Tells of a thing of a kind that no module has.
+async fn told_of_nothing(tx: Tx) -> Result<()> {
+    let id: Id<Unheard> = tx.new_id();
+    tx.notify(
+        tx.account()?,
+        Notice::new("crate.came", "It came").about(id),
+    )
+}
+
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Unheard {
+    id: Id<Unheard>,
+}
+impl Resource for Unheard {
+    const NAME: &'static str = "unheard";
+    const TABLE: &'static str = "through.consignment";
+    fn visible() -> Rule<Self> {
+        anyone()
+    }
+}
+
+/// A yard whose people are told on paper of every crate that comes.
+fn yard(paper: &Arc<Paper>) -> App {
+    App::new("told", "0.1.0")
+        .migrations(migrations!("through"))
+        .channel(paper.clone())
+        .notices_by_default("crate.came", &["paper"])
+        .module(
+            Module::new("yard")
+                .resource::<Consignment>()
+                .notices(&["crate.came"])
+                .routes([
+                    post("/api/arrived", SIGNED_IN, arrived),
+                    post("/api/told-of-nothing", SIGNED_IN, told_of_nothing),
+                ]),
+        )
+}
+
+#[tokio::test]
+async fn many_are_told_of_a_record_outside_in_as_many_trips_as_one() {
+    let paper = Arc::new(Paper::default());
+    let app = TestApp::start(yard(&paper), &[]).await;
+    let ann = app.person("ann").await;
+    let mut costs = Vec::new();
+    for many in [1, 60] {
+        let whom = people(&app, many).await;
+        ann.post("/api/arrived", json!({"whom": whom, "crates": 1}))
+            .await
+            .ok();
+        let before = app.trips();
+        app.work().await;
+        costs.push(app.trips() - before);
+        assert_eq!(paper.take().len(), many as usize);
+    }
+    assert_eq!(costs[0], costs[1], "{costs:?}");
+}
+
+/// What comes within ten minutes goes together, and of very many only the first are told one by one.
+#[tokio::test]
+async fn very_many_go_together_and_say_how_many_more_there_are() {
+    let paper = Arc::new(Paper::default());
+    let app = TestApp::start(yard(&paper), &[]).await;
+    let ann = app.person("ann").await;
+    let me = ann.account().await;
+    for crates in [1, 30] {
+        let came = json!({"whom": [me], "crates": crates});
+        ann.post("/api/arrived", came).await.ok();
+        app.work().await;
+    }
+    assert_eq!(paper.take().len(), 1);
+    app.later(SignedDuration::from_mins(10));
+    app.work().await;
+    let all = paper.take();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].matches("\n- ").count(), 20, "{all:?}");
+    assert!(all[0].starts_with("30 of the same kind"), "{all:?}");
+    assert!(all[0].ends_with("and 10 more, in your inbox"), "{all:?}");
+}
+
+/// Two that tell the same person at once do not both find that nothing went lately.
+#[tokio::test]
+async fn two_at_once_tell_him_once() {
+    let paper = Arc::new(Paper::default());
+    let app = TestApp::start(yard(&paper), &[]).await;
+    let ann = app.person("ann").await;
+    let me = ann.account().await;
+    // Until both have looked, nobody comes to say what went.
+    let db = app.owner_connection().await;
+    let held = "BEGIN; LOCK TABLE roka_notices.sent IN EXCLUSIVE MODE";
+    db.batch_execute(held).await.unwrap();
+    for _ in 0..2 {
+        ann.post("/api/arrived", json!({"whom": [me], "crates": 1}))
+            .await
+            .ok();
+    }
+    let let_go = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        db.batch_execute("COMMIT").await.unwrap();
+    };
+    tokio::join!(app.work(), app.work(), let_go);
+    assert_eq!(paper.take().len(), 1);
+}
+
+#[tokio::test]
+async fn what_is_no_kind_of_the_system_is_said_at_once() {
+    let paper = Arc::new(Paper::default());
+    let app = TestApp::start(yard(&paper), &[]).await;
+    let ann = app.person("ann").await;
+    let said = ann.post("/api/told-of-nothing", json!({})).await;
+    assert_eq!(said.status, 500);
+    let chosen = json!({"chosen": [{"kind": "crate.cane", "channel": "paper"}]});
+    ann.put("/api/me/notices/choices", chosen)
+        .await
+        .refused(422, "kind_unknown");
+}
+
+#[tokio::test]
+#[should_panic(expected = "two ways out of notices are called paper")]
+async fn two_ways_out_of_one_name_do_not_start() {
+    let paper = Arc::new(Paper::default());
+    TestApp::start(yard(&paper).channel(Arc::new(Paper::default())), &[]).await;
 }
 
 /// So many who are there and never came in.

@@ -34,7 +34,7 @@ async fn make(tx: Tx, Json(input): Json<Named>) -> Result<Created<Consignment>> 
     };
     tx.insert(&it).await?;
     it.name = input.name;
-    tx.save(&it).await?;
+    tx.save(&mut it).await?;
     Ok(Created(it))
 }
 
@@ -123,7 +123,7 @@ async fn move_parcel(tx: Tx, Path(id): Path<Id<Parcel>>) -> Result<()> {
         .lock(id)
         .await?;
     parcel.depot_id = id;
-    tx.save(&parcel).await
+    tx.save(&mut parcel).await
 }
 
 /// A note under Roka's own names: as if it had been locked unchecked.
@@ -199,8 +199,8 @@ impl Resource for Covered {
 
 /// Moves it on to the depot it is at, which it has to read whole for that.
 async fn move_covered(tx: Tx, Path(id): Path<Id<Covered>>) -> Result<Json<Option<Id<Covered>>>> {
-    let it: Covered = tx.unchecked("it moves with what he does").lock(id).await?;
-    tx.save(&it).await?;
+    let mut it: Covered = tx.unchecked("it moves with what he does").lock(id).await?;
+    tx.save(&mut it).await?;
     Ok(Json(it.depot_id))
 }
 

@@ -3,7 +3,7 @@
 //! over, and the answer to what was asked.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -13,11 +13,10 @@ use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, decode, decode_header,
     jwk::{Jwk, JwkSet},
 };
-use roka_calls::{Failed, No, Side};
+use roka_calls::{Failed, No, Side, on_the_way};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
 use url::{Url, form_urlencoded};
 
 /// Those with a pair of keys: a signature by a secret that both have is worth nothing here.
@@ -29,8 +28,14 @@ const SIGNED_BY: [Algorithm; 6] = [
     Algorithm::EdDSA,
     Algorithm::RS512,
 ];
-/// What is known of the other side is asked anew after so long, and when a key turns up that is not known.
+/// What is known of the other side is asked anew after so long, while everybody goes on by what it said before; and when a key turns
+/// up that is not known, though no more often than that.
 const KNOWN_FOR: Duration = Duration::from_hours(1);
+const NOT_AGAIN_FOR: Duration = Duration::from_secs(10);
+/// What it said so long ago is not gone by any more, though it does not answer.
+const GOOD_FOR: Duration = Duration::from_hours(24);
+/// Where it did not answer, whoever comes within so long is told so at once: they do not wait for it one after the other.
+const AWAY_FOR: Duration = Duration::from_secs(5);
 /// Two clocks are never the same.
 const APART: u64 = 60;
 
@@ -47,9 +52,17 @@ pub struct Settings {
 
 pub struct Oidc {
     set: Settings,
+    known: Arc<Known>,
+}
+
+/// What is known of the other side, and how it is asked.
+struct Known {
+    issuer: String,
     http: reqwest::Client,
     side: Side,
-    other: Mutex<Option<(Instant, Arc<Other>)>>,
+    /// Whoever asks it what it is: one at a time.
+    asking: Arc<tokio::sync::Mutex<()>>,
+    said: Mutex<(Option<(Instant, Arc<Other>)>, Option<(Instant, String)>)>,
 }
 
 /// What the other side says of itself.
@@ -66,6 +79,7 @@ struct Said {
     jwks_uri: Url,
     #[serde(default)]
     token_endpoint_auth_methods_supported: Vec<String>,
+    claims_supported: Option<Vec<String>>,
 }
 
 /// What is asked, kept by us until he comes back.
@@ -113,12 +127,14 @@ impl Oidc {
             .connect_timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        Ok(Self {
-            set,
+        let known = Arc::new(Known {
+            issuer: set.issuer.clone(),
             http,
             side: Side::new("oidc", Duration::from_secs(10)),
-            other: Mutex::default(),
-        })
+            asking: Arc::default(),
+            said: Mutex::default(),
+        });
+        Ok(Self { set, known })
     }
 
     /// Who vouches: what the one it says it is of is bound to.
@@ -126,10 +142,19 @@ impl Oidc {
         &self.set.issuer
     }
 
+    /// Whether it can say that he showed anew who he is: it gives the time he did, unless what it says of itself leaves that out.
+    pub async fn shows_anew(&self) -> bool {
+        // Where it does not answer that is told to whoever goes there.
+        self.known.other().await.map_or(true, |other| {
+            let claims = other.said.claims_supported.as_ref();
+            claims.is_none_or(|all| all.iter().any(|claim| claim == "auth_time"))
+        })
+    }
+
     /// Where to send him, and what to keep until he is back, at `back` with this `state`: whoever takes him in there sees to it that
     /// it is the one he left with. `anew`: he has to show who he is there once more.
     pub async fn way(&self, back: &str, state: &str, anew: bool) -> Result<(Url, Asked)> {
-        let other = self.other(false).await?;
+        let other = self.known.other().await?;
         let asked = Asked {
             back: back.to_owned(),
             nonce: random(),
@@ -157,13 +182,13 @@ impl Oidc {
 
     /// Who he is who came back with this code. An error says what did not fit; he need not know.
     pub async fn who(&self, asked: &Asked, code: &str) -> Result<Who> {
-        let other = self.other(false).await?;
+        let other = self.known.other().await?;
         let token = self.token(&other.said, asked, code).await?;
         let kid = decode_header(&token).context("the token")?.kid;
         let claims = match key(&other.keys, kid.as_deref()) {
             Some(key) => self.read(&token, key)?,
             None => {
-                let other = self.other(true).await?;
+                let other = self.known.anew(NOT_AGAIN_FOR).await?;
                 let key = key(&other.keys, kid.as_deref());
                 self.read(
                     &token,
@@ -249,9 +274,10 @@ impl Oidc {
             form.finish()
         };
         // Once: a code is good for one time only.
-        let given: Given = self
+        let known = &self.known;
+        let given: Given = known
             .ask(1, || {
-                let ask = self.http.post(said.token_endpoint.clone());
+                let ask = known.http.post(said.token_endpoint.clone());
                 let ask = ask.header("content-type", "application/x-www-form-urlencoded");
                 let ask = ask.body(form.clone());
                 if basic {
@@ -266,42 +292,95 @@ impl Oidc {
             .context("the token")?;
         Ok(given.id_token)
     }
+}
 
-    async fn other(&self, anew: bool) -> Result<Arc<Other>> {
-        let mut known = self.other.lock().await;
-        if let Some((at, other)) = &*known {
-            // Who sends tokens of keys that do not exist has us ask no more than that.
-            let good = if anew {
-                Duration::from_secs(10)
-            } else {
-                KNOWN_FOR
-            };
-            if at.elapsed() < good {
-                return Ok(other.clone());
-            }
+impl Known {
+    fn said(&self) -> MutexGuard<'_, (Option<(Instant, Arc<Other>)>, Option<(Instant, String)>)> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What it said, if that is younger than so.
+    fn younger(&self, than: Duration) -> Option<Arc<Other>> {
+        let said = self.said();
+        let (at, other) = said.0.as_ref()?;
+        (at.elapsed() < than).then(|| other.clone())
+    }
+
+    /// What it says of itself. Only who comes before it was ever asked waits for it.
+    async fn other(self: &Arc<Self>) -> Result<Arc<Other>> {
+        if let Some(other) = self.younger(KNOWN_FOR) {
+            return Ok(other);
         }
+        let Some(other) = self.younger(GOOD_FOR) else {
+            return self.anew(KNOWN_FOR).await;
+        };
+        let turn = self.asking.clone().try_lock_owned();
+        if let (Ok(turn), None) = (turn, self.away()) {
+            let this = self.clone();
+            tokio::spawn(async move {
+                let _turn = turn;
+                if let Err(error) = this.look().await {
+                    tracing::warn!(
+                        issuer = this.issuer,
+                        error = format!("{error:#}"),
+                        "who vouches for people does not say what it is; gone by what it said before"
+                    );
+                }
+            });
+        }
+        Ok(other)
+    }
+
+    /// Why it did not answer just now.
+    fn away(&self) -> Option<String> {
+        let said = self.said();
+        let (at, why) = said.1.as_ref()?;
+        (at.elapsed() < AWAY_FOR).then(|| why.clone())
+    }
+
+    /// What it says now, unless it was asked within so long.
+    async fn anew(&self, within: Duration) -> Result<Arc<Other>> {
+        let _turn = self.asking.lock().await;
+        if let Some(other) = self.younger(within) {
+            return Ok(other);
+        }
+        if let Some(why) = self.away() {
+            bail!(why);
+        }
+        self.look().await
+    }
+
+    async fn look(&self) -> Result<Arc<Other>> {
+        let looked = self.asks().await.map(Arc::new);
+        let mut said = self.said();
+        match &looked {
+            Ok(other) => *said = (Some((Instant::now(), other.clone())), None),
+            Err(error) => said.1 = Some((Instant::now(), format!("{error:#}"))),
+        }
+        looked
+    }
+
+    async fn asks(&self) -> Result<Other> {
         let at = format!(
             "{}/.well-known/openid-configuration",
-            self.set.issuer.trim_end_matches('/')
+            self.issuer.trim_end_matches('/')
         );
         let at = Url::parse(&at)?;
         let said: Said = self
-            .ask(3, || self.http.get(at.clone()))
+            .ask(2, || self.http.get(at.clone()))
             .await
             .context("who it is")?;
         ensure!(
-            said.issuer == self.set.issuer,
+            said.issuer == self.issuer,
             "it calls itself {}, not {}",
             said.issuer,
-            self.set.issuer
+            self.issuer
         );
         let keys: JwkSet = self
-            .ask(3, || self.http.get(said.jwks_uri.clone()))
+            .ask(2, || self.http.get(said.jwks_uri.clone()))
             .await
             .context("its keys")?;
-        let other = Arc::new(Other { said, keys });
-        *known = Some((Instant::now(), other.clone()));
-        Ok(other)
+        Ok(Other { said, keys })
     }
 
     async fn ask<O: DeserializeOwned>(
@@ -312,14 +391,13 @@ impl Oidc {
         let made = || {
             let asked = ask();
             async {
-                let broken = |e: reqwest::Error| No::Broken(e.without_url().to_string());
-                let got = asked.send().await.map_err(broken)?;
+                let got = asked.send().await.map_err(on_the_way)?;
                 let status = got.status();
-                let all = got.bytes().await.map_err(broken)?;
+                let all = got.bytes().await.map_err(on_the_way)?;
                 if status.is_success() {
                     Ok(all)
                 } else if status.is_server_error() {
-                    Err(No::Broken(status.to_string()))
+                    Err(No::Unknown(status.to_string()))
                 } else {
                     // Its code for why, without what else it says.
                     let said: Json = serde_json::from_slice(&all).unwrap_or_default();
@@ -359,7 +437,7 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex as Held;
+    use std::sync::{Mutex as Held, atomic::Ordering::Relaxed};
 
     use super::*;
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
@@ -375,6 +453,10 @@ mod tests {
 
     /// One who vouches, whose answers a test can change.
     struct Stand {
+        /// It answers nothing but that it cannot, and how often it was asked what it is.
+        broken: std::sync::atomic::AtomicBool,
+        looked: std::sync::atomic::AtomicU32,
+        claims_supported: Held<Json>,
         at: String,
         pair: Vec<u8>,
         claims: Held<Json>,
@@ -398,6 +480,9 @@ mod tests {
         let mut header = Header::new(Algorithm::ES256);
         header.kid = Some("one".to_owned());
         let stand = Arc::new(Stand {
+            broken: false.into(),
+            looked: 0.into(),
+            claims_supported: Held::default(),
             at: at.clone(),
             pair,
             claims: Held::default(),
@@ -409,7 +494,13 @@ mod tests {
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(async |State(s): S| {
                 let at = &s.at;
-                Body(json!({"issuer": at, "authorization_endpoint": format!("{at}/go?x=1"), "token_endpoint": format!("{at}/token"), "jwks_uri": format!("{at}/keys")}))
+                s.looked.fetch_add(1, Relaxed);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if s.broken.load(Relaxed) {
+                    return Err(axum::http::StatusCode::BAD_GATEWAY);
+                }
+                let claims = s.claims_supported.lock().unwrap().clone();
+                Ok(Body(json!({"issuer": at, "authorization_endpoint": format!("{at}/go?x=1"), "token_endpoint": format!("{at}/token"), "jwks_uri": format!("{at}/keys"), "claims_supported": claims})))
             }))
             .route("/keys", get(async |State(s): S| Body(s.keys.lock().unwrap().clone())))
             .route("/token", post(async |State(s): S, body: String| {
@@ -507,12 +598,12 @@ mod tests {
         // Signed by another key of the same name, by one nobody knows, by a secret, or by nothing.
         *s.claims.lock().unwrap() = good(&s, &asked);
         let known = std::mem::replace(&mut *s.keys.lock().unwrap(), json!({"keys": [pair().1]}));
-        oidc.other.lock().await.take();
+        oidc.known.said().0.take();
         let said = oidc.who(&asked, "c").await.unwrap_err();
         assert!(format!("{said:#}").contains("InvalidSignature"), "{said:#}");
         *s.keys.lock().unwrap() = known;
         s.header.lock().unwrap().kid = Some("two".to_owned());
-        oidc.other.lock().await.take();
+        oidc.known.said().0.take();
         let said = oidc.who(&asked, "c").await.unwrap_err();
         assert!(format!("{said:#}").contains("nobody knows"), "{said:#}");
         let by_secret = encode(
@@ -555,5 +646,48 @@ mod tests {
             ..oidc.set.clone()
         };
         assert!(Oidc::new(far).is_err(), "in the open");
+    }
+
+    /// That it does not answer for a while is nobody's matter who comes in meanwhile, and once it does it is asked once.
+    #[tokio::test]
+    async fn what_it_said_before_does_while_it_does_not_answer() {
+        let (s, oidc) = stand().await;
+        s.broken.store(true, Relaxed);
+        let all = || futures_util::future::join_all((0..20).map(|_| oidc.way(BACK, "s1", false)));
+        assert!(all().await.iter().all(Result::is_err));
+        // Each try of a call counts: no more than those of one who asks.
+        assert!(s.looked.swap(0, Relaxed) <= 2);
+        s.broken.store(false, Relaxed);
+        oidc.known.said().1.take();
+        assert!(all().await.iter().all(Result::is_ok));
+        assert_eq!(s.looked.swap(0, Relaxed), 1);
+        // An hour later: they go by what it said, and it is asked behind them.
+        let turn = |back: Duration| {
+            let mut said = oidc.known.said();
+            said.0.as_mut().unwrap().0 = Instant::now().checked_sub(back).unwrap();
+            said.1 = None;
+        };
+        for broken in [true, false] {
+            s.broken.store(broken, Relaxed);
+            turn(KNOWN_FOR);
+            assert!(all().await.iter().all(Result::is_ok), "broken {broken}");
+            let _done = oidc.known.asking.lock().await;
+            assert!(s.looked.swap(0, Relaxed) > 0);
+            assert_eq!(oidc.known.younger(KNOWN_FOR).is_none(), broken);
+        }
+    }
+
+    /// Google does not say when somebody showed who he is: nobody is sent there for it.
+    #[tokio::test]
+    async fn whether_it_can_say_he_showed_it_anew_it_says_itself() {
+        for (claims, can) in [
+            (Json::Null, true),
+            (json!(["sub", "email", "auth_time"]), true),
+            (json!(["sub", "email"]), false),
+        ] {
+            let (s, oidc) = stand().await;
+            *s.claims_supported.lock().unwrap() = claims;
+            assert_eq!(oidc.shows_anew().await, can);
+        }
     }
 }

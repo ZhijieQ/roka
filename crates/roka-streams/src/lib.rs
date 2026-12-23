@@ -10,6 +10,8 @@ mod given_up;
 mod kafka;
 mod kept;
 #[cfg(feature = "rabbitmq")]
+mod line;
+#[cfg(feature = "rabbitmq")]
 mod rabbit;
 
 pub use given_up::tasks;
@@ -22,25 +24,30 @@ use std::{
 };
 
 use anyhow::anyhow;
-use futures_util::{
-    FutureExt as _, StreamExt as _,
-    future::{BoxFuture, join_all},
-};
+use futures_util::{FutureExt as _, StreamExt as _, future::BoxFuture};
 use roka_calls::No;
 use roka_core::{Action, Caller, Context, Result, Tx};
 use roka_database::{Batch, Got, Param};
 use roka_tasks::Late;
 use serde_json::Value as Json;
-use tokio::{sync::watch, time::sleep};
+use tokio::{sync::watch, task::JoinSet, time::sleep};
 use uuid::Uuid;
 
-/// Something that was heard.
+/// Something that was heard, as it came: a key or a mark need not be words (with Kafka it is often a number of eight bytes).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     /// What tells it from every other, where whoever said it gave it one (the header `mark`, or the message's own id).
-    pub mark: Option<String>,
-    pub key: String,
+    pub mark: Option<Vec<u8>>,
+    pub key: Vec<u8>,
     pub body: Vec<u8>,
+}
+
+impl Message {
+    /// The key, where it is words.
+    pub fn key_in_words(&self) -> Result<&str> {
+        let words = std::str::from_utf8(&self.key);
+        words.map_err(|_| roka_core::refuse("key_not_words"))
+    }
 }
 
 /// Takes in what was heard, in the transaction it is given: all of it, or with an error none.
@@ -123,7 +130,7 @@ pub(crate) struct Out {
 /// The other system, whichever it is.
 pub(crate) trait Other: Send + Sync {
     /// Says all of these to one topic, in their order. Refused: it answers, and does not take one of them, however often it is
-    /// said. Broken: it may take them later.
+    /// said. Otherwise it may take them later.
     fn say<'a>(
         &'a self,
         topic: &'a str,
@@ -216,23 +223,27 @@ impl Streams {
         let failed = match said {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(No::Refused(why))) => roka_tasks::Failed::Refused(why),
-            Ok(Err(No::Broken(why))) => roka_tasks::Failed::Broken(why),
+            Ok(Err(No::NotDone(why))) => roka_tasks::Failed::NotDone(why),
+            Ok(Err(No::Unknown(why))) => roka_tasks::Failed::Unknown(why),
             Err(_) => roka_tasks::Failed::TooLong,
         };
-        roka_tasks::outcome("streams", Err(failed))
+        roka_tasks::outcome("streams", roka_tasks::Twice::InIt, Err(failed))
     }
 
     /// Carries over and listens until `stop` says so, and finishes what it has begun.
     pub async fn run(self: &Arc<Self>, cx: &Context, stop: &watch::Receiver<bool>) {
         let running = Running::of(self, cx);
-        let mut all = vec![tokio::spawn(running.clone().carries(stop.clone()))];
+        let mut all = JoinSet::new();
+        all.spawn(running.clone().carries(stop.clone()));
         for ear in &self.ears {
             let (running, ear, stop) = (running.clone(), ear.clone(), stop.clone());
-            all.push(tokio::spawn(async move { running.hears(&ear, stop).await }));
+            all.spawn(async move { running.hears(&ear, stop).await });
         }
-        for one in join_all(all).await {
-            if let Err(error) = one {
+        while let Some(ended) = all.join_next().await {
+            if let Err(error) = ended {
+                // One alone would be missing until the program is begun anew: whoever runs this sees that it ended.
                 tracing::error!(%error, "streams");
+                return;
             }
         }
     }
@@ -251,6 +262,15 @@ impl Streams {
     fn rests(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
         self.rests.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// TLS against the certificates this machine trusts.
+#[cfg(any(feature = "kafka", feature = "rabbitmq"))]
+fn tls() -> anyhow::Result<rustls::ClientConfig> {
+    use rustls_platform_verifier::ConfigVerifierExt;
+    // An error says only that it has been set before, to the same.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    Ok(rustls::ClientConfig::with_platform_verifier()?)
 }
 
 /// The streams of a running system.
@@ -312,11 +332,9 @@ impl Running {
     }
 
     async fn prune(&self) -> Result<()> {
-        let mut batch = Batch::default();
-        let sql =
-            format!("DELETE FROM roka_streams.heard WHERE at < now() - interval '{HEARD_FOR}'");
-        batch.change("old marks", None, sql, Vec::new());
-        self.alone(batch).await.map(drop)
+        // By the database's clock, as they are written.
+        let old = format!("at < now() - interval '{HEARD_FOR}'");
+        roka_core::clear_out(&self.cx, "roka_streams.heard", &old, &[]).await
     }
 
     async fn carry(&self) -> Result<i64> {
@@ -409,7 +427,7 @@ impl Running {
                     most = 1;
                     continue;
                 }
-                (Ok(Err(No::Broken(why))), _) => return Err(why.into()),
+                (Ok(Err(No::NotDone(why) | No::Unknown(why))), _) => return Err(why.into()),
                 (Err(_), _) => return Err(anyhow!("it takes too long").into()),
             }
             let ids: Vec<i64> = some.iter().map(|out| out.id).collect();
@@ -469,8 +487,7 @@ impl Running {
     }
 
     async fn alone(&self, batch: Batch) -> Result<Vec<Got>> {
-        let db = self.cx.write.get().await;
-        let db = db.map_err(roka_database::Error::from)?;
+        let db = self.cx.write.get().await?;
         Ok(batch.alone(&db).await?)
     }
     /// The rows of the last statement of these.
@@ -492,8 +509,10 @@ impl Running {
         all: &[Message],
         places: &(dyn Fn(usize, &mut Batch) + Sync),
     ) -> Result<()> {
-        if self.new_in(ear, all, all.len(), places).await.is_ok() {
-            return Ok(());
+        match self.new_in(ear, all, all.len(), places).await {
+            Ok(()) => return Ok(()),
+            Err(error) if no_fault_of_theirs(&error) => return Err(error),
+            Err(_) => {}
         }
         for (nth, one) in all.iter().enumerate() {
             let mut tries = 0;
@@ -501,6 +520,10 @@ impl Running {
                 .new_in(ear, std::slice::from_ref(one), nth + 1, places)
                 .await
             {
+                // The database is away, not the message wrong: what is left is heard again when it is back.
+                if no_fault_of_theirs(&error) {
+                    return Err(error);
+                }
                 tries += 1;
                 if tries >= TRIES || error.refusal().is_some() {
                     self.aside(ear, one, &error, nth + 1, places).await?;
@@ -520,17 +543,22 @@ impl Running {
         upto: usize,
         places: &(dyn Fn(usize, &mut Batch) + Sync),
     ) -> Result<()> {
-        self.heard(ear, |tx| {
+        let caller = Caller::system(format!("heard on {}", ear.topic));
+        let action = Action {
+            audited: false,
+            ..Action::new(format!("streams.{}", ear.topic))
+        };
+        let work = |tx: Tx| {
             let all = all.to_vec();
             // Each time it is done: a transaction another was in the way of is done again.
             tx.with_commit(|last| places(upto, last));
             async move {
-                let marks: Vec<String> = all.iter().filter_map(|m| m.mark.clone()).collect();
+                let marks: Vec<Vec<u8>> = all.iter().filter_map(|m| m.mark.clone()).collect();
                 let mut new = all;
                 if !marks.is_empty() {
                     let first: Vec<Heard> =
                         tx.all(HEARD, &[&ear.topic, &ear.group, &marks]).await?;
-                    let mut first: std::collections::HashSet<String> =
+                    let mut first: std::collections::HashSet<Vec<u8>> =
                         first.into_iter().map(|h| h.mark).collect();
                     // One that is there twice among these counts once too.
                     new.retain(|m| m.mark.as_ref().is_none_or(|mark| first.remove(mark)));
@@ -540,24 +568,6 @@ impl Running {
                 }
                 Ok(())
             }
-        })
-        .await
-    }
-
-    /// Takes these in, whatever was heard before.
-    pub(crate) async fn taken_in(&self, ear: &Ear, all: Vec<Message>) -> Result<()> {
-        self.heard(ear, |tx| (ear.takes)(tx, all.clone())).await
-    }
-
-    async fn heard<Fut: Future<Output = Result<()>>>(
-        &self,
-        ear: &Ear,
-        work: impl Fn(Tx) -> Fut,
-    ) -> Result<()> {
-        let caller = Caller::system(format!("heard on {}", ear.topic));
-        let action = Action {
-            audited: false,
-            ..Action::new(format!("streams.{}", ear.topic))
         };
         self.cx.transaction(&caller, &action, work).await
     }
@@ -571,7 +581,7 @@ impl Running {
         upto: usize,
         places: &(dyn Fn(usize, &mut Batch) + Sync),
     ) -> Result<()> {
-        tracing::error!(%error, topic = ear.topic, group = ear.group, key = m.key, "not taken in: it waits for a person");
+        tracing::error!(%error, topic = ear.topic, group = ear.group, key = %String::from_utf8_lossy(&m.key), "not taken in: it waits for a person");
         let mut last = Batch::default();
         let task = given_up::Hear::of(ear, m);
         let cause = format!("heard on {}", ear.topic);
@@ -592,11 +602,16 @@ impl Running {
 /// The topics something was said to, each found by the index: there may be a million of one and one of another.
 const TOPICS_SAID: &str = "WITH RECURSIVE t AS ((SELECT topic FROM roka_streams.said ORDER BY topic LIMIT 1) UNION ALL SELECT (SELECT s.topic FROM roka_streams.said s WHERE s.topic > t.topic ORDER BY s.topic LIMIT 1) FROM t WHERE t.topic IS NOT NULL) SELECT topic FROM t WHERE topic IS NOT NULL";
 /// Keeps marks, and gives those that were not there.
-const HEARD: &str = "INSERT INTO roka_streams.heard (topic, grp, mark) SELECT $1, $2, m FROM unnest($3::text[]) m ON CONFLICT DO NOTHING RETURNING mark";
+const HEARD: &str = "INSERT INTO roka_streams.heard (topic, grp, mark) SELECT $1, $2, m FROM unnest($3::bytea[]) m ON CONFLICT DO NOTHING RETURNING mark";
 
 #[derive(roka_core::Record)]
 struct Heard {
-    mark: String,
+    mark: Vec<u8>,
+}
+
+/// It went wrong for what the database was just then, not for what was heard.
+fn no_fault_of_theirs(error: &roka_core::Error) -> bool {
+    error.is_database_away() || error.is_held_up() || error.collided()
 }
 
 extern crate roka_core as roka;

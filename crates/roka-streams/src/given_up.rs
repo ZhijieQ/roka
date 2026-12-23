@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
-use crate::{Ear, Message, Out, Running, Streams};
+use crate::{Ear, Message, Out, Streams};
 
 /// The kinds of work of this crate.
 pub fn tasks(queue: &mut Queue) -> std::result::Result<(), String> {
@@ -59,33 +59,44 @@ impl Task for Say {
 pub(crate) struct Hear {
     topic: String,
     group: String,
-    mark: Option<String>,
-    key: String,
-    body: Body,
+    mark: Option<Bytes>,
+    key: Bytes,
+    body: Bytes,
 }
 
 /// As it came: in words where it is any, so that who looks at it can read it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Body {
+enum Bytes {
     Text(String),
     Base64(String),
 }
 
+impl Bytes {
+    fn of(bytes: &[u8]) -> Self {
+        // A zero is a letter in words, and none the database keeps.
+        let text = std::str::from_utf8(bytes).ok();
+        match text.filter(|text| !text.contains('\0')) {
+            Some(text) => Self::Text(text.to_owned()),
+            None => Self::Base64(BASE64_STANDARD.encode(bytes)),
+        }
+    }
+    fn back(self) -> anyhow::Result<Vec<u8>> {
+        match self {
+            Self::Text(text) => Ok(text.into_bytes()),
+            Self::Base64(said) => BASE64_STANDARD.decode(said).context("no base64"),
+        }
+    }
+}
+
 impl Hear {
     pub(crate) fn of(ear: &Ear, m: &Message) -> Self {
-        // A zero is a letter in words, and none the database keeps.
-        let text = std::str::from_utf8(&m.body).ok();
-        let body = match text.filter(|text| !text.contains('\0')) {
-            Some(text) => Body::Text(text.to_owned()),
-            None => Body::Base64(BASE64_STANDARD.encode(&m.body)),
-        };
         Self {
             topic: ear.topic.to_owned(),
             group: ear.group.to_owned(),
-            mark: m.mark.clone(),
-            key: m.key.clone(),
-            body,
+            mark: m.mark.as_deref().map(Bytes::of),
+            key: Bytes::of(&m.key),
+            body: Bytes::of(&m.body),
         }
     }
 }
@@ -97,16 +108,11 @@ impl Task for Hear {
         let streams: Arc<Streams> = job.shared()?;
         let ear = streams.ear(&self.topic, &self.group)?.clone();
         let one = Message {
-            mark: self.mark,
-            key: self.key,
-            body: match self.body {
-                Body::Text(text) => text.into_bytes(),
-                Body::Base64(said) => BASE64_STANDARD.decode(said).context("its body")?,
-            },
+            mark: self.mark.map(Bytes::back).transpose()?,
+            key: self.key.back()?,
+            body: self.body.back()?,
         };
         // Its mark was kept when it was put aside: it is done once, and here.
-        Running::of(&streams, job.context())
-            .taken_in(&ear, vec![one])
-            .await
+        job.finish(|tx| (ear.takes)(tx, vec![one.clone()])).await
     }
 }

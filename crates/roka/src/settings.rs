@@ -125,6 +125,10 @@ pub struct Settings {
     pub session_idle: SignedDuration,
     pub session_longest: SignedDuration,
     pub second_factor: bool,
+    /// People may sign in by a link that goes to their address.
+    pub mail_sign_in: bool,
+    /// Each may give out keys for scripts of his own.
+    pub own_keys: bool,
     /// Codes to sign in by go to telephone numbers that begin so, and how many a day.
     pub texts: Option<roka_accounts::Reach>,
     /// Those who vouch for people here as OpenID Connect has it, by the names APP_OIDC gives them.
@@ -175,6 +179,8 @@ pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_KEYS", "Seal what a copy of the database must not give away, and sign what is given out: name:key,name:key, a key from openssl rand -hex 32. The first is in use, the others only open what they sealed. Needed.").secret(),
     EnvSetting::new("APP_REGISTRATION", "How people come by an account: open (anybody signs up), invited, or closed (only those who manage accounts add them). closed.").optional(),
     EnvSetting::new("APP_SECOND_FACTOR", "required: who signs in by his password has to show a second factor too, and who has none sets one up first. Left out, it is each one's choice.").optional(),
+    EnvSetting::new("APP_MAIL_SIGN_IN", "on: people may sign in by a link that goes to their address, good once and for a quarter of an hour. Left out, a link there only sets a new password.").optional(),
+    EnvSetting::new("APP_OWN_KEYS", "on: each may give out keys for scripts of his own, which do what he may, or a part of it. Left out, only programs with an account of their own have keys.").optional(),
     EnvSetting::new("APP_TEXT_SIGN_IN", "People may sign in by a code sent to their telephone number, where the system has a channel that sends texts: how the numbers begin that are sent to, +49,+43; + is any, and lets strangers send texts at your cost to the dearest countries there are. A code is the weakest thing to show: whoever talks the telephone company into it gets another's. Left out, nobody does.").optional(),
     EnvSetting::new("APP_TEXTS_A_DAY", "Such codes a day at most, in all. 500.").optional(),
     EnvSetting::new("APP_OIDC", "Who else vouches for people here, as OpenID Connect has it: the one login of the company, Google. Each by a name of small letters and digits, with the settings below for each, where <NAME> is that name in capitals: google,firm. Left out, nobody.").optional(),
@@ -210,7 +216,7 @@ pub(crate) const ALL: &[EnvSetting] = &[
 /// The settings of what a program may be built without, the feature of roka that gives it, and whether this one has it.
 const PARTS: &[(&str, &str, bool)] = &[
     ("APP_ADMIN_LISTEN", "profiling", cfg!(feature = "profiling")),
-    ("APP_CACHE_URL", "cache", cfg!(feature = "cache")),
+    ("APP_CACHE_URL", "redis", cfg!(feature = "redis")),
     ("APP_FILES", "files", cfg!(feature = "files")),
     ("APP_OIDC", "oidc", cfg!(feature = "oidc")),
     ("APP_SMTP_URL", "mail", cfg!(feature = "mail")),
@@ -270,7 +276,8 @@ impl Reader<'_> {
     /// An address that begins with one of `schemes` and has no login in it: those are shown, and sent to others.
     fn address(&mut self, name: &str, schemes: &[&str], like: &str) -> Option<String> {
         let said = self.maybe(name)?;
-        if said.contains('@') || !schemes.iter().any(|s| said.starts_with(s)) {
+        let host = schemes.iter().find_map(|s| said.strip_prefix(s));
+        if said.contains('@') || host.is_none_or(|h| h.is_empty() || h.starts_with(['/', ':'])) {
             self.not(
                 name,
                 &said,
@@ -293,6 +300,22 @@ fn time(most: Duration) -> impl Fn(&str) -> Option<Duration> {
 }
 
 impl Settings {
+    /// Those a program is put together with that is only to say what it is made of ([`crate::Program::described`]): what has to be
+    /// there says nothing, in a form that fits a text and an address alike.
+    pub fn unset(own: &[EnvSetting]) -> Result<Self, String> {
+        let get = |name: &str| match name {
+            "APP_ENVIRONMENT" => Some("development".to_owned()),
+            "APP_KEYS" => Some(format!("unset:{}", "00".repeat(32))),
+            "APP_DATABASE_URL" => Some("postgres://unset@unset.example/unset".to_owned()),
+            "APP_FILES" => Some("https://unset:unset@unset.example/unset".to_owned()),
+            _ => {
+                let own = own.iter().find(|one| one.name == name && one.required);
+                own.map(|_| "https://unset.example".to_owned())
+            }
+        };
+        Self::read(&get, own)
+    }
+
     /// Reads them from what `get` gives; `own` are those the system adds.
     pub fn read(get: &dyn Fn(&str) -> Option<String>, own: &[EnvSetting]) -> Result<Self, String> {
         let mut r = Reader {
@@ -326,7 +349,8 @@ impl Settings {
             &["https://", "http://"]
         };
         let public_url = match r.address("APP_PUBLIC_URL", open, "https://shop.example.com") {
-            Some(url) => url,
+            // What is put behind it begins with a slash.
+            Some(url) => url.trim_end_matches('/').to_owned(),
             None if production => r.must("APP_PUBLIC_URL"),
             None => "http://localhost:8080".to_owned(),
         };
@@ -349,6 +373,12 @@ impl Settings {
             "required, or left out",
             |said| (said == "required").then_some(true),
         );
+        let mail_sign_in = r.or("APP_MAIL_SIGN_IN", false, "on, or left out", |said| {
+            (said == "on").then_some(true)
+        });
+        let own_keys = r.or("APP_OWN_KEYS", false, "on, or left out", |said| {
+            (said == "on").then_some(true)
+        });
         let to = r.or(
             "APP_TEXT_SIGN_IN",
             Vec::new(),
@@ -470,7 +500,7 @@ impl Settings {
             database_admin: r.maybe("APP_DATABASE_URL_ADMIN"),
             database,
             connections: connections as usize,
-            listen: r.maybe("APP_LISTEN").unwrap_or_else(|| ":8080".to_owned()),
+            listen: r.maybe("APP_LISTEN").unwrap_or_else(|| LISTEN.to_owned()),
             public_url,
             keys: Arc::new(keys),
             registration,
@@ -488,6 +518,8 @@ impl Settings {
             ),
             mail,
             second_factor,
+            mail_sign_in,
+            own_keys,
             texts,
             logins,
             most_requests: r.or(
@@ -506,7 +538,16 @@ impl Settings {
                 r.or("APP_RATE", 20, "a number from 1 up", number(1)),
                 r.or("APP_BURST", 100, "a number from 1 up", number(1)),
             ),
-            address_header: r.maybe("APP_CLIENT_IP_HEADER"),
+            address_header: r.or(
+                "APP_CLIENT_IP_HEADER",
+                None,
+                "the name of a header such as x-real-ip",
+                |said| {
+                    said.parse::<axum::http::HeaderName>()
+                        .ok()
+                        .map(|_| Some(said.to_owned()))
+                },
+            ),
             cors: r.or(
                 "APP_CORS_ORIGINS",
                 Vec::new(),
@@ -518,6 +559,7 @@ impl Settings {
                             let (scheme, host) = one.split_once("://")?;
                             let fits = matches!(scheme, "https" | "http")
                                 && !host.is_empty()
+                                && !host.starts_with(':')
                                 && !host.contains('/');
                             fits.then(|| one.to_owned())
                         })
@@ -531,7 +573,15 @@ impl Settings {
                 "a time from 0s to 1m such as 5s",
                 time(Duration::from_mins(1)),
             ),
-            pages: r.maybe("APP_WEB_DIR").map(Into::into),
+            pages: r.or(
+                "APP_WEB_DIR",
+                None,
+                "a folder with the built pages: there is no index.html in it",
+                |said| {
+                    let folder = std::path::PathBuf::from(said);
+                    folder.join("index.html").is_file().then_some(Some(folder))
+                },
+            ),
             #[cfg(feature = "files")]
             files: r.must("APP_FILES"),
             cache: r.maybe("APP_CACHE_URL"),
@@ -550,6 +600,10 @@ impl Settings {
             own: own_set,
             told,
         };
+        if settings.session_idle > settings.session_longest {
+            let (idle, longest) = (settings.session_idle, settings.session_longest);
+            r.wrong.push(format!("APP_SESSION_IDLE is {idle:#}, longer than APP_SESSION_LONGEST, which is {longest:#}"));
+        }
         if r.wrong.is_empty() {
             Ok(settings)
         } else {
@@ -559,44 +613,133 @@ impl Settings {
 
     /// Those of the environment, and in development those of `.env` beneath them. A name that begins as Roka's and is none of them
     /// is a slip of who wrote it: it would do nothing.
+    ///
+    /// Each may stand in a file instead, which `<NAME>_FILE` says: so whoever runs containers hands secrets in.
     pub fn from_env(own: &[EnvSetting]) -> Result<Self, String> {
         let file = dot_env();
-        let get = |name: &str| std::env::var(name).ok().or_else(|| file.get(name).cloned());
-        let names: BTreeSet<String> = std::env::vars()
-            .map(|(n, _)| n)
-            .chain(file.keys().cloned())
-            .collect();
-        let logins = get("APP_OIDC").and_then(|said| self::names(&said));
+        let from_file = !file.is_empty();
+        let mut given = Given::over(file);
+        let logins = given.take("APP_OIDC").and_then(|said| self::names(&said));
         let logins = logins.unwrap_or_default();
         let known: BTreeSet<String> = ALL
             .iter()
             .chain(own)
             .flat_map(|setting| setting.names(&logins))
             .collect();
-        let unknown: Vec<String> = names
-            .iter()
-            .filter(|n| n.starts_with("APP_") && !known.contains(*n))
-            .map(|n| format!("{n} is no setting; `env` lists them all"))
-            .collect();
-        let read = Self::read(&get, own);
-        let production = get("APP_ENVIRONMENT").as_deref() == Some("production");
-        if production && !file.is_empty() {
+        for name in &known {
+            given.take(name);
+        }
+        let Given { all, mut wrong } = given;
+        let known = |name: &str| {
+            known.contains(name)
+                || name
+                    .strip_suffix(IN_FILE)
+                    .is_some_and(|n| known.contains(n))
+        };
+        let unknown = all.keys().filter(|n| n.starts_with("APP_") && !known(n));
+        wrong.extend(unknown.map(|n| format!("{n} is no setting; `env` lists them all")));
+        let get = |name: &str| all.get(name).cloned();
+        if from_file && get("APP_ENVIRONMENT").as_deref() == Some("production") {
             return Err("a .env is read only in development: in production the settings come from the environment".to_owned());
         }
-        match (read, unknown.is_empty()) {
-            (Ok(settings), true) => Ok(settings),
-            (Ok(_), false) => Err(unknown.join("\n")),
-            (Err(wrong), _) => Err(unknown
-                .into_iter()
-                .chain([wrong])
-                .collect::<Vec<_>>()
-                .join("\n")),
+        match Self::read(&get, own) {
+            Ok(settings) if wrong.is_empty() => Ok(settings),
+            read => {
+                wrong.extend(read.err());
+                Err(wrong.join("\n"))
+            }
         }
+    }
+
+    /// Where the program of this environment listens, for whoever asks it from beside it.
+    pub(crate) fn listens() -> String {
+        let said = Given::over(dot_env()).take("APP_LISTEN");
+        said.filter(|at| !at.is_empty())
+            .unwrap_or_else(|| LISTEN.to_owned())
     }
 
     /// One the system added.
     pub fn get(&self, setting: &EnvSetting) -> Option<&str> {
         self.own.get(setting.name).map(String::as_str)
+    }
+}
+
+/// What the system's own settings were set to, wherever something is done: `tx.env(&SUPPORT_MAIL)?`.
+pub trait Env {
+    /// None: it is not set, and may be left out.
+    fn env(&self, setting: &EnvSetting) -> roka_core::Result<Option<String>>;
+}
+impl Env for roka_core::Context {
+    fn env(&self, setting: &EnvSetting) -> roka_core::Result<Option<String>> {
+        let settings: Arc<Settings> = self.shared()?;
+        Ok(settings.get(setting).map(str::to_owned))
+    }
+}
+impl Env for roka_core::Reader {
+    fn env(&self, setting: &EnvSetting) -> roka_core::Result<Option<String>> {
+        self.context().env(setting)
+    }
+}
+impl Env for roka_tasks::Job {
+    fn env(&self, setting: &EnvSetting) -> roka_core::Result<Option<String>> {
+        self.context().env(setting)
+    }
+}
+
+/// Where it listens where nothing is said.
+const LISTEN: &str = ":8080";
+/// Behind the name of a setting: the file it stands in.
+const IN_FILE: &str = "_FILE";
+
+/// What is set, by name, and what is wrong with how it is given.
+struct Given {
+    all: BTreeMap<String, String>,
+    wrong: Vec<String>,
+}
+
+impl Given {
+    /// What the environment says, over what these are.
+    fn over(mut all: BTreeMap<String, String>) -> Self {
+        let mut wrong = Vec::new();
+        for (name, value) in std::env::vars_os() {
+            // One whose name is no text is not ours.
+            let Ok(name) = name.into_string() else {
+                continue;
+            };
+            match value.into_string() {
+                Ok(value) => {
+                    all.insert(name, value);
+                }
+                Err(_) if name.starts_with("APP_") => wrong.push(format!("{name} is not UTF-8")),
+                Err(_) => {}
+            }
+        }
+        Self { all, wrong }
+    }
+
+    /// What one is, read from its file where it stands in one.
+    fn take(&mut self, name: &str) -> Option<String> {
+        let file = self.all.get(&format!("{name}{IN_FILE}"));
+        if let Some(file) = file.filter(|at| !at.is_empty()).cloned() {
+            if self.all.get(name).is_some_and(|v| !v.is_empty()) {
+                let both = format!(
+                    "{name} and {name}{IN_FILE} are both set: which counts is not to be guessed"
+                );
+                if !self.wrong.contains(&both) {
+                    self.wrong.push(both);
+                }
+                return self.all.get(name).cloned();
+            }
+            match std::fs::read_to_string(&file) {
+                Ok(said) => {
+                    let said = said.trim_end_matches(['\r', '\n']).to_owned();
+                    self.all.remove(&format!("{name}{IN_FILE}"));
+                    self.all.insert(name.to_owned(), said);
+                }
+                Err(error) => self.wrong.push(format!("{name}{IN_FILE}: {file}: {error}")),
+            }
+        }
+        self.all.get(name).cloned()
     }
 }
 
@@ -616,23 +759,32 @@ fn login(r: &mut Reader, name: &str) -> Login {
         &["https://", "http://"],
         "https://login.example.com/realms/firm",
     );
+    let claim = r.maybe(&of("LOGIN")).unwrap_or_else(|| "email".to_owned());
+    let trusts_address = r.or(
+        &of("TRUST_ADDRESS"),
+        false,
+        "yes or no",
+        |said| match said {
+            "yes" => Some(true),
+            "no" => Some(false),
+            _ => None,
+        },
+    );
+    if trusts_address && claim != "email" {
+        r.wrong.push(format!(
+            "{} is yes, and {} is {claim:?}: what people are known by there is no address to be trusted",
+            of("TRUST_ADDRESS"),
+            of("LOGIN")
+        ));
+    }
     Login {
         name: name.to_owned(),
         title: r.maybe(&of("TITLE")).unwrap_or_else(|| name.to_owned()),
         issuer: issuer.unwrap_or_else(|| r.must(&of("ISSUER"))),
         client: r.must(&of("CLIENT_ID")),
         secret: r.must(&of("CLIENT_SECRET")),
-        claim: r.maybe(&of("LOGIN")).unwrap_or_else(|| "email".to_owned()),
-        trusts_address: r.or(
-            &of("TRUST_ADDRESS"),
-            false,
-            "yes or no",
-            |said| match said {
-                "yes" => Some(true),
-                "no" => Some(false),
-                _ => None,
-            },
-        ),
+        claim,
+        trusts_address,
         newcomers: r.or(&of("NEWCOMERS"), true, "refused, or left out", |said| {
             (said == "refused").then_some(false)
         }),
@@ -904,6 +1056,60 @@ mod tests {
         for (name, _) in wrong {
             assert!(told.contains(name), "{name}: {told}");
         }
+    }
+
+    /// Each of these would have it start and then not do what it was meant to.
+    #[test]
+    fn what_would_do_nothing_or_the_wrong_thing_is_told() {
+        for (name, value) in [
+            ("APP_PUBLIC_URL", "https://"),
+            ("APP_OTLP_ENDPOINT", "http:///x"),
+            ("APP_CORS_ORIGINS", "https://:443"),
+            ("APP_CLIENT_IP_HEADER", "X Real IP"),
+            ("APP_SESSION_IDLE", "169h"),
+            ("APP_WEB_DIR", "/nowhere"),
+        ] {
+            let told = read(&[(name, value)]).err().unwrap_or_default();
+            assert!(told.starts_with(name), "{name}={value}: {told}");
+        }
+        let firm = [
+            ("APP_OIDC", "firm"),
+            ("APP_OIDC_FIRM_ISSUER", "https://login.firm.example"),
+            ("APP_OIDC_FIRM_CLIENT_ID", "us"),
+            ("APP_OIDC_FIRM_CLIENT_SECRET", "s"),
+            ("APP_OIDC_FIRM_TRUST_ADDRESS", "yes"),
+            ("APP_OIDC_FIRM_LOGIN", "preferred_username"),
+        ];
+        let told = read(&firm).err().unwrap_or_default();
+        assert!(told.contains("APP_OIDC_FIRM_TRUST_ADDRESS"), "{told}");
+        let slash = read(&[("APP_PUBLIC_URL", "https://shop.example.com/")]).unwrap();
+        assert_eq!(slash.public_url, "https://shop.example.com");
+    }
+
+    /// Whoever runs containers hands secrets in as files.
+    #[test]
+    fn a_setting_may_stand_in_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("db");
+        std::fs::write(&file, "postgres://app:x@db/shop\n").unwrap();
+        let mut given = Given {
+            all: [
+                ("APP_DATABASE_URL_FILE", file.to_str().unwrap()),
+                ("APP_KEYS_FILE", "/nowhere"),
+                ("APP_LISTEN", ":1"),
+                ("APP_LISTEN_FILE", file.to_str().unwrap()),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .into(),
+            wrong: Vec::new(),
+        };
+        let is = given.take("APP_DATABASE_URL");
+        assert_eq!(is.as_deref(), Some("postgres://app:x@db/shop"));
+        assert_eq!(given.take("APP_KEYS"), None);
+        assert_eq!(given.take("APP_LISTEN").as_deref(), Some(":1"));
+        let told = given.wrong.join("\n");
+        assert!(told.contains("APP_KEYS_FILE: /nowhere"), "{told}");
+        assert!(told.contains("APP_LISTEN and APP_LISTEN_FILE"), "{told}");
     }
 
     /// A program that keeps files does not start until it is told where: nobody is to learn of it by sending one.

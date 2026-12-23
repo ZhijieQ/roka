@@ -50,7 +50,7 @@ async fn somebody_signs_up_by_the_link_in_his_mail_and_nobody_learns_who_has_an_
         .post("/api/auth/register", json!({"email": "ann@example.com"}))
         .await
         .refused(429, "letter_just_sent");
-    // A link asked for again voids the one before.
+    // One asked for again does not void the one before: anybody may ask for it. One used voids all.
     app.later(SignedDuration::from_mins(2));
     anyone
         .post("/api/auth/register", json!({"email": "ann@example.com"}))
@@ -59,31 +59,29 @@ async fn somebody_signs_up_by_the_link_in_his_mail_and_nobody_learns_who_has_an_
     app.work().await;
     let newer = app.link_to("ann@example.com");
     let complete = |secret: &str| json!({"secret": secret, "password": "a long one, really"});
-    // Whose it is he reads before he thinks up a password, and that one opens nothing any more too.
+    // Whose it is he reads before he thinks up a password.
     let whose = async |secret: &str| {
         anyone
             .post("/api/auth/link", json!({"secret": secret}))
             .await
     };
-    assert_eq!(
-        whose(&newer).await.ok(),
-        json!({"logins": ["ann@example.com"]})
-    );
-    whose(&link).await.refused(422, "link_void");
-    anyone
-        .post("/api/auth/register/complete", complete(&link))
-        .await
-        .refused(422, "link_void");
+    for link in [&link, &newer] {
+        let said = whose(link).await.ok();
+        assert_eq!(said, json!({"logins": ["ann@example.com"]}));
+    }
     let made = anyone
         .post("/api/auth/register/complete", complete(&newer))
         .await
         .ok();
     assert_eq!(anyone.get("/api/me").await.ok()["id"], made["account_id"]);
     // Good once.
-    app.anyone()
-        .post("/api/auth/register/complete", complete(&newer))
-        .await
-        .refused(422, "link_void");
+    for link in [&link, &newer] {
+        whose(link).await.refused(422, "link_void");
+        app.anyone()
+            .post("/api/auth/register/complete", complete(link))
+            .await
+            .refused(422, "link_void");
+    }
     // Whoever tries her address again is answered as anybody, and she is told.
     app.later(SignedDuration::from_mins(2));
     let again = app
@@ -378,6 +376,13 @@ async fn what_is_not_published_is_seen_by_those_who_edit_it() {
         .await
         .ok();
     assert_eq!(found["data"][0]["name"], "Black tea");
+    // The database makes small letters of large ones by its own rules, for the index and for what is looked for.
+    let sent = json!({"name": "İzmir figs", "price": {"amount": 300, "currency": "EUR"}, "stock": 1, "published": true});
+    let products = format!("/api/stores/{store}/products");
+    manager.post(&products, sent).await.ok();
+    let search = "/api/products?search=%C4%B0zmir";
+    let found = app.anyone().get(search).await.ok();
+    assert_eq!(found["data"][0]["name"], "İzmir figs");
     app.anyone()
         .get("/api/products?colour=green")
         .await
@@ -520,6 +525,9 @@ async fn a_role_is_given_only_where_it_does_something() {
         .map(|p| p["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["orders.view"]);
+    // Where: which of the places said beside, each of which is said once.
+    assert_eq!(held["permissions"][0]["places"], 0);
+    assert_eq!(held["places"], json!([{"store": [store]}]));
     // Those of several are asked for at once.
     let of = admin
         .get(&format!("/api/grants?accounts={id},{id}"))
@@ -927,11 +935,9 @@ async fn a_store_sets_how_much_one_order_may_have() {
     bob.post("/api/orders", order(&store, &product, 3))
         .await
         .ok();
-    let at = json!({"place_kind": "store", "place_id": store, "value": 2});
-    manager
-        .put("/api/settings/orders.most_items", at)
-        .await
-        .ok();
+    let most = "/api/settings/orders.most_items";
+    let here = format!("{most}?place_kind=store&place_id={store}");
+    manager.put(&here, json!({"value": 2})).await.ok();
     bob.post("/api/orders", order(&store, &product, 3))
         .await
         .refused(422, "too_many_items");
@@ -939,18 +945,17 @@ async fn a_store_sets_how_much_one_order_may_have() {
         .await
         .ok();
     // Not elsewhere, not for everything, not what does not fit.
-    let elsewhere = json!({"place_kind": "store", "place_id": other_store, "value": 1});
+    let elsewhere = format!("{most}?place_kind=store&place_id={other_store}");
     manager
-        .put("/api/settings/orders.most_items", elsewhere)
+        .put(&elsewhere, json!({"value": 1}))
         .await
         .refused(403, "not_allowed");
     manager
-        .put("/api/settings/orders.most_items", json!({"value": 1}))
+        .put(most, json!({"value": 1}))
         .await
         .refused(403, "not_allowed");
     for (value, why) in [(0, "too_small"), (1001, "too_large")] {
-        let wrong = json!({"place_kind": "store", "place_id": store, "value": value});
-        let no = manager.put("/api/settings/orders.most_items", wrong).await;
+        let no = manager.put(&here, json!({"value": value})).await;
         no.refused(422, "setting_does_not_fit");
         assert_eq!(no.body["faults"], json!([{"field": "value", "code": why}]));
     }
@@ -965,12 +970,7 @@ async fn a_store_sets_how_much_one_order_may_have() {
         (mine["usual"].clone(), mine["set"][0]["value"].clone()),
         (json!(50), json!(2))
     );
-    manager
-        .delete(&format!(
-            "/api/settings/orders.most_items?place_kind=store&place_id={store}"
-        ))
-        .await
-        .ok();
+    manager.delete(&here).await.ok();
     bob.post("/api/orders", order(&store, &product, 3))
         .await
         .ok();
@@ -1193,21 +1193,13 @@ async fn what_an_old_key_sealed_is_sealed_anew_by_the_new_one() {
         .to_owned();
     let both = format!("new:{},{old}", "ef".repeat(32));
     let changed = app.again(shop::app(), &[("APP_KEYS", &both)]).await;
-    let place = roka::core::sealed_place("shop.orders", "phone");
-    assert_eq!(
-        roka::sealed_by_older(changed.context(), &place)
-            .await
-            .unwrap(),
-        1
-    );
-    let done = roka::rewrap(changed.context(), &place).await.unwrap();
+    let program = &changed.program;
+    assert_eq!(program.sealed_by_older().await.unwrap(), 1);
+    let place = roka::core::sealed_place("shop.orders", "phone", false);
+    let done = program.seal_anew().await.unwrap();
+    let (_, done) = done.iter().find(|(at, _)| *at == place).unwrap();
     assert_eq!((done.rows, done.shut.len()), (1, 0));
-    assert_eq!(
-        roka::sealed_by_older(changed.context(), &place)
-            .await
-            .unwrap(),
-        0
-    );
+    assert_eq!(program.sealed_by_older().await.unwrap(), 0);
     // The old key can go now: the new one alone opens it.
     let new_only = format!("new:{}", "ef".repeat(32));
     let later = changed.again(shop::app(), &[("APP_KEYS", &new_only)]).await;
@@ -1494,6 +1486,11 @@ async fn whoever_shows_anew_that_it_is_he_goes_on_under_a_new_session_and_keeps_
     .ok();
     bob.get("/api/orders").await.ok();
     stolen
+        .post("/api/orders", json!({}))
+        .await
+        .refused(401, "not_signed_in");
+    app.later(SignedDuration::from_secs(31));
+    stolen
         .get("/api/orders")
         .await
         .refused(401, "not_signed_in");
@@ -1505,6 +1502,7 @@ async fn whoever_shows_anew_that_it_is_he_goes_on_under_a_new_session_and_keeps_
     )
     .await
     .ok();
+    app.later(SignedDuration::from_secs(31));
     stolen
         .get("/api/orders")
         .await
@@ -1626,10 +1624,23 @@ async fn the_audit_forgets_his_address_with_his_account() {
     .ok();
     let kept = "SELECT count(*) FROM roka.audit WHERE changes ? 'address' AND personal_of IS NOT NULL AND credential = 'session'";
     assert_eq!(app.sql::<i64>(kept, &[]).await[0], 1);
+    // One who did much, and to whose records much was done: more than is cleared at once.
+    app.sql::<i32>(
+        "INSERT INTO roka.audit (id, at, action, outcome, codes, way, cause, kind, record_id, op, agent, address, account_id, changes, personal_of, personal)
+         SELECT gen_random_uuid(), at, action, outcome, codes, way, cause, kind, record_id, op, agent, '10.1.2.3', account_id, changes, personal_of, personal
+         FROM roka.audit, generate_series(1, 2100) WHERE changes ? 'address' AND personal_of IS NOT NULL RETURNING 1",
+        &[],
+    )
+    .await;
+    let me = bob.account().await;
     bob.post("/api/me/close", json!({})).await.ok();
     app.work().await;
     let left = "SELECT count(*) FROM roka.audit WHERE changes::text LIKE '%Low Road%' OR changes::text LIKE '%High Street%'";
     assert_eq!(app.sql::<i64>(left, &[]).await[0], 0);
+    let from = "SELECT count(*) FROM roka.audit WHERE account_id = $1::text::uuid AND (address IS NOT NULL OR agent <> '')";
+    assert_eq!(app.sql::<i64>(from, &[&me]).await[0], 0);
+    let said = "SELECT sum(rows)::bigint FROM roka.removal WHERE account_id = $1::text::uuid";
+    assert!(app.sql::<i64>(said, &[&me]).await[0] > 4200);
 }
 
 /// Somebody to whom an order and a product not yet out are nothing asks every route about them: each refuses, and says nothing.
@@ -1715,10 +1726,16 @@ async fn a_device_signs_in_by_a_token_that_its_owner_can_end_from_anywhere() {
         app.sql::<Option<String>>(by, &[]).await,
         [Some("token".to_owned())]
     );
-    phone.get("/api/me").await.refused(401, "not_signed_in");
+    let old = phone;
     let phone = app
         .anyone()
         .with_header("authorization", &format!("Bearer {renewed}"));
+    // The former one changes nothing from now on, and is good for looking only a moment longer.
+    old.put("/api/me/language", json!({"language": "zh"}))
+        .await
+        .refused(401, "not_signed_in");
+    app.later(SignedDuration::from_secs(31));
+    old.get("/api/me").await.refused(401, "not_signed_in");
     phone.get("/api/me").await.ok();
     // Her browser sees it, and ends it.
     let all = ann.get("/api/me/sessions").await.ok();
@@ -1938,7 +1955,7 @@ async fn the_audit_says_what_became_of_a_record_and_what_a_gone_one_was() {
 async fn a_round_that_goes_wrong_is_tried_again() {
     use std::sync::atomic::{AtomicU32, Ordering};
     static TRIED: AtomicU32 = AtomicU32::new(0);
-    let flaky = roka::web::Module::new("flaky").every(
+    let flaky = roka::web::Module::new("flaky").round(roka::prelude::Round::every(
         std::time::Duration::from_hours(24),
         "flaky.daily",
         |_| async {
@@ -1948,7 +1965,7 @@ async fn a_round_that_goes_wrong_is_tried_again() {
                 Ok(())
             }
         },
-    );
+    ));
     let app = TestApp::start(shop::app().module(flaky), &[]).await;
     app.rounds().await;
     assert_eq!(TRIED.load(Ordering::SeqCst), 1);
@@ -2360,7 +2377,8 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
             &[],
         )
         .await;
-    assert_eq!(refused, [3]);
+    // One line of the audit a minute, however many came.
+    assert_eq!(refused, [1]);
     let kept: Vec<i64> = app
         .sql("SELECT count(*) FROM roka_hooks.received", &[])
         .await;
@@ -3419,7 +3437,11 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
 async fn an_assistant_s_access_lasts_ten_minutes_and_ends_with_his_sessions() {
     let app = TestApp::start(
         shop::app(),
-        &[("APP_REGISTRATION", "open"), ("APP_SESSION_IDLE", "2000h")],
+        &[
+            ("APP_REGISTRATION", "open"),
+            ("APP_SESSION_IDLE", "2000h"),
+            ("APP_SESSION_LONGEST", "2000h"),
+        ],
     )
     .await;
     let bob = app.sign_up("bob@example.com").await;
@@ -3503,15 +3525,10 @@ async fn the_secrets_of_webhooks_are_sealed_anew_by_a_new_key_as_well() {
         .ok();
     let both = format!("new:{},{old}", "ef".repeat(32));
     let changed = app.again(shop::app(), &[("APP_KEYS", &both)]).await;
+    assert_eq!(changed.program.sealed_by_older().await.unwrap(), 2);
+    let done = changed.program.seal_anew().await.unwrap();
     for place in [roka::hooks::SEALED[0], roka::hooks::SEALED[2]] {
-        assert_eq!(
-            roka::sealed_by_older(changed.context(), &place)
-                .await
-                .unwrap(),
-            1,
-            "{place:?}"
-        );
-        let done = roka::rewrap(changed.context(), &place).await.unwrap();
+        let (_, done) = done.iter().find(|(at, _)| *at == place).unwrap();
         assert_eq!((done.rows, done.shut.len()), (1, 0), "{place:?}");
     }
 }
@@ -3607,10 +3624,11 @@ async fn put_back_into_another_cluster_the_changes_go_on_being_told() {
     let owner = app.owner_connection().await;
     owner
         .batch_execute(&format!(
-            "BEGIN; SET LOCAL roka.removing = 'yes'; UPDATE roka.audit SET xid = ({far}::numeric + xid::text::numeric % 1000)::text::xid8; UPDATE roka_hooks.cursor SET xid = '{far}'; COMMIT;"
+            "BEGIN; SET LOCAL roka.removing = 'yes'; UPDATE roka.audit SET xid = ({far}::numeric + xid::text::numeric)::text::xid8; UPDATE roka_hooks.cursor SET xid = ({far}::numeric + xid::text::numeric)::text::xid8; DELETE FROM roka_hooks.delivery; COMMIT;"
         ))
         .await
         .unwrap();
+    app.program.after_a_copy().await.unwrap();
     let ahead = format!("{far}:{}", from.split(':').nth(1).unwrap());
     let placed = bob
         .post("/api/orders", order(&store, &product, 1))
@@ -3690,7 +3708,7 @@ async fn what_came_keeps_no_signature_and_what_is_stuck_says_why_and_shows_bytes
     app.work().await;
     let signatures: Vec<i64> = app
         .sql(
-            "SELECT count(*) FROM roka_hooks.received WHERE headers ? 'webhook-signature'",
+            "SELECT count(*) FROM roka_hooks.received WHERE kept ? 'webhook-signature'",
             &[],
         )
         .await;
@@ -3993,10 +4011,10 @@ async fn if_match_is_compared_once_a_record_never_on_a_read_and_refused_where_no
     async fn twice(tx: Tx, Path(id): Path<Id<Product>>) -> Result<Json<Product>> {
         let mut product = tx.lock(id, may(EDIT)).await?;
         product.stock += 1;
-        tx.save(&product).await?;
+        tx.save(&mut product).await?;
         let mut product = tx.lock(id, may(EDIT)).await?;
         product.stock += 1;
-        tx.save(&product).await?;
+        tx.save(&mut product).await?;
         Ok(Json(product))
     }
     // Reads it and does what it does without locking it: nothing compares a version.

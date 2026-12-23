@@ -7,10 +7,10 @@ use crate::{Reader, Result};
 
 impl Reader {
     /// A statement of one's own names no table of a [`Resource`](crate::Resource), but the one it is about (`all_visible`).
-    pub(super) fn over_none(&self, sql: &str, but: Option<&str>) -> Result<()> {
+    pub(super) fn over_none(&self, sql: &str, but: &[&str]) -> Result<()> {
         let kinds = &self.context().kinds;
         match tables(sql)
-            .find(|table| Some(table.as_str()) != but && kinds.has_table(table))
+            .find(|table| !but.contains(&table.as_str()) && kinds.has_table(table))
         {
             None => Ok(()),
             Some(table) => Err(anyhow!(

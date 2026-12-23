@@ -3,7 +3,6 @@
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use sha2::{Digest, Sha256};
 
 use crate::{
     Column, Error, Fault, Field, Id, Params, Part, Reader, Refusal, Resource, Result, Schema, Topic,
@@ -27,6 +26,8 @@ pub struct Listing<T> {
     sorts: Vec<Sort>,
     search: Vec<&'static str>,
     also: fn(&str) -> Option<String>,
+    /// What the file of all of it is called, and how many rows it has at most.
+    pub(crate) exported: Option<(&'static str, u32)>,
     of: std::marker::PhantomData<fn() -> T>,
 }
 
@@ -91,11 +92,69 @@ impl Filter {
     }
 }
 
-struct Sort {
+/// A field a list is ordered by, and which way: `Order::placed_at.down()`.
+pub struct SortBy<T> {
+    key: Key,
+    of: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T, V: Field> Column<T, V> {
+    /// The smallest first, in [`Listing::sort_by`]; those without it last.
+    pub fn up(self) -> SortBy<T> {
+        SortBy::new(self, false)
+    }
+    /// The largest first, and those without it before them.
+    pub fn down(self) -> SortBy<T> {
+        SortBy::new(self, true)
+    }
+}
+
+impl<T> SortBy<T> {
+    fn new<V: Field>(by: Column<T, V>, down: bool) -> Self {
+        let again = |json: &Json, params: &mut Params| {
+            let mut marks = V::again(json)?.marks(params);
+            marks.reverse();
+            Some(marks)
+        };
+        let key = Key {
+            name: by.name,
+            columns: by.sorted(),
+            down,
+            optional: <V as Field>::OPTIONAL,
+            again,
+        };
+        Self {
+            key,
+            of: std::marker::PhantomData,
+        }
+    }
+}
+
+struct Key {
     name: &'static str,
+    /// Money by its currency first, a quantity by its unit.
     columns: Vec<String>,
+    down: bool,
+    optional: bool,
     /// What the last one had, for the same columns.
     again: fn(&Json, &mut Params) -> Option<Vec<String>>,
+}
+
+/// An order the list can be asked for, and that from its end on.
+struct Sort(Vec<Key>);
+
+impl Sort {
+    /// As it is asked for: `status,-placed_at`; from the end on, `-status,placed_at`.
+    fn said(&self, from_the_end: bool) -> String {
+        let one = |key: &Key| {
+            format!(
+                "{}{}",
+                if key.down != from_the_end { "-" } else { "" },
+                key.name
+            )
+        };
+        self.0.iter().map(one).collect::<Vec<_>>().join(",")
+    }
 }
 
 /// What a list needs of the database, so that a page of it does not read the whole table.
@@ -103,6 +162,8 @@ struct Sort {
 pub enum Needs {
     /// An index that begins with this column.
     Column(String),
+    /// An index that begins with these, each with whether it goes from the largest on: these ways, or each the other way.
+    Order(Vec<(String, bool)>),
     /// A GIN index of this expression: the pairs of letters of what is searched.
     Pairs(String),
 }
@@ -156,6 +217,7 @@ impl<T: Resource> Listing<T> {
             sorts: Vec::new(),
             search: Vec::new(),
             also: |_| None,
+            exported: None,
             of: std::marker::PhantomData,
         };
         empty.filter(Column::<T, Id<T>>::new("id"))
@@ -190,16 +252,17 @@ impl<T: Resource> Listing<T> {
     }
     /// `?sort=name`, or `-name` from the last on. Without it the newest come first.
     #[must_use]
-    pub fn sort<V: Field>(mut self, by: Column<T, V>) -> Self {
-        self.sorts.push(Sort {
-            name: by.name,
-            columns: by.sorted(),
-            again: |json, params| {
-                let mut marks = V::again(json)?.marks(params);
-                marks.reverse();
-                Some(marks)
-            },
-        });
+    pub fn sort<V: Field>(self, by: Column<T, V>) -> Self {
+        self.sort_by([by.up()])
+    }
+    /// By several, the second among those that have the first the same: `.sort_by([Order::status.up(), Order::placed_at.down()])` is
+    /// asked for by `?sort=status,-placed_at`, and from its end on by `?sort=-status,placed_at`; in no other way. One index serves
+    /// both: `(status, placed_at DESC, id DESC)`, the id going as the last field does.
+    #[must_use]
+    pub fn sort_by<const N: usize>(mut self, by: [SortBy<T>; N]) -> Self {
+        const { assert!(N > 0, "an order is by something") }
+        self.sorts
+            .push(Sort(by.into_iter().map(|one| one.key).collect()));
         self
     }
     /// `?search=` finds what has every word typed in this field, or in another said so. It needs an index:
@@ -222,6 +285,19 @@ impl<T: Resource> Listing<T> {
         self
     }
 
+    /// All of it can be taken as a file (CSV) by who asks for `text/csv`: called so and with the day behind it, of at most so many
+    /// rows; more is refused (422 `export_too_large`) and is for a task to make. Each column is a column of the table; a moment is
+    /// told by his clock, an amount in whole units. What is to be told in another way (the name of what an id points at) is a
+    /// route of one's own.
+    #[must_use]
+    pub fn exported(mut self, name: &'static str, most: u32) -> Self {
+        self.exported = Some((name, most));
+        self
+    }
+    pub fn is_exported(&self) -> bool {
+        self.exported.is_some()
+    }
+
     fn found_by(&self, words: &str, params: &mut Params) -> String {
         let said = searched(&self.search, words, params);
         match (self.also)(words).filter(|also| !also.trim().is_empty()) {
@@ -236,12 +312,13 @@ impl<T: Resource> Listing<T> {
             let table = f.part.map_or(T::TABLE, |rows| rows.table);
             Some((table, f.found_by.clone()?))
         });
-        let sorts = self.sorts.iter().filter_map(|s| s.columns.first());
-        let sorts = sorts.map(|first| (T::TABLE, first.clone()));
-        let mut all: Vec<_> = filters
-            .chain(sorts)
-            .map(|(table, column)| (table, Needs::Column(column)))
-            .collect();
+        let filters = filters.map(|(table, column)| (table, Needs::Column(column)));
+        let sorts = self.sorts.iter().map(|sort| {
+            let each = sort.0.iter();
+            let each = each.flat_map(|key| key.columns.iter().map(|c| (c.clone(), key.down)));
+            (T::TABLE, Needs::Order(each.collect()))
+        });
+        let mut all: Vec<_> = filters.chain(sorts).collect();
         if !self.search.is_empty() {
             all.push((T::TABLE, Needs::Pairs(letter_pairs(&self.search))));
         }
@@ -278,11 +355,18 @@ impl<T: Resource> Listing<T> {
                 "The `next_cursor` of the part before.".to_owned(),
             ),
         ];
+        if self.is_exported() {
+            all.push(one(
+                "columns",
+                json!({"type": "string"}),
+                "Of the file (Accept: text/csv): which columns, and what each is called there, as `status:State,placed_at`. All where nothing is said.".to_owned(),
+            ));
+        }
         if !self.sorts.is_empty() {
             let names: Vec<_> = self
                 .sorts
                 .iter()
-                .flat_map(|s| [s.name.to_owned(), format!("-{}", s.name)])
+                .flat_map(|sort| [sort.said(false), sort.said(true)])
                 .collect();
             all.push(one(
                 "sort",
@@ -344,7 +428,7 @@ fn written(schema: &Json) -> String {
     format!("`{}`", form.unwrap_or("value"))
 }
 
-fn wrong(name: &str) -> Error {
+pub(crate) fn wrong(name: &str) -> Error {
     Refusal {
         faults: vec![Fault::new(name, "invalid")],
         ..Refusal::new(400, "query_invalid")
@@ -408,65 +492,176 @@ struct Cursor {
     /// Tells this list, as he asked for it, from any other.
     list: String,
     until: i64,
-    /// What the last one had that it is ordered by.
-    by: Json,
+    /// What the last one had that it is ordered by, field by field.
+    by: Vec<Json>,
     id: uuid::Uuid,
 }
 
 struct Order<'a> {
-    by: Option<&'a Sort>,
-    down: bool,
+    by: &'a [Key],
+    from_the_end: bool,
 }
 
 impl Order<'_> {
-    /// Money by its currency first, a quantity by its unit. All go the same way, so that an index serves both ways.
-    fn columns(&self) -> Vec<String> {
-        let by = self.by.iter().flat_map(|s| s.columns.iter().cloned());
-        by.chain(["id".to_owned()]).collect()
+    /// The newest first, where nothing is said.
+    const USUAL: Self = Self {
+        by: &[],
+        from_the_end: true,
+    };
+    /// Which way the id goes at the end: as the last field does, so that an index serves both ways.
+    fn id_down(&self) -> bool {
+        self.by.last().is_some_and(|key| key.down) != self.from_the_end
     }
     fn sql(&self) -> String {
-        let way = if self.down { " DESC" } else { "" };
-        let all: Vec<_> = self
-            .columns()
-            .into_iter()
-            .map(|c| format!("{c}{way}"))
-            .collect();
-        all.join(", ")
+        let way = |down: bool| if down { " DESC" } else { "" };
+        let each = self.by.iter().flat_map(|key| {
+            let way = way(key.down != self.from_the_end);
+            key.columns.iter().map(move |c| format!("{c}{way}"))
+        });
+        let id = format!("id{}", way(self.id_down()));
+        each.chain([id]).collect::<Vec<_>>().join(", ")
     }
-    /// What comes after the last one he had. One that has nothing there is greater than all others, as the database has it.
-    fn after(&self, last: &Cursor, params: &mut Params) -> Option<String> {
-        let how = if self.down { "<" } else { ">" };
-        let id = params.add(last.id);
-        let Some(by) = self.by else {
-            return Some(format!("id {how} {id}"));
-        };
-        let column = self.columns().remove(0);
-        if last.by.is_null() {
-            let others = if self.down {
-                format!(" OR {column} IS NOT NULL")
-            } else {
-                String::new()
-            };
-            return Some(format!("(({column} IS NULL AND id {how} {id}){others})"));
+    /// What comes after the last one he had, as conditions no two of which hold of the same: what has the first field the same and is
+    /// after it by the next, and so on. Each is found where an index in this order goes on from there; joined by OR they would be
+    /// looked for from its beginning. One that has nothing there is greater than all others, as the database has it.
+    fn after(&self, last: &Cursor, params: &mut Params) -> Option<Vec<String>> {
+        struct At<'a> {
+            key: &'a Key,
+            columns: String,
+            down: bool,
+            /// None where it had nothing.
+            had: Option<String>,
         }
-        let mut values = (by.again)(&last.by, params)?;
-        values.push(id);
-        let others = if self.down {
-            String::new()
-        } else {
-            format!(" OR {column} IS NULL")
+        impl At<'_> {
+            fn is_empty(&self) -> String {
+                format!("{} IS NULL", self.key.columns[0])
+            }
+            fn same(&self) -> String {
+                match &self.had {
+                    Some(had) => format!("({}) = ({had})", self.columns),
+                    None => self.is_empty(),
+                }
+            }
+            /// Those without it come after one that has it.
+            fn then_empty(&self) -> Option<String> {
+                let come = self.key.optional && !self.down && self.had.is_some();
+                come.then(|| self.is_empty())
+            }
+        }
+        if last.by.len() != self.by.len() {
+            return None;
+        }
+        let how = |down: bool| if down { "<" } else { ">" };
+        let (id, id_down) = (params.add(last.id), self.id_down());
+        let mut all = Vec::new();
+        for (key, had) in self.by.iter().zip(&last.by) {
+            all.push(At {
+                key,
+                columns: key.columns.join(", "),
+                down: key.down != self.from_the_end,
+                had: if had.is_null() {
+                    None
+                } else {
+                    Some((key.again)(had, params)?.join(", "))
+                },
+            });
+        }
+        // The last fields that go the same way as the id are compared with it at once.
+        let alike = all.iter().rev();
+        let alike = alike.take_while(|at| at.down == id_down && at.had.is_some());
+        let alone = all.len() - alike.count();
+        let mut ways = Vec::new();
+        for (nth, at) in all.iter().enumerate() {
+            let mut after: Vec<_> = at.then_empty().into_iter().collect();
+            if nth < alone {
+                after.extend(match &at.had {
+                    Some(had) => Some(format!("({}) {} ({had})", at.columns, how(at.down))),
+                    None => at
+                        .down
+                        .then(|| format!("{} IS NOT NULL", at.key.columns[0])),
+                });
+            }
+            ways.extend(after.into_iter().map(|after| (nth, after)));
+        }
+        let (mut columns, mut values) = (Vec::new(), Vec::new());
+        for at in &all[alone..] {
+            columns.push(at.columns.as_str());
+            values.extend(at.had.as_deref());
+        }
+        columns.push("id");
+        values.push(&id);
+        let (columns, values) = (columns.join(", "), values.join(", "));
+        ways.push((alone, format!("({columns}) {} ({values})", how(id_down))));
+        let whole = |(nth, after): (usize, String)| {
+            let same = all[..nth].iter().map(At::same);
+            same.chain([after]).collect::<Vec<_>>().join(" AND ")
         };
-        Some(format!(
-            "(({}) {how} ({}){others})",
-            self.columns().join(", "),
-            values.join(", ")
-        ))
+        Some(ways.into_iter().map(whole).collect())
     }
 }
 
 impl Reader {
     /// Lists what the caller may see, as it was asked for.
     pub async fn list<T: Resource>(&self, how: &Listing<T>, query: &ListQuery) -> Result<Page<T>> {
+        self.listed(how, query, Wanted::read(how, query)?).await
+    }
+
+    /// So many of it, from where the last part ended.
+    pub(crate) async fn list_on<T: Resource>(
+        &self,
+        how: &Listing<T>,
+        query: &ListQuery,
+        cursor: Option<String>,
+        size: i64,
+    ) -> Result<Page<T>> {
+        let asked = Wanted {
+            page: None,
+            cursor,
+            size,
+            ..Wanted::read(how, query)?
+        };
+        self.listed(how, query, asked).await
+    }
+
+    /// How many there are, counted no further than one more than this.
+    pub(crate) async fn count_listed<T: Resource>(
+        &self,
+        how: &Listing<T>,
+        query: &ListQuery,
+        most: i64,
+    ) -> Result<i64> {
+        self.known::<T>()?;
+        let asked = Wanted::read(how, query)?;
+        let mut params = Params::default();
+        let wanted = self.wanted(how, &asked, &mut params)?;
+        let with: Vec<_> = params.refs().collect();
+        self.scalar_of(&counted::<T>(&wanted, most), &with).await
+    }
+
+    /// What holds of those he sees and asked for.
+    fn wanted<T: Resource>(
+        &self,
+        how: &Listing<T>,
+        asked: &Wanted<'_>,
+        params: &mut Params,
+    ) -> Result<String> {
+        let mut wanted = vec![self.rule(&T::visible(), "", params)];
+        for (filter, said) in &asked.filters {
+            let sql = filter.sql(T::TABLE, said, params);
+            wanted.push(sql.ok_or_else(|| wrong(filter.name))?);
+        }
+        if let Some(words) = &asked.search {
+            wanted.push(how.found_by(words, params));
+        }
+        Ok(wanted.join(" AND "))
+    }
+
+    async fn listed<T: Resource>(
+        &self,
+        how: &Listing<T>,
+        query: &ListQuery,
+        asked: Wanted<'_>,
+    ) -> Result<Page<T>> {
         self.known::<T>()?;
         self.watch(Topic::new(T::NAME));
         let by = how
@@ -474,82 +669,100 @@ impl Reader {
             .iter()
             .filter(|f| f.part.is_none())
             .map(|f| f.name)
-            .chain(how.sorts.iter().map(|s| s.name));
+            .chain(
+                how.sorts
+                    .iter()
+                    .flat_map(|sort| &sort.0)
+                    .map(|key| key.name),
+            );
         crate::field::not_by_ruled::<T>(by.chain(how.search.iter().copied()))?;
-        let mut asked = Wanted::read(how, query)?;
+        match asked.page {
+            Some(page) => self.leafed(how, asked, page).await,
+            None => self.gone_on(how, query, asked).await,
+        }
+    }
+
+    /// From where the last part ended, so many.
+    async fn gone_on<T: Resource>(
+        &self,
+        how: &Listing<T>,
+        query: &ListQuery,
+        mut asked: Wanted<'_>,
+    ) -> Result<Page<T>> {
         let mut params = Params::default();
-        let mut wanted = vec![self.rule(&T::visible(), "", &mut params)];
-        for (filter, said) in &asked.filters {
-            wanted.push(
-                filter
-                    .sql(T::TABLE, said, &mut params)
-                    .ok_or_else(|| wrong(filter.name))?,
-            );
+        let wanted = self.wanted(how, &asked, &mut params)?;
+        let list = self.name_of::<T>(query);
+        let mut ways = vec![String::new()];
+        if let Some(cursor) = asked.cursor.take() {
+            let last = self.context().keys.back(CURSOR, &cursor);
+            let last = last.and_then(|l| serde_json::from_slice::<Cursor>(&l).ok());
+            let last = last.filter(|l| l.list == list && l.until >= self.now().as_second());
+            let after = last.and_then(|l| asked.order.after(&l, &mut params));
+            ways = after.ok_or_else(|| Refusal::new(400, "cursor_invalid"))?;
         }
-        if let Some(words) = &asked.search {
-            wanted.push(how.found_by(words, &mut params));
-        }
-        let Some(page) = asked.page else {
-            let list = self.name_of::<T>(query);
-            if let Some(cursor) = asked.cursor.take() {
-                let last = self.context().keys.back(CURSOR, &cursor);
-                let last = last.and_then(|l| serde_json::from_slice::<Cursor>(&l).ok());
-                let last = last.filter(|l| l.list == list && l.until >= self.now().as_second());
-                let after = last.and_then(|l| asked.order.after(&l, &mut params));
-                wanted.push(after.ok_or_else(|| Refusal::new(400, "cursor_invalid"))?);
-            }
-            // One more tells whether there are any.
-            let limit = params.add(asked.size + 1);
-            let columns = crate::field::select::<T>(self, &mut params, false, false);
-            let sql = format!(
-                "SELECT {columns} FROM {} WHERE {} ORDER BY {} LIMIT {limit}",
-                T::TABLE,
-                wanted.join(" AND "),
-                asked.order.sql()
-            );
-            let with: Vec<_> = params.refs().collect();
-            let mut data: Vec<T> = self.all_of(&sql, &with).await?;
-            let size = usize::try_from(asked.size).unwrap_or_default();
-            let more = data.len() > size;
-            data.truncate(size);
-            let next_cursor = match data.last().filter(|_| more) {
-                None => None,
-                Some(last) => Some(self.cursor(&asked.order, list, last)?),
-            };
-            return Ok(Page {
-                data,
-                page: None,
-                page_size: None,
-                total: None,
-                total_is_capped: None,
-                next_cursor,
-            });
-        };
-        // Counted, where it is, and read in one trip: the parameters are made again for the count, as each statement owns its own.
-        let wanted = wanted.join(" AND ");
-        let count = format!(
-            "SELECT count(*) FROM (SELECT FROM {} WHERE {wanted} LIMIT {}) AS counted",
-            T::TABLE,
-            MOST_COUNTED + 1
-        );
+        // One more tells whether there are any.
+        let limit = params.add(asked.size + 1);
         let columns = crate::field::select::<T>(self, &mut params, false, false);
+        let by = asked.order.sql();
+        let each = ways.iter().map(|after| {
+            let and = if after.is_empty() { "" } else { " AND " };
+            format!(
+                "SELECT {columns} FROM {} WHERE {wanted}{and}{after} ORDER BY {by} LIMIT {limit}",
+                T::TABLE
+            )
+        });
+        // Each of them ends at a page: of all together the database would sort whatever comes after the place, for where a
+        // field is held to one value it does not see that the index has the order.
+        let each: Vec<_> = each.collect();
+        let sql = match each.as_slice() {
+            [one] => one.clone(),
+            all => format!(
+                "({}) ORDER BY {by} LIMIT {limit}",
+                all.join(") UNION ALL (")
+            ),
+        };
+        let with: Vec<_> = params.refs().collect();
+        let mut data: Vec<T> = self.all_of(&sql, &with).await?;
+        let size = usize::try_from(asked.size).unwrap_or_default();
+        let more = data.len() > size;
+        data.truncate(size);
+        let next_cursor = match data.last().filter(|_| more) {
+            None => None,
+            Some(last) => Some(self.cursor(&asked.order, list, last)?),
+        };
+        Ok(Page {
+            data,
+            page: None,
+            page_size: None,
+            total: None,
+            total_is_capped: None,
+            next_cursor,
+        })
+    }
+
+    /// A page of it, as people leaf through a table.
+    async fn leafed<T: Resource>(
+        &self,
+        how: &Listing<T>,
+        asked: Wanted<'_>,
+        page: i64,
+    ) -> Result<Page<T>> {
+        let mut params = Params::default();
+        let wanted = self.wanted(how, &asked, &mut params)?;
+        // Counted, where it is, and read in one trip: the parameters are made again for the count, as each statement owns its own.
+        let count = counted::<T>(&wanted, MOST_COUNTED);
+        let columns = crate::field::select::<T>(self, &mut params, false, false);
+        // Each page is the same statement.
+        let (size, from) = (params.add(asked.size), params.add((page - 1) * asked.size));
         let some = format!(
-            "SELECT {columns} FROM {} WHERE {wanted} ORDER BY {} LIMIT {} OFFSET {}",
+            "SELECT {columns} FROM {} WHERE {wanted} ORDER BY {} LIMIT {size} OFFSET {from}",
             T::TABLE,
             asked.order.sql(),
-            asked.size,
-            (page - 1) * asked.size
         );
         let mut batch = roka_database::Batch::default();
         if asked.count {
             let mut again = Params::default();
-            self.rule(&T::visible(), "", &mut again);
-            for (filter, said) in &asked.filters {
-                filter.sql(T::TABLE, said, &mut again);
-            }
-            if let Some(words) = &asked.search {
-                how.found_by(words, &mut again);
-            }
+            self.wanted(how, &asked, &mut again)?;
             batch.read("count", count, again.into_vec());
         }
         batch.read("list", some, params.into_vec());
@@ -578,13 +791,12 @@ impl Reader {
     }
 
     fn cursor<T: Resource>(&self, order: &Order<'_>, list: String, last: &T) -> Result<String> {
-        let by = match order.by {
-            None => Json::Null,
-            Some(sort) => serde_json::to_value(last)?
-                .get(sort.name)
-                .cloned()
-                .unwrap_or_default(),
+        let fields = match order.by {
+            [] => Json::Null,
+            _ => serde_json::to_value(last)?,
         };
+        let had = |key: &Key| fields.get(key.name).cloned().unwrap_or_default();
+        let by = order.by.iter().map(had).collect();
         let last = Cursor {
             list,
             until: (self.now() + CURSOR_LASTS).as_second(),
@@ -605,8 +817,17 @@ impl Reader {
             .collect();
         said.sort();
         let all = json!([T::NAME, self.caller().account, said]);
-        hex::encode(Sha256::digest(all.to_string()))
+        hex::encode(roka_guard::print_of([all.to_string().as_bytes()]))
     }
+}
+
+/// How many of a kind there are of which this holds, counted no further than one more than this.
+fn counted<T: Resource>(wanted: &str, most: i64) -> String {
+    format!(
+        "SELECT count(*) FROM (SELECT FROM {} WHERE {wanted} LIMIT {}) AS counted",
+        T::TABLE,
+        most + 1
+    )
 }
 
 /// What was asked for, read.
@@ -627,10 +848,7 @@ impl<'a> Wanted<'a> {
         let mut all = Self {
             filters: Vec::new(),
             search: None,
-            order: Order {
-                by: None,
-                down: true,
-            },
+            order: Order::USUAL,
             page: Some(1),
             size: USUAL,
             cursor: None,
@@ -656,15 +874,15 @@ impl<'a> Wanted<'a> {
                     all.search = Some(said.trim().to_owned()).filter(|s| !s.is_empty());
                 }
                 "sort" => {
-                    let (down, name) = said
-                        .strip_prefix('-')
-                        .map_or((false, said.as_str()), |n| (true, n));
-                    let by = how
-                        .sorts
-                        .iter()
-                        .find(|s| s.name == name)
-                        .ok_or_else(|| wrong("sort"))?;
-                    all.order = Order { by: Some(by), down };
+                    let asked = how.sorts.iter().find_map(|sort| {
+                        let ends = [false, true].into_iter();
+                        let mut ends = ends.filter(|end| sort.said(*end) == *said);
+                        ends.next().map(|from_the_end| Order {
+                            by: &sort.0,
+                            from_the_end,
+                        })
+                    });
+                    all.order = asked.ok_or_else(|| wrong("sort"))?;
                 }
                 _ => {
                     let filter =
@@ -705,12 +923,14 @@ fn letter_pairs(columns: &[&'static str]) -> String {
 /// That every word is in one of the columns. The pairs of letters in them are in an index, which leaves few to look at.
 fn searched(columns: &[&'static str], words: &str, params: &mut Params) -> String {
     let mut all = Vec::new();
-    let pairs = pairs(words);
-    if !pairs.is_empty() {
+    // One letter of ASCII alone is in no index, and most texts have it.
+    let in_index = |word: &&str| word.len() > 1;
+    let indexed: Vec<_> = words.split_whitespace().filter(in_index).collect();
+    if !indexed.is_empty() {
         all.push(format!(
-            "{} @> {}",
+            "{} @> roka.wanted_pairs({}::text[])",
             letter_pairs(columns),
-            params.add(pairs)
+            params.add(indexed.into_iter().map(str::to_owned).collect::<Vec<_>>())
         ));
     }
     for word in words.split_whitespace() {
@@ -726,21 +946,6 @@ fn searched(columns: &[&'static str], words: &str, params: &mut Params) -> Strin
         all.push(format!("({})", any.join(" OR ")));
     }
     format!("({})", all.join(" AND "))
-}
-
-/// What of the index something has to have for all the words. Of a word longer than one letter only the pairs: the database takes
-/// each to be there or not whatever the others are, and would think there are none with `上`, `海` and `上海` where there are many.
-/// One letter of ASCII alone is in no index, and most texts have it.
-fn pairs(words: &str) -> Vec<String> {
-    let mut all = Vec::new();
-    for word in words.split_whitespace() {
-        let letters: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
-        match letters.as_slice() {
-            [one] if !one.is_ascii() => all.push(one.to_string()),
-            more => all.extend(more.windows(2).map(String::from_iter)),
-        }
-    }
-    all
 }
 
 #[cfg(test)]

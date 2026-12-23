@@ -19,12 +19,10 @@ hex.workspace = true
 jsonwebtoken.workspace = true
 jiff.workspace = true
 roka.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 roka-telemetry.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "macros", "time"] }
 tokio-postgres.workspace = true
-tower.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 roka-values.workspace = true

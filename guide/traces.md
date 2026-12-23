@@ -23,13 +23,14 @@ tx.notify(order.customer_id, Notice::words("shop.order_paid", json!({"order": id
 - The key is its sort too: the module says `.notices(&["shop.order_paid"])`. The same to many: `tx.notify_all(&accounts, notice)`.
 - `.about(id)`: who does not see that record when it goes out is not told.
 - A way out beside the inbox and mail: implement `roka::notices::Channel` (`name`; `reaches`, whether he has an address there; `send`; `texts` and `text` where it
-  reaches a telephone number) and give it by `App::channel(Arc::new(…))`. It sends by a task, and writes the words in no log.
+  reaches a telephone number, whose words are a `Secret` that `tx.context().reveal(words)?` opens) and give it by `App::channel(Arc::new(…))`. It sends by a task, and writes the words in no log.
 - `App::notices_by_default(kind, &["mail"])`, `App::quiet_by_default(kind, from, to)` for who has chosen nothing.
 
 ## Mail
 
 - `tx.mail(Mail::to_account(account, subject, text))?`, or `Mail::to_address`. It goes once this is committed.
-- `.html_of_text()` makes HTML of the text, `.html(…)` is your own.
+- `.html_of_text()` makes HTML of the text, `.html(…)` is your own, what stands in the body of a page. Both go into the text `roka.letter.html`, which says what every
+  letter looks like: put yours in its place, with `{body}` where the letter goes; `{subject}` and `{system}` may stand in it.
 - `.with(&file)` takes a `File` that was read by its record's rule; `.with_bytes(name, type, bytes)` something small made just now. What is larger is kept first:
   `roka::files::keep`.
 - A report that a letter came back: `roka::address_bounced(tx, address)`.
@@ -40,6 +41,8 @@ tx.notify(order.customer_id, Notice::words("shop.order_paid", json!({"order": id
 - `App::words("de", texts)`, a list of keys and texts; `{name}` is filled in, `{system}` is the text of `roka.system`. A key of Roka's is replaced by yours.
 - `Text::words(key, json!({…}))` is said in the language of whoever gets it. What goes in as `Text::moment`, `Text::hour`, `Text::day`, `Text::money` is written as he reads it:
   `json!({"at": Text::moment(order.placed_at)})`.
+- How many there are: `{n, plural, =0 {nothing} one {# day} other {# days}}`, by the rules of the language the text is in; `#` is the number. What is not written
+  right is said when the system starts.
 - By which clock: `Module::zone_by(sql)` gives the zone of the place an account belongs to.
 
 ## Measures

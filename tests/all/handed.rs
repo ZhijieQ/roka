@@ -8,6 +8,8 @@
 use roka::prelude::*;
 use roka_testing::{TestApp, Value, json};
 
+use crate::shop::{open_store, shop};
+
 const HANDLE: Permission = Permission::new("parcels.handle", "Handle a consignment");
 
 #[derive(Clone, Debug, Serialize, Schema, Record)]
@@ -159,7 +161,7 @@ fn parcels() -> App {
                 .permissions(&[HANDLE])
                 .role(HANDLER)
                 .routes([
-                    post("/api/invite", SIGNED_IN, invite),
+                    post("/api/invite", SIGNED_IN, invite).refuses(roka::accounts::INVITING),
                     post("/api/uninvite", SIGNED_IN, uninvite),
                     post("/api/consignments", SIGNED_IN, hand),
                     post("/api/consignments/made-and-who", SIGNED_IN, made_and_who),
@@ -169,14 +171,18 @@ fn parcels() -> App {
                         granted_and_who,
                     ),
                     get("/api/who-handles", SIGNED_IN, who_all),
-                    post("/api/no-administrator", SIGNED_IN, no_administrator),
-                    post("/api/takes-all", SIGNED_IN, takes_all),
+                    post("/api/no-administrator", SIGNED_IN, no_administrator)
+                        .refuses(&["last_administrator"])
+                        .refuses(&["last_administrator"]),
+                    post("/api/takes-all", SIGNED_IN, takes_all).refuses(&["last_administrator"]),
                     get("/api/consignments/{id}", SIGNED_IN, read),
                     delete("/api/consignments/{id}", SIGNED_IN, forget),
                     get("/api/consignments/{id}/who", SIGNED_IN, who),
                     post("/api/consignments/{id}/take-back", SIGNED_IN, take_back),
                     post("/api/consignments/{id}/close", SIGNED_IN, close),
-                    post("/api/consignments/{id}/hand", SIGNED_IN, hand_these),
+                    post("/api/consignments/{id}/hand", SIGNED_IN, hand_these)
+                        .refuses(roka::permissions::SHARING)
+                        .refuses(roka::permissions::SHARING),
                 ]),
         )
 }
@@ -389,7 +395,12 @@ async fn each_share_taken_back_has_a_line_of_its_own_and_one_never_given_has_non
 /// Whom he is invited for the letter says, and what the system is called, in the words the system has for it.
 #[tokio::test]
 async fn an_invitation_says_for_whom_and_into_what() {
-    let named = parcels().words("en", &[("roka.system", "Parcels of Porto")]);
+    const OURS: &str = "<html><title>{subject}</title><body><h1>{system}</h1>{body}</body></html>";
+    const WORDS: &[(&str, &str)] = &[
+        ("roka.system", "Parcels & Porto"),
+        ("roka.letter.html", OURS),
+    ];
+    let named = parcels().words("en", WORDS);
     let app = TestApp::start(named, &[("APP_REGISTRATION", "invited")]).await;
     let ann = app.person("ann").await;
     let yan = json!({"email": "yan@example.com", "on_behalf_of": "Lamps & Co"});
@@ -399,9 +410,31 @@ async fn an_invitation_says_for_whom_and_into_what() {
     let letter = mails.iter().find(|m| m.to == "yan@example.com").unwrap();
     assert_eq!(
         letter.subject,
-        "Parcels of Porto: you are invited for Lamps & Co"
+        "Parcels & Porto: you are invited for Lamps & Co"
     );
     assert!(letter.text.contains("to act there for Lamps & Co"));
+    // Every letter looks as the system has them look.
+    let html = letter.html.as_deref().unwrap();
+    let head = "<html><title>Parcels &amp; Porto: you are invited for Lamps &amp; Co</title><body><h1>Parcels &amp; Porto</h1><p>";
+    assert!(html.starts_with(head), "{html}");
+    assert!(html.contains("<a href=\"https://") && html.ends_with("</p></body></html>"));
+}
+
+#[tokio::test]
+async fn a_text_that_is_not_written_right_is_said_at_the_start() {
+    for (key, text, why) in [
+        ("roka.letter.html", "<p>Hello</p>", "it has no {body}"),
+        (
+            "parcels.many",
+            "{n, plural, one {# parcel}}",
+            "the case other",
+        ),
+    ] {
+        let words: &'static [(&str, &str)] = Box::leak(Box::new([(key, text)]));
+        let begun = roka::Program::described(parcels().words("en", words)).await;
+        let no = begun.err().unwrap().to_string();
+        assert!(no.contains(key) && no.contains(why), "{no}");
+    }
 }
 
 #[tokio::test]
@@ -628,4 +661,76 @@ async fn shares_go_with_what_is_shared_and_when_they_are_over() {
     app.later(roka_testing::SignedDuration::from_hours(1));
     app.rounds().await;
     assert_eq!(left().await, made[2..]);
+}
+
+/// Who can do everything for good is always somebody: not by taking it back only, by giving it anew till a day too. And it is held
+/// over everything, never over one place.
+#[tokio::test]
+async fn somebody_can_always_do_everything_for_good() {
+    let app = shop().await;
+    let admin = app.admin().await.clone();
+    let me = admin.account().await;
+    let other = app.person("other").await;
+    let his = other.account().await;
+    app.grant(&his, "administrator", None).await;
+    let soon = (app.now() + SignedDuration::from_hours(1)).to_string();
+    let give = |to: &str| json!({"account_id": to, "role": "administrator", "scope": "everything", "until": soon});
+    admin.post("/api/grants", give(&his)).await.ok();
+    let no = other.post("/api/grants", give(&me)).await;
+    no.refused(422, "last_administrator");
+    // For good again, he can do so to the other; but not both to each other.
+    app.grant(&his, "administrator", None).await;
+    other.post("/api/grants", give(&me)).await.ok();
+    let no = admin.post("/api/grants", give(&his)).await;
+    assert!([403, 422].contains(&no.status), "{} {}", no.status, no.body);
+    // One that ends anyway is taken back without asking who is left.
+    let mine = other.get(&format!("/api/grants?account={me}")).await.ok()["data"][0]["id"].clone();
+    other
+        .delete(&format!("/api/grants/{}", mine.as_str().unwrap()))
+        .await
+        .ok();
+    let store = uuid::Uuid::new_v4();
+    let there = json!({"account_id": me, "role": "administrator", "scope": "place", "place_kind": "store", "place_id": store});
+    other
+        .post("/api/grants", there)
+        .await
+        .refused(422, "role_not_for_place");
+}
+
+/// What he holds by a role that is out of use is nothing to give away by.
+#[tokio::test]
+async fn a_role_out_of_use_does_not_make_what_he_gives_last_longer() {
+    let app = shop().await;
+    let (_, store, _) = open_store(&app, "m@example.com", 1).await;
+    let bob = app.sign_up("bob@example.com").await;
+    let ann = app.sign_up("ann@example.com").await;
+    let admin = app.admin().await;
+    let roles = admin.get("/api/roles").await.ok();
+    let all = roles.as_array().unwrap().iter();
+    let mut same = all.filter(|r| r["name"] == "store_manager");
+    let same = same.next().unwrap()["permissions"].clone();
+    admin
+        .post(
+            "/api/roles",
+            json!({"name": "old", "title": "Old", "permissions": same}),
+        )
+        .await
+        .ok();
+    let his = bob.account().await;
+    app.grant(&his, "old", Some(("store", &store))).await;
+    let give = |to: &str, until: Option<&str>| json!({"account_id": to, "role": "store_manager", "scope": "place", "place_kind": "store", "place_id": store, "until": until});
+    let soon = (app.now() + SignedDuration::from_hours(1)).to_string();
+    admin
+        .post("/api/grants", give(&his, Some(&soon)))
+        .await
+        .ok();
+    let out = json!({"title": "Old", "permissions": same, "disabled": true});
+    admin.put("/api/roles/old", out).await.ok();
+    let anns = ann.account().await;
+    let no = bob.post("/api/grants", give(&anns, None)).await;
+    assert_eq!(
+        (no.status, &no.body["reason"]),
+        (403, &json!("longer_than_his"))
+    );
+    bob.post("/api/grants", give(&anns, Some(&soon))).await.ok();
 }

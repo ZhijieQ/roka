@@ -18,16 +18,12 @@ roka-guard.workspace = true
 hex.workspace = true
 jiff.workspace = true
 roka-macros.workspace = true
+roka-schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 tokio-postgres.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 roka-values.workspace = true
-
-[dev-dependencies]
-jsonschema.workspace = true
-rand.workspace = true

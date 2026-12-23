@@ -2,7 +2,7 @@
 //! of record; opening one, listing many and changing one go by it.
 
 use crate::{
-    Column, Params, Reader, Refusal, Resource, Result, Rule, Schema, Single,
+    Column, Field, Kept, Params, Reader, Refusal, Resource, Result, Rule, Schema, Single,
     record::{BytesMut, IsNull, SqlError, Type},
 };
 use serde::{Serialize, Serializer};
@@ -27,6 +27,9 @@ pub(crate) enum How {
 impl<T> FieldRule<T> {
     pub fn name(&self) -> &'static str {
         self.name
+    }
+    pub(crate) fn hides(&self) -> bool {
+        self.how == How::Hidden
     }
 }
 
@@ -60,17 +63,11 @@ pub(crate) fn select<T: Resource>(
     let mut columns = T::columns().iter();
     let mut all = Vec::new();
     let mut lets = Vec::new();
-    // Locked to be changed, it is read as the version it will be; what it was is beside it, for whoever asks for that one.
-    let version = T::version().map(|c| c.name).filter(|_| may);
-    if let Some(version) = version {
-        lets.push(format!("{version} AS \"roka version\""));
-    }
     for (field, count) in T::fields() {
         let rule = rules.iter().find(|r| r.name == *field);
         for _ in 0..*count {
             let Some(column) = columns.next() else { break };
             all.push(match rule {
-                None if Some(column.as_str()) == version => format!("{column} + 1 AS {column}"),
                 None => column.clone(),
                 Some(rule) => {
                     let says = db.rule(&rule.who, "", params);
@@ -153,39 +150,105 @@ impl<'a> FromSql<'a> for Sealed {
 }
 impl Single for Sealed {}
 
-/// The place of a sealed column, for the keys.
-pub fn sealed_place(table: &'static str, column: &'static str) -> roka_guard::Place {
+/// Kept sealed as [`Sealed`] is, and found by all of what was sealed: beside its column is one with a mark that is the same for the
+/// same (`passport` and `passport_mark`), and with a unique constraint on that no two records have the same. Whoever reads the
+/// table sees which are alike and not what they are; blanks and capitals make no other. For what people are known by, a number of a
+/// passport or an account at a bank: of what is one of few (a year of birth) the mark gives away what it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marked {
+    sealed: Sealed,
+    mark: Vec<u8>,
+}
+
+impl Serialize for Marked {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        self.sealed.serialize(s)
+    }
+}
+impl Schema for Marked {
+    fn schema() -> Json {
+        Sealed::schema()
+    }
+}
+impl Field for Option<Marked> {
+    const SUFFIXES: &'static [&'static str] = &["", roka_guard::MARK];
+    const OPTIONAL: bool = true;
+
+    fn kept(field: &'static str, into: &mut Vec<Kept>) {
+        into.push(Kept::of::<Sealed>(field, "", true));
+        into.push(Kept::of::<Vec<u8>>(field, roka_guard::MARK, true));
+    }
+    fn read(
+        row: &tokio_postgres::Row,
+        name: &str,
+        at: &mut usize,
+    ) -> std::result::Result<Self, tokio_postgres::Error> {
+        let sealed = Option::<Sealed>::read(row, name, at)?;
+        let mark = Option::<Vec<u8>>::read(row, &format!("{name}{}", roka_guard::MARK), at)?;
+        let both = sealed.zip(mark);
+        Ok(both.map(|(sealed, mark)| Marked { sealed, mark }))
+    }
+    fn write(&self, into: &mut Vec<roka_database::Param>) {
+        into.push(Box::new(self.as_ref().map(|it| it.sealed.clone())));
+        into.push(Box::new(self.as_ref().map(|it| it.mark.clone())));
+    }
+}
+
+/// What a field can be that is kept sealed: [`Sealed`], or [`Marked`].
+pub trait Seals: Sized {
+    /// It is found by all of what was sealed.
+    const FOUND: bool;
+    fn made(sealed: Sealed, mark: Vec<u8>) -> Self;
+}
+impl Seals for Sealed {
+    const FOUND: bool = false;
+    fn made(sealed: Sealed, _: Vec<u8>) -> Self {
+        sealed
+    }
+}
+impl Seals for Marked {
+    const FOUND: bool = true;
+    fn made(sealed: Sealed, mark: Vec<u8>) -> Self {
+        Self { sealed, mark }
+    }
+}
+
+/// The place of a sealed column, for the keys; whether it is found by a mark.
+pub fn sealed_place(table: &'static str, column: &'static str, marked: bool) -> roka_guard::Place {
     roka_guard::Place {
         purpose: roka_guard::Purpose::Field,
         table,
         id: "id",
         column,
-        find: false,
+        marked,
     }
 }
 
 impl crate::Tx {
     /// Seals what is to be kept in a sealed field of one record: in another record, or another field, it does not open.
-    pub fn seal<T: Resource>(
+    pub fn seal<T: Resource, S: Seals>(
         &self,
-        column: Column<T, Option<Sealed>>,
+        column: Column<T, Option<S>>,
         id: crate::Id<T>,
         plain: &str,
-    ) -> Result<Sealed> {
-        let place = sealed_place(T::TABLE, column.name);
-        Ok(Sealed(self.context().keys.seal(
-            &place,
-            id.uuid(),
-            plain.as_bytes(),
-        )?))
+    ) -> Result<S> {
+        let place = sealed_place(T::TABLE, column.name, S::FOUND);
+        let keys = &self.context().keys;
+        let sealed = keys.seal(&place, id.uuid(), plain.as_bytes())?;
+        let mark = if S::FOUND {
+            keys.mark(&place, plain)
+        } else {
+            Vec::new()
+        };
+        Ok(S::made(Sealed(sealed), mark))
     }
 }
 
 impl Reader {
     /// The whole of a sealed field, for who the rule lets: refused otherwise. That he saw it is in the audit.
-    pub async fn reveal<T: Resource>(
+    pub async fn reveal<T: Resource, S: Seals>(
         &self,
-        column: Column<T, Option<Sealed>>,
+        column: Column<T, Option<S>>,
         id: crate::Id<T>,
         who: Rule<T>,
     ) -> Result<Option<String>> {
@@ -208,7 +271,7 @@ impl Reader {
         let Some(sealed) = row.try_get::<_, Option<Sealed>>(0)? else {
             return Ok(None);
         };
-        let place = sealed_place(T::TABLE, column.name);
+        let place = sealed_place(T::TABLE, column.name, S::FOUND);
         let plain = self
             .context()
             .keys
@@ -219,5 +282,37 @@ impl Reader {
         // That he saw it is written down first: where it cannot be, he does not see it.
         self.context().recorded(self.caller(), event).await?;
         Ok(Some(String::from_utf8_lossy(&plain).into_owned()))
+    }
+
+    /// The record that has this in a sealed field, all of it as it was sealed; none where no such record is his to see, or where
+    /// the rule, which is the one he may see the whole of the field by, does not let him: whoever may ask can try one after the
+    /// other. That he asked is in the audit, and what he found; not what he asked for.
+    pub async fn find_sealed<T: Resource>(
+        &self,
+        column: Column<T, Option<Marked>>,
+        plain: &str,
+        who: Rule<T>,
+    ) -> Result<Option<T>> {
+        self.known::<T>()?;
+        let place = sealed_place(T::TABLE, column.name, true);
+        let mut params = Params::default();
+        // Sealed by an older key until all are sealed anew: it is there by any.
+        let marks = params.add(self.context().keys.marks(&place, plain));
+        let lets = self.rule(&who, "", &mut params);
+        let visible = self.rule(&T::visible(), "", &mut params);
+        let columns = select::<T>(self, &mut params, false, false);
+        let sql = format!(
+            "SELECT {columns} FROM {} WHERE {}{} = ANY ({marks}) AND {visible} AND {lets} LIMIT 1",
+            T::TABLE,
+            column.name,
+            roka_guard::MARK,
+        );
+        let with: Vec<_> = params.refs().collect();
+        let found = self.maybe_of::<T>(&sql, &with).await?;
+        let mut event = crate::Event::new("find_sealed", crate::Outcome::Done);
+        event.record = found.as_ref().and_then(T::id).map(|id| (T::NAME, id));
+        event.detail = Some(json!({"field": column.name, "of": T::NAME}));
+        self.context().recorded(self.caller(), event).await?;
+        Ok(found)
     }
 }

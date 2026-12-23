@@ -4,10 +4,10 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use jiff::{SignedDuration, Timestamp, civil::Time, tz::TimeZone};
 use roka_core::{
-    Account, Action, Caller, CallersOf, Context, Id, Reader, Record, Result, Text, To, Topic, Tx,
-    Words, Zone,
+    Account, Action, Caller, CallersOf, Context, Id, Reader, Record, Result, Topic, Tx,
 };
 use roka_tasks::{Enqueue as _, Job, Task};
+use roka_words::{Text, To, Words};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -44,36 +44,11 @@ struct About {
 
 const ABOUT: &str = "SELECT n.id, n.about_kind, n.about_id FROM roka_notices.notice n";
 
-/// Those of these notices that are about something he does not see, as he is now.
-async fn unseen(
-    cx: &Context,
-    him: &Caller,
-    task: &'static str,
-    all: Vec<About>,
-) -> Result<Vec<Uuid>> {
-    let mut by_kind: BTreeMap<String, Vec<(Uuid, Uuid)>> = BTreeMap::new();
-    for one in all {
-        by_kind
-            .entry(one.about_kind)
-            .or_default()
-            .push((one.id, one.about_id));
-    }
-    let mut unseen = Vec::new();
-    for (kind, notices) in by_kind {
-        let known = cx.kinds.get(&kind).ok_or_else(|| {
-            anyhow::anyhow!("a notice about {kind}, which no module has as a resource")
-        })?;
-        let as_him = Reader::begin(cx, him.clone(), Action::new(task)).await?;
-        let seen =
-            (known.which)(as_him, notices.iter().map(|(_, record)| *record).collect()).await?;
-        unseen.extend(
-            notices
-                .iter()
-                .filter(|(_, record)| !seen.contains(record))
-                .map(|(notice, _)| *notice),
-        );
-    }
-    Ok(unseen)
+fn known(cx: &Context, kind: &str) -> Result<roka_core::Kind> {
+    let known = cx.kinds.get(kind);
+    known.ok_or_else(|| {
+        anyhow::anyhow!("a notice about {kind}, which no module has as a resource").into()
+    })
 }
 
 /// What he is told, in his language and by his clock.
@@ -81,72 +56,63 @@ pub(crate) fn say(said: &Value, words: &Words, to: &To<'_>) -> Result<String> {
     Ok(serde_json::from_value::<Text>(said.clone())?.say(words, to.clone()))
 }
 
-/// The clock somebody is told moments by, as the system looks it up.
-async fn zone_of(cx: &Context, account: Id<Account>) -> Result<Zone> {
-    let db = Reader::begin(cx, Caller::system("notices"), Action::new(Out::NAME)).await?;
-    db.zone_of(Some(account)).await
+/// The locks of whom something is told outside.
+const TELLING: i32 = 7206;
+
+/// Has the tasks that tell the same people outside go one after the other: two at once would each find that nothing went lately.
+async fn in_turn(tx: &Tx, accounts: &[Id<Account>]) -> Result<()> {
+    let sql = "SELECT pg_advisory_xact_lock($1, k) FROM (SELECT DISTINCT hashtext(id::text) AS k FROM unnest($2::uuid[]) AS t (id) ORDER BY k) k";
+    tx.execute(sql, &[&TELLING, &accounts]).await?;
+    Ok(())
 }
 
 impl Task for Out {
     const NAME: &'static str = "notices.out";
 
     async fn run(self, job: Job) -> Result<()> {
-        let cx = job.context();
-        let words: Arc<Words> = cx.shared()?;
-        let (waiting, ways, mut about) = self.read(cx).await?;
-        let callers: Arc<CallersOf> = cx.shared()?;
-        let (mut unseen, mut told) = (Vec::new(), Vec::new());
-        for one in &waiting {
-            let about = about.remove(&one.id);
-            let ways: Vec<&str> = ways
-                .iter()
-                .filter(|w| w.notice_id == one.id)
-                .map(|w| w.channel.as_str())
-                .collect();
-            if about.is_none() && ways.is_empty() {
-                continue;
-            }
-            let him = callers.0.caller(cx, one.account_id).await?;
-            if let Some(about) = about
-                && !self::unseen(cx, &him, Self::NAME, vec![about])
-                    .await?
-                    .is_empty()
-            {
-                unseen.push(one.id);
-            } else if !ways.is_empty() && !him.shut {
-                // Whoever is shut out is told nothing outside; it is in his inbox should he be let in again.
-                let to = To {
-                    language: him.language(&words),
-                    zone: zone_of(cx, one.account_id).await?,
-                };
-                told.push((one, say(&one.said, &words, &to)?, ways));
-            }
-        }
-        let (waiting, unseen, told) = (&waiting, &unseen, &told);
+        let Found {
+            waiting,
+            unseen,
+            told,
+        } = &self.look(job.context()).await?;
         job.transaction(|tx| async move {
             if !unseen.is_empty() {
                 let sql = "DELETE FROM roka_notices.notice WHERE id = ANY ($1)";
                 tx.execute(sql, &[unseen]).await?;
             }
-            let now: Vec<&Waiting> = waiting
+            let now = waiting
                 .iter()
-                .filter(|one| !one.shown && !unseen.contains(&one.id))
-                .collect();
-            if !now.is_empty() {
-                let ids: Vec<Uuid> = now.iter().map(|one| one.id).collect();
+                .filter(|one| !one.shown && !unseen.contains(&one.id));
+            let (ids, whose): (Vec<Uuid>, Vec<_>) = now.map(|one| (one.id, one.account_id)).unzip();
+            if !ids.is_empty() {
                 let sql = "UPDATE roka_notices.notice SET shown = true WHERE id = ANY ($1)";
                 tx.execute(sql, &[&ids]).await?;
             }
-            for one in now {
-                tx.changed(Topic::of("notices", one.account_id.uuid()));
+            for account in whose {
+                tx.changed(Topic::of("notices", account.uuid()));
             }
-            for (one, text, ways) in told {
-                outside(&tx, one, text, ways).await?;
-            }
-            Ok(())
+            outside(&tx, told).await
         })
         .await
     }
+}
+
+/// What came of looking at the notices of a task.
+struct Found {
+    waiting: Vec<Waiting>,
+    /// Those about something he does not see, as he is now.
+    unseen: Vec<Uuid>,
+    told: Vec<Told>,
+}
+
+/// One that goes outside too: by which ways.
+struct Told {
+    id: Uuid,
+    account: Id<Account>,
+    kind: String,
+    text: String,
+    link: Option<String>,
+    ways: Vec<String>,
 }
 
 /// One of the ways a notice goes out by.
@@ -157,9 +123,71 @@ struct Way {
 }
 
 impl Out {
-    /// The notices, by which ways each goes that it has not gone by yet, and what each is about.
-    async fn read(&self, cx: &Context) -> Result<(Vec<Waiting>, Vec<Way>, BTreeMap<Uuid, About>)> {
+    /// Who sees what he is told of, and what goes outside: as many trips for many as for one.
+    async fn look(&self, cx: &Context) -> Result<Found> {
         let db = Reader::begin(cx, Caller::system("notices"), Action::new(Self::NAME)).await?;
+        let (waiting, ways, about) = self.read(&db).await?;
+        let concerned = |id: &Uuid| about.contains_key(id) || ways.contains_key(id);
+        let concerned: Vec<&Waiting> = waiting.iter().filter(|one| concerned(&one.id)).collect();
+        let accounts: Vec<Id<Account>> = concerned.iter().map(|one| one.account_id).collect();
+        let callers: Arc<CallersOf> = cx.shared()?;
+        let callers = callers.0.callers(&db, &accounts).await?;
+        // Mostly all of them are about the same.
+        let mut by_record: BTreeMap<(&str, Uuid), Vec<usize>> = BTreeMap::new();
+        for (at, one) in concerned.iter().enumerate() {
+            if let Some(about) = about.get(&one.id) {
+                let record = (about.about_kind.as_str(), about.about_id);
+                by_record.entry(record).or_default().push(at);
+            }
+        }
+        let mut unseen = Vec::new();
+        for ((kind, record), whom) in by_record {
+            let each = whom.iter().map(|&at| callers[at].clone()).collect();
+            let sees = (known(cx, kind)?.seen_by_each)(db.clone(), record, each).await?;
+            let not = whom.iter().zip(sees).filter(|(_, sees)| !sees);
+            unseen.extend(not.map(|(&at, _)| concerned[at].id));
+        }
+        // Whoever is shut out is told nothing outside; it is in his inbox should he be let in again.
+        let outside: Vec<_> = concerned
+            .into_iter()
+            .zip(&callers)
+            .filter(|(one, him)| !him.shut && !unseen.contains(&one.id))
+            .filter_map(|(one, him)| Some((one, him, ways.get(&one.id)?)))
+            .collect();
+        let accounts: Vec<Id<Account>> = outside.iter().map(|(one, ..)| one.account_id).collect();
+        let zones = db.zones_of(&accounts).await?;
+        let words: Arc<Words> = cx.shared()?;
+        let told = outside
+            .into_iter()
+            .zip(zones)
+            .map(|((one, him, ways), zone)| {
+                let language = words.for_caller(him);
+                Ok(Told {
+                    id: one.id,
+                    account: one.account_id,
+                    kind: one.kind.clone(),
+                    text: say(&one.said, &words, &To { language, zone })?,
+                    link: one.link.clone(),
+                    ways: ways.clone(),
+                })
+            });
+        let told = told.collect::<Result<_>>()?;
+        Ok(Found {
+            waiting,
+            unseen,
+            told,
+        })
+    }
+
+    /// The notices, by which ways each goes that it has not gone by yet, and what each is about.
+    async fn read(
+        &self,
+        db: &Reader,
+    ) -> Result<(
+        Vec<Waiting>,
+        BTreeMap<Uuid, Vec<String>>,
+        BTreeMap<Uuid, About>,
+    )> {
         let waiting: Vec<Waiting> = db
             .all(
                 "SELECT id, account_id, kind, said, link, shown FROM roka_notices.notice WHERE id = ANY ($1) ORDER BY id",
@@ -168,11 +196,11 @@ impl Out {
             .await?;
         // What each chose; who never chose, what the system gives this sort of thing by default.
         let kind = waiting.first().map_or("", |one| one.kind.as_str());
-        let defaults = cx
+        let defaults = db
             .shared::<Defaults>()
             .map(|d| d.of(kind))
             .unwrap_or_default();
-        let ways = db
+        let ways: Vec<Way> = db
             .all(
                 "SELECT w.notice_id, w.channel FROM (
                    SELECT n.id AS notice_id, c.channel FROM roka_notices.notice n JOIN roka_notices.choice c USING (account_id, kind) WHERE n.id = ANY ($1)
@@ -182,47 +210,92 @@ impl Out {
                 &[&self.notices, &defaults],
             )
             .await?;
+        let mut by_notice: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
+        for way in ways {
+            by_notice
+                .entry(way.notice_id)
+                .or_default()
+                .push(way.channel);
+        }
         let about: Vec<About> = db
             .all(
                 &format!("{ABOUT} WHERE n.id = ANY ($1) AND n.about_kind IS NOT NULL"),
                 &[&self.notices],
             )
             .await?;
-        Ok((
-            waiting,
-            ways,
-            about.into_iter().map(|a| (a.id, a)).collect(),
-        ))
+        let about = about.into_iter().map(|a| (a.id, a)).collect();
+        Ok((waiting, by_notice, about))
     }
 }
 
-/// Sends one by the ways he chose. In his quiet hours it waits for their end, together with what else comes in them; the inbox has
-/// it now.
-async fn outside(tx: &Tx, one: &Waiting, text: &str, ways: &[&str]) -> Result<()> {
-    let quiet = quiet_until(tx, one.account_id, &one.kind).await?;
+/// What went to somebody on a way out lately, of one sort.
+#[derive(Record)]
+struct Lately {
+    account_id: Id<Account>,
+    channel: String,
+    /// When the last went, where that was less than ten minutes ago.
+    last: Option<Timestamp>,
+    /// Some wait to go together.
+    held: bool,
+}
+
+/// Sends them by the ways each chose. In his quiet hours it waits for their end, together with what else comes in them; the inbox
+/// has it now. As many trips for many as for one.
+async fn outside(tx: &Tx, told: &[Told]) -> Result<()> {
+    // All of one sort.
+    let Some(Told { kind, .. }) = told.first() else {
+        return Ok(());
+    };
+    let accounts: Vec<Id<Account>> = told.iter().map(|one| one.account).collect();
+    in_turn(tx, &accounts).await?;
+    let quiet = quiet_until(tx, &accounts, kind).await?;
+    let lately: Vec<Lately> = tx
+        .all(
+            "SELECT account_id, channel, max(at) FILTER (WHERE outcome <> 'held') AS last, bool_or(outcome = 'held') AS held FROM roka_notices.sent WHERE account_id = ANY ($1) AND kind = $2 AND (outcome = 'held' OR at > $3) GROUP BY account_id, channel",
+            &[&accounts, kind, &(tx.now() - GATHERED)],
+        )
+        .await?;
+    let lately: BTreeMap<(Uuid, &str), &Lately> = lately
+        .iter()
+        .map(|l| ((l.account_id.uuid(), l.channel.as_str()), l))
+        .collect();
     let channels: Arc<Channels> = tx.shared()?;
-    for name in ways {
-        let Some(channel) = channels.ways.get(name) else {
-            continue;
-        };
-        let way = One {
-            account: one.account_id,
-            kind: one.kind.clone(),
-            channel: (*name).to_owned(),
-        };
-        // In his quiet hours, within ten minutes of the last, or while others wait to go together: with them.
-        let held = match quiet {
-            Some(end) => Some(end),
-            None => way.held_until(tx).await?,
-        };
-        if let Some(at) = held {
-            way.hold(tx, one.id, at).await?;
-            continue;
+    let (mut ids, mut whose, mut ways, mut outcomes) = (vec![], vec![], vec![], vec![]);
+    for (one, quiet) in told.iter().zip(quiet) {
+        for name in &one.ways {
+            let Some(channel) = channels.ways.get(name.as_str()) else {
+                continue;
+            };
+            // In his quiet hours, within ten minutes of the last, or while others wait to go together: with them. Where some wait and
+            // nothing will send them (one that gathered them gave up), now.
+            let before = lately.get(&(one.account.uuid(), name.as_str()));
+            let held = quiet.or_else(|| {
+                let before = before?;
+                let last = before.last.map(|last| last + GATHERED);
+                last.or_else(|| before.held.then(|| tx.now()))
+            });
+            if let Some(at) = held {
+                let way = One {
+                    account: one.account,
+                    kind: one.kind.clone(),
+                    channel: name.clone(),
+                };
+                tx.enqueue_at(Gather(way), at)?;
+            } else {
+                let link = channels.whole(one.link.as_deref());
+                channel.send(tx, one.account, &one.text, link.as_deref())?;
+            }
+            ids.push(one.id);
+            whose.push(one.account);
+            ways.push(name);
+            outcomes.push(if held.is_some() { "held" } else { "sent" });
         }
-        let link = channels.whole(one.link.as_deref());
-        channel.send(tx, one.account_id, text, link.as_deref())?;
-        way.went(tx, one.id, "sent").await?;
     }
+    tx.execute(
+        "INSERT INTO roka_notices.sent (notice_id, account_id, channel, outcome, at, kind) SELECT *, $5, $6 FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[]) ON CONFLICT (notice_id, channel) DO UPDATE SET outcome = excluded.outcome, at = excluded.at",
+        &[&ids, &whose, &ways, &outcomes, &tx.now(), kind],
+    )
+    .await?;
     Ok(())
 }
 
@@ -235,39 +308,6 @@ struct One {
 }
 
 impl One {
-    /// When the last went out, where that was less than ten minutes ago.
-    async fn lately(&self, tx: &Tx) -> Result<Option<Timestamp>> {
-        tx.scalar(
-            "SELECT max(at) FROM roka_notices.sent WHERE account_id = $1 AND kind = $2 AND channel = $3 AND outcome IN ('sent', 'gathered') AND at > $4",
-            &[&self.account, &self.kind, &self.channel, &(tx.now() - GATHERED)],
-        )
-        .await
-    }
-
-    async fn went(&self, tx: &Tx, notice: Uuid, outcome: &str) -> Result<()> {
-        tx.execute(
-            "INSERT INTO roka_notices.sent (notice_id, channel, outcome, at, account_id, kind) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (notice_id, channel) DO UPDATE SET outcome = excluded.outcome, at = excluded.at",
-            &[&notice, &self.channel, &outcome, &tx.now(), &self.account, &self.kind],
-        )
-        .await?;
-        Ok(())
-    }
-
-    /// Until when one that comes now waits: ten minutes after the last that went, or now where some wait already and nothing will
-    /// send them (one that gathered them gave up). None: it goes now.
-    async fn held_until(&self, tx: &Tx) -> Result<Option<Timestamp>> {
-        if let Some(last) = self.lately(tx).await? {
-            return Ok(Some(last + GATHERED));
-        }
-        let waiting: bool = tx
-            .scalar(
-                "SELECT EXISTS (SELECT FROM roka_notices.sent WHERE account_id = $1 AND kind = $2 AND channel = $3 AND outcome = 'held')",
-                &[&self.account, &self.kind, &self.channel],
-            )
-            .await?;
-        Ok(waiting.then(|| tx.now()))
-    }
-
     /// Whether he still wants it: he chose this way, or never chose and it is one the system gives this sort.
     async fn wanted(&self, tx: &Tx) -> Result<bool> {
         let usual = tx.shared::<Defaults>().map(|d| d.of(&self.kind));
@@ -278,13 +318,10 @@ impl One {
         )
         .await
     }
-
-    /// Keeps it for when what came meanwhile goes together.
-    async fn hold(&self, tx: &Tx, notice: Uuid, at: Timestamp) -> Result<()> {
-        self.went(tx, notice, "held").await?;
-        tx.enqueue_at(Gather(self.clone()), at)
-    }
 }
+
+/// So many of them are told one by one; of the others, how many they are.
+const TOLD: usize = 20;
 
 /// Sends together what was held of one sort for one person on one way out: what he still sees of it, as he is when it goes.
 #[derive(Serialize, Deserialize)]
@@ -313,28 +350,45 @@ impl Task for Gather {
 
     async fn run(self, job: Job) -> Result<()> {
         let cx = job.context();
+        let one = &self.0;
+        let db = Reader::begin(cx, Caller::system("notices"), Action::new(Self::NAME)).await?;
         let callers: Arc<CallersOf> = cx.shared()?;
-        let caller = callers.0.caller(cx, self.0.account).await?;
+        let caller = callers.0.callers(&db, &[one.account]).await?;
+        let caller = caller.into_iter().next().unwrap_or_default();
         let words: Arc<Words> = cx.shared()?;
         let channels: Arc<Channels> = cx.shared()?;
         let to = &To {
-            language: caller.language(&words),
-            zone: zone_of(cx, self.0.account).await?,
+            language: words.for_caller(&caller),
+            zone: db.zone_of(Some(one.account)).await?,
         };
-        let one = &self.0;
         // Of what is held while this is looked at, it was looked just now whether he sees it.
-        let about = Reader::begin(cx, Caller::system("notices"), Action::new(Self::NAME))
-            .await?
+        let about: Vec<About> = db
             .all(
                 &format!("{ABOUT} JOIN roka_notices.sent s ON s.notice_id = n.id WHERE s.account_id = $1 AND s.kind = $2 AND s.channel = $3 AND s.outcome = 'held' AND n.about_kind IS NOT NULL"),
                 &[&one.account, &one.kind, &one.channel],
             )
             .await?;
-        let unseen = unseen(cx, &caller, Self::NAME, about).await?;
+        drop(db);
+        let mut by_kind: BTreeMap<String, Vec<About>> = BTreeMap::new();
+        for about in about {
+            by_kind
+                .entry(about.about_kind.clone())
+                .or_default()
+                .push(about);
+        }
+        let mut unseen = Vec::new();
+        for (kind, about) in by_kind {
+            let as_him = Reader::begin(cx, caller.clone(), Action::new(Self::NAME)).await?;
+            let records = about.iter().map(|a| a.about_id).collect();
+            let seen = (known(cx, &kind)?.which)(as_him, records).await?;
+            let not = about.iter().filter(|a| !seen.contains(&a.about_id));
+            unseen.extend(not.map(|a| a.id));
+        }
         let shut = caller.shut;
         job.transaction(|tx| {
             let (words, channels, unseen) = (&words, channels.clone(), &unseen);
             async move {
+                in_turn(&tx, &[one.account]).await?;
                 // What he sees no more goes nowhere, nor by a way he has given up since; to whoever is shut out nothing goes. It
                 // stays in the inbox.
                 let nothing = shut || !one.wanted(&tx).await?;
@@ -352,7 +406,8 @@ impl Task for Gather {
                 let (Some(first), Some(channel)) = (held.first(), channels.ways.get(one.channel.as_str())) else {
                     return Ok(());
                 };
-                if let Some(end) = quiet_until(&tx, one.account, &one.kind).await? {
+                let quiet = quiet_until(&tx, &[one.account], &one.kind).await?;
+                if let Some(end) = quiet.into_iter().next().flatten() {
                     return tx.enqueue_at(Gather(one.clone()), end);
                 }
                 let (text, link) = if held.len() == 1 {
@@ -360,8 +415,12 @@ impl Task for Gather {
                 } else {
                     let count = serde_json::json!({"count": held.len()});
                     let mut lines = vec![Text::words("roka.notices.gathered", count).say(words, to.clone())];
-                    for one in &held {
+                    for one in held.iter().take(TOLD) {
                         lines.push(format!("- {}", say(&one.said, words, to)?));
+                    }
+                    if held.len() > TOLD {
+                        let count = serde_json::json!({"count": held.len() - TOLD});
+                        lines.push(Text::words("roka.notices.more", count).say(words, to.clone()));
                     }
                     (lines.join("\n"), None)
                 };
@@ -382,34 +441,44 @@ impl Task for Gather {
 
 #[derive(Record)]
 struct Quiet {
+    account_id: Id<Account>,
     starts: Time,
     ends: Time,
     zone: String,
 }
 
-/// Where it is his quiet hours now, when they end: his own where he set them, else those the system keeps for this sort.
-async fn quiet_until(tx: &Tx, account: Id<Account>, kind: &str) -> Result<Option<Timestamp>> {
-    let quiet: Option<Quiet> = tx
-        .maybe(
-            "SELECT starts, ends, zone FROM roka_notices.quiet WHERE account_id = $1",
-            &[&account],
+/// Where it is the quiet hours of any of these now, when his end: his own where he set them, else those the system keeps for this
+/// sort. In their order.
+async fn quiet_until(
+    tx: &Tx,
+    accounts: &[Id<Account>],
+    kind: &str,
+) -> Result<Vec<Option<Timestamp>>> {
+    let own: Vec<Quiet> = tx
+        .all(
+            "SELECT account_id, starts, ends, zone FROM roka_notices.quiet WHERE account_id = ANY ($1)",
+            &[&accounts],
         )
         .await?;
-    if let Some(quiet) = quiet {
-        let Ok(zone) = TimeZone::get(&quiet.zone) else {
-            return Ok(None);
-        };
-        return Ok(quiet_end(tx.now(), quiet.starts, quiet.ends, &zone));
-    }
-    let usual = tx
-        .shared::<Defaults>()
-        .ok()
-        .and_then(|d| d.quiet.get(kind).copied());
-    let Some((starts, ends)) = usual else {
-        return Ok(None);
+    let own: BTreeMap<Uuid, Quiet> = own
+        .into_iter()
+        .map(|quiet| (quiet.account_id.uuid(), quiet))
+        .collect();
+    let usual = tx.shared::<Defaults>().ok();
+    let usual = usual.and_then(|d| d.quiet.get(kind).copied());
+    let zones = match usual {
+        Some(_) => tx.zones_of(accounts).await?,
+        None => Vec::new(),
     };
-    let his = tx.zone_of(Some(account)).await?.zone;
-    Ok(quiet_end(tx.now(), starts, ends, &his))
+    let ends = |(at, account): (usize, &Id<Account>)| {
+        if let Some(his) = own.get(&account.uuid()) {
+            let zone = TimeZone::get(&his.zone).ok()?;
+            return quiet_end(tx.now(), his.starts, his.ends, &zone);
+        }
+        let ((starts, ends), zone) = (usual?, &zones.get(at)?.zone);
+        quiet_end(tx.now(), starts, ends, zone)
+    };
+    Ok(accounts.iter().enumerate().map(ends).collect())
 }
 
 /// When quiet hours from `starts` to `ends` (over midnight where `ends` is earlier) are over, where `now` is within them.

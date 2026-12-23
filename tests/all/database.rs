@@ -167,7 +167,7 @@ async fn the_logins_can_do_only_what_was_granted() {
     )
     .await
     .unwrap();
-    let pool = open(&own.logins.runs, 2).await.unwrap();
+    let pool = open(&own.logins.runs, 2).unwrap();
     let db = pool.get().await.unwrap();
     db.query("SELECT n FROM a.x", &[]).await.unwrap();
     for refused in [
@@ -194,7 +194,7 @@ async fn the_logins_can_do_only_what_was_granted() {
 
 #[tokio::test]
 async fn an_address_is_not_shown_in_errors() {
-    let Err(error) = open("postgres://u:secret-word@[", 1).await else {
+    let Err(error) = open("postgres://u:secret-word@[", 1) else {
         panic!("opened")
     };
     assert!(!error.to_string().contains("secret-word"), "{error}");
@@ -208,6 +208,191 @@ async fn counted(pool: &roka_database::Pool) -> i64 {
         .await
         .unwrap()
         .get(0)
+}
+
+/// A statement that reads something, alone.
+fn one(sql: &'static str) -> Batch {
+    let mut batch = Batch::default();
+    batch.read("one", sql, Vec::new());
+    batch
+}
+
+/// A database with an open table `a.x`, and a pool of so many connections to it.
+async fn with_x(most: usize) -> (Own, roka_database::Pool) {
+    let own = Own::new().await;
+    let sets = [Set {
+        name: "a",
+        files: &[OPEN],
+    }];
+    migrate(&own.logins.migrate, &sets, &[RUNS]).await.unwrap();
+    let pool = open(&own.logins.runs, most).unwrap();
+    (own, pool)
+}
+
+fn insert(n: i32) -> Batch {
+    let mut b = Batch::default();
+    b.change(
+        "insert",
+        Some(1),
+        "INSERT INTO a.x VALUES ($1)",
+        vec![Box::new(n) as Param],
+    );
+    b
+}
+
+/// What a transaction begins with goes with what is sent first, whatever became of that.
+#[tokio::test]
+async fn a_transaction_whose_first_statement_came_to_nothing_is_one_all_the_same() {
+    let (own, pool) = with_x(1).await;
+    let nothing = "SELECT n FROM a.not_there";
+    // It cannot even be prepared, and nobody minds.
+    let tx = Tx::begin(&pool, Mode::Write).await.unwrap();
+    assert!(tx.send(one(nothing)).await.is_err());
+    tx.send(insert(1)).await.unwrap();
+    drop(tx);
+    assert_eq!(counted(&pool).await, 0);
+    // Nobody waits for it: what it did is not known, so the transaction is not committed.
+    let tx = Tx::begin(&pool, Mode::Write).await.unwrap();
+    let slow = tx.send(one("SELECT 1 FROM pg_sleep(0.3)"));
+    let short = std::time::Duration::from_millis(50);
+    assert!(tokio::time::timeout(short, slow).await.is_err());
+    assert!(tx.send(insert(2)).await.is_err());
+    assert!(tx.commit(insert(3)).await.is_err());
+    drop(tx);
+    assert_eq!(counted(&pool).await, 0);
+    pool.close();
+    own.gone().await;
+}
+
+/// A batch that goes with the commit, of which one statement was given something that cannot be written for the database: none of it
+/// is committed.
+#[tokio::test]
+async fn what_cannot_be_sent_undoes_the_rest_of_its_commit() {
+    let (own, pool) = with_x(1).await;
+    let wrong = |mut batch: Batch| {
+        let text = vec![Box::new("not a number") as Param];
+        batch.change("wrong", None, "INSERT INTO a.x VALUES ($1)", text);
+        batch
+    };
+    let tx = Tx::begin(&pool, Mode::Write).await.unwrap();
+    let mut all = wrong(insert(1));
+    all.append(insert(2));
+    assert!(tx.commit(all).await.is_err());
+    drop(tx);
+    assert_eq!(counted(&pool).await, 0);
+    // The same before the commit, where nobody minds the error.
+    let tx = Tx::begin(&pool, Mode::Write).await.unwrap();
+    assert!(tx.send(wrong(insert(3))).await.is_err());
+    assert!(tx.commit(insert(4)).await.is_err());
+    drop(tx);
+    assert_eq!(counted(&pool).await, 0);
+    // Undone up to where it was well, it goes on.
+    let tx = Tx::begin(&pool, Mode::Write).await.unwrap();
+    let mut begins = insert(5);
+    begins.say("SAVEPOINT here");
+    tx.send(begins).await.unwrap();
+    assert!(tx.send(wrong(insert(6))).await.is_err());
+    let mut back = Batch::default();
+    back.say("ROLLBACK TO SAVEPOINT here");
+    back.append(insert(7));
+    tx.commit(back).await.unwrap();
+    drop(tx);
+    assert_eq!(counted(&pool).await, 2);
+    pool.close();
+    own.gone().await;
+}
+
+/// Whoever asked for something that takes long goes away: the database is told to leave it, and who comes next does not wait for it.
+#[tokio::test]
+async fn what_nobody_waits_for_any_more_is_in_nobodys_way() {
+    let (own, pool) = with_x(2).await;
+    let short = std::time::Duration::from_millis(50);
+    let begun = std::time::Instant::now();
+    for _ in 0..2 {
+        let look = Tx::begin(&pool, Mode::Look).await.unwrap();
+        let asks = look.send(one("SELECT 1 FROM pg_sleep(20)"));
+        assert!(tokio::time::timeout(short, asks).await.is_err());
+    }
+    assert_eq!(pool.status().used, 2);
+    counted(&pool).await;
+    assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
+    let looks = single(&own.logins.migrate).await.unwrap();
+    let runs = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' AND query LIKE '%pg_sleep(20)%' AND pid <> pg_backend_pid()";
+    while looks.query_one(runs, &[]).await.unwrap().get::<_, i64>(0) > 0 {
+        assert!(begun.elapsed().as_secs() < 10);
+        tokio::time::sleep(short).await;
+    }
+    // All places are there again.
+    while pool.status().used > 0 {
+        assert!(begun.elapsed().as_secs() < 15);
+        tokio::time::sleep(short).await;
+    }
+    let (a, b) = (pool.get().await.unwrap(), pool.get().await.unwrap());
+    drop((a, b));
+    pool.close();
+    own.gone().await;
+}
+
+/// No place is lost, whoever goes away while he waits, and one cut off is not lent out again.
+#[tokio::test]
+async fn a_pool_lends_out_as_many_as_it_has_whatever_became_of_them() {
+    let (own, pool) = with_x(2).await;
+    let (a, b) = (pool.get().await.unwrap(), pool.get().await.unwrap());
+    let short = std::time::Duration::from_millis(20);
+    for _ in 0..5 {
+        assert!(tokio::time::timeout(short, pool.get()).await.is_err());
+    }
+    let status = pool.status();
+    assert_eq!((status.used, status.idle, status.waiting), (2, 0, 0));
+    drop(b);
+    // The one that comes back goes to who waited first.
+    let c = pool.get().await.unwrap();
+    let waits = tokio::spawn({
+        let pool = pool.clone();
+        async move { pool.get().await.map(drop) }
+    });
+    while pool.status().waiting == 0 {
+        tokio::time::sleep(short).await;
+    }
+    drop(c);
+    waits.await.unwrap().unwrap();
+    // Cut off by the server, the one lent out as well as the idle one.
+    let cut = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = current_user AND datname = current_database() AND pid <> pg_backend_pid()";
+    let cuts = single(&own.logins.runs).await.unwrap();
+    assert_eq!(cuts.query_one(cut, &[]).await.unwrap().get::<_, i64>(0), 2);
+    assert!(a.query_one("SELECT 1", &[]).await.is_err());
+    drop(a);
+    while pool.status().idle > 0 {
+        tokio::time::sleep(short).await;
+    }
+    let all = tokio::join!(pool.get(), pool.get());
+    let (a, b) = (all.0.unwrap(), all.1.unwrap());
+    a.query_one("SELECT 1", &[]).await.unwrap();
+    b.query_one("SELECT 1", &[]).await.unwrap();
+    drop((a, b));
+    assert_eq!(pool.status().idle, 2);
+    pool.close();
+    own.gone().await;
+}
+
+/// An upgrade gives a table one more column while the older program goes on: what it had prepared goes wrong once and not for ever.
+#[tokio::test]
+async fn a_statement_whose_table_became_another_is_prepared_anew() {
+    let (own, pool) = with_x(1).await;
+    let all = "SELECT * FROM a.x";
+    roka_database::rows(&pool.get().await.unwrap(), all, &[])
+        .await
+        .unwrap();
+    let owner = single(&own.logins.migrate).await.unwrap();
+    let wider = "ALTER TABLE a.x ADD COLUMN more int";
+    owner.batch_execute(wider).await.unwrap();
+    let db = pool.get().await.unwrap();
+    let once = roka_database::rows(&db, all, &[]).await.unwrap_err();
+    assert!(roka_database::is_away(&once), "it may be asked again");
+    roka_database::rows(&db, all, &[]).await.unwrap();
+    drop(db);
+    pool.close();
+    own.gone().await;
 }
 
 const OPEN: File = File {
@@ -229,17 +414,7 @@ async fn a_transaction_is_all_or_nothing_and_leaves_its_connection_clean() {
     )
     .await
     .unwrap();
-    let pool = open(&own.logins.runs, 1).await.unwrap();
-    let insert = |n: i32| {
-        let mut b = Batch::default();
-        b.change(
-            "insert",
-            Some(1),
-            "INSERT INTO a.x VALUES ($1)",
-            vec![Box::new(n) as Param],
-        );
-        b
-    };
+    let pool = open(&own.logins.runs, 1).unwrap();
     let write = || Tx::begin(&pool, Mode::Write);
 
     write().await.unwrap().commit(insert(1)).await.unwrap();
@@ -285,13 +460,8 @@ async fn a_transaction_is_all_or_nothing_and_leaves_its_connection_clean() {
     assert!(look.send(insert(5)).await.is_err());
     drop(look);
     let look = Tx::begin(&pool, Mode::Look).await.unwrap();
-    look.db()
-        .await
-        .unwrap()
-        .query_one("SELECT count(*) FROM a.x", &[])
-        .await
-        .unwrap();
-    look.done();
+    look.send(one("SELECT count(*) FROM a.x")).await.unwrap();
+    drop(look);
     write().await.unwrap().commit(insert(6)).await.unwrap();
     assert_eq!(counted(&pool).await, 2);
 
@@ -299,12 +469,7 @@ async fn a_transaction_is_all_or_nothing_and_leaves_its_connection_clean() {
     let gone = async {
         let tx = write().await.unwrap();
         tx.send(insert(7)).await.unwrap();
-        tx.db()
-            .await
-            .unwrap()
-            .batch_execute("SELECT pg_sleep(5)")
-            .await
-            .unwrap();
+        tx.send(one("SELECT pg_sleep(5)")).await.unwrap();
         tx.commit(Batch::default()).await.unwrap();
     };
     assert!(
@@ -312,8 +477,6 @@ async fn a_transaction_is_all_or_nothing_and_leaves_its_connection_clean() {
             .await
             .is_err()
     );
-    pool.close();
-    let pool = open(&own.logins.runs, 1).await.unwrap();
     assert_eq!(counted(&pool).await, 2);
     pool.close();
     own.gone().await;
@@ -371,7 +534,7 @@ async fn a_connection_keeps_so_many_statements_and_no_more() {
     )
     .await
     .unwrap();
-    let pool = open(&own.logins.runs, 1).await.unwrap();
+    let pool = open(&own.logins.runs, 1).unwrap();
     let db = pool.get().await.unwrap();
     let often = "SELECT n FROM a.x WHERE n = 0";
     for nth in 0..1200 {
@@ -387,4 +550,89 @@ async fn a_connection_keeps_so_many_statements_and_no_more() {
     drop(db);
     pool.close();
     own.gone().await;
+}
+
+/// Each a file of its own, on tables with nothing in them: seen is what the database does.
+#[tokio::test]
+async fn a_migration_that_would_hold_up_a_large_table_is_told() {
+    const FILES: &[File] = &[
+        File {
+            name: "00.sql",
+            sql: "CREATE SCHEMA a; CREATE TABLE a.x (id int PRIMARY KEY, n int, t text); CREATE TABLE a.y (id int PRIMARY KEY)",
+        },
+        File {
+            name: "01.sql",
+            sql: "ALTER TABLE a.x ALTER t SET NOT NULL",
+        },
+        File {
+            name: "02.sql",
+            sql: "ALTER TABLE a.x ADD COLUMN c int, DROP COLUMN t; CREATE TABLE a.z (x int REFERENCES a.x); CREATE INDEX ON a.z (x)",
+        },
+        File {
+            name: "03.sql",
+            sql: "ALTER TABLE a.x ALTER n TYPE bigint",
+        },
+        File {
+            name: "04.sql",
+            sql: "CREATE INDEX ON a.x (n)",
+        },
+        File {
+            name: "05.sql",
+            sql: "ALTER TABLE a.x ADD CHECK (n > 0)",
+        },
+        File {
+            name: "06.sql",
+            sql: "ALTER TABLE a.x ADD CONSTRAINT x_c CHECK (c > 0) NOT VALID, ADD FOREIGN KEY (c) REFERENCES a.y NOT VALID",
+        },
+        File {
+            name: "07.sql",
+            sql: "ALTER TABLE a.x VALIDATE CONSTRAINT x_c",
+        },
+        File {
+            name: "08.sql",
+            sql: "UPDATE a.x SET c = 1",
+        },
+        File {
+            name: "09.sql",
+            sql: "-- may lock a.y: it holds the few kinds there are\nALTER TABLE a.y ADD CHECK (id > 0)",
+        },
+        File {
+            name: "10.sql",
+            sql: "ALTER TABLE a.y ADD COLUMN n int; UPDATE a.x SET c = 2",
+        },
+    ];
+    let own = Own::new().await;
+    let sets = [Set {
+        name: "a",
+        files: FILES,
+    }];
+    let found = roka_database::what_blocks(&own.logins.migrate, &sets, &["a/01.sql"])
+        .await
+        .unwrap();
+    let files: Vec<&str> = found
+        .iter()
+        .filter_map(|f| f.split_once(':'))
+        .map(|f| f.0)
+        .collect();
+    assert_eq!(
+        files,
+        ["a/03.sql", "a/04.sql", "a/05.sql", "a/10.sql"],
+        "{found:#?}"
+    );
+    assert!(
+        found[0].contains("all of a.x is written anew"),
+        "{found:#?}"
+    );
+    assert!(
+        found[3].contains("nobody writes to a.y while a.x is read whole"),
+        "{found:#?}"
+    );
+    own.gone().await;
+}
+
+#[tokio::test]
+async fn where_nothing_is_said_to_be_installed_no_migration_is_looked_at() {
+    let app = shop::app();
+    roka_testing::migrations_block_nobody(&app, &[]).await;
+    roka_testing::migrations_block_nobody(&app, &["shop/00001_shop.sql"]).await;
 }

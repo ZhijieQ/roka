@@ -117,6 +117,14 @@ impl<T> Which<T> {
             By::Those(_) => None,
         }
     }
+    /// The ids of those that were named.
+    pub(crate) fn ids(&self) -> Option<Vec<Uuid>> {
+        match &self.by {
+            By::One(id) => Some(vec![Uuid::from(*id)]),
+            By::These(ids) => Some(ids.iter().map(|id| Uuid::from(*id)).collect()),
+            By::Those(_) => None,
+        }
+    }
     fn reads(&self) -> impl Iterator<Item = &'static str> {
         let by = match &self.by {
             By::Those(rule) => rule.reads(),

@@ -17,11 +17,12 @@ use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
     message::{
         Attachment, Body, Mailbox, MultiPart, SinglePart,
-        header::{ContentTransferEncoding, ContentType},
+        header::{ContentTransferEncoding, ContentType, Header, HeaderName, HeaderValue},
     },
 };
-use roka_core::{Account, Action, Caller, Context, Id, Reader, Result, Text, Tx, Words, refuse};
+use roka_core::{Account, Action, Caller, Context, Id, Reader, Result, Tx, refuse};
 use roka_tasks::{Enqueue, Job, Task};
+use roka_words::{Text, Words};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -179,6 +180,9 @@ impl Mail {
     }
 }
 
+/// What [`SendMail::mail`] refuses with, for a route that calls it.
+pub const SENDING: &[&str] = &["mail_too_large"];
+
 pub trait SendMail {
     /// Has it sent once this is committed. `mail_too_large`: more goes with it than may.
     fn mail(&self, mail: Mail) -> Result<()>;
@@ -217,7 +221,7 @@ pub trait Addresses: Send + Sync {
 /// That one, as it is shared.
 pub struct AddressBook(pub Box<dyn Addresses>);
 
-/// Plain text as HTML: its paragraphs, and what is an address of the web as a link.
+/// Plain text as HTML for the body of a page: its paragraphs, and what is an address of the web as a link.
 pub fn html_of(text: &str) -> String {
     let escape = |s: &str| {
         s.replace('&', "&amp;")
@@ -226,12 +230,20 @@ pub fn html_of(text: &str) -> String {
             .replace('"', "&quot;")
     };
     let link = |word: &str| {
-        let plain = escape(word);
-        if word.starts_with("https://") || word.starts_with("http://") {
-            format!("<a href=\"{plain}\">{plain}</a>")
-        } else {
-            plain
+        if !word.starts_with("https://") && !word.starts_with("http://") {
+            return escape(word);
         }
+        // What ends the sentence is not of the address, nor a bracket that was opened before it.
+        let ends = |c: char| ".,;:!?'\"”’»。，；：！？、）】》".contains(c);
+        let mut address = word;
+        while let Some(last) = address.chars().next_back()
+            && (ends(last)
+                || (last == ')' && address.matches(')').count() > address.matches('(').count()))
+        {
+            address = &address[..address.len() - last.len_utf8()];
+        }
+        let (plain, rest) = (escape(address), escape(&word[address.len()..]));
+        format!("<a href=\"{plain}\">{plain}</a>{rest}")
     };
     let paragraphs: Vec<String> = text
         .split("\n\n")
@@ -244,10 +256,7 @@ pub fn html_of(text: &str) -> String {
             format!("<p>{}</p>", lines.join("<br>"))
         })
         .collect();
-    format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>{}</body></html>",
-        paragraphs.concat()
-    )
+    paragraphs.concat()
 }
 
 /// The way out.
@@ -346,8 +355,20 @@ impl Mailer {
             .parse()
             .context("mail: from whom it is, is no address")?;
         // It holds a password: no error shows it.
-        let plain = url.starts_with("smtp://") && !url.contains("tls=required");
-        let near = url.contains("127.0.0.1") || url.contains("localhost");
+        let read = url::Url::parse(url).ok();
+        let required = |u: &url::Url| u.query_pairs().any(|(k, v)| k == "tls" && v == "required");
+        let plain = read
+            .as_ref()
+            .is_none_or(|u| u.scheme() == "smtp" && !required(u));
+        // The machine itself, by its name or its address: not one that is only called alike.
+        let near = read
+            .as_ref()
+            .and_then(url::Url::host_str)
+            .is_some_and(|host| {
+                let bare = host.trim_start_matches('[').trim_end_matches(']');
+                let ip = bare.parse::<std::net::IpAddr>();
+                host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
+            });
         ensure!(
             near || !plain,
             "mail: in the open: smtps://… or smtp://…?tls=required"
@@ -414,7 +435,9 @@ impl Mailer {
             .message_id(Some(format!("<{key}@{}>", from.email.domain())))
             .from(from.clone())
             .to(to)
-            .subject(mail.subject);
+            .subject(mail.subject)
+            // No machine is to answer it that its reader is away.
+            .header(Automatic);
         let both = |html| MultiPart::alternative_plain_html(mail.text.clone(), html);
         let letter = if mail.with.is_empty() {
             match mail.html {
@@ -446,7 +469,7 @@ impl Mailer {
                         anyhow::Error::new(e).context(Bounced),
                     )),
                     Err(e) if e.is_permanent() => Err(roka_tasks::No::Refused(e.into())),
-                    Err(e) => Err(roka_tasks::No::Broken(e.into())),
+                    Err(e) => Err(roka_tasks::No::Unknown(e.into())),
                 }
             })
             .await;
@@ -456,12 +479,10 @@ impl Mailer {
             tracing::warn!(error = %why, "mail comes back for good");
             return Err(refuse(BOUNCED));
         }
-        roka_tasks::outcome("mail", sent)
+        // Two of one letter are better than none.
+        roka_tasks::outcome("mail", roka_tasks::Twice::Harmless, sent)
     }
 }
-
-/// The tables of mail: none of its own, but what letters in the queue were before.
-pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "mail");
 
 /// Whether the server says for good that the mailbox is not there: 550, 551 or 553 with an enhanced code of the address (5.1.x).
 /// 550 5.7.1 is a policy that refuses this letter, not the address.
@@ -482,6 +503,21 @@ fn nobody_there(error: &lettre::transport::smtp::Error) -> bool {
 
 /// The code of a letter the mail server refused for good, for nobody takes mail at that address.
 pub const BOUNCED: &str = "mail_bounced";
+
+/// `Auto-Submitted: auto-generated`: a program wrote it.
+#[derive(Clone)]
+struct Automatic;
+impl Header for Automatic {
+    fn name() -> HeaderName {
+        HeaderName::new_from_ascii_str("Auto-Submitted")
+    }
+    fn parse(_: &str) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(Self)
+    }
+    fn display(&self) -> HeaderValue {
+        HeaderValue::new(Self::name(), "auto-generated".to_owned())
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("nobody takes mail there")]
@@ -524,23 +560,36 @@ impl Task for Mail {
         let zone = db.zone_of(whose).await?;
         drop(db); // the mail server may take its time
         let language = words.pick(chosen.iter().map(String::as_str)).to_owned();
-        let reader = roka_core::To {
+        let reader = roka_words::To {
             language: &language,
             zone,
         };
-        let text = self.text.say(&words, reader.clone());
-        let html = match &self.html {
+        // What is nobody else's to read is opened only now.
+        let text = self.text.revealed(cx)?.say(&words, reader.clone());
+        let subject = self.subject.revealed(cx)?.say(&words, reader.clone());
+        let body = match &self.html {
             Html::None => None,
             Html::OfText => Some(html_of(&text)),
-            Html::Own(html) => Some(html.say_html(&words, reader.clone())),
+            Html::Own(html) => Some(html.revealed(cx)?.say_html(&words, reader.clone())),
         };
+        // Each looks as the system has them look, whatever it says.
+        let html = body.map(|body| {
+            let system = roka_words::escape(&words.system(&language));
+            let with = [
+                ("body", body),
+                ("subject", roka_words::escape(&subject)),
+                ("system", system),
+            ];
+            let with = with.map(|(name, said)| (name.to_owned(), said.into()));
+            words.say(&language, roka_words::LETTER, &with.into_iter().collect())
+        });
         let _large = match self.with.is_empty() {
             true => None,
             false => LARGE.acquire().await.ok(),
         };
         let letter = Letter {
             with: read(cx, &self.with).await?,
-            subject: self.subject.say(&words, reader),
+            subject,
             text,
             html,
             language,
@@ -631,6 +680,16 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("<br>bye</p>"), "{html}");
+        // What ends the sentence is not of the address.
+        let html = html_of("See https://x.example/orders/1. (Or https://x.example/a_(b).)");
+        assert!(
+            html.contains(r#"orders/1">https://x.example/orders/1</a>. "#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"a_(b)">https://x.example/a_(b)</a>.)"#),
+            "{html}"
+        );
         assert_eq!(bare("Ann <Ann@Example.com>"), "ann@example.com");
     }
 
@@ -650,6 +709,7 @@ mod tests {
             "Content-Disposition: attachment",
             "Content-Type: application/pdf",
             "JVBERi0xLjc=",
+            "Auto-Submitted: auto-generated",
         ] {
             assert!(letter.contains(has), "{has}: {letter}");
         }
@@ -684,6 +744,8 @@ mod tests {
         ));
         for wrong in [
             "smtp://ann:secret@mail.example.com",
+            "smtp://ann:secret@mail.localhost.example.com",
+            "smtp://127.0.0.1:secret@mail.example.com",
             "mail.example.com:secret",
         ] {
             let said = Mailer::smtp(wrong, "a@b.example")

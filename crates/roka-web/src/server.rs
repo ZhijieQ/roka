@@ -9,13 +9,13 @@ use anyhow::{Context as _, ensure};
 use axum::{
     Router,
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, Method, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{Next, from_fn, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{MethodFilter, on},
 };
 use futures_util::future::BoxFuture;
-use roka_core::{Access, Action, Caller, Context, Origin, Refusal, Result};
+use roka_core::{Action, Caller, Context, Origin, Refusal, Result};
 use roka_guard::Gate;
 use serde_json::Value;
 use tokio::sync::{Semaphore, watch};
@@ -30,11 +30,13 @@ use tower_http::{
 };
 
 use crate::{
-    Module, Problem, Visit,
-    around::{self, Limits, origin},
+    Brought, Problem, Visit,
+    around::{self, origin},
     coming,
     door::Door,
     endpoint::Endpoint,
+    limits::{Limits, Lives},
+    module::Plain,
 };
 
 /// Where the interface is, for who works with its routes from within (the tools of an assistant): the system shares one of these,
@@ -88,6 +90,8 @@ pub struct Settings {
     pub cors: Vec<String>,
     /// A folder with the built pages. An address that is none of its files and none of a route is for the page to know.
     pub pages: Option<PathBuf>,
+    /// A route that refuses with a code it does not say ([`crate::Route::refuses`]) answers 500: anywhere but in production.
+    pub strict: bool,
 }
 
 /// The interface, put together.
@@ -101,11 +105,17 @@ pub struct Server {
     pub(crate) address_header: Option<String>,
     pub(crate) cors: Arc<Vec<String>>,
     pages: Option<PathBuf>,
+    pub(crate) strict: bool,
+    /// Room for answers sent live, and who has some.
     pub(crate) live: Arc<Semaphore>,
+    pub(crate) lives: Arc<Lives>,
     /// Says that the program is to stop.
     pub(crate) draining: watch::Sender<bool>,
     endpoints: Vec<Arc<Endpoint>>,
-    routers: Vec<(String, Access, Router, Option<String>)>,
+    /// What plain axum routers say of their addresses.
+    described: Vec<(&'static str, Value)>,
+    /// Each with the name it has in the audit.
+    routers: Vec<(String, Plain)>,
 }
 
 impl Server {
@@ -114,15 +124,17 @@ impl Server {
         cx: Context,
         identify: Box<dyn Identify>,
         settings: Settings,
-        modules: Vec<Module>,
+        modules: Vec<Brought>,
     ) -> anyhow::Result<Arc<Self>> {
         let (mut endpoints, mut routers, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
         let (mut names, mut addresses) = (BTreeSet::new(), BTreeSet::new());
+        let mut described = Vec::new();
         for module in modules {
             for route in module.routes {
                 let at = route.at();
                 match Endpoint::new(module.name, route) {
-                    Ok(endpoint) => {
+                    Ok(mut endpoint) => {
+                        endpoint.hears_of(&cx.kinds);
                         if !names.insert(endpoint.action.name.clone()) {
                             wrong.push(format!("{at}: there is another {}; give it a name of its own with .named(…)", endpoint.action.name));
                         }
@@ -134,13 +146,14 @@ impl Server {
                     wrong.push(format!("{at}: it is there twice"));
                 }
             }
+            for (at, operation) in module.described {
+                if !addresses.insert(at.to_owned()) {
+                    wrong.push(format!("{at}: it is there twice"));
+                }
+                described.push((at, operation));
+            }
             let name = format!("{}.axum", module.name);
-            routers.extend(
-                module
-                    .routers
-                    .into_iter()
-                    .map(|(access, router, door)| (name.clone(), access, router, door)),
-            );
+            routers.extend(module.routers.into_iter().map(|one| (name.clone(), one)));
         }
         ensure!(
             wrong.is_empty(),
@@ -156,9 +169,12 @@ impl Server {
             address_header: settings.address_header,
             cors: Arc::new(settings.cors),
             pages: settings.pages,
+            strict: settings.strict,
             live: Arc::new(Semaphore::new(MOST_LIVE)),
+            lives: Arc::default(),
             draining: watch::Sender::new(false),
             endpoints,
+            described,
             routers,
         });
         if let Ok(served) = server.cx.shared::<Served>() {
@@ -201,18 +217,24 @@ impl Server {
             }
             all = all.route(path, methods);
         }
-        let mut all: Router = all.with_state(self.clone());
-        for (name, access, router, door) in &self.routers {
+        let mut all: Router = all
+            .method_not_allowed_fallback(|| async {
+                Problem::from(Refusal::new(405, "method_not_allowed")).into_response()
+            })
+            .with_state(self.clone());
+        for (name, plain) in &self.routers {
             let through = Through {
                 server: self.clone(),
                 action: Action {
-                    access: *access,
+                    access: plain.access,
                     ..Action::new(name.clone())
                 },
-                door: door.clone(),
+                challenge: plain.challenge.clone(),
+                scoped: plain.scoped,
             };
             all = all.merge(
-                router
+                plain
+                    .router
                     .clone()
                     .layer(from_fn_with_state(through, let_through)),
             );
@@ -234,7 +256,7 @@ impl Server {
             .layer(pack)
             .layer(from_fn(around::headers))
             .layer(from_fn_with_state(self.cors.clone(), around::cors))
-            .layer(from_fn(around::logged)))
+            .layer(from_fn_with_state(self.strict, around::logged)))
     }
 
     /// Whether the request comes from the page of a site that may call here (APP_CORS_ORIGINS).
@@ -246,22 +268,18 @@ impl Server {
     /// How it stands, for who runs it: whether it lives, and whether it is ready.
     pub fn health(self: &Arc<Self>) -> Router {
         let server = self.clone();
-        let ready = move || async move { server.ready().await };
+        let ready = move || async move { server.ready() };
         Router::new()
             .route("/readyz", axum::routing::get(ready))
             .route("/healthz", axum::routing::get(|| async { "ok" }))
     }
 
-    /// Whether requests are to be sent here: the database answers, what other instances change is heard, and the program is not
-    /// about to stop. The copy for reports does not count: without it a report reads the database itself.
-    async fn ready(&self) -> Response {
-        let asked = async {
-            let db = self.cx.write.get().await.map_err(database_error)?;
-            db.batch_execute("SELECT 1").await?;
-            Ok::<_, roka_core::Error>(())
-        };
-        let well = !*self.draining.borrow() && self.cx.events.hears() && asked.await.is_ok();
-        if well {
+    /// Whether requests are to be sent here: the database is there, what other instances change is heard, and the program is not
+    /// about to stop. Both are known by the connection this instance listens on, which is over within seconds of the database
+    /// being gone: whoever asks costs the database nothing, and takes no connection from who has something to do. The copy for
+    /// reports does not count: without it a report reads the database itself.
+    fn ready(&self) -> Response {
+        if !*self.draining.borrow() && self.cx.events.hears() {
             "ok".into_response()
         } else {
             Problem::from(Refusal::new(503, "not_ready")).into_response()
@@ -289,6 +307,12 @@ impl Server {
                 None => return Ok(Caller::anonymous(origin)),
             },
         };
+        let shown = proof.map(|proof| match proof {
+            Proof::Cookie(shown) | Proof::Bearer(shown) => shown,
+        });
+        if seen {
+            self.limits.looks_at(&origin, shown.unwrap_or_default())?;
+        }
         let found = match proof {
             Some(proof) => {
                 self.identify
@@ -297,9 +321,11 @@ impl Server {
             }
             None => Err(Refusal::not_signed_in().into()),
         };
-        // What proves nothing counts against where it comes from, as asking as nobody does: guessing costs as much.
-        if found.is_err() && seen {
-            self.limits.take(&Caller::anonymous(origin))?;
+        // What proves nothing counts against where it comes from.
+        match &found {
+            Ok(_) => self.limits.was_right(shown.unwrap_or_default()),
+            Err(error) if seen && error.refusal().is_some() => self.limits.was_wrong(&origin)?,
+            Err(_) => {}
         }
         found
     }
@@ -340,6 +366,10 @@ async fn pages_or_nothing(pages: Option<PathBuf>, request: Request) -> Response 
     };
     if response.status().is_success() {
         response.extensions_mut().insert(crate::around::MayPack);
+    }
+    // A page asked again answers "not modified" without a type of its own, and the browser keeps the headers of that answer with
+    // what it has: how long it is kept and the page's policy go with it, or it is not kept, and its scripts are refused.
+    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
         let how = if stays {
             "public, max-age=31536000, immutable"
         } else {
@@ -349,8 +379,6 @@ async fn pages_or_nothing(pages: Option<PathBuf>, request: Request) -> Response 
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(how));
     }
-    // A page asked again answers "not modified" without a type of its own, and the browser keeps the headers of that answer with
-    // what it has: the page's policy goes with it, or its scripts are refused.
     if !stays {
         response.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
@@ -360,16 +388,13 @@ async fn pages_or_nothing(pages: Option<PathBuf>, request: Request) -> Response 
     response
 }
 
-fn database_error(error: impl Into<anyhow::Error>) -> roka_core::Error {
-    error.into().into()
-}
-
 #[derive(Clone)]
 struct Through {
     server: Arc<Server>,
     action: Action,
     /// The door for assistants, with what it tells who is not let in.
-    door: Option<String>,
+    challenge: Option<String>,
+    scoped: bool,
 }
 
 /// What stands before a plain axum router: who is calling and whether he is let in, and whether a write comes from our own pages.
@@ -377,7 +402,8 @@ async fn let_through(State(through): State<Through>, request: Request, next: Nex
     let Through {
         server,
         action,
-        door,
+        challenge,
+        scoped,
     } = through;
     let (mut parts, body) = request.into_parts();
     let origin = origin(&server, &parts);
@@ -385,38 +411,46 @@ async fn let_through(State(through): State<Through>, request: Request, next: Nex
         let stands = Door {
             reads: [Method::GET, Method::HEAD, Method::OPTIONS].contains(&parts.method),
             before_second_factor: false,
+            while_looking: false,
             confirmed: false,
-            assistants: door.is_some(),
+            assistants: challenge.is_some(),
+            everywhere: !scoped,
             action: &action,
         };
         let caller = stands.opens(&server, &parts.headers, origin, true).await?;
-        Ok(Visit::new(server.cx.clone(), caller, action))
+        let coming = parts.extensions.get();
+        Ok(Visit::new(coming, server.cx.clone(), caller, action))
     };
-    match visit.await {
+    let mut response = match visit.await {
         Ok(visit) => {
-            parts.extensions.insert(visit);
-            next.run(Request::from_parts(parts, body)).await
-        }
-        Err(error) => {
-            let mut response = Problem(error).into_response();
-            if let (Some(challenge), true) = (
-                &door,
-                response.status() == axum::http::StatusCode::UNAUTHORIZED,
-            ) && let Ok(said) = HeaderValue::from_str(challenge)
-            {
-                response
-                    .headers_mut()
-                    .insert(header::WWW_AUTHENTICATE, said);
+            parts.extensions.insert(visit.clone());
+            let response = next.run(Request::from_parts(parts, body)).await;
+            match visit.check_weighed() {
+                Err(error) if !refuses(response.status()) => Problem(error).into_response(),
+                _ => response,
             }
-            response
         }
+        Err(error) => Problem(error).into_response(),
+    };
+    if response.status() == StatusCode::UNAUTHORIZED
+        && let Some(said) = challenge.and_then(|said| HeaderValue::from_str(&said).ok())
+    {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, said);
     }
+    response
+}
+
+/// It says no, or that something went wrong: nothing was given away.
+fn refuses(status: StatusCode) -> bool {
+    status.is_client_error() || status.is_server_error()
 }
 
 /// What an OpenAPI description is made of.
 impl Server {
     pub fn describe(&self, title: &str, version: &str) -> Value {
-        crate::openapi(title, version, &self.endpoints)
+        crate::openapi(title, version, &self.endpoints, &self.described)
     }
 
     /// What can be asked of the system: each with its method, its address and who may, in the order of the modules.

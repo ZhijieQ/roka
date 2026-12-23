@@ -22,7 +22,7 @@ pub fn record(input: TokenStream) -> TokenStream {
 ///
 /// `#[check(length = 1..=80)]` limits a text, `range` a number, `items` a list, `format = "email"` says what a text has to be.
 /// The names are those serde gives: `rename`, `rename_all`, `default` and `skip` are read from `#[serde(...)]`.
-#[proc_macro_derive(Schema, attributes(check, serde))]
+#[proc_macro_derive(Schema, attributes(check, serde, schema))]
 pub fn schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     schema::derive(&input)

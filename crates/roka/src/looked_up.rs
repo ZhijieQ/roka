@@ -58,6 +58,15 @@ enum Came {
     Failed,
 }
 
+/// How it was done ([`roka_core::Way`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
+enum By {
+    Person,
+    Program,
+    Assistant,
+    System,
+}
+
 /// What is looked for: all of it has to fit.
 #[derive(Serialize, Deserialize, Schema)]
 struct Sought {
@@ -90,6 +99,7 @@ struct Sought {
 
 /// What was done, or was not.
 #[derive(Serialize, Schema, Record)]
+#[schema(name = "AuditFound")]
 struct Found {
     id: Id<Line>,
     at: Timestamp,
@@ -101,8 +111,10 @@ struct Found {
     account_id: Option<Id<Account>>,
     /// How that account is called now; none once it is closed.
     account: Option<String>,
-    /// person, program, assistant, system.
-    way: String,
+    /// Who it was in truth, where he looked as that account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acting_id: Option<Id<Account>>,
+    way: By,
     /// The key of the program, or the assistant.
     key_id: Option<Uuid>,
     /// What had the system do it.
@@ -119,6 +131,7 @@ struct Found {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "AuditPage")]
 struct FoundPage {
     data: Vec<Found>,
     /// The `after` of the next page; left out at the end.
@@ -158,8 +171,8 @@ async fn search(db: Reader, Query(sought): Query<Sought>) -> Result<Json<FoundPa
     // What is done to one of these stands in its own history.
     let records: Vec<&str> = cx.kinds.all().map(|kind| kind.name).collect();
     let sql = format!(
-        "SELECT h.id, h.at, h.action, h.outcome, h.codes, h.account_id, (SELECT value FROM roka_accounts.login l WHERE l.account_id = h.account_id ORDER BY l.kind DESC LIMIT 1) AS account, h.way, h.key_id, h.cause, h.kind, h.record_id, h.op, CASE WHEN h.outcome = 'done' AND (h.kind IS NULL OR h.kind <> ALL ($9)) THEN h.detail END AS said, h.trace
-         FROM roka.audit h WHERE ($1::uuid IS NULL OR h.account_id = $1) AND ($2::text[] IS NULL OR h.action = ANY ($2) OR h.kind || ':' || substring(h.action FROM '[^.]*$') = ANY ($2)) AND ($3::text IS NULL OR h.outcome = $3) AND ($4::text IS NULL OR h.kind = $4) AND ($5::uuid IS NULL OR h.record_id = $5)
+        "SELECT h.id, h.at, h.action, h.outcome, h.codes, h.account_id, (SELECT value FROM roka_accounts.login l WHERE l.account_id = h.account_id ORDER BY l.kind DESC LIMIT 1) AS account, h.acting_id, h.way, h.key_id, h.cause, h.kind, h.record_id, h.op, CASE WHEN h.outcome = 'done' AND (h.kind IS NULL OR h.kind <> ALL ($9)) THEN h.detail END AS said, h.trace
+         FROM roka.audit h WHERE ($1::uuid IS NULL OR h.account_id = $1 OR h.acting_id = $1) AND ($2::text[] IS NULL OR h.action = ANY ($2) OR h.kind || ':' || substring(h.action FROM '[^.]*$') = ANY ($2)) AND ($3::text IS NULL OR h.outcome = $3) AND ($4::text IS NULL OR h.kind = $4) AND ($5::uuid IS NULL OR h.record_id = $5)
          AND ($6::uuid IS NULL OR h.id >= $6) AND ($7::uuid IS NULL OR h.id < $7) AND ($8::uuid IS NULL OR h.id < $8) ORDER BY h.id DESC LIMIT {}",
         PAGE + 1
     );

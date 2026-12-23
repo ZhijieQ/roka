@@ -7,7 +7,7 @@ use jiff::SignedDuration;
 use roka_core::{Account, Id, Record, Result, Tx};
 use uuid::Uuid;
 
-use crate::sessions::{digest, random};
+use crate::sessions::{By, admitted, digest, random};
 
 /// How long an access token lasts.
 pub const ACCESS: SignedDuration = SignedDuration::from_mins(10);
@@ -24,14 +24,17 @@ pub struct Given {
     pub refresh: String,
 }
 
-/// Lets an assistant in for him, to the tools he chose.
+/// Lets an assistant in for him, to the tools he chose; none where the session he said yes in is over by now.
 pub async fn let_in_assistant(
     tx: &Tx,
-    account: Id<Account>,
+    (account, said_in): (Id<Account>, Vec<u8>),
     client: Uuid,
     name: &str,
     tools: &[String],
-) -> Result<Given> {
+) -> Result<Option<Given>> {
+    if admitted(tx, account, By::Session(said_in)).await?.is_none() {
+        return Ok(None);
+    }
     let (id, access, refresh, now) = (tx.new_id::<Uuid>().uuid(), random(), random(), tx.now());
     let name: String = name.chars().take(100).collect();
     tx.execute(
@@ -40,11 +43,11 @@ pub async fn let_in_assistant(
     )
     .await?;
     tx.about("session", id);
-    Ok(Given {
+    Ok(Some(Given {
         session: id,
         access,
         refresh,
-    })
+    }))
 }
 
 #[derive(Record)]
@@ -80,11 +83,15 @@ pub async fn renew_assistant(tx: &Tx, refresh: &str, client: Uuid) -> Result<Opt
         }
         None => {
             // Renewed by already, however long ago: whoever shows it now has what he should not.
-            tx.execute(
-                "DELETE FROM roka_accounts.session WHERE id = (SELECT session_id FROM roka_accounts.renewed WHERE digest = $1)",
-                &[&digest(refresh)],
-            )
-            .await?;
+            let ended = tx
+                .execute(
+                    "DELETE FROM roka_accounts.session WHERE id = (SELECT session_id FROM roka_accounts.renewed WHERE digest = $1)",
+                    &[&digest(refresh)],
+                )
+                .await?;
+            if ended > 0 {
+                tx.note("ended", "a token shown again");
+            }
             Ok(None)
         }
     }

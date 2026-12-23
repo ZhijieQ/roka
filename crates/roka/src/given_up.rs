@@ -30,6 +30,7 @@ pub(crate) fn module() -> Module {
 
 /// A piece of work that waits for a person. What it was given stays out: that of a letter has the link in it.
 #[derive(Serialize, Schema)]
+#[schema(name = "TaskWaits")]
 struct Waits {
     id: i64,
     /// `mail`.
@@ -52,6 +53,7 @@ struct Waits {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "TasksThatWait")]
 struct AllThatWait {
     data: Vec<Waits>,
 }
@@ -80,6 +82,7 @@ async fn stopped(db: Reader) -> Result<Json<AllThatWait>> {
 
 /// Work that did not go well and is tried again by itself.
 #[derive(Serialize, Schema)]
+#[schema(name = "TaskFails")]
 struct Fails {
     /// By which it is tried at once; left out of what is done at its times, which is no single piece of work.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,13 +106,14 @@ struct Fails {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "TasksThatFail")]
 struct AllThatFail {
     data: Vec<Fails>,
 }
 
 /// What is done at its times and has not gone well since.
 #[derive(Record)]
-struct Round {
+struct Failed {
     name: String,
     since: Timestamp,
     tries: i64,
@@ -124,7 +128,7 @@ async fn failing(db: Reader) -> Result<Json<AllThatFail>> {
     let (queue, rounds): (Arc<Queue>, Arc<Rounds>) = (db.shared()?, db.shared()?);
     let known: Vec<&str> = rounds.0.iter().map(|job| job.name).collect();
     let sql = "SELECT name, since, tries, CASE WHEN until IS NULL THEN at END AS next, failed, away FROM roka.round WHERE failed IS NOT NULL AND name = ANY ($1) ORDER BY since, name";
-    let rounds: Vec<Round> = db.all(sql, &[&known]).await?;
+    let rounds: Vec<Failed> = db.all(sql, &[&known]).await?;
     let rounds = rounds.into_iter().map(|one| Fails {
         id: None,
         name: one.name,
@@ -156,6 +160,7 @@ async fn failing(db: Reader) -> Result<Json<AllThatFail>> {
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "TaskWhy")]
 struct Why {
     /// For the audit.
     #[check(length = 1..=1000)]
@@ -167,6 +172,7 @@ async fn retry(tx: Tx, Path(id): Path<i64>, Json(input): Json<Why>) -> Result<()
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "TasksChosen")]
 struct These {
     #[check(items = 1..=1000)]
     ids: Vec<i64>,
@@ -176,6 +182,7 @@ struct These {
 }
 
 #[derive(Serialize, Schema)]
+#[schema(name = "TasksRetried")]
 struct Retried {
     /// How many were there still: one that went well meanwhile is left alone.
     retried: i64,

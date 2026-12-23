@@ -23,9 +23,11 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
     let (mut idents, mut types, mut names, mut constants, mut secrets) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut sealed, mut personal, mut empty) = (Vec::new(), Vec::new(), Vec::new());
+    let mut points = Vec::new();
     for field in &fields.named {
         let Some(ident) = &field.ident else { continue };
         let column = ident.to_string().trim_start_matches("r#").to_owned();
+        let (mut kinds, mut elsewhere) = (quote!(::std::option::Option::None), false);
         for attribute in field.attrs.iter().filter(|a| a.path().is_ident("record")) {
             attribute.parse_nested_meta(|meta| {
                 if meta.path.is_ident("secret") {
@@ -34,13 +36,22 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
                 } else if meta.path.is_ident("personal") {
                     personal.push(column.clone());
                     Ok(())
+                } else if meta.path.is_ident("types") {
+                    let these = meta.value()?.parse::<syn::Expr>()?;
+                    kinds = quote!(::std::option::Option::Some(#these));
+                    Ok(())
+                } else if meta.path.is_ident("elsewhere") {
+                    elsewhere = true;
+                    Ok(())
                 } else {
-                    Err(meta.error("only `secret` and `personal` can be said of a field"))
+                    Err(meta.error(
+                        "only `secret`, `personal`, and of a file `types = …` and `elsewhere` can be said of a field",
+                    ))
                 }
             })?;
         }
         let (ty, vis) = (&field.ty, &field.vis);
-        // What is kept sealed is known by its type: Sealed, or Option<Sealed>.
+        // What is kept sealed is known by its type: Sealed or Marked, or an Option of it.
         let said = quote!(#ty).to_string().replace(' ', "");
         // What a personal field becomes when its owner goes: nothing, or empty words.
         if personal.last() == Some(&column) {
@@ -55,8 +66,20 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
                 ));
             }
         }
-        if said.ends_with("Sealed") || said.ends_with("Sealed>") {
-            sealed.push(column.clone());
+        for (kind, marked) in [("Sealed", false), ("Marked", true)] {
+            if said.trim_end_matches('>').ends_with(kind) {
+                sealed.push(quote!((#column, #marked)));
+            }
+        }
+        if column != "id" {
+            points.push(quote! {
+                <#ty as ::roka::__private::Field>::points_to().map(|to| ::roka::__private::Pointer {
+                    field: #column,
+                    to,
+                    types: #kinds,
+                    elsewhere: #elsewhere,
+                })
+            });
         }
         let doc = format!("The column `{column}`.");
         constants.push(quote! {
@@ -79,7 +102,7 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
         impl ::roka::__private::Record for #name {
             const WHOLE: bool = #whole;
             const SECRET: &'static [&'static str] = &[#(#secrets),*];
-            const SEALED: &'static [&'static str] = &[#(#sealed),*];
+            const SEALED: &'static [(&'static str, bool)] = &[#(#sealed),*];
             const PERSONAL: &'static [&'static str] = &[#(#personal),*];
             const PERSONAL_EMPTY: &'static [&'static str] = &[#(#empty),*];
             fn fields() -> &'static [(&'static str, usize)] {
@@ -96,10 +119,28 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
                 });
                 &ALL
             }
+            fn kept() -> ::std::vec::Vec<::roka::__private::Kept> {
+                let mut all = ::std::vec::Vec::new();
+                #(<#types as ::roka::__private::Field>::kept(#names, &mut all);)*
+                all
+            }
+            fn points() -> &'static [::roka::__private::Pointer] {
+                static ALL: ::std::sync::LazyLock<::std::vec::Vec<::roka::__private::Pointer>> = ::std::sync::LazyLock::new(|| {
+                    let all: ::std::vec::Vec<::std::option::Option<::roka::__private::Pointer>> = ::std::vec![#(#points),*];
+                    all.into_iter().flatten().collect()
+                });
+                &ALL
+            }
             fn read(row: &::roka::__private::Row) -> ::std::result::Result<Self, ::roka::__private::PgError> {
                 let mut at = 0;
                 ::std::result::Result::Ok(Self {
                     #(#idents: <#types as ::roka::__private::Field>::read(row, #names, &mut at)?,)*
+                })
+            }
+            fn read_whole(row: &::roka::__private::Row) -> ::std::result::Result<Self, ::roka::__private::PgError> {
+                let mut at = row.len().saturating_sub(<Self as ::roka::__private::Record>::columns().len());
+                ::std::result::Result::Ok(Self {
+                    #(#idents: <#types as ::roka::__private::Field>::read(row, ::std::concat!("whole ", #names), &mut at)?,)*
                 })
             }
             fn write(&self, into: &mut ::std::vec::Vec<::roka::__private::Param>) {
@@ -108,6 +149,12 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
             fn uuid_in(&self, field: &str) -> ::std::option::Option<::roka::__private::Uuid> {
                 match field {
                     #(#names => <#types as ::roka::__private::Field>::uuid(&self.#idents),)*
+                    _ => ::std::option::Option::None,
+                }
+            }
+            fn number_in(&mut self, field: &str) -> ::std::option::Option<&mut i64> {
+                match field {
+                    #(#names => <#types as ::roka::__private::Field>::number(&mut self.#idents),)*
                     _ => ::std::option::Option::None,
                 }
             }

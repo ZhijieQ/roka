@@ -136,14 +136,15 @@ pub fn module() -> Module {
                     .filter(Order::store_id)
                     .filter(Order::status)
                     .filter(Order::placed_at)
-                    .sort(Order::placed_at),
+                    .sort(Order::placed_at)
+                    .exported("orders", 10_000),
             )
             .for_assistants("The orders the person sees: his own, and those of the stores he works in. Filter by store_id, status, placed_at; not for products."),
             get("/api/orders/by-status", SIGNED_IN, by_status),
             get("/api/orders/{id}", SIGNED_IN, read)
                 .for_assistants("One order with its lines, by its id, where the person sees it."),
             get("/api/orders/{id}/phone", SIGNED_IN, phone).confirmed(),
-            post("/api/orders", SIGNED_IN, place),
+            post("/api/orders", SIGNED_IN, place).refuses(&["not_in_stock", "nothing_ordered", "several_currencies", "too_many_items"]),
             post("/api/orders/{id}/cancel", SIGNED_IN, cancel)
                 .for_assistants("Cancels one of the person's own orders that is not paid yet. Not for refunds of paid ones."),
             put("/api/orders/{id}/address", SIGNED_IN, readdress)
@@ -186,8 +187,8 @@ struct ByStatus {
 
 async fn by_status(db: Report) -> Result<Json<ByStatus>> {
     let statuses = db
-        .all_visible::<Order, Counted>(
-            "SELECT status, count(*) AS orders FROM shop.orders WHERE {visible} GROUP BY status ORDER BY status",
+        .all_visible::<Counted>(
+            "SELECT status, count(*) AS orders FROM shop.orders WHERE {visible:order} GROUP BY status ORDER BY status",
             &[],
         )
         .await?;
@@ -289,7 +290,7 @@ async fn cancel(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Order>> {
     let mut order = tx.lock(id, cancelling()).await?;
     order.status = Status::Cancelled;
     put_back(&tx, id).await?;
-    tx.save(&order).await?;
+    tx.save(&mut order).await?;
     Ok(Json(order))
 }
 
@@ -313,7 +314,7 @@ async fn readdress(
     if let Some(reason) = input.reason {
         tx.note("reason", reason);
     }
-    tx.save(&order).await?;
+    tx.save(&mut order).await?;
     Ok(Json(order))
 }
 
@@ -332,7 +333,7 @@ async fn paid(tx: &Tx, id: Id<Order>) -> Result<Order> {
     let mut order = tx.lock(id, paying()).await?;
     order.status = Status::Paid;
     order.paid_at = Some(tx.now());
-    tx.save(&order).await?;
+    tx.save(&mut order).await?;
     tx.enqueue(SendReceipt { order: id })?;
     let paid = Notice::words("shop.order_paid", json!({"order": id})).link(format!("/orders/{id}"));
     tx.notify(order.customer_id, paid.about(id))?;
@@ -359,7 +360,7 @@ async fn refund(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Order>> {
     let mut order = tx.lock(id, refunding()).await?;
     order.status = Status::Refunded;
     put_back(&tx, id).await?;
-    tx.save(&order).await?;
+    tx.save(&mut order).await?;
     Ok(Json(order))
 }
 
@@ -381,7 +382,7 @@ impl Task for SendReceipt {
 
     async fn run(self, job: Job) -> Result<()> {
         let id = self.order;
-        job.transaction(|tx| async move {
+        job.finish(|tx| async move {
             let order: Order = tx.find(id).await?;
             let with = json!({"order": id, "amount": order.total.amount, "currency": order.total.currency});
             let mail = Mail::to_account(

@@ -10,29 +10,39 @@ mod factor;
 mod factors;
 mod keys;
 mod links;
+mod looking;
+mod mailed;
 mod manage;
 mod message;
 #[cfg(feature = "passkeys")]
 mod passkeys;
 mod password;
+mod seeds;
 mod sessions;
 mod signing_in;
 mod texts;
+#[cfg(feature = "passkeys")]
+mod webauthn;
 
 pub use assistants::{ACCESS, Given, LONGEST, RENEW, let_in_assistant, renew_assistant};
 pub use elsewhere::{Elsewhere, Going, Vouches, Who, is_name};
 pub use keys::Kind;
 pub use links::{invite_to, uninvite};
+pub use looking::{LOOK_AS, Looks};
 pub use manage::{
     NewAccount, State, ZONE_OF_BROWSER, account_at, address_of_account, bounced,
     first_administrator,
 };
 pub use message::{Deliver, Message, What};
+#[cfg(feature = "passkeys")]
+pub use passkeys::MOST as MOST_PASSKEYS;
 pub use password::{Cost, cost};
 pub use roka_core::{Departure, Leaves, Verified};
 #[cfg(feature = "oidc")]
 pub use roka_oidc::{Oidc, Settings as OidcSettings};
-pub use sessions::{Opening, Session, digest};
+#[doc(hidden)]
+pub use seeds::{seeded, stand_in, stood_in};
+pub use sessions::{Session, digest};
 pub use texts::{Reach, Texts, number_of_account};
 
 use std::{collections::HashMap, sync::Arc};
@@ -75,6 +85,10 @@ pub struct Settings {
     pub session_longest: SignedDuration,
     /// Who signs in by his password has to show a second factor too: one who has none sets one up before anything else.
     pub second_factor: bool,
+    /// People may sign in by a link that goes to their address.
+    pub mail_sign_in: bool,
+    /// Each may give out keys for scripts of his own.
+    pub own_keys: bool,
 }
 
 /// What code does with accounts where its own rules have decided it, whatever the caller holds: a system that keeps its staff adds
@@ -111,7 +125,7 @@ pub struct Accounts {
     texts: Option<(Reach, Arc<dyn Texts>)>,
     /// The party passkeys are made for; none where the address people open cannot have them (an address by number).
     #[cfg(feature = "passkeys")]
-    passkeys: Option<webauthn_rs::Webauthn>,
+    passkeys: Option<webauthn::Site>,
     /// Those elsewhere who vouch for people here, as the page where one comes in lists them.
     elsewhere: Vec<Elsewhere>,
     /// The hash compared with when there is no such login.
@@ -126,8 +140,11 @@ impl Accounts {
         if deliver.is_none() && settings.registration != Registration::Closed {
             return Err(anyhow::anyhow!("people cannot sign up by themselves when no message reaches them: give the system a way to deliver them, or keep APP_REGISTRATION closed").into());
         }
+        if deliver.is_none() && settings.mail_sign_in {
+            return Err(anyhow::anyhow!("APP_MAIL_SIGN_IN is on, and no message reaches anybody: give the system a way to deliver them").into());
+        }
         #[cfg(feature = "passkeys")]
-        let passkeys = passkeys::party(&settings.public_url, &settings.name)
+        let passkeys = webauthn::Site::new(&settings.public_url, &settings.name)
             .inspect_err(|error| tracing::warn!(%error, "no passkeys: the address people open cannot have them"))
             .ok();
         Ok(Self {
@@ -137,7 +154,7 @@ impl Accounts {
             deliver,
             texts: None,
             elsewhere: Vec::new(),
-            nobody: Cost::default().hash(sessions::random()).await?,
+            nobody: cost(None).hash(sessions::random()).await?,
             turns: Turns::default(),
         })
     }
@@ -157,43 +174,90 @@ impl Accounts {
     }
 }
 
+/// What [`Manage::add_account`] refuses with, for a route that calls it.
+pub const ADDING: &[&str] = &[
+    "letter_just_sent",
+    "login_missing",
+    "login_taken",
+    "no_way_to_send",
+    "username_invalid",
+];
+/// What [`invite_to`] refuses with.
+pub const INVITING: &[&str] = &[
+    "address_taken",
+    "email_invalid",
+    "letter_just_sent",
+    "no_way_to_send",
+    "registration_closed",
+];
+
 /// The tables of this crate.
 pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "accounts");
 
 /// The columns that hold something sealed, for when the keys are changed.
 pub const SEALED: [roka_guard::Place; 3] = [factor::SECRET, factor::PENDING, factor::RECOVERY];
 
+/// What a passkey answers is no more than this: anybody may send it.
+#[cfg(feature = "passkeys")]
+const PASSKEY_LIMIT: usize = 128 << 10;
+
 /// The routes of accounts.
 pub fn module() -> Module {
     let module = Module::new("accounts")
         .tells::<Leaves>()
         .tells::<Verified>()
-        .permissions(&[MANAGE_ACCOUNTS, INVITE])
+        .tells::<Looks>()
+        .permissions(&[MANAGE_ACCOUNTS, INVITE, LOOK_AS])
         .task::<manage::Forget>()
         .task::<texts::SendCode>()
         .axum(PUBLIC, elsewhere::router())
+        .describes(
+            "GET /api/auth/with/{name}/start",
+            elsewhere::described(true),
+        )
+        .describes(
+            "GET /api/auth/with/{name}/callback",
+            elsewhere::described(false),
+        )
         .routes([
             get("/api/auth/ways", PUBLIC, elsewhere::ways).before_second_factor(),
             get("/api/me/logins", SIGNED_IN, elsewhere::mine),
             post("/api/me/logins/{name}", SIGNED_IN, elsewhere::tie)
                 .confirmed()
                 .repeatable("it only says where to go for it"),
-            delete("/api/me/logins/{name}", SIGNED_IN, elsewhere::untie).confirmed(),
+            delete("/api/me/logins/{name}", SIGNED_IN, elsewhere::untie)
+                .refuses(&["last_way_in"])
+                .confirmed(),
         ]);
     #[cfg(feature = "passkeys")]
-    let module = module.routes([
+    let module = module.setting(&MOST_PASSKEYS).routes([
         get("/api/me/passkeys", SIGNED_IN, passkeys::list),
         post("/api/me/passkeys/begin", SIGNED_IN, passkeys::begin)
+            .refuses(&["passkeys_unavailable", "too_many_passkeys"])
             .confirmed()
             .before_second_factor(),
         post("/api/me/passkeys", SIGNED_IN, passkeys::finish)
+            .refuses(&[
+                "passkey_invalid",
+                "passkey_not_asked",
+                "passkey_there_already",
+                "passkeys_unavailable",
+                "too_many_passkeys",
+            ])
+            .body_limit(PASSKEY_LIMIT)
             .confirmed()
             .before_second_factor(),
-        delete("/api/me/passkeys/{id}", SIGNED_IN, passkeys::remove).confirmed(),
+        delete("/api/me/passkeys/{id}", SIGNED_IN, passkeys::remove)
+            .refuses(&["last_second_factor", "last_way_in"])
+            .confirmed(),
         post("/api/auth/passkey/begin", PUBLIC, passkeys::sign_in_begin)
+            .refuses(&["passkeys_unavailable"])
             .repeatable("asks a passkey anew")
+            .unaudited("nothing is done yet, and nobody is there")
             .before_second_factor(),
         post("/api/auth/passkey", PUBLIC, passkeys::sign_in_finish)
+            .refuses(&["login_failed", "passkey_not_asked", "passkeys_unavailable"])
+            .body_limit(PASSKEY_LIMIT)
             .repeatable("what was asked is answered once")
             .before_second_factor(),
         post(
@@ -201,6 +265,7 @@ pub fn module() -> Module {
             SIGNED_IN,
             passkeys::confirm_begin,
         )
+        .refuses(&["no_passkey", "passkeys_unavailable"])
         .repeatable("asks a passkey anew")
         .before_second_factor(),
         post(
@@ -208,84 +273,166 @@ pub fn module() -> Module {
             SIGNED_IN,
             passkeys::confirm_finish,
         )
+        .refuses(&[
+            "login_failed",
+            "passkey_not_asked",
+            "passkeys_unavailable",
+            "somebody_else",
+        ])
+        .body_limit(PASSKEY_LIMIT)
         .repeatable("what was asked is answered once")
         .before_second_factor(),
     ]);
     module.routes([
         post("/api/auth/login", PUBLIC, signing_in::login)
+            .refuses(&["code_required", "code_wrong", "login_failed"])
             .before_second_factor()
             .repeatable("he is signed in once more, and sees each time where he is")
             .shown_once(),
         post("/api/auth/text", PUBLIC, texts::begin)
+            .refuses(&["number_invalid", "number_not_reached", "text_sign_in_off"])
             .before_second_factor()
             .repeatable("another code goes out, as often as a number gets one"),
         post("/api/auth/text/login", PUBLIC, texts::login)
+            .refuses(&["code_required", "code_wrong", "text_sign_in_off"])
             .before_second_factor()
             .repeatable("the code is good once")
             .named("text_login")
             .shown_once(),
+        post("/api/auth/mail", PUBLIC, mailed::begin)
+            .refuses(&["letter_just_sent", "mail_sign_in_off", "no_way_to_send"])
+            .before_second_factor()
+            .repeatable("another letter goes out, as often as an address gets one"),
+        post("/api/auth/mail/login", PUBLIC, mailed::login)
+            .refuses(&[
+                "code_required",
+                "code_wrong",
+                "link_void",
+                "mail_sign_in_off",
+            ])
+            .before_second_factor()
+            .repeatable("the link is good once")
+            .named("mail_login")
+            .shown_once(),
         post("/api/auth/logout", PUBLIC, sessions::logout)
+            .while_looking()
             .before_second_factor()
             .repeatable("a session that is over stays over"),
         post("/api/auth/confirm", SIGNED_IN, signing_in::confirm)
+            .refuses(&["code_required", "code_wrong", "login_failed"])
             .before_second_factor()
             .repeatable("he shows once more that it is he"),
         post("/api/auth/register", PUBLIC, links::register)
+            .refuses(&["letter_just_sent", "no_way_to_send", "registration_closed"])
             .before_second_factor()
-            .repeatable("another letter goes out, and the link before it is void"),
+            .repeatable("another letter goes out, as often as an address gets one"),
         post(
             "/api/auth/register/complete",
             PUBLIC,
             links::complete_registration,
         )
+        .refuses(&[
+            "link_void",
+            "password_known",
+            "password_too_easy",
+            "password_too_long",
+            "password_too_short",
+        ])
         .before_second_factor()
         .repeatable("the link is good once"),
         post("/api/auth/link", PUBLIC, links::whose)
+            .refuses(&["link_void"])
             .before_second_factor()
             .repeatable("it only looks"),
         post("/api/auth/recover", PUBLIC, links::recover)
+            .refuses(&["letter_just_sent", "no_way_to_send"])
             .before_second_factor()
-            .repeatable("another letter goes out, and the link before it is void"),
+            .repeatable("another letter goes out, as often as an address gets one"),
         post(
             "/api/auth/recover/complete",
             PUBLIC,
             links::complete_recovery,
         )
+        .refuses(&[
+            "link_void",
+            "password_known",
+            "password_too_easy",
+            "password_too_long",
+            "password_too_short",
+        ])
         .before_second_factor()
         .repeatable("the link is good once"),
         post("/api/auth/email/complete", PUBLIC, links::complete_email)
+            .refuses(&["link_void"])
             .before_second_factor()
             .repeatable("the link is good once"),
         get("/api/me", SIGNED_IN, manage::me).before_second_factor(),
-        put("/api/me/language", SIGNED_IN, manage::choose_language),
+        put("/api/me/language", SIGNED_IN, manage::choose_language).refuses(&["language_unknown"]),
         get("/api/me/time-zone", SIGNED_IN, manage::zone),
-        put("/api/me/time-zone", SIGNED_IN, manage::in_zone),
+        put("/api/me/time-zone", SIGNED_IN, manage::in_zone).refuses(&["zone_unknown"]),
         get("/api/me/sessions", SIGNED_IN, keys::sessions_of_mine),
         delete("/api/me/sessions", SIGNED_IN, keys::end_others)
             .confirmed()
             .named("end_other_sessions"),
         delete("/api/me/sessions/{id}", SIGNED_IN, keys::end_mine).confirmed(),
-        put("/api/me/password", SIGNED_IN, manage::change_password).confirmed(),
-        put("/api/me/email", SIGNED_IN, links::change_email).confirmed(),
-        put("/api/me/number", SIGNED_IN, texts::change).confirmed(),
+        get("/api/me/keys", SIGNED_IN, keys::mine),
+        post("/api/me/keys", SIGNED_IN, keys::add_mine)
+            .refuses(&[
+                "own_keys_off",
+                "too_many_keys",
+                "until_has_passed",
+                "until_too_late",
+            ])
+            .confirmed()
+            .shown_once(),
+        delete("/api/me/keys/{id}", SIGNED_IN, keys::revoke_mine).confirmed(),
+        put("/api/me/password", SIGNED_IN, manage::change_password)
+            .refuses(&[
+                "link_void",
+                "password_known",
+                "password_too_easy",
+                "password_too_long",
+                "password_too_short",
+            ])
+            .confirmed(),
+        put("/api/me/email", SIGNED_IN, links::change_email)
+            .refuses(&["letter_just_sent", "no_way_to_send"])
+            .confirmed(),
+        put("/api/me/number", SIGNED_IN, texts::change)
+            .refuses(&["number_invalid", "number_not_reached", "text_sign_in_off"])
+            .confirmed(),
         post("/api/me/number/verify", SIGNED_IN, texts::verify)
+            .refuses(&["account_shut", "code_wrong", "text_sign_in_off"])
             .repeatable("the code is good once")
             .confirmed()
             .named("verify_number"),
-        delete("/api/me/number", SIGNED_IN, texts::remove).confirmed(),
-        post("/api/me/close", SIGNED_IN, manage::close).confirmed(),
+        delete("/api/me/number", SIGNED_IN, texts::remove)
+            .refuses(&["last_way_in", "no_number"])
+            .confirmed(),
+        post("/api/me/close", SIGNED_IN, manage::close)
+            .refuses(&["last_administrator"])
+            .confirmed(),
         post("/api/me/factor", SIGNED_IN, factors::begin)
             .before_second_factor()
             .confirmed()
             .shown_once(),
         post("/api/me/factor/verify", SIGNED_IN, factors::verify)
+            .refuses(&["code_wrong", "factor_not_begun"])
             .before_second_factor()
             .confirmed()
             .shown_once(),
-        delete("/api/me/factor", SIGNED_IN, factors::remove).confirmed(),
+        delete("/api/me/factor", SIGNED_IN, factors::remove)
+            .refuses(&["last_second_factor"])
+            .confirmed(),
         get("/api/accounts", MANAGE_ACCOUNTS, manage::accounts),
         get("/api/accounts/{id}", MANAGE_ACCOUNTS, manage::account),
         post("/api/accounts", MANAGE_ACCOUNTS, manage::add)
+            .refuses(&[
+                "letter_just_sent",
+                "login_missing",
+                "login_taken",
+                "username_invalid",
+            ])
             .confirmed()
             .shown_once(),
         post(
@@ -293,6 +440,7 @@ pub fn module() -> Module {
             MANAGE_ACCOUNTS,
             manage::give_link,
         )
+        .refuses(&["account_shut", "letter_just_sent", "no_way_to_send"])
         .confirmed()
         .shown_once(),
         post(
@@ -300,22 +448,34 @@ pub fn module() -> Module {
             MANAGE_ACCOUNTS,
             manage::disable,
         )
+        .refuses(&["last_administrator"])
         .confirmed()
         .repeatable("who is shut out stays out"),
         post("/api/accounts/{id}/enable", MANAGE_ACCOUNTS, manage::enable)
             .confirmed()
             .repeatable("who is let in again is in"),
+        post("/api/accounts/{id}/look", LOOK_AS, looking::begin)
+            .refuses(&["account_shut", "is_himself", "not_a_person"])
+            .confirmed()
+            .repeatable("he looks as him for an hour from the last time on"),
+        get("/api/auth/look", SIGNED_IN, looking::now),
+        post("/api/auth/look/end", SIGNED_IN, looking::end)
+            .refuses(&["not_looking"])
+            .repeatable("he is himself already")
+            .while_looking(),
         post("/api/accounts/{id}/unlock", MANAGE_ACCOUNTS, manage::unlock).confirmed(),
         post(
             "/api/accounts/{id}/email/takes",
             MANAGE_ACCOUNTS,
             manage::email_takes,
         )
+        .refuses(&["no_email"])
         .confirmed()
         .repeatable("an address that takes mail again takes it"),
-        post("/api/invitations", INVITE, links::invite),
+        post("/api/invitations", INVITE, links::invite).refuses(INVITING),
         get("/api/accounts/{id}/keys", MANAGE_ACCOUNTS, keys::keys),
         post("/api/accounts/{id}/keys", MANAGE_ACCOUNTS, keys::add_key)
+            .refuses(&["not_a_program", "until_has_passed", "until_too_late"])
             .confirmed()
             .shown_once(),
         delete("/api/keys/{id}", MANAGE_ACCOUNTS, keys::revoke_key).confirmed(),

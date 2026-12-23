@@ -5,24 +5,26 @@
 //! What is too much for the memory of one instance, or too dear for each to read by itself, is kept in a service beside them as
 //! well (APP_CACHE_URL, one that speaks as Redis does).
 
+mod kept;
+#[cfg(feature = "redis")]
+mod shared;
+#[cfg(not(feature = "redis"))]
+#[path = "alone.rs"]
 mod shared;
 
 pub use shared::Shared;
 
 use std::{
     any::{Any, TypeId},
+    borrow::Cow,
     collections::HashMap,
-    marker::PhantomData,
-    sync::{
-        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
 use futures_util::future::{BoxFuture, join_all};
 use opentelemetry::{KeyValue, global, metrics::Counter};
-use roka_core::{Error, OLDEST, Reader, Result, Said, Topic, Tx};
+use roka_core::{OLDEST, Reader, Result, Said, Topic, Tx};
 use serde::{Serialize, de::DeserializeOwned};
 use shared::{Far, Found};
 
@@ -45,12 +47,13 @@ pub trait Cached: Send + Sync + 'static {
     /// The same in every instance; told to the others when something is to be forgotten.
     const NAME: &'static str;
     /// So many at most; the least used go first.
-    const MOST: u64 = 10_000;
+    const MOST: usize = 10_000;
     /// Kept in the service beside the instances as well, for so long at most: should a word be lost, what is there is no older.
     const SHARED_FOR: Option<Duration> = None;
 }
 
 /// All the caches of a system: each is made when it is first asked for.
+#[derive(Default)]
 pub struct Caches {
     service: Shared,
     made: Mutex<HashMap<TypeId, Made>>,
@@ -74,10 +77,10 @@ impl Caches {
         self.made.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn of<C: Cached>(&self) -> Arc<Kept<C>> {
+    fn of<C: Cached>(&self) -> Arc<ValuesOf<C>> {
         let mut made = self.made();
         let one = made.entry(TypeId::of::<C>()).or_insert_with(|| {
-            let kept = Arc::new(Kept::<C>::new(&self.service));
+            let kept = Arc::new(ValuesOf::<C>::new(&self.service));
             Made {
                 asked: kept.clone(),
                 told: kept,
@@ -86,7 +89,7 @@ impl Caches {
         one.asked
             .clone()
             .downcast()
-            .unwrap_or_else(|_| Arc::new(Kept::new(&self.service)))
+            .unwrap_or_else(|_| Arc::new(ValuesOf::new(&self.service)))
     }
 
     /// Forgets what any instance says is to be forgotten, and all of it when something may have been missed. Whoever is told of
@@ -101,7 +104,7 @@ trait Told: Send + Sync {
     fn hear<'a>(&'a self, said: &'a Said) -> BoxFuture<'a, ()>;
 }
 
-impl<C: Cached> Told for Kept<C> {
+impl<C: Cached> Told for ValuesOf<C> {
     fn hear<'a>(&'a self, said: &'a Said) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             match said {
@@ -120,53 +123,27 @@ impl<C: Cached> Told for Kept<C> {
 }
 
 /// The values of one kind.
-struct Kept<C: Cached> {
-    kept: moka::future::Cache<String, (u64, C::Value)>,
-    /// Counts what was forgotten: a read that began before cannot keep what it read.
-    era: AtomicU64,
-    /// When something was forgotten last: who began to look at the database before sees what was before.
-    forgot: Mutex<Option<Instant>>,
+struct ValuesOf<C: Cached> {
+    kept: kept::Kept<C::Value>,
     far: Option<Far<C::Value>>,
-    of: PhantomData<fn() -> C>,
 }
 
-impl<C: Cached> Kept<C> {
+impl<C: Cached> ValuesOf<C> {
     fn new(service: &Shared) -> Self {
         // No older than this whatever becomes of a word: an instance killed right after a commit tells nobody.
         let oldest = C::SHARED_FOR.map_or(OLDEST, |keeps| keeps.min(OLDEST));
-        let kept = moka::future::Cache::builder()
-            .max_capacity(C::MOST)
-            .time_to_live(oldest);
         Self {
-            kept: kept.build(),
-            era: AtomicU64::new(0),
-            forgot: Mutex::default(),
+            kept: kept::Kept::new(C::MOST, oldest),
             far: C::SHARED_FOR.and_then(|keeps| Far::new(service, C::NAME, keeps)),
-            of: PhantomData,
         }
-    }
-
-    fn forgot(&self) -> MutexGuard<'_, Option<Instant>> {
-        self.forgot.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn let_go(&self, key: &str) {
-        *self.forgot() = Some(Instant::now());
-        self.era.fetch_add(1, Ordering::SeqCst);
-        self.let_go_here(key).await;
+        self.kept.forget(key);
         if let Some(far) = &self.far {
             far.forget(key).await;
             // What was fetched from there meanwhile may be what was before.
-            self.era.fetch_add(1, Ordering::SeqCst);
-            self.let_go_here(key).await;
-        }
-    }
-
-    async fn let_go_here(&self, key: &str) {
-        if key.is_empty() {
-            self.kept.invalidate_all();
-        } else {
-            self.kept.invalidate(key).await;
+            self.kept.forget(key);
         }
     }
 
@@ -196,50 +173,22 @@ impl<C: Cached> Kept<C> {
         F: Fn() -> Fut,
         Fut: Future<Output = Result<C::Value>>,
     {
+        let fetch = || self.fetch(key, &read);
+        let (value, was_kept) = self.kept.get(key, from, fetch).await;
         let name = [KeyValue::new("cache", C::NAME)];
-        if let Some((_, kept)) = self.kept.get(key).await {
-            HITS.add(1, &name);
-            return Ok(kept);
-        }
-        MISSES.add(1, &name);
-        let forgot = *self.forgot();
-        if !from.is_some_and(|from| forgot.is_none_or(|forgot| from > forgot)) {
-            // What he reads may be what was before: it is for him alone.
-            return read().await;
-        }
-        loop {
-            let era = self.era.load(Ordering::SeqCst);
-            let load = async {
-                self.fetch(key, &read)
-                    .await
-                    .map(|value| (era, value))
-                    .map_err(|error| match error.refusal() {
-                        Some(no) => Ok(no.clone()),
-                        None => Err(error.to_string()),
-                    })
-            };
-            let (began, value) =
-                self.kept
-                    .try_get_with(key.to_owned(), load)
-                    .await
-                    .map_err(|why| match &*why {
-                        Ok(no) => Error::from(no.clone()),
-                        Err(why) => Error::from(anyhow::anyhow!("cache {}: {why}", C::NAME)),
-                    })?;
-            if self.era.load(Ordering::SeqCst) != began {
-                // Something was forgotten while it was read: what it read may be what was before.
-                self.kept.invalidate(key).await;
-            }
-            if began >= era {
-                return Ok(value);
-            }
-        }
+        if was_kept { &HITS } else { &MISSES }.add(1, &name);
+        value.map(Arc::unwrap_or_clone)
     }
 }
 
 /// The topic by which instances tell each other what to forget: of one key, or all of a cache.
 fn topic(name: &str, key: &str) -> Topic {
     Topic::new(format!("cache.{name}/{key}"))
+}
+
+/// A key by what it is told as, which it is kept under: any text may be one.
+fn key_of(key: &str) -> Cow<'_, str> {
+    Topic::part(key)
 }
 
 pub trait Cache {
@@ -260,8 +209,13 @@ impl Cache for Reader {
         F: Fn() -> Fut + Send + Sync,
         Fut: Future<Output = Result<C::Value>> + Send,
     {
+        // Changed in this very transaction, and said to be forgotten: what is kept is what was before.
+        if self.has_changed(|| topic(C::NAME, key)) || self.has_changed(|| topic(C::NAME, "")) {
+            return read().await;
+        }
         let caches: Arc<Caches> = self.shared()?;
-        caches.of::<C>().get(key, self.sees_from(), read).await
+        let values = caches.of::<C>();
+        values.get(&key_of(key), self.sees_from(), read).await
     }
 }
 
@@ -275,8 +229,8 @@ impl Forget for Tx {
     fn forget<C: Cached>(&self, key: &str) -> Result<()> {
         let caches: Arc<Caches> = self.shared()?;
         let kept = caches.of::<C>();
-        let key = key.to_owned();
-        self.changed(topic(C::NAME, &key));
+        self.changed(topic(C::NAME, key));
+        let key = key_of(key).into_owned();
         self.after_commit_waiting(move || async move { kept.let_go(&key).await });
         Ok(())
     }

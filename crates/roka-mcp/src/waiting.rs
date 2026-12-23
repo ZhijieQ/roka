@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use roka_core::{Action, Caller, Context, Id, Record, Refusal, Result, Schema, Way};
+use roka_core::{Caller, Due, Id, Record, Refusal, Result, Schema, Way};
 use roka_web::{Asked, Endpoint, Json, Path, Served, Visit};
 use serde::Serialize;
 use serde_json::Value;
@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub enum Waiting {}
 
 #[derive(Serialize, Schema, Record)]
+#[schema(name = "AssistantWaits")]
 pub(crate) struct Seen {
     id: Id<Waiting>,
     /// Which tool, which is which route.
@@ -112,7 +113,7 @@ pub(crate) async fn confirm(visit: Visit, Path(id): Path<Id<Waiting>>) -> Result
         .run(&server, caller, &asked, Some(&id.to_string()))
         .await
     {
-        Ok(done) => done,
+        Ok(came) => (came.status, came.body),
         Err(error) => crate::mcp::problem(error),
     };
     let answer = became(&visit, id, status, &body).await?;
@@ -213,18 +214,14 @@ pub(crate) async fn outcome(visit: &Visit, id: Uuid) -> Result<Value> {
 }
 
 /// Lets go of what waited, a day after.
-pub(crate) async fn forget_old(cx: Context) -> Result<()> {
-    cx.transaction(
-        &Caller::system("assistants"),
-        &Action::new("assistants.forget_waiting"),
-        |tx| async move {
-            tx.execute(
-                "DELETE FROM roka_mcp.waiting WHERE made_at < $1",
-                &[&(tx.now() - jiff::SignedDuration::from_hours(24))],
-            )
-            .await?;
-            Ok(())
-        },
-    )
+pub(crate) async fn forget_old(due: Due) -> Result<()> {
+    due.transaction(|tx| async move {
+        tx.execute(
+            "DELETE FROM roka_mcp.waiting WHERE made_at < $1",
+            &[&(tx.now() - jiff::SignedDuration::from_hours(24))],
+        )
+        .await?;
+        Ok(())
+    })
     .await
 }

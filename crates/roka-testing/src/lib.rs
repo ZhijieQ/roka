@@ -11,7 +11,7 @@ mod client;
 mod company;
 mod database_of;
 
-pub use database_of::server;
+pub use database_of::{migrations_block_nobody, server};
 mod device;
 mod receiver;
 mod strangers;

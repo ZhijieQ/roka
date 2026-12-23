@@ -161,15 +161,17 @@ impl Outgoing {
 
     /// The address, and whether an allowed entry names it (host and port): only then may it lead inward.
     fn judged(&self, address: &str) -> Result<(Url, bool), Refused> {
-        let url = Url::parse(address).map_err(|_| Refused::Address(address.to_owned()))?;
+        // It may hold a password, and what is refused is written down.
+        let no = |what: &str| Refused::Address(what.to_owned());
+        let url = Url::parse(address).map_err(|_| no("no address"))?;
         let host = url
             .host_str()
-            .ok_or_else(|| Refused::Address(address.to_owned()))?
+            .ok_or_else(|| no("an address without a host"))?
             .trim_start_matches('[')
             .trim_end_matches(']')
             .to_ascii_lowercase();
         if !url.username().is_empty() || url.password().is_some() {
-            return Err(Refused::Address(address.to_owned()));
+            return Err(no(&format!("{host}, with a login in it")));
         }
         let port = url.port_or_known_default();
         let allowed = self
@@ -183,7 +185,8 @@ impl Outgoing {
         };
         let port_fits = allowed.is_some() || port == Some(443);
         if !scheme_fits || !port_fits {
-            return Err(Refused::Address(address.to_owned()));
+            let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+            return Err(no(&format!("{}://{host}{port}", url.scheme())));
         }
         // An address by number is not looked up: it is judged here.
         if allowed.is_none()
@@ -209,9 +212,6 @@ impl Outgoing {
             asked = asked.header(name, value);
         }
         let mut answer = asked.send().await.map_err(failed)?;
-        if answer.content_length().is_some_and(|n| n > most as u64) {
-            return Err(Refused::TooLarge(most));
-        }
         let status = answer.status().as_u16();
         let headers = answer
             .headers()
@@ -223,17 +223,15 @@ impl Outgoing {
                 )
             })
             .collect();
-        let mut body = Vec::new();
-        while let Some(chunk) = answer.chunk().await.map_err(failed)? {
-            if body.len() + chunk.len() > most {
-                return Err(Refused::TooLarge(most));
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body = crate::read(&mut answer, most);
+        let body = body.await.map_err(|cut| match cut {
+            crate::Cut::Off(error) => failed(error),
+            crate::Cut::TooLarge => Refused::TooLarge(most),
+        })?;
         Ok(Answer {
             status,
             headers,
-            body: body.into(),
+            body,
         })
     }
 }

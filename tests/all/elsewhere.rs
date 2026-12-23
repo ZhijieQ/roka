@@ -157,7 +157,7 @@ async fn one_is_tied_to_several_and_comes_in_by_any() {
     let ways = app.anyone().get("/api/auth/ways").await.ok();
     assert_eq!(
         ways,
-        json!({"passkeys": true, "register": true, "recover": true, "text": false, "elsewhere": [{"name": "firm", "title": "firm"}, {"name": "google", "title": "Google"}]})
+        json!({"passkeys": true, "register": true, "recover": true, "text": false, "mail": false, "own_keys": false, "elsewhere": [{"name": "firm", "title": "firm"}, {"name": "google", "title": "Google"}]})
     );
     let ann = app.sign_up("ann@example.com").await;
     let ann_id = ann.account().await;
@@ -310,6 +310,23 @@ async fn one_shows_anew_that_it_is_he_by_the_one_he_comes_in_by() {
         .await;
     assert_eq!(to, "/account");
     asks().await.ok();
+}
+
+/// One that does not say when he last showed who he is cannot show it anew: nobody is sent there for it, and the page knows.
+#[tokio::test]
+async fn one_that_says_no_times_shows_nothing_anew() {
+    let google = Company::called("google").await;
+    google.tells_no_times();
+    let app = open_with(&[(&google, &[("TRUST_ADDRESS", "yes")])]).await;
+    let bob = app.anyone();
+    google.sign_in(&bob, "2", "bob@example.com", "").await;
+    let his = bob.get("/api/me/logins").await.ok();
+    assert_eq!(his[0]["shows_anew"], false, "{his}");
+    let gone = bob
+        .get("/api/auth/with/google/start?anew=1&next=/account")
+        .await;
+    let to = gone.headers.get("location").unwrap().to_str().unwrap();
+    assert_eq!(to, "/account?login=shows_nothing_anew");
 }
 
 /// One with a way of its own, as a Gear would bring: it says who he is by what comes back, and Roka does the rest.

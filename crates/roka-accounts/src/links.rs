@@ -8,18 +8,17 @@ use jiff::{SignedDuration, Timestamp};
 use roka_core::{
     Account, Choice, Id, Record, Refusal, Result, ResultExt, Schema, Tx, Verified, check, refuse,
 };
-use roka_web::{Json, Reply, Visit};
+use roka_web::{Json, Output, Reply, Visit};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Accounts, Registration,
-    elsewhere::OF_ELSEWHERE,
-    factors::{OF_PASSKEYS, OF_THE_TELEPHONE, forget},
+    beside::logins,
+    factors::forget_every_way,
     message::{Message, What, told},
     normal, password,
-    sessions::{self, digest, random},
-    signing_in::alone,
-    texts::OF_THE_NUMBER,
+    sessions::{self, By, Opening, Showed, admitted, digest, random},
+    signing_in::{alone, himself, until_old},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
@@ -30,6 +29,8 @@ pub(crate) enum Purpose {
     /// For an account somebody else has made, or whose password somebody else has taken away.
     Welcome,
     Email,
+    /// To come in by it, without a password.
+    SignIn,
 }
 
 impl Purpose {
@@ -37,6 +38,7 @@ impl Purpose {
         match self {
             Self::Register | Self::Recover | Self::Email => SignedDuration::from_hours(1),
             Self::Invite | Self::Welcome => SignedDuration::from_hours(7 * 24),
+            Self::SignIn => SignedDuration::from_mins(15),
         }
     }
     /// The page of the system it leads to. What stands behind the `#` is sent to no server and stands in no log.
@@ -45,14 +47,17 @@ impl Purpose {
             Self::Register | Self::Invite => "/account/register",
             Self::Recover | Self::Welcome => "/account/recover",
             Self::Email => "/account/email",
+            Self::SignIn => "/account/enter",
         }
     }
 }
 
-/// So many letters an address gets in a day, however often somebody asks; and one a minute.
+/// So many letters of one kind of asking ([`Given`]) an address gets in a day; and one a minute.
 const MOST_LETTERS: i64 = 10;
-/// So many from one place in an hour.
+/// So many are asked for from one place in an hour by who is not signed in.
 const MOST_FROM: i64 = 50;
+/// So many somebody has sent to addresses that are to be his, in an hour: whoever may sign up could write to strangers by it.
+const MOST_OF_HIS: i64 = 5;
 
 /// A link as it was found.
 #[derive(Clone, Debug, Record)]
@@ -63,20 +68,34 @@ struct Link {
     account_id: Option<Id<Account>>,
 }
 
-/// Who made a link: the code of the system as part of what it does, or a person (himself, or one who invites by hand). The
-/// code takes back only what it made ([`uninvite`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Who has a link made. The code takes back only what it made ([`uninvite`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
 pub(crate) enum Given {
+    /// The code of the system, as part of what it does.
     System,
+    /// Somebody who may give one to another: he invites, or manages accounts.
     Person,
+    /// Somebody signed in, for his own account.
+    Himself,
+    /// Anybody, not signed in.
+    Anyone,
 }
 
 impl Given {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::Person => "person",
-        }
+    /// Those who are counted together for an address. Whoever only knows an address takes no letter away from those who may write to
+    /// it, nor does somebody who says that it is to be his.
+    fn share(self) -> Vec<String> {
+        let all: &[Self] = match self {
+            Self::System | Self::Person => &[Self::System, Self::Person],
+            Self::Himself => &[Self::Himself],
+            Self::Anyone => &[Self::Anyone],
+        };
+        all.iter().map(|one| one.as_str().to_owned()).collect()
+    }
+    /// What he gives is in the place of what was given before. What somebody asks for himself is not: he may hold the letter before
+    /// in his hands, and whoever asked for this one may not have been he.
+    fn takes_the_place(self) -> bool {
+        matches!(self, Self::System | Self::Person)
     }
 }
 
@@ -86,9 +105,9 @@ pub(crate) enum Made {
     /// One that was given out before still opens: the code makes none beside it.
     Stands,
     /// One went to the address within the last minute.
-    JustNow,
+    JustNow(Duration),
     /// The address got as many as it gets in a day.
-    TooMany,
+    TooMany(Duration),
 }
 
 impl Made {
@@ -97,15 +116,15 @@ impl Made {
         let (code, wait) = match self {
             Self::Link(link) => return Ok(Some(link)),
             Self::Stands => return Ok(None),
-            Self::JustNow => ("letter_just_sent", Duration::from_mins(1)),
-            Self::TooMany => ("too_many_attempts", Duration::from_hours(24)),
+            Self::JustNow(wait) => ("letter_just_sent", wait),
+            Self::TooMany(wait) => ("too_many_attempts", wait),
         };
         Err(Refusal::new(429, code).again_in(wait).into())
     }
 }
 
 impl Accounts {
-    /// Makes a link and voids those before it. `opens` is false for one that only counts.
+    /// Makes a link. `opens` is false for one that only counts.
     pub(crate) async fn link(
         &self,
         tx: &Tx,
@@ -116,47 +135,47 @@ impl Accounts {
         given: Given,
     ) -> Result<Made> {
         let now = tx.now();
-        let source = tx
-            .caller()
-            .account
-            .is_none()
-            .then(|| tx.caller().origin.network());
+        let source = (given == Given::Anyone).then(|| tx.caller().origin.network());
         let whose = address.map(str::to_owned);
         let whose = whose.or_else(|| account.map(|a| a.to_string()));
         tx.one_at_a_time(&format!("links of {}", whose.unwrap_or_default()))
             .await?;
-        let lately: (i64, i64, i64) = {
-            let all: Vec<Counted> = tx
-                .all(
-                    "SELECT (SELECT count(*) FROM roka_accounts.link WHERE address = $1 AND at > $2) AS minute, (SELECT count(*) FROM roka_accounts.link WHERE address = $1 AND at > $3) AS day, (SELECT count(*) FROM roka_accounts.link WHERE source = $4 AND at > $5) AS there",
-                    &[
-                        &address,
-                        &(now - SignedDuration::from_mins(1)),
-                        &(now - SignedDuration::from_hours(24)),
-                        &source,
-                        &(now - SignedDuration::from_hours(1)),
-                    ],
-                )
-                .await?;
-            all.first()
-                .map_or((0, 0, 0), |c| (c.minute, c.day, c.there))
-        };
-        if lately.2 >= MOST_FROM {
-            let wait = Duration::from_hours(1);
-            return Err(Refusal::new(429, "too_many_attempts").again_in(wait).into());
+        let (minute, hour, day) = (
+            SignedDuration::from_mins(1),
+            SignedDuration::from_hours(1),
+            SignedDuration::from_hours(24),
+        );
+        let lately: Lately = tx
+            .one(
+                "SELECT (SELECT max(at) FROM roka_accounts.link WHERE address = $1 AND given = ANY ($2) AND at > $3) AS last, (SELECT at FROM roka_accounts.link WHERE address = $1 AND given = ANY ($2) AND at > $4 ORDER BY at DESC OFFSET $5 LIMIT 1) AS fills, (SELECT at FROM roka_accounts.link WHERE source = $6 AND at > $7 ORDER BY at DESC OFFSET $8 LIMIT 1) AS there, (SELECT at FROM roka_accounts.link WHERE account_id = $9 AND given = 'himself' AND at > $7 ORDER BY at DESC OFFSET $10 LIMIT 1) AS his",
+                &[
+                    &address,
+                    &given.share(),
+                    &(now - minute),
+                    &(now - day),
+                    &(MOST_LETTERS - 1),
+                    &source,
+                    &(now - hour),
+                    &(MOST_FROM - 1),
+                    &account.filter(|_| given == Given::Himself),
+                    &(MOST_OF_HIS - 1),
+                ],
+            )
+            .await?;
+        if let Some(at) = lately.there.max(lately.his) {
+            return Ok(Made::TooMany(until_old(at, hour, now)));
         }
-        let too_soon = match lately {
-            _ if address.is_none() => None,
-            (_, day, _) if day >= MOST_LETTERS => Some(Made::TooMany),
-            (minute, ..) if minute > 0 => Some(Made::JustNow),
-            _ => None,
+        let too_soon = match (lately.fills, lately.last) {
+            (Some(at), _) => Some(Made::TooMany(until_old(at, day, now))),
+            (None, Some(at)) => Some(Made::JustNow(until_old(at, minute, now))),
+            (None, None) => None,
         };
         // What the code makes stands beside a person's: while a person's is live, the code makes none, and it never voids one. One of
         // its own that went just now is as good as another.
         if given == Given::System {
             let live: Option<String> = tx
                 .scalar(
-                    "SELECT min(given) FROM roka_accounts.link WHERE purpose = $1 AND (address = $2 OR account_id = $3) AND until > $4",
+                    "SELECT min(given) FROM roka_accounts.link WHERE purpose = $1 AND (address = $2 OR account_id = $3) AND until > $4 AND given IN ('person', 'system')",
                     &[&purpose, &address, &account, &now],
                 )
                 .await?;
@@ -167,12 +186,14 @@ impl Accounts {
         if let Some(too_soon) = too_soon {
             return Ok(too_soon);
         }
+        if given.takes_the_place() {
+            tx.execute(
+                "UPDATE roka_accounts.link SET until = $4 WHERE purpose = $1 AND (address = $2 OR account_id = $3) AND until > $4",
+                &[&purpose, &address, &account, &now],
+            )
+            .await?;
+        }
         let secret = random();
-        tx.execute(
-            "UPDATE roka_accounts.link SET until = $4 WHERE purpose = $1 AND (address = $2 OR account_id = $3) AND until > $4",
-            &[&purpose, &address, &account, &now],
-        )
-        .await?;
         tx.execute(
             "INSERT INTO roka_accounts.link (id, purpose, digest, address, account_id, source, at, until, given) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             &[
@@ -184,23 +205,26 @@ impl Accounts {
                 &source,
                 &now,
                 &(now + purpose.lasts()),
-                &given.as_str(),
+                &given,
             ],
         )
         .await?;
-        let url = self.settings().public_url.trim_end_matches('/');
+        let url = &self.settings().public_url;
         Ok(Made::Link(format!("{url}{}#{secret}", purpose.page())))
     }
 }
 
+/// When letters went out lately: the last to the address, and of each limit that is full the one that has to grow old before there
+/// is room again.
 #[derive(Record)]
-struct Counted {
-    minute: i64,
-    day: i64,
-    there: i64,
+struct Lately {
+    last: Option<Timestamp>,
+    fills: Option<Timestamp>,
+    there: Option<Timestamp>,
+    his: Option<Timestamp>,
 }
 
-const VOID: &str = "link_void";
+pub(crate) const VOID: &str = "link_void";
 
 /// Looks whether a link is good, without using it.
 async fn look(visit: &Visit, secret: &str, purposes: &[Purpose]) -> Result<Link> {
@@ -217,7 +241,7 @@ async fn look(visit: &Visit, secret: &str, purposes: &[Purpose]) -> Result<Link>
         .ok_or_else(|| refuse(VOID))
 }
 
-/// Uses a link up: of two who come with it at once, one finds it void.
+/// Uses a link up, and with it every other of the same address and account: of two who come with one at once, one finds it void.
 async fn use_up(tx: &Tx, secret: &str, purposes: &[Purpose]) -> Result<Link> {
     let found: Option<Link> = tx
         .maybe(
@@ -225,9 +249,14 @@ async fn use_up(tx: &Tx, secret: &str, purposes: &[Purpose]) -> Result<Link> {
             &[&digest(secret), &tx.now()],
         )
         .await?;
-    found
-        .filter(|link| purposes.contains(&link.purpose))
-        .ok_or_else(|| refuse(VOID))
+    let link = found.filter(|link| purposes.contains(&link.purpose));
+    let link = link.ok_or_else(|| refuse(VOID))?;
+    tx.execute(
+        "UPDATE roka_accounts.link SET until = $3 WHERE (address = $1 OR account_id = $2) AND until > $3",
+        &[&link.address, &link.account_id, &tx.now()],
+    )
+    .await?;
+    Ok(link)
 }
 
 /// Whether it is the login of another than `account`: his own given again is his to verify anew (after it bounced).
@@ -248,6 +277,7 @@ pub(crate) async fn is_taken(tx: &Tx, login: &str) -> Result<bool> {
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "AddressInput")]
 pub(crate) struct Address {
     #[check(format = "email")]
     email: String,
@@ -264,7 +294,7 @@ pub(crate) async fn register(tx: Tx, Json(input): Json<Address>) -> Result<()> {
         &accounts,
         &normal(&input.email),
         Purpose::Register,
-        Given::Person,
+        Given::Anyone,
         None,
     )
     .await
@@ -335,19 +365,20 @@ async fn sign_up(
         .or_too_soon()?;
     let Some(link) = link else { return Ok(()) };
     match (taken, purpose) {
-        (true, _) => accounts.tell(tx, What::RegisteredAlready, address, ""),
+        (true, _) => accounts.tell(tx, What::RegisteredAlready, address, None),
         (false, Purpose::Invite) => {
             let message = Message {
                 on_behalf_of: on_behalf_of.map(str::to_owned),
-                ..Message::new(tx, What::Invited, address, &link)
+                ..Message::new(tx, What::Invited, address, Some(&link))?
             };
             accounts.send(tx, message)
         }
-        (false, _) => accounts.tell(tx, What::Register, address, &link),
+        (false, _) => accounts.tell(tx, What::Register, address, Some(&link)),
     }
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "PasswordByLink")]
 pub(crate) struct Completed {
     /// What stands behind the `#` of the link.
     secret: String,
@@ -356,8 +387,26 @@ pub(crate) struct Completed {
 }
 
 #[derive(Serialize, Schema)]
-struct SignedUp {
+#[schema(name = "SignedUp")]
+struct NewAccount {
     account_id: Id<Account>,
+}
+
+/// He has an account now, and is signed in to it in his browser.
+pub(crate) struct SignedUp {
+    account_id: Id<Account>,
+    cookie: String,
+}
+
+impl Output for SignedUp {
+    const STATUS: u16 = 201;
+    fn schema() -> Option<serde_json::Value> {
+        Some(NewAccount::schema())
+    }
+    fn reply(self) -> Result<Reply> {
+        let account_id = self.account_id;
+        Ok(Reply::json(201, &NewAccount { account_id })?.with_cookie(self.cookie))
+    }
 }
 
 /// Makes the account of whoever has opened the link, with the password he sets now, and signs him in. Whoever asked for the link
@@ -365,7 +414,7 @@ struct SignedUp {
 pub(crate) async fn complete_registration(
     visit: Visit,
     Json(input): Json<Completed>,
-) -> Result<Reply> {
+) -> Result<SignedUp> {
     let purposes = [Purpose::Register, Purpose::Invite];
     let accounts: Arc<Accounts> = visit.context().shared()?;
     let link = look(&visit, &input.secret, &purposes).await?;
@@ -374,19 +423,20 @@ pub(crate) async fn complete_registration(
         VOID,
     )?;
     let address = link.address.ok_or_else(|| refuse(VOID))?;
-    password::fit(&input.password, &[&address])?;
+    password::fit(&input.password, std::slice::from_ref(&address))?;
     let hash = password::cost(None).hash(input.password.clone()).await?;
-    let secret = random();
+    let opening = Opening::of(visit.caller(), None);
     let account = visit
         .transaction(|tx| {
-            let (link, address, hash, secret) = (input.secret.clone(), address.clone(), hash.clone(), secret.clone());
+            let (link, address, hash) = (&input.secret, address.clone(), &hash);
+            let opening = &opening;
             async move {
-                use_up(&tx, &link, &[Purpose::Register, Purpose::Invite]).await?;
+                use_up(&tx, link, &[Purpose::Register, Purpose::Invite]).await?;
                 check(!is_taken(&tx, &address).await?, VOID)?;
                 let account = tx.new_id::<Account>();
                 tx.execute(
                     "INSERT INTO roka_accounts.account (id, kind, state, password, created_at) VALUES ($1, 'person', 'active', $2, $3)",
-                    &[&account, &hash, &tx.now()],
+                    &[&account, hash, &tx.now()],
                 )
                 .await?;
                 tx.execute(
@@ -396,19 +446,21 @@ pub(crate) async fn complete_registration(
                 .await?;
                 tx.tell(Verified { account, address }).await?;
                 tx.about("account", account);
-                let opening = sessions::Opening::of(tx.caller(), None);
-                tx.with_commit(|last| sessions::begin(last, &secret, account, tx.now(), false, &opening));
+                let who = admitted(&tx, account, By::New).await?;
+                let who = who.ok_or_else(|| refuse(VOID))?;
+                let showed = Showed {
+                    second: false,
+                    himself: true,
+                };
+                tx.with_commit(|last| sessions::begin(last, opening, who, tx.now(), showed));
                 Ok(account)
             }
         })
         .await?;
-    let reply = Reply::json(
-        201,
-        &SignedUp {
-            account_id: account,
-        },
-    )?;
-    Ok(reply.with_cookie(sessions::cookie(Some(&secret))))
+    Ok(SignedUp {
+        account_id: account,
+        cookie: opening.cookie(),
+    })
 }
 
 #[derive(Record)]
@@ -418,6 +470,16 @@ struct Whose {
 
 /// Sends a letter with a link to set a new password, if the address is one of an account.
 pub(crate) async fn recover(tx: Tx, Json(input): Json<Address>) -> Result<()> {
+    to_whose_it_is(&tx, &input, Purpose::Recover, What::Recover).await
+}
+
+/// A letter with a link to the address of an account, where it is one; it counts as much where it is none.
+pub(crate) async fn to_whose_it_is(
+    tx: &Tx,
+    input: &Address,
+    purpose: Purpose,
+    what: What,
+) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let address = normal(&input.email);
     let whose: Option<Whose> = tx
@@ -429,18 +491,18 @@ pub(crate) async fn recover(tx: Tx, Json(input): Json<Address>) -> Result<()> {
     let account = whose.map(|w| w.account_id);
     let link = accounts
         .link(
-            &tx,
-            Purpose::Recover,
+            tx,
+            purpose,
             Some(&address),
             account,
             account.is_some(),
-            Given::Person,
+            Given::Anyone,
         )
         .await?
         .or_too_soon()?;
     if let (Some(link), Some(account)) = (link, account) {
         tx.about("account", account);
-        accounts.tell(&tx, What::Recover, &address, &link)?;
+        accounts.tell(tx, what, &address, Some(&link))?;
     }
     Ok(())
 }
@@ -452,9 +514,7 @@ pub(crate) async fn complete_recovery(visit: Visit, Json(input): Json<Completed>
     let purposes = [Purpose::Recover, Purpose::Welcome];
     let account = look(&visit, &input.secret, &purposes).await?.account_id;
     let account = account.ok_or_else(|| refuse(VOID))?;
-    let logins = logins(&visit, account).await?;
-    let names: Vec<&str> = logins.iter().map(String::as_str).collect();
-    password::fit(&input.password, &names)?;
+    password::fit(&input.password, &names_of(&visit, account).await?)?;
     let hash = password::cost(None).hash(input.password.clone()).await?;
     visit
         .transaction(|tx| {
@@ -464,10 +524,7 @@ pub(crate) async fn complete_recovery(visit: Visit, Json(input): Json<Completed>
                 let first = !came_in_before(&tx, account).await?;
                 set_password(&tx, account, &hash, None).await?;
                 if link.purpose == Purpose::Welcome {
-                    forget(&tx, account, &OF_THE_TELEPHONE).await?;
-                    forget(&tx, account, &OF_PASSKEYS).await?;
-                    forget(&tx, account, &OF_ELSEWHERE).await?;
-                    forget(&tx, account, &OF_THE_NUMBER).await?;
+                    forget_every_way(&tx, account).await?;
                 }
                 // Whoever comes by a letter reads what is sent there.
                 let new = tx
@@ -501,7 +558,8 @@ async fn came_in_before(tx: &Tx, account: Id<Account>) -> Result<bool> {
     Ok(ways.is_some())
 }
 
-pub(crate) async fn logins(visit: &Visit, account: Id<Account>) -> Result<Vec<String>> {
+/// What somebody is known by who knows him, for a password that is not to be guessed: his logins and his telephone number.
+pub(crate) async fn names_of(visit: &Visit, account: Id<Account>) -> Result<Vec<String>> {
     let sql = "SELECT coalesce(array_agg(value), '{}') FROM (SELECT value FROM roka_accounts.login WHERE account_id = $1 UNION ALL SELECT value FROM roka_accounts.number WHERE account_id = $1) l";
     visit.reader().await?.scalar(sql, &[&account]).await
 }
@@ -551,7 +609,9 @@ pub(crate) fn void(tx: &Tx, account: Id<Account>) {
 /// Sends a letter to the new address; the account has it once the link was opened.
 pub(crate) async fn change_email(tx: Tx, Json(input): Json<Address>) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
-    let (account, address) = (tx.account()?, normal(&input.email));
+    // Where the letter goes he gets back into the account.
+    let account = himself(&tx).await?;
+    let address = normal(&input.email);
     let taken = is_anothers(&tx, &address, account).await?;
     let link = accounts
         .link(
@@ -560,7 +620,7 @@ pub(crate) async fn change_email(tx: Tx, Json(input): Json<Address>) -> Result<(
             Some(&address),
             Some(account),
             !taken,
-            Given::Person,
+            Given::Himself,
         )
         .await?
         .or_too_soon()?;
@@ -571,10 +631,11 @@ pub(crate) async fn change_email(tx: Tx, Json(input): Json<Address>) -> Result<(
     } else {
         What::ChangeEmail
     };
-    accounts.tell(&tx, what, &address, if taken { "" } else { &link })
+    accounts.tell(&tx, what, &address, (!taken).then_some(link.as_str()))
 }
 
 #[derive(Deserialize, Schema)]
+#[schema(name = "LinkOpened")]
 pub(crate) struct Opened {
     /// What stands behind the `#` of the link.
     secret: String,
@@ -592,7 +653,7 @@ pub(crate) struct WhoseLink {
     logins: Vec<String>,
 }
 
-/// Whose account a link is for, before it is used: whoever has it may set the password, so his login is no secret to him. One that
+/// Whose account a link is for, before it is used: whoever has it may set the password or come in, so his login is no secret to him. One that
 /// opens nothing any more is refused here, not once a password was thought up.
 pub(crate) async fn whose(visit: Visit, Json(input): Json<Opened>) -> Result<Json<WhoseLink>> {
     let link = look(
@@ -604,11 +665,15 @@ pub(crate) async fn whose(visit: Visit, Json(input): Json<Opened>) -> Result<Jso
             Purpose::Recover,
             Purpose::Welcome,
             Purpose::Email,
+            Purpose::SignIn,
         ],
     )
     .await?;
     let logins = match (link.purpose, link.account_id) {
-        (Purpose::Recover | Purpose::Welcome, Some(account)) => logins(&visit, account).await?,
+        (Purpose::Recover | Purpose::Welcome | Purpose::SignIn, Some(account)) => {
+            let his = logins(&visit.reader().await?, account).await?;
+            his.username.into_iter().chain(his.email).collect()
+        }
         // One not made yet, and an address that is to be his.
         (_, _) => link.address.into_iter().collect(),
     };
@@ -641,11 +706,9 @@ pub(crate) async fn complete_email(tx: Tx, Json(input): Json<Opened>) -> Result<
     )
     .await?;
     tx.tell(Verified { account, address }).await?;
-    // A link that went to the address before opens nothing any more.
-    void(&tx, account);
     tx.about("account", account);
     if let Some(before) = before.filter(|b| b.verified_at.is_some()) {
-        accounts.tell(&tx, What::EmailChanged, &before.value, "")?;
+        accounts.tell(&tx, What::EmailChanged, &before.value, None)?;
     }
     Ok(())
 }

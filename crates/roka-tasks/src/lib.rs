@@ -4,18 +4,31 @@
 
 extern crate roka_core as roka;
 
+mod batch;
 mod job;
+mod kinds;
+mod measured;
+mod people;
 mod queue;
+mod scratch;
 
+pub use batch::{Batch, Batches, NewBatch, Progress, cancel, tidy};
 pub use job::{Job, away, not_called, outcome};
-pub use queue::{Failing, Late, Queue, Stopped, stopped};
-pub use roka_calls::{Failed, No, Side};
+pub use kinds::{Pace, Stands};
+pub use measured::Late;
+pub use people::{Failing, Stopped};
+pub use queue::{Queue, stopped};
+pub use roka_calls::{Failed, No, Side, Twice};
+pub use scratch::Scratch;
 
 use std::{future::Future, time::Duration};
 
 use jiff::Timestamp;
-use roka_core::{Id, Resource, Result, Tx};
+use roka_core::{Account, Id, Resource, Result, Together, Tx};
+use roka_database::Batch as Statements;
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value as Json;
+use uuid::Uuid;
 
 /// What a piece of work uses up while it is done. Each has so many places in an instance, so that none takes those of another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -67,6 +80,11 @@ pub trait Task: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// So many of it at once in an instance, where it is less than what a kind has anyway: three quarters of the places of its
     /// lane, so that one of which there is much, or that is slow, never keeps the others from being done.
     const AT_ONCE: usize = usize::MAX;
+    /// So many of it at once over all instances, for another system that bears no more.
+    const IN_ALL: Option<usize> = None;
+    /// So many of it begin in a while over all instances, for another system that takes no more: `Some(Pace::a_minute(60))`. What is
+    /// due beyond that waits, and is not late.
+    const PACE: Option<Pace> = None;
     /// How long it may take, or one part of it ([`Job::step`]): after that another may take it up.
     const WITHIN: Duration = Duration::from_mins(1);
     /// How long to wait after each failure before it is tried again; after the last it waits for a person.
@@ -105,16 +123,103 @@ pub trait Task: Serialize + DeserializeOwned + Send + Sync + 'static {
 }
 
 /// One with a key that is there already is locked by this until the commit: who takes it up then finds what was committed with it.
-const PUT_IN: &str = "INSERT INTO roka_tasks.task AS t (name, input, account_id, cause, at, key) VALUES ($1, $2, $3, $4, $5, $6)
+/// They go in the order they are given in here, which is that of their keys.
+const PUT_IN: &str = "INSERT INTO roka_tasks.task AS t (name, key, input, account_id, cause, at, batch, follows)
+SELECT p.name, p.key, p.input, p.account_id, p.cause, p.at, p.batch, p.follows
+FROM unnest($1::text[], $2::text[], $3::jsonb[], $4::uuid[], $5::text[], $6::timestamptz[], $7::uuid[], $8::uuid[]) WITH ORDINALITY AS p(name, key, input, account_id, cause, at, batch, follows, nth)
+ORDER BY p.nth
 ON CONFLICT (name, key) WHERE key IS NOT NULL DO UPDATE SET
   again = CASE WHEN t.doing THEN least(t.again, excluded.at) END,
   at = CASE WHEN t.stopped THEN excluded.at WHEN t.doing OR t.tries > 0 THEN t.at ELSE least(t.at, excluded.at) END,
+  run = CASE WHEN t.stopped THEN excluded.run ELSE t.run END,
   tries = CASE WHEN t.stopped THEN 0 ELSE t.tries END,
   failed = CASE WHEN NOT t.stopped THEN t.failed END,
   refusal = CASE WHEN NOT t.stopped THEN t.refusal END,
   away = CASE WHEN NOT t.stopped THEN t.away END,
   since = CASE WHEN NOT t.stopped THEN t.since END,
+  done = CASE WHEN NOT t.stopped THEN t.done END,
+  parts = CASE WHEN NOT t.stopped THEN t.parts END,
+  so_far = CASE WHEN NOT t.stopped THEN t.so_far END,
+  asked = CASE WHEN t.stopped THEN '{}' ELSE t.asked END,
   stopped = false";
+
+/// One put in, until the commit.
+struct Put {
+    name: &'static str,
+    key: Option<String>,
+    input: Json,
+    account: Option<Id<Account>>,
+    cause: String,
+    at: Timestamp,
+    batch: Option<Uuid>,
+    follows: Option<Uuid>,
+}
+
+impl Put {
+    fn of<T: Task>(tx: &Tx, task: &T, at: Timestamp) -> Result<Self> {
+        tx.context().shared::<Queue>()?.knows(T::NAME)?;
+        Ok(Self {
+            name: T::NAME,
+            key: task.key(),
+            input: serde_json::to_value(task)?,
+            account: tx.caller().account,
+            cause: tx.action().to_owned(),
+            at,
+            batch: None,
+            follows: None,
+        })
+    }
+}
+
+impl Together for Put {
+    const NAME: &'static str = "tasks";
+
+    fn into_batch(mut all: Vec<Self>, last: &mut Statements) {
+        // Those with a key by their keys: two transactions that put in the same ones come to them in the same order, and neither
+        // waits for what the other waits for. The rest as they were put in.
+        all.sort_by(|a, b| {
+            let by = |put: &Self| put.key.as_ref().map(|_| put.name);
+            (by(a), &a.key).cmp(&(by(b), &b.key))
+        });
+        // Put in twice in one transaction, it is there once, for the earlier of the two moments.
+        all.dedup_by(|again, there| {
+            let same = again.key.is_some() && (again.name, &again.key) == (there.name, &there.key);
+            if same {
+                there.at = there.at.min(again.at);
+            }
+            same
+        });
+        let rows = all.len() as u64;
+        let (mut names, mut keys, mut inputs) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut accounts, mut causes, mut moments) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut batches, mut follows) = (Vec::new(), Vec::new());
+        for put in all {
+            names.push(put.name);
+            keys.push(put.key);
+            inputs.push(put.input);
+            accounts.push(put.account);
+            causes.push(put.cause);
+            moments.push(put.at);
+            batches.push(put.batch);
+            follows.push(put.follows);
+        }
+        last.change(
+            "tasks",
+            Some(rows),
+            PUT_IN,
+            vec![
+                Box::new(names),
+                Box::new(keys),
+                Box::new(inputs),
+                Box::new(accounts),
+                Box::new(causes),
+                Box::new(moments),
+                Box::new(batches),
+                Box::new(follows),
+            ],
+        );
+    }
+}
 
 /// Putting work in: `tx.enqueue(SendReceipt { order })`.
 pub trait Enqueue {
@@ -122,6 +227,10 @@ pub trait Enqueue {
     fn enqueue<T: Task>(&self, task: T) -> Result<()>;
     /// To be done at this moment, or as soon after as there is a place.
     fn enqueue_at<T: Task>(&self, task: T, at: Timestamp) -> Result<()>;
+    /// Many put in as one, by a name that says what it is, which the pages have a text for: how far it is can be seen
+    /// ([`Batches::progress`]), it can be stopped ([`cancel`]), and something may be done after it ([`NewBatch::then`]). One long piece
+    /// of work is seen in the same way, as a batch of one.
+    fn batch(&self, name: &'static str) -> NewBatch<'_>;
 }
 
 impl Enqueue for Tx {
@@ -130,26 +239,13 @@ impl Enqueue for Tx {
     }
 
     fn enqueue_at<T: Task>(&self, task: T, at: Timestamp) -> Result<()> {
-        self.context().shared::<Queue>()?.knows(T::NAME)?;
-        let (key, input) = (task.key(), serde_json::to_value(&task)?);
-        let (account, cause) = (self.caller().account, self.action().to_owned());
-        self.with_commit(|last| {
-            last.change(
-                format!("task {}", T::NAME),
-                Some(1),
-                PUT_IN,
-                vec![
-                    Box::new(T::NAME),
-                    Box::new(input),
-                    Box::new(account),
-                    Box::new(cause),
-                    Box::new(at),
-                    Box::new(key),
-                ],
-            );
-        });
+        self.together(Put::of(self, &task, at)?);
         self.wakes();
         Ok(())
+    }
+
+    fn batch(&self, name: &'static str) -> NewBatch<'_> {
+        NewBatch::new(self, name)
     }
 }
 

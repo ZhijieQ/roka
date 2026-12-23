@@ -1,4 +1,13 @@
-use std::{any::Any, borrow::Cow, future::Future, panic::AssertUnwindSafe};
+use std::{
+    any::Any,
+    borrow::Cow,
+    future::Future,
+    panic::AssertUnwindSafe,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use anyhow::anyhow;
 use futures_util::FutureExt;
@@ -25,6 +34,35 @@ pub struct Action {
     /// It is only tried: all of it is done and checked, down to the constraints of the tables, and then undone. Nothing is kept,
     /// told or written down of it, a refusal neither.
     pub tried: bool,
+    /// Of one request that is worked on in more than one transaction, or in none: whether it was asked in any of them over what
+    /// its permission is held.
+    pub weighed: Option<Weighed>,
+}
+
+/// Whether it was asked over what the permission of a route is held: said by whatever asks it, looked at before anything is
+/// committed or answered.
+#[derive(Clone, Debug, Default)]
+pub struct Weighed(Arc<AtomicBool>);
+
+impl Weighed {
+    pub(crate) fn say(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+    /// Refuses where it never was, unless he holds it over everything: else a role in one place would do in all.
+    pub fn check(&self, caller: &Caller, action: &Action) -> Result<()> {
+        let Access::Needs(permission) = action.access else {
+            return Ok(());
+        };
+        if self.0.load(Ordering::Acquire) || caller.reach(permission).everything {
+            return Ok(());
+        }
+        tracing::error!(
+            action = %action.name,
+            permission = permission.name,
+            "never asked over what the permission is held: refused; use require, or a rule with may"
+        );
+        Err(Refusal::not_allowed("out_of_scope", permission.name).into())
+    }
 }
 
 /// What `If-Match` said: the version of the record at the address.
@@ -43,6 +81,7 @@ impl Action {
             outcome: Outcome::Done,
             if_match: None,
             tried: false,
+            weighed: None,
         }
     }
 }
@@ -181,8 +220,10 @@ impl Context {
                 Err(error) => self.came_to_nothing(tx, None, error).await,
             };
         }
-        // The system looks again and again: where it changed nothing and says nothing of it, there is nothing to keep.
-        if action.audited && (any || !caller.is_system() || action.outcome != Outcome::Done) {
+        // The system looks again and again, and anybody may ask without signing in: where nothing was changed and nothing is said
+        // of it, there is nothing to keep, and nobody fills the audit with it.
+        let nobody = caller.account.is_none() && caller.key.is_none();
+        if action.audited && (any || !nobody || action.outcome != Outcome::Done) {
             let notes = (!notes.is_empty()).then(|| Json::Object(notes));
             let mut event = Event::new(&action.name, action.outcome);
             event.detail = notes;
@@ -191,29 +232,7 @@ impl Context {
             }
             // What was changed was, whatever it is that failed.
             event.outcome = Outcome::Done;
-            for one in touched {
-                // Locked past what he sees: why that was right stands beside what became of it.
-                let detail = match one.unchecked {
-                    None => event.detail.clone(),
-                    Some(why) => {
-                        let mut detail = match &event.detail {
-                            Some(Json::Object(notes)) => notes.clone(),
-                            _ => serde_json::Map::new(),
-                        };
-                        detail.insert("roka.unchecked".to_owned(), Json::from(why));
-                        Some(Json::Object(detail))
-                    }
-                };
-                Event {
-                    record: Some((one.kind, one.id)),
-                    changes: one.changes.map(Json::Object),
-                    personal: one.personal,
-                    op: one.op,
-                    detail,
-                    ..event.clone()
-                }
-                .write(&mut last, caller, tx.now());
-            }
+            event.write_each(touched, &mut last, caller, tx.now());
         }
         if !topics.is_empty() {
             let events = self.events.clone();
@@ -277,7 +296,7 @@ impl Context {
     async fn kept(&self, once: &Once) -> Result<Option<Kept>> {
         let mut look = Batch::default();
         once.look(&mut look);
-        let db = self.write.get().await.map_err(roka_database::Error::from)?;
+        let db = self.write.get().await?;
         let got = look.alone(&db).await?.pop();
         once.before(got.unwrap_or(Got::Changed(0)))
     }

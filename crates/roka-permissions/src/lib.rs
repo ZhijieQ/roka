@@ -15,7 +15,8 @@ pub use store::Permissions;
 use std::{sync::Arc, time::Duration};
 
 use roka_core::{
-    Account, Caller, Id, Leaves, Permission, Reader, Record, Resource, Result, Role, Rule, Tx,
+    Account, Caller, Id, Leaves, Permission, Reader, Record, Resource, Result, Role, Round, Rule,
+    Tx,
 };
 
 /// One whom a rule might let, with what he holds: [`Permissions::columns`] read in the caller's transaction.
@@ -23,6 +24,7 @@ use roka_core::{
 struct Holder {
     account_id: Id<Account>,
     language: Option<String>,
+    shut: bool,
     grants: serde_json::Value,
     shared: Vec<String>,
 }
@@ -55,7 +57,7 @@ pub async fn who_may<T: Resource>(
     let might: Vec<Holder> = db
         .all(
             &format!(
-                "SELECT a.id AS account_id, a.language, {holds} FROM roka_accounts.account a
+                "SELECT a.id AS account_id, a.language, false AS shut, {holds} FROM roka_accounts.account a
                  WHERE a.state = 'active' AND a.kind = 'person' AND (
                    EXISTS (SELECT FROM roka_permissions.grant g JOIN roka_permissions.role r ON r.name = g.role
                            WHERE g.account_id = a.id AND (r.everything OR r.permissions && $1) AND r.disabled_at IS NULL
@@ -67,31 +69,46 @@ pub async fn who_may<T: Resource>(
             &[&needs, &db.now(), &T::NAME, &id],
         )
         .await?;
-    // the roles and the places as this transaction has them: what it gave, took or moved before counts
     let all: Arc<Permissions> = db.shared()?;
-    let roles = all.roles_in(db).await?;
-    let places = Arc::new(all.places.read_in(db).await?);
-    let mut callers = Vec::with_capacity(might.len());
-    let mut accounts = Vec::with_capacity(might.len());
-    for one in might {
-        accounts.push(one.account_id);
-        let holds = store::Holds {
-            grants: one.grants,
-            shared: one.shared,
-        };
-        callers.push(Caller {
-            account: Some(one.account_id),
-            held: holds.with(&roles, places.clone())?,
-            language: one.language,
-            ..Caller::default()
-        });
-    }
+    let callers = all.as_callers(db, might).await?;
     let lets = db.lets_each(&rule, id, &callers).await?;
-    Ok(accounts
+    Ok(callers
         .into_iter()
         .zip(lets)
-        .filter_map(|(account, lets)| lets.then_some(account))
+        .filter_map(|(caller, lets)| caller.account.filter(|_| lets))
         .collect())
+}
+
+impl Permissions {
+    /// Who these are, each with what he holds, in their order ([`roka_core::Callers::callers`]).
+    pub async fn callers(&self, db: &Reader, accounts: &[Id<Account>]) -> Result<Vec<Caller>> {
+        let sql = format!(
+            "SELECT o.id AS account_id, a.language, a.state IS DISTINCT FROM 'active' AS shut, {} FROM unnest($1::uuid[]) WITH ORDINALITY AS o (id, n) LEFT JOIN roka_accounts.account a USING (id) ORDER BY o.n",
+            Self::columns("o.id", "$2")
+        );
+        let all = db.all(&sql, &[&accounts, &db.now()]).await?;
+        self.as_callers(db, all).await
+    }
+
+    /// With the roles and the places as this transaction has them: what it gave, took or moved before counts.
+    async fn as_callers(&self, db: &Reader, holders: Vec<Holder>) -> Result<Vec<Caller>> {
+        let roles = self.roles_in(db).await?;
+        let places = Arc::new(self.places.read_in(db).await?);
+        let one = |one: Holder| {
+            let holds = store::Holds {
+                grants: one.grants,
+                shared: one.shared,
+            };
+            Ok(Caller {
+                account: Some(one.account_id),
+                held: holds.with(&roles, places.clone())?,
+                language: one.language,
+                shut: one.shut,
+                ..Caller::default()
+            })
+        };
+        holders.into_iter().map(one).collect()
+    }
 }
 
 /// Who holds a permission over everything now, for what is about no record yet: something that came from another system and was not
@@ -111,6 +128,24 @@ pub async fn who_holds(db: &Reader, permission: Permission) -> Result<Vec<Id<Acc
     .await
 }
 use roka_web::{Module, SIGNED_IN, delete, get, post, put};
+
+/// What sharing a record refuses with ([`Permit::share`]), for a route that does.
+pub const SHARING: &[&str] = &[
+    "account_unknown",
+    "kind_not_shareable",
+    "permissions_missing",
+];
+/// What giving a role refuses with ([`give_as_caller`], [`Permit::grant`]), for a route that does.
+pub const GIVING: &[&str] = &[
+    "account_unknown",
+    "last_administrator",
+    "place_missing",
+    "place_not_wanted",
+    "place_unknown",
+    "role_not_for_place",
+    "role_unknown",
+    "until_has_passed",
+];
 
 /// To give roles and to take them back, where it is held, and none that holds more than the giver does there.
 pub const MANAGE_GRANTS: Permission =
@@ -137,18 +172,31 @@ pub fn module() -> Module {
             get("/api/me/permissions", SIGNED_IN, roles::mine),
             get("/api/permissions", SIGNED_IN, roles::permissions),
             get("/api/roles", SIGNED_IN, roles::roles),
-            post("/api/roles", MANAGE_ROLES, roles::add_role).confirmed(),
-            put("/api/roles/{name}", MANAGE_ROLES, roles::change_role).confirmed(),
+            post("/api/roles", MANAGE_ROLES, roles::add_role)
+                .refuses(&["permission_unknown", "role_exists", "role_name_invalid"])
+                .confirmed(),
+            put("/api/roles/{name}", MANAGE_ROLES, roles::change_role)
+                .refuses(&["administrator_stays", "permission_unknown"])
+                .confirmed(),
             get("/api/grants", MANAGE_GRANTS, grants::grants),
-            post("/api/grants", MANAGE_GRANTS, grants::give).confirmed(),
-            delete("/api/grants/{id}", MANAGE_GRANTS, grants::take_back).confirmed(),
+            post("/api/grants", MANAGE_GRANTS, grants::give)
+                .refuses(GIVING)
+                .confirmed(),
+            delete("/api/grants/{id}", MANAGE_GRANTS, grants::take_back)
+                .refuses(&["last_administrator"])
+                .confirmed(),
             get("/api/shares", SIGNED_IN, shares::shares),
-            post("/api/shares", SIGNED_IN, shares::share),
-            delete("/api/shares", SIGNED_IN, shares::unshare),
+            post("/api/shares", SIGNED_IN, shares::share).refuses(&[
+                "account_unknown",
+                "kind_not_shareable",
+                "permission_unknown",
+                "until_has_passed",
+            ]),
+            delete("/api/shares", SIGNED_IN, shares::unshare).refuses(&["kind_not_shareable"]),
         ])
-        .every(
+        .round(Round::every(
             Duration::from_hours(1),
             "permissions.shares_over",
             shares::let_over_go,
-        )
+        ))
 }

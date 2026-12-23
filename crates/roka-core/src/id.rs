@@ -97,7 +97,8 @@ impl<'de, T> Deserialize<'de> for Id<T> {
 }
 impl<T> Schema for Id<T> {
     fn schema() -> Json {
-        json!({"type": "string", "format": "uuid"})
+        // Of what, for whoever describes the interface: he says the kind of record by its name.
+        json!({"type": "string", "format": "uuid", (roka_schema::OF): std::any::type_name::<T>()})
     }
 }
 impl<T> ToSql for Id<T> {
@@ -125,5 +126,8 @@ impl<T: 'static> Single for Id<T> {
     }
     fn uuid(&self) -> Option<Uuid> {
         Some(self.0)
+    }
+    fn points_to() -> Option<&'static str> {
+        Some(std::any::type_name::<T>())
     }
 }

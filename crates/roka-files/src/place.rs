@@ -36,6 +36,7 @@ pub struct Store {
     keys: Credentials,
     http: reqwest::Client,
     side: Side,
+    by_itself: Side,
 }
 
 /// A file is sent on in parts of this size (the least a store takes is 5 MiB): no more of it is in memory at once.
@@ -43,14 +44,18 @@ const PART: usize = 8 << 20;
 /// After so many parts the next are twice as large: a store takes ten thousand, and what does not fit in those of one size (80 GB)
 /// is a copy of a large database.
 const LARGER_AFTER: usize = 2000;
-/// What is not whole yet is called so in a folder.
-const COMING: &str = ".coming-";
+/// What is not whole yet is in a folder of its own beside the others.
+const COMING: &str = ".coming";
 /// Says what a store is to copy, instead of being sent it.
 const COPY_SOURCE: &str = "x-amz-copy-source";
 /// How long an address made for one call is good.
 const GOOD: Duration = Duration::from_mins(5);
 /// How long a part may take to get there.
 const WITHIN: Duration = Duration::from_mins(1);
+/// How long a store may take to copy, or to put parts together: it does so by itself, some gigabytes at that.
+const BY_ITSELF: Duration = Duration::from_mins(10);
+/// The most a store takes in one go, by a sender or as a copy.
+pub(crate) const MOST_IN_ONE: usize = 5 << 30;
 
 impl Place {
     /// A folder, such as `/var/lib/app/files`, which has to be there; or a bucket, which has to be there too, such as
@@ -98,6 +103,7 @@ impl Place {
             keys: Credentials::new(key, secret),
             http,
             side: Side::new("files", WITHIN),
+            by_itself: Side::new("files", BY_ITSELF),
         })))
     }
 
@@ -110,10 +116,9 @@ impl Place {
         match self {
             Self::Folder(folder) => {
                 // Under a name of its own until it is whole; it goes if it never is.
-                let part = tempfile::Builder::new()
-                    .prefix(COMING)
-                    .tempfile_in(folder)
-                    .context("files: write")?;
+                let coming = folder.join(COMING);
+                fs::create_dir_all(&coming).await.context("files: write")?;
+                let part = tempfile::NamedTempFile::new_in(coming).context("files: write")?;
                 let mut to = fs::File::from_std(part.reopen().context("files: write")?);
                 while let Some(some) = sent.next().await {
                     to.write_all(&some?).await.context("files: write")?;
@@ -189,8 +194,20 @@ impl Place {
         }
     }
 
+    /// Whether senders put to it themselves ([`Self::put_by_sender`]).
+    pub fn is_put_to(&self) -> bool {
+        matches!(self, Self::Store(_))
+    }
+
     /// How large it is, if it is there.
     pub async fn size(&self, name: &str) -> anyhow::Result<Option<u64>> {
+        if let Self::Folder(folder) = self {
+            return match fs::metadata(folder.join(name)).await {
+                Ok(about) => Ok(Some(about.len())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e).context("files: look"),
+            };
+        }
         let all = self.list(name).await?;
         Ok(all
             .into_iter()
@@ -222,7 +239,7 @@ impl Place {
                 let mut there = fs::read_dir(folder).await.context("files: list")?;
                 while let Some(one) = there.next_entry().await.context("files: list")? {
                     let name = one.file_name().to_string_lossy().into_owned();
-                    if name.starts_with(begins) && !name.starts_with(COMING) {
+                    if name.starts_with(begins) {
                         let about = one.metadata().await.context("files: list")?;
                         if about.is_file() {
                             all.push((name, about.len()));
@@ -281,11 +298,11 @@ impl Place {
         let Self::Folder(folder) = self else {
             return Ok(());
         };
-        let mut there = fs::read_dir(folder).await.context("files: sweep")?;
+        let mut there = match fs::read_dir(folder.join(COMING)).await {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            there => there.context("files: sweep")?,
+        };
         while let Some(one) = there.next_entry().await.context("files: sweep")? {
-            if !one.file_name().to_string_lossy().starts_with(COMING) {
-                continue;
-            }
             let old = async {
                 let at = one.metadata().await?.modified()?;
                 std::io::Result::Ok(at.elapsed().is_ok_and(|age| age > Duration::from_hours(24)))
@@ -362,7 +379,14 @@ impl Store {
         put.headers_mut().insert(COPY_SOURCE, source.clone());
         let headers = [(COPY_SOURCE, source.as_str())];
         let done = self
-            .ask_with(Method::PUT, &put.sign(GOOD), None, 3, &headers)
+            .asked(
+                &self.by_itself,
+                Method::PUT,
+                &put.sign(GOOD),
+                None,
+                3,
+                &headers,
+            )
             .await?;
         // It begins to answer before it is done, as where parts are put together.
         let said = done.text().await.context("files: copy")?;
@@ -395,7 +419,16 @@ impl Store {
         let whole =
             CompleteMultipartUpload::new(&self.bucket, Some(&self.keys), name, upload, tags);
         let (at, body) = (whole.sign(GOOD), whole.body());
-        let done = self.ask(Method::POST, &at, Some(body.into()), 1).await?;
+        let done = self
+            .asked(
+                &self.by_itself,
+                Method::POST,
+                &at,
+                Some(body.into()),
+                1,
+                &[],
+            )
+            .await?;
         // It begins to answer before it is done, and may say only then that it came to nothing.
         let said = done.text().await.context("files: end")?;
         if said.contains("<Error>") {
@@ -422,6 +455,18 @@ impl Store {
         tries: u32,
         headers: &[(&str, &str)],
     ) -> anyhow::Result<Response> {
+        self.asked(&self.side, how, at, body, tries, headers).await
+    }
+
+    async fn asked(
+        &self,
+        side: &Side,
+        how: Method,
+        at: &Url,
+        body: Option<Bytes>,
+        tries: u32,
+        headers: &[(&str, &str)],
+    ) -> anyhow::Result<Response> {
         let made = || {
             let body = body.clone().unwrap_or_default();
             let mut asked = self.http.request(how.clone(), at.clone()).body(body);
@@ -430,8 +475,7 @@ impl Store {
             }
             async {
                 // The address has what gives the right to it: not for a log.
-                let got = asked.send().await;
-                let got = got.map_err(|e| No::Broken(e.without_url().to_string()))?;
+                let got = asked.send().await.map_err(roka_calls::on_the_way)?;
                 let status = got.status();
                 if status.is_success() {
                     return Ok(got);
@@ -440,7 +484,7 @@ impl Store {
                 let said = format!("{status} {}", said.chars().take(300).collect::<String>());
                 let busy = status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS;
                 Err(if busy {
-                    No::Broken(said)
+                    No::Unknown(said)
                 } else {
                     No::Refused(said)
                 })
@@ -448,7 +492,7 @@ impl Store {
         };
         let again =
             |failed: &roka_calls::Failed<String>| !matches!(failed, roka_calls::Failed::Refused(_));
-        let got = self.side.retry(None, tries, again, made).await;
+        let got = side.retry(None, tries, again, made).await;
         got.map_err(|failed| anyhow!("files: {how} in the store: {failed}"))
     }
 }

@@ -67,6 +67,9 @@ pub struct Answered {
     message = "a GET changes nothing: its handler takes a `Reader` first, not `{Self}`"
 )]
 pub trait Look: Send + Sized + 'static {
+    /// It is no one transaction: what it does outside of any is done before anybody looks whether it asked over what the
+    /// permission is held.
+    const BY_ITSELF: bool = false;
     fn look(
         visit: Visit,
         ready: Ready<Self>,
@@ -128,14 +131,17 @@ impl Look for Report {
 }
 
 impl Look for Visit {
+    const BY_ITSELF: bool = true;
     fn look(
         visit: Visit,
         ready: Ready<Self>,
         incoming: Arc<Incoming>,
     ) -> BoxFuture<'static, Result<Answered>> {
         Box::pin(async move {
+            let reply = ready(visit.clone(), &incoming)?.await?;
+            visit.check_weighed()?;
             Ok(Answered {
-                reply: ready(visit, &incoming)?.await?,
+                reply,
                 watched: Default::default(),
             })
         })
@@ -173,7 +179,9 @@ impl Act for Tx {
             let Some(once) = once else {
                 return visit.transaction(work).await;
             };
-            let crate::visit::Inner { cx, caller, action } = &*visit.0;
+            let crate::visit::Inner {
+                cx, caller, action, ..
+            } = &*visit.0;
             let done = cx.once(caller, action, &once, work).await?;
             Ok(if done.replayed {
                 done.answer.again()
@@ -191,6 +199,10 @@ impl Act for Visit {
         incoming: Arc<Incoming>,
         _: Option<Once>,
     ) -> BoxFuture<'static, Result<Reply>> {
-        Box::pin(async move { ready(visit, &incoming)?.await })
+        Box::pin(async move {
+            let reply = ready(visit.clone(), &incoming)?.await?;
+            visit.check_weighed()?;
+            Ok(reply)
+        })
     }
 }
