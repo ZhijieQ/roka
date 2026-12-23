@@ -1,6 +1,6 @@
 # How a system is written on Roka
 
-`use roka::prelude::*;` brings what most code needs. What a call takes and promises stands in its doc comment (`cargo doc -p roka --open`); here is which one to take.
+`use roka::prelude::*;` brings what most code needs. What a call takes and promises stands in its doc comment (`cargo doc --no-deps -p roka -p roka-core -p roka-web`, from the system's own folder, with `-p roka-tasks` and the like for more); here is which one to take.
 `examples/shop/src/orders.rs` is a whole module, `examples/readings` one with nested places, live answers and messages told to others.
 
 | To do | Read |
@@ -29,8 +29,31 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-It depends on the crate `roka`; beside it on `serde`, `jiff`, `tokio` where it names them, in the versions Roka has: another `jiff` has other days. Features: `mail`, `files`, `cache`, `passkeys`, `oidc`, `hooks` are on; `kafka`, `rabbitmq`,
-`redis`, `assistants`, `programs`, `profiling` are asked for.
+Its `Cargo.toml`, in a repository of its own:
+
+```toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+roka = { git = "https://github.com/ZhijieQ/roka" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+roka-testing = { git = "https://github.com/ZhijieQ/roka" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+```
+
+- Begin with Roka's `Cargo.lock` beside it: then all is in the versions Roka is tested with. `jiff` and `tokio` are put in where the system names
+  them itself, in the version of Roka: another `jiff` has other days.
+- Features: `mail`, `files`, `cache`, `passkeys`, `oidc`, `hooks` are on; `kafka`, `rabbitmq`, `redis`, `assistants`, `programs`, `profiling` are
+  asked for.
 
 A module has its file, and one function that says all it brings:
 
@@ -82,13 +105,7 @@ pub async fn demo(seed: Seeding) -> Result<()> {
 ## Tests
 
 `roka-testing` puts the system together on a database of its own, with a clock that stands until it is turned. The database is made on the server at
-`APP_TEST_DATABASE_URL`, by a login that may make databases and logins. The crate needs, beside what the system has:
-
-```toml
-[dev-dependencies]
-roka-testing = …                # from where roka is
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-```
+`APP_TEST_DATABASE_URL`, by a login that may make databases and logins. What it needs stands under `[dev-dependencies]` above.
 
 ```rust
 #[tokio::test(flavor = "multi_thread")]
