@@ -667,6 +667,22 @@ async fn a_key_he_gives_a_script_of_his_own() {
         let body = json!({"name": name, "until": until, "permissions": permissions});
         ann.post("/api/me/keys", body).await
     };
+    // What a key may be held to is chosen from what he holds himself, with no right asked for; who gives roles sees all there are.
+    let names = |seen: &Value| -> Vec<String> {
+        let each = seen.as_array().unwrap().iter();
+        each.map(|p| p["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let cleo = app.person("cleo").await;
+    assert_eq!(cleo.get("/api/permissions").await.ok(), json!([]));
+    app.grant(&cleo.account().await, "store_clerk", None).await;
+    let hers = names(&cleo.get("/api/permissions").await.ok());
+    let held = cleo.get("/api/me/permissions").await.ok();
+    assert_eq!(hers, names(&held["permissions"]));
+    assert!(!hers.is_empty() && !hers.contains(&"accounts.manage".to_owned()));
+    let every = names(&ann.get("/api/permissions").await.ok());
+    assert!(every.contains(&"accounts.manage".to_owned()));
+
     let whole = give("nightly", Value::Null, 30).await.ok();
     let part = give("orders", json!(["orders.ship"]), 30).await.ok();
     give("late", Value::Null, 400)

@@ -71,9 +71,11 @@ pub(crate) struct Known {
     places: Vec<String>,
 }
 
+/// All there are, to who looks after roles; to anybody else those he holds, which are all he could hand on.
 pub(crate) async fn permissions(db: Reader) -> Result<Json<Vec<Known>>> {
-    looks_after_roles(&db)?;
     let all: Arc<Permissions> = db.shared()?;
+    let every = looks_after_roles(&db).is_ok();
+    let held = &db.caller().held;
     let one = |p: &roka_core::Permission| Known {
         name: p.name.to_owned(),
         title: p.title.to_owned(),
@@ -84,7 +86,8 @@ pub(crate) async fn permissions(db: Reader) -> Result<Json<Vec<Known>>> {
             .map(str::to_owned)
             .collect(),
     };
-    Ok(Json(all.known.values().map(one).collect()))
+    let seen = all.known.values().filter(|p| every || held.has(p.name));
+    Ok(Json(seen.map(one).collect()))
 }
 
 fn looks_after_roles(db: &Reader) -> Result<()> {
