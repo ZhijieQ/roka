@@ -46,6 +46,9 @@ impl Resource for Store {
     fn visible() -> Rule<Self> {
         anyone()
     }
+    fn label() -> Option<Label<Self>> {
+        Some(Store::name.into())
+    }
 }
 
 pub fn module() -> Module {

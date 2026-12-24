@@ -13,7 +13,7 @@ mod store;
 mod then;
 mod vouching;
 
-pub use grants::{Given, Over, give_as_caller};
+pub use grants::{Given, give_as_caller};
 pub use pauses::Pause;
 pub use permit::{InPlaceOf, Permit};
 pub use shares::GO_ALONG;
@@ -37,7 +37,7 @@ struct Holder {
     language: Option<String>,
     shut: bool,
     grants: serde_json::Value,
-    shared: Vec<String>,
+    shared: tokio_postgres::types::Json<store::Shared>,
 }
 
 /// Who may do what `rule` guards to this record now (those who may approve a request that waits, to tell them so):
@@ -115,8 +115,12 @@ impl Permissions {
         self.as_callers(db, all).await
     }
 
-    /// When next something begins or ends by the clock of what he holds ([`roka_core::Callers::changes_at`]).
-    pub async fn changes_at(cx: &Context, account: Id<Account>) -> Result<Option<Timestamp>> {
+    /// When next after `since` something begins or ends by the clock of what he holds ([`roka_core::Callers::changes_at`]).
+    pub async fn changes_at(
+        cx: &Context,
+        account: Id<Account>,
+        since: Timestamp,
+    ) -> Result<Option<Timestamp>> {
         let sql = "SELECT min(at) FROM (
                SELECT unnest(ARRAY[begins_at, until]) AS at FROM roka_permissions.grant WHERE account_id = $1 AND ended_at IS NULL
                UNION ALL SELECT p.until FROM roka_permissions.pause p WHERE p.ended_at IS NULL AND (p.account_id = $1 OR p.account_id IN (SELECT for_id FROM roka_permissions.stand_in WHERE by_id = $1 AND ended_at IS NULL AND until > $2))
@@ -125,7 +129,7 @@ impl Permissions {
              ) its WHERE at > $2";
         let rows = {
             let db = cx.write.get().await?;
-            roka_database::rows(&db, sql, &[&account, &cx.now()]).await?
+            roka_database::rows(&db, sql, &[&account, &since]).await?
         };
         Ok(rows
             .first()

@@ -9,6 +9,7 @@ use roka_core::{
     StandsFor,
 };
 use roka_database::{Batch, Got, Param, Pool};
+use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
@@ -39,16 +40,33 @@ pub struct Permissions {
     now: RwLock<(i64, Arc<Roles>)>,
 }
 
-/// What is held, as the database gives it: by which grant; as whom, where it is by standing in for that one; role, scope, kind of place and place.
-pub(crate) type Row = (
-    Id<Grant>,
-    Option<Uuid>,
-    String,
-    String,
-    Option<String>,
-    Option<Uuid>,
-    bool,
-);
+/// By permission a mark of the records that were shared with somebody for it.
+pub(crate) type Shared = BTreeMap<String, String>;
+
+/// These in SQL, of the shares for which `those` is so: the mark is another where they are others.
+fn shared(those: &str) -> String {
+    format!(
+        "(SELECT coalesce(json_object_agg(p, which), '{{}}') FROM (SELECT p, sum(hashtextextended(kind || record_id, 0))::text AS which FROM roka.share, unnest(permissions) p WHERE {those} GROUP BY p) its)"
+    )
+}
+
+/// What is held, as the database gives it: an array of these, in this order.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Row {
+    pub(crate) grant: Id<Grant>,
+    /// As whom, where it is by standing in for that one.
+    pub(crate) as_id: Option<Uuid>,
+    pub(crate) role: String,
+    pub(crate) scope: String,
+    pub(crate) place_kind: Option<String>,
+    pub(crate) place_id: Option<Uuid>,
+    pub(crate) below: bool,
+    pub(crate) until: Option<Timestamp>,
+    pub(crate) given_by: Option<Id<Account>>,
+}
+
+/// [`Row`]s out of `roka_permissions.held`.
+pub(crate) const ROWS: &str = "json_agg(json_build_array(grant_id, as_id, role, scope, place_kind, place_id, below, until, given_by))";
 
 impl Permissions {
     pub fn new(
@@ -135,19 +153,19 @@ impl Permissions {
     /// What somebody holds, as three columns to stand in another's statement: `account` and `now` are SQL that give his id and
     /// the moment. [`Permissions::held_in`] reads them.
     pub fn columns(account: &str, now: &str) -> String {
-        let shared = format!(
-            "ARRAY(SELECT DISTINCT unnest(permissions) FROM roka.share WHERE account_id = {account} AND (until IS NULL OR until > {now}) AND NOT EXISTS (SELECT FROM roka_permissions.pause p WHERE p.account_id = {account} AND p.role IS NULL AND p.ended_at IS NULL AND (p.until IS NULL OR p.until > {now})))"
-        );
+        let shared = shared(&format!(
+            "account_id = {account} AND (until IS NULL OR until > {now}) AND NOT EXISTS (SELECT FROM roka_permissions.pause p WHERE p.account_id = {account} AND p.role IS NULL AND p.ended_at IS NULL AND (p.until IS NULL OR p.until > {now}))"
+        ));
         Self::those(account, now, "", &shared)
     }
     /// The same of one role alone, whose name is given by SQL too: without what was shared with him.
     pub(crate) fn columns_of(role: &str, account: &str, now: &str) -> String {
-        Self::those(account, now, &format!(" AND role = {role}"), "'{}'::text[]")
+        Self::those(account, now, &format!(" AND role = {role}"), "'{}'::json")
     }
     fn those(account: &str, now: &str, only: &str, shared: &str) -> String {
         format!(
             "(SELECT n FROM roka_permissions.version) AS version,
- (SELECT coalesce(json_agg(json_build_array(grant_id, as_id, role, scope, place_kind, place_id, below)), '[]') FROM roka_permissions.held({now}) WHERE account_id = {account}{only}) AS grants,
+ (SELECT coalesce({ROWS}, '[]') FROM roka_permissions.held({now}) WHERE account_id = {account}{only}) AS grants,
  {shared} AS shared"
         )
     }
@@ -173,7 +191,7 @@ impl Permissions {
         let rows = parts.into_iter().flat_map(|part| part.grants.0);
         let places = Arc::new(self.places.read_in(db).await?);
         let roles = self.all_roles_in(db, true).await?;
-        Ok(held_with(&roles, places, rows.collect(), Vec::new()))
+        Ok(held_with(&roles, places, rows.collect(), Shared::new()))
     }
 
     /// Whether all that `one` holds or will, the `other` holds now by grants of his own that end no earlier.
@@ -184,9 +202,10 @@ impl Permissions {
         one: Id<Account>,
         but: &[String],
     ) -> Result<bool> {
-        let sql = "SELECT until, json_agg(json_build_array(grant_id, as_id, role, scope, place_kind, place_id, below)) AS grants
-             FROM roka_permissions.held($2) WHERE account_id = $1 AND as_id IS NULL GROUP BY until";
-        let own: Vec<Part> = db.all(sql, &[&other, &db.now()]).await?;
+        let sql = format!(
+            "SELECT until, {ROWS} AS grants FROM roka_permissions.held($2) WHERE account_id = $1 AND as_id IS NULL GROUP BY until"
+        );
+        let own: Vec<Part> = db.all(&sql, &[&other, &db.now()]).await?;
         if own.iter().all(|part| part.until.is_none()) {
             return Ok(true);
         }
@@ -196,8 +215,13 @@ impl Permissions {
         Ok(parts.into_iter().all(|part| {
             let own = own.iter().filter(|own| own.lasts(part.until));
             let own = own.flat_map(|part| part.grants.0.iter().cloned()).collect();
-            let own = held_with(&in_use, places.clone(), own, Vec::new());
-            own.outranks(&held_with(&all, places.clone(), part.grants.0, Vec::new()))
+            let own = held_with(&in_use, places.clone(), own, Shared::new());
+            own.outranks(&held_with(
+                &all,
+                places.clone(),
+                part.grants.0,
+                Shared::new(),
+            ))
         }))
     }
 
@@ -210,11 +234,14 @@ impl Permissions {
         (kind, record): (&str, Uuid),
         until: Option<Timestamp>,
     ) -> Result<Caller> {
-        let sql = "SELECT (SELECT coalesce(json_agg(json_build_array(grant_id, as_id, role, scope, place_kind, place_id, below)), '[]')
+        let sql = format!(
+            "SELECT (SELECT coalesce({ROWS}, '[]')
                FROM roka_permissions.held($2) WHERE account_id = $1 AND as_id IS NULL AND (until IS NULL OR until >= $5)) AS grants,
-             ARRAY(SELECT DISTINCT unnest(permissions) FROM roka.share WHERE account_id = $1 AND kind = $3 AND record_id = $4 AND (until IS NULL OR until >= $5)) AS shared";
+             {} AS shared",
+            shared("account_id = $1 AND kind = $3 AND record_id = $4 AND (until IS NULL OR until >= $5)")
+        );
         let holds: Holds = db
-            .one(sql, &[&account, &db.now(), &kind, &record, &until])
+            .one(&sql, &[&account, &db.now(), &kind, &record, &until])
             .await?;
         let places = Arc::new(self.places.read_in(db).await?);
         Ok(Caller {
@@ -230,7 +257,7 @@ impl Permissions {
         account: Id<Account>,
         but: &[String],
     ) -> Result<Vec<Part>> {
-        let sql = "SELECT least(g.until, whose.until) AS until, json_agg(json_build_array(g.id, whose.as_id, g.role, g.scope, g.place_kind, g.place_id, g.below)) AS grants
+        let sql = "SELECT least(g.until, whose.until) AS until, json_agg(json_build_array(g.id, whose.as_id, g.role, g.scope, g.place_kind, g.place_id, g.below, least(g.until, whose.until), g.given_by)) AS grants
              FROM (SELECT $1::uuid AS account_id, NULL::uuid AS as_id, NULL::text[] AS roles, NULL::timestamptz AS until
                UNION ALL SELECT for_id, for_id, roles, until FROM roka_permissions.stand_in WHERE by_id = $1 AND ended_at IS NULL AND until > $2) whose
              JOIN roka_permissions.grant g ON g.account_id = whose.account_id AND (whose.roles IS NULL OR g.role = ANY (whose.roles))
@@ -240,7 +267,7 @@ impl Permissions {
 
     /// What he holds, out of the [`Permissions::columns`] of a row from `at` on.
     pub async fn held_in(&self, pool: &Pool, row: &tokio_postgres::Row, at: usize) -> Result<Held> {
-        let (version, Json(grants), shared): (i64, Json<Vec<Row>>, Vec<String>) =
+        let (version, Json(grants), Json(shared)): (i64, Json<Vec<Row>>, Json<Shared>) =
             (row.try_get(at)?, row.try_get(at + 1)?, row.try_get(at + 2)?);
         if grants.is_empty() && shared.is_empty() {
             return Ok(Held::default());
@@ -258,6 +285,7 @@ impl Permissions {
                 .filter(|p| p.held_in(kind) && (role.all || role.permissions.contains(p.name)));
             let role = RoleNow {
                 name: role.name.clone(),
+                title: role.title.clone(),
                 all: false,
                 permissions: here.map(|p| p.name.to_owned()).collect(),
             };
@@ -280,7 +308,7 @@ impl Permissions {
     ) -> Result<Roles> {
         let all: Vec<RoleRow> = db
             .all(
-                "SELECT name, everything, permissions FROM roka_permissions.role WHERE $1 OR disabled_at IS NULL",
+                "SELECT name, title, everything, permissions FROM roka_permissions.role WHERE $1 OR disabled_at IS NULL",
                 &[&out_of_use],
             )
             .await?;
@@ -289,6 +317,7 @@ impl Permissions {
             .map(|r| {
                 let role = RoleNow {
                     name: r.name,
+                    title: r.title,
                     all: r.everything,
                     permissions: r.permissions.into_iter().collect(),
                 };
@@ -301,6 +330,7 @@ impl Permissions {
 #[derive(Record)]
 struct RoleRow {
     name: String,
+    title: String,
     everything: bool,
     permissions: Vec<String>,
 }
@@ -327,31 +357,27 @@ impl Part {
 #[derive(Record)]
 pub(crate) struct Holds {
     pub(crate) grants: serde_json::Value,
-    pub(crate) shared: Vec<String>,
+    pub(crate) shared: Json<Shared>,
 }
 
 impl Holds {
     pub(crate) fn with(self, roles: &Roles, places: Arc<Places>) -> Result<Held> {
         let grants = serde_json::from_value(self.grants)?;
-        Ok(held_with(roles, places, grants, self.shared))
+        Ok(held_with(roles, places, grants, self.shared.0))
     }
 }
 
 /// What he holds by these grants and shares, with these roles and places.
-pub(crate) fn held_with(
-    roles: &Roles,
-    places: Arc<Places>,
-    all: Vec<Row>,
-    shared: Vec<String>,
-) -> Held {
+pub(crate) fn held_with(roles: &Roles, places: Arc<Places>, all: Vec<Row>, shared: Shared) -> Held {
     let mut own = Vec::new();
-    // In no order that hangs on chance: of several he stands in for, the same one is asked first each time.
+    // In no order that hangs on chance: those he stands in for are asked in the same one each time.
     let mut others: BTreeMap<Uuid, Vec<Grant>> = BTreeMap::new();
-    for (grant, as_id, role, scope, kind, id, below) in all {
-        let Some(InUse { role, placed }) = roles.get(&role) else {
+    for one in all {
+        let Some(InUse { role, placed }) = roles.get(&one.role) else {
             continue;
         };
-        let scope = match (scope.as_str(), kind, id) {
+        let below = one.below;
+        let scope = match (one.scope.as_str(), one.place_kind, one.place_id) {
             ("everything", _, _) => Scope::Everything,
             ("own", _, _) => Scope::Own,
             (_, Some(kind), Some(id)) => Scope::Place { kind, id, below },
@@ -366,11 +392,13 @@ pub(crate) fn held_with(
             Scope::Everything | Scope::Own => role,
         };
         let grant = Grant {
-            id: grant,
+            id: one.grant,
             role: role.clone(),
             scope,
+            until: one.until,
+            given_by: one.given_by,
         };
-        match as_id {
+        match one.as_id {
             None => own.push(grant),
             Some(other) => others.entry(other).or_default().push(grant),
         }
@@ -395,14 +423,15 @@ impl Permissions {
         }
         let db = pool.get().await?;
         // The version first: a role that changes in between is read again at the next request.
-        let sql = "SELECT (SELECT n FROM roka_permissions.version), name, everything, permissions FROM roka_permissions.role WHERE disabled_at IS NULL";
+        let sql = "SELECT (SELECT n FROM roka_permissions.version), name, title, everything, permissions FROM roka_permissions.role WHERE disabled_at IS NULL";
         let (mut read, mut roles) = (version, Roles::new());
         for row in roka_database::rows(&db, sql, &[]).await? {
             read = row.try_get(0)?;
             let role = RoleNow {
                 name: row.try_get(1)?,
-                all: row.try_get(2)?,
-                permissions: row.try_get::<_, Vec<String>>(3)?.into_iter().collect(),
+                title: row.try_get(2)?,
+                all: row.try_get(3)?,
+                permissions: row.try_get::<_, Vec<String>>(4)?.into_iter().collect(),
             };
             roles.insert(role.name.clone(), self.in_use(role));
         }

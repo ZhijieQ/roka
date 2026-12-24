@@ -14,3 +14,6 @@ roka = { workspace = true, features = ["assistants"] }
 serde.workspace = true
 tokio.workspace = true
 roka-hack = { version = "0.1", path = "../../crates/roka-hack" }
+
+[dev-dependencies]
+roka-testing.workspace = true

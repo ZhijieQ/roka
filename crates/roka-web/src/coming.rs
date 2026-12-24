@@ -66,6 +66,22 @@ struct State {
 }
 
 impl Coming {
+    /// What the program asks itself, for an answer that is sent live: in a place as any other's. None where too much is worked on.
+    pub(crate) async fn within(gate: &Arc<Gate>, kept: &Arc<Semaphore>) -> Option<Arc<Self>> {
+        let coming = Self::new(gate, kept, What::Look);
+        coming.enter().await.ok()?;
+        Some(Arc::new(coming))
+    }
+    fn new(gate: &Arc<Gate>, kept: &Arc<Semaphore>, what: What) -> Self {
+        Self {
+            begun: Instant::now(),
+            gate: gate.clone(),
+            what,
+            kept: kept.clone(),
+            state: Mutex::default(),
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -201,13 +217,7 @@ pub(crate) async fn worked_on<F: Future<Output = Response>>(
     mut request: Request,
     work: impl FnOnce(Request) -> F,
 ) -> Response {
-    let coming = Arc::new(Coming {
-        begun: Instant::now(),
-        gate: gate.clone(),
-        what,
-        kept: kept.clone(),
-        state: Mutex::default(),
-    });
+    let coming = Arc::new(Coming::new(gate, kept, what));
     if let Err(why) = coming.enter().await {
         return refused(why);
     }

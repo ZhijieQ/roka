@@ -82,7 +82,11 @@ struct Approve {
     exempt: Option<bool>,
 }
 
-async fn approve(tx: Tx, Path(id): Path<Id<Claim>>, Json(input): Json<Approve>) -> Result<()> {
+async fn approve(
+    tx: Tx,
+    Path(id): Path<Id<Claim>>,
+    Json(input): Json<Approve>,
+) -> Result<Json<Opened<Claim>>> {
     let operation = approving().given(input.exempt.map(|_| "exempt"));
     let mut it = tx.lock(id, operation).await?;
     it.state = State::Approved;
@@ -90,7 +94,8 @@ async fn approve(tx: Tx, Path(id): Path<Id<Claim>>, Json(input): Json<Approve>) 
     let right = tx.by_right(id);
     it.approved_as = right.of;
     it.approved_through = right.grants;
-    tx.save(&mut it).await
+    tx.save(&mut it).await?;
+    tx.open(id).await.map(Json)
 }
 
 #[derive(Deserialize, Schema)]
@@ -666,11 +671,11 @@ async fn at_once_and_after_a_restart_it_is_as_it_was_said() {
     assert_eq!(waiting(&there).await.len(), 8);
     let both = at_once(&ann, [&ben, &there], &it, &ids).await;
     assert!(
-        both.iter().all(|status| [204, 404].contains(status)),
+        both.iter().all(|status| [200, 404].contains(status)),
         "{both:?}"
     );
     let sql = "SELECT count(*) FROM through.claim WHERE state = 'approved'";
-    let done = both.iter().filter(|status| **status == 204).count();
+    let done = both.iter().filter(|status| **status == 200).count();
     assert_eq!(
         app.sql::<i64>(sql, &[]).await,
         [i64::try_from(done).unwrap()]

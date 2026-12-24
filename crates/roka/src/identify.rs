@@ -188,8 +188,9 @@ impl roka_core::Callers for Holders {
         &'a self,
         cx: &'a Context,
         account: roka_core::Id<roka_core::Account>,
+        since: jiff::Timestamp,
     ) -> BoxFuture<'a, Result<Option<jiff::Timestamp>>> {
-        Box::pin(Permissions::changes_at(cx, account))
+        Box::pin(Permissions::changes_at(cx, account, since))
     }
 
     fn knows(&self, permission: &str) -> bool {

@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::{net::IpAddr, sync::Arc};
 
 use axum::{
     body::Body,
@@ -7,12 +7,16 @@ use axum::{
 use roka::visitor::{Answered, Asked, Visitor};
 use serde_json::Value;
 
-use crate::{TestApp, on_heap};
+use crate::{TestApp, on_heap, sessions::Sessions};
 
 /// Somebody who uses the system, as a browser or a program does: with the cookie he was given, or his key, from an address of his
 /// own. Each request that changes something comes with a new `Idempotency-Key`.
 #[derive(Clone)]
-pub struct Client(Visitor);
+pub struct Client {
+    by: Visitor,
+    /// Those who are signed in here stay so while the clock is turned.
+    sessions: Arc<Sessions>,
+}
 
 /// What came back.
 #[derive(Clone, Debug)]
@@ -55,33 +59,38 @@ impl Answer {
 impl Client {
     pub(crate) fn new(app: &TestApp) -> Self {
         let n: [u8; 3] = rand_bytes();
-        Self(Visitor::new(
-            app.router(),
-            IpAddr::from([10, n[0], n[1], n[2]]),
-        ))
+        Self {
+            by: Visitor::new(app.router(), IpAddr::from([10, n[0], n[1], n[2]])),
+            sessions: app.sessions.clone(),
+        }
     }
 
     /// The same at another key: a program.
     #[must_use]
     pub fn with_key(self, key: &str) -> Self {
-        Self(self.0.with_key(key))
+        let by = self.by.with_key(key);
+        Self { by, ..self }
     }
 
     /// The same, with a header a proxy in front adds to every request.
     #[must_use]
     pub fn with_header(self, name: &str, value: &str) -> Self {
-        Self(self.0.with_header(name, value))
+        let by = self.by.with_header(name, value);
+        Self { by, ..self }
     }
 
     /// Another browser with what this one keeps now: one that stole it.
     #[must_use]
     pub fn copied(&self) -> Self {
-        Self(self.0.copied())
+        Self {
+            by: self.by.copied(),
+            sessions: self.sessions.clone(),
+        }
     }
 
     /// The cookie of his session, as a browser sends it.
     pub fn cookie(&self) -> Option<String> {
-        let kept = self.0.cookie("__Host-session")?;
+        let kept = self.by.cookie("__Host-session")?;
         Some(format!("__Host-session={kept}"))
     }
 
@@ -136,7 +145,8 @@ impl Client {
             key: None,
             live: true,
         };
-        let answer = self.0.open(asked).await.unwrap();
+        self.sessions.keep_up().await;
+        let answer = self.by.open(asked).await.unwrap();
         assert_eq!(answer.status(), 200);
         Live {
             body: answer.into_body().into_data_stream(),
@@ -201,7 +211,8 @@ impl Client {
             key,
             live: false,
         };
-        on_heap(|| self.0.ask(asked)).await.unwrap()
+        self.sessions.keep_up().await;
+        on_heap(|| self.by.ask(asked)).await.unwrap()
     }
 }
 

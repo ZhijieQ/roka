@@ -38,6 +38,11 @@ pub trait Resource: Record + serde::Serialize {
     }
     /// Who sees it. For all others it is not there.
     fn visible() -> Rule<Self>;
+    /// What one is called where another record names it ([`crate::Ref`]): `Some(Store::name.into())`. None: it is named by nothing
+    /// that is answered.
+    fn label() -> Option<crate::Label<Self>> {
+        None
+    }
     /// Fields that not everybody who sees it sees whole: `hidden`, `covered`.
     fn fields_seen() -> Vec<crate::FieldRule<Self>> {
         Vec::new()
@@ -128,6 +133,12 @@ pub struct Rule<T> {
     found: Vec<(&'static str, &'static str)>,
     /// The columns of this kind it looks at: what has to be kept of one that goes for the rule to be asked of it afterwards.
     reads: Vec<&'static str>,
+    /// Those of them it holds to one value: beside each other in an index, what comes behind them there is still in order.
+    held: Vec<&'static str>,
+    /// It is, or has in it, SQL of one's own that does not say what it looks at ([`Rule::looks_up`]).
+    untold: bool,
+    /// The columns of this kind that say it is the caller's own: whoever has few of many finds them by an index that begins with it.
+    own: Vec<&'static str>,
     /// A mistake in how it was made (it comes back to itself through [`through`]): it lets nobody, and the program does not
     /// start.
     broken: Option<String>,
@@ -207,10 +218,14 @@ impl<T> Rule<T> {
         says: impl Fn(&mut Asked<'_>) -> String + Send + Sync + 'static,
     ) -> Self {
         // It is put beside others: what it says stays together.
-        Self::made(needs, move |asked| match says(asked) {
+        let made = Self::made(needs, move |asked| match says(asked) {
             decided if decided == YES || decided == NO => decided,
             said => format!("({said})"),
-        })
+        });
+        Self {
+            untold: true,
+            ..made
+        }
     }
     fn made(
         needs: Vec<Permission>,
@@ -223,6 +238,9 @@ impl<T> Rule<T> {
             searched: Vec::new(),
             found: Vec::new(),
             reads: Vec::new(),
+            held: Vec::new(),
+            untold: false,
+            own: Vec::new(),
             broken: None,
             of: std::marker::PhantomData,
         }
@@ -234,6 +252,11 @@ impl<T> Rule<T> {
         self.reads.extend(columns);
         self
     }
+    /// It is so only of one value of these columns.
+    fn holding(mut self, columns: impl IntoIterator<Item = &'static str> + Clone) -> Self {
+        self.held.extend(columns.clone());
+        self.reading(columns)
+    }
     fn searching(
         mut self,
         columns: impl IntoIterator<Item = (&'static str, &'static str)>,
@@ -244,6 +267,7 @@ impl<T> Rule<T> {
     /// Of one written in SQL ([`Rule::new`]): it finds rows of this table by this column, which needs an index that begins with it.
     #[must_use]
     pub fn looks_up(mut self, table: &'static str, column: &'static str) -> Self {
+        self.untold = false;
         self.found.push((table, column));
         self.searching([(table, column)])
     }
@@ -254,6 +278,10 @@ impl<T> Rule<T> {
     /// It asks for no right.
     pub(crate) fn is_open(&self) -> bool {
         self.needs.is_empty() && self.via.is_empty()
+    }
+    /// Whether it asks anything of who is calling: a right, or that it is his own.
+    pub(crate) fn asks(&self) -> bool {
+        !self.is_open() || !self.own.is_empty()
     }
     /// Whose rights it is asked by, one after the other: the caller's own, and where it asks for any, those of each he stands in for.
     pub(crate) fn turns<'a>(
@@ -317,9 +345,26 @@ impl<T> Rule<T> {
     pub(crate) fn found(&self) -> &[(&'static str, &'static str)] {
         &self.found
     }
+    /// What a rule that says who sees a kind wants an index for: (table, column). Beside what it looks up elsewhere it is whose they
+    /// are: a list of his own would read those of everybody.
+    pub(crate) fn wants(&self) -> Vec<(&'static str, &'static str)>
+    where
+        T: Resource,
+    {
+        let own = self.own.iter().map(|column| (T::TABLE, *column));
+        self.searched.iter().copied().chain(own).collect()
+    }
     /// The columns of this kind it looks at, each once.
     pub(crate) fn reads(&self) -> &[&'static str] {
         &self.reads
+    }
+    /// Those of them of which it lets only one value, each once.
+    pub(crate) fn held(&self) -> &[&'static str] {
+        &self.held
+    }
+    /// It looks at something by SQL of one's own, and nothing in it says at what.
+    pub(crate) fn is_untold(&self) -> bool {
+        self.untold && self.reads.is_empty() && self.found.is_empty()
     }
     /// What is wrong with how it was made, if anything: the program does not start with it.
     pub fn broken(&self) -> Option<&str> {
@@ -353,6 +398,7 @@ impl<T> Rule<T> {
     }
 }
 
+const AND: &str = " AND ";
 pub(crate) const YES: &str = "true";
 pub(crate) const NO: &str = "false";
 
@@ -403,6 +449,18 @@ fn joined<T: 'static>(
     let mut reads: Vec<_> = rules.iter().flat_map(|r| r.reads.iter().copied()).collect();
     reads.sort_unstable();
     reads.dedup();
+    // Of several of which one is enough, none holds for all of them.
+    let mut held: Vec<_> = if word == AND || rules.len() == 1 {
+        rules.iter().flat_map(|r| r.held.iter().copied()).collect()
+    } else {
+        Vec::new()
+    };
+    held.sort_unstable();
+    held.dedup();
+    let untold = rules.iter().any(|r| r.untold);
+    let mut own: Vec<_> = rules.iter().flat_map(|r| r.own.iter().copied()).collect();
+    own.sort_unstable();
+    own.dedup();
     // One part that cannot be made makes the whole fail where it is asked: no other part may decide it away into a silent no.
     if let Some(said) = rules.iter().find_map(|r| r.broken.clone()) {
         return broken(said);
@@ -428,6 +486,9 @@ fn joined<T: 'static>(
     joined.searched = searched;
     joined.found = found;
     joined.reads = reads;
+    joined.held = held;
+    joined.untold = untold;
+    joined.own = own;
     joined
 }
 
@@ -437,7 +498,7 @@ pub fn any<T: 'static>(rules: impl IntoIterator<Item = Rule<T>>) -> Rule<T> {
 }
 /// All of them have to hold.
 pub fn all<T: 'static>(rules: impl IntoIterator<Item = Rule<T>>) -> Rule<T> {
-    joined(rules, (" AND ", NO, YES))
+    joined(rules, (AND, NO, YES))
 }
 pub fn anyone<T>() -> Rule<T> {
     Rule::plain(|_| YES.to_owned())
@@ -452,7 +513,7 @@ pub fn not<T: 'static>(rule: Rule<T>) -> Rule<T> {
     if let Some(said) = rule.broken {
         return broken(said);
     }
-    let (searched, found, reads) = (rule.searched, rule.found, rule.reads);
+    let (searched, found, reads, untold) = (rule.searched, rule.found, rule.reads, rule.untold);
     let says = rule.says;
     let mut other = Rule::plain(move |asked| {
         asked.denied = !asked.denied;
@@ -467,10 +528,11 @@ pub fn not<T: 'static>(rule: Rule<T>) -> Rule<T> {
     other.searched = searched;
     other.found = found;
     other.reads = reads;
+    other.untold = untold;
     other
 }
 
-/// One of its parts ([`Part`]) is so: the orders with a line of a product, `having(Line::product_id.is(id))`. The parts' table
+/// One of its parts ([`Part`]) is so: the orders with a line of a product, `having(Line::product.is(id))`. The parts' table
 /// needs an index that begins with the column of the record, as it does to read them.
 pub fn having<P: Part>(rule: Rule<P>) -> Rule<P::Of> {
     let alias = format!("part_{}", P::TABLE.replace('.', "_"));
@@ -522,18 +584,23 @@ fn in_rows<T, O>(
     seen.via = [rule.needs, rule.via].concat();
     seen.searched = rule.searched;
     seen.found = rule.found;
+    seen.untold = rule.untold;
     seen.found
         .extend(rule.reads.iter().map(|column| (table, *column)));
     seen
 }
 
-/// It is the caller's own.
+/// It is the caller's own. Where it says who sees a kind ([`Resource::visible`]), the column of the owner needs an index that begins
+/// with it: the program will not start without one.
 pub fn owned<T: Resource>() -> Rule<T> {
-    Rule::plain(|asked| match T::owner() {
-        Some(owner) => asked.is_he(owner.name),
+    let owner = T::owner().map(|owner| owner.name);
+    let mut rule = Rule::plain(move |asked| match owner {
+        Some(owner) => asked.is_he(owner),
         None => NO.to_owned(),
     })
-    .reading(T::owner().map(|owner| owner.name))
+    .holding(owner);
+    rule.own.extend(owner);
+    rule
 }
 
 /// It holds by what is the caller's own, not by standing in for somebody: for what nobody is to do as another, such as giving a third
@@ -704,13 +771,15 @@ fn broken<T>(said: String) -> Rule<T> {
 }
 
 impl<T, V> Column<T, V> {
-    /// It is the caller himself.
+    /// It is the caller himself. In [`Resource::visible`] the column needs an index that begins with it, as with [`owned`].
     pub fn is_caller(self) -> Rule<T>
     where
         V: Into<Option<Id<Account>>>,
     {
         let name = self.name;
-        Rule::plain(move |asked| asked.is_he(name)).reading([name])
+        let mut rule = Rule::plain(move |asked| asked.is_he(name)).holding([name]);
+        rule.own.push(name);
+        rule
     }
 }
 
@@ -718,7 +787,12 @@ impl<T, V> Column<T, V> {
 /// hangs on the language. A field that is empty is none of what it is compared with.
 impl<T: 'static, V: Field + Clone + Send + Sync + 'static> Column<T, V> {
     pub fn is(self, value: impl Into<V>) -> Rule<T> {
-        self.compared("=", value.into())
+        let name = self.name;
+        // Money is held to its currency and its amount, a quantity to its unit: those are two columns.
+        let alone = self.columns().len() == 1;
+        let mut rule = self.compared("=", value.into());
+        rule.held.extend(alone.then_some(name));
+        rule
     }
     pub fn is_one_of(self, values: impl IntoIterator<Item = impl Into<V>>) -> Rule<T> {
         let values: Vec<V> = values.into_iter().map(Into::into).collect();

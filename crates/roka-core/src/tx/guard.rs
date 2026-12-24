@@ -3,7 +3,7 @@
 
 use anyhow::anyhow;
 
-use crate::{Kinds, Reader, Result};
+use crate::{Kind, Kinds, Reader, Result};
 
 impl Reader {
     /// A statement of one's own names no table of a [`Resource`](crate::Resource), but the one it is about (`all_visible`).
@@ -26,6 +26,16 @@ impl Kinds {
     /// The tables of kinds and of their parts that a statement names.
     pub(crate) fn tables_in(&self, sql: &str) -> Vec<String> {
         tables(sql).filter(|table| self.has_table(table)).collect()
+    }
+    /// The kinds whose tables, or tables of whose parts, a statement names.
+    pub(super) fn kinds_in(&self, sql: &str) -> Vec<&'static str> {
+        let of = |table: String| {
+            let part = self.parts().find(|part| part.table == table);
+            let its =
+                |kind: &&Kind| kind.table == table || part.is_some_and(|part| part.of == kind.name);
+            self.all().find(its).map(|kind| kind.name)
+        };
+        tables(sql).filter_map(of).collect()
     }
 }
 

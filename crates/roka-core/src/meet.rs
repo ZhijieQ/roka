@@ -223,6 +223,13 @@ tokio::task_local! {
     static TELLING: Vec<&'static str>;
 }
 
+/// Whether this is what a module does when it hears what another tells.
+pub(crate) fn is_telling() -> bool {
+    TELLING
+        .try_with(|telling| !telling.is_empty())
+        .unwrap_or(false)
+}
+
 impl Tx {
     /// Tells what happened, here and now, in this transaction: each module that hears it ([`Meets`]) does its part before this
     /// goes on, one after the other in the order of the modules, as whoever is calling. Where one refuses, all of this is refused.

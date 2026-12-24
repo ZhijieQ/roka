@@ -231,12 +231,18 @@ impl Resource for Handed {
     fn visible() -> Rule<Self> {
         Handed::name.is("mine")
     }
+    fn operations() -> Vec<Operation<Self>> {
+        vec![handing()]
+    }
+}
+fn handing() -> Operation<Handed> {
+    Operation::new("hand", anyone())
 }
 
 #[tokio::test]
 async fn what_is_done_and_not_his_to_see_any_more_is_answered_with_nothing() {
     let hand = async |tx: Tx, Path(id): Path<Id<Handed>>, Json(to): Json<Renamed>| {
-        let mut it: Handed = tx.lock(id, Operation::new("hand", anyone())).await?;
+        let mut it: Handed = tx.lock(id, handing()).await?;
         it.name = to.name;
         tx.save(&mut it).await?;
         Ok(tx.open_maybe(id).await?.map(Json))

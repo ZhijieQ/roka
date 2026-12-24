@@ -2,10 +2,11 @@
 //! changed while the system runs; a [`Grant`] gives somebody a role within a [`Scope`]. What is not granted is not allowed.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
 };
 
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{Account, Id, Places, Topic};
@@ -51,6 +52,10 @@ impl Permission {
             places: HeldIn::Any,
             ..self
         }
+    }
+    /// Whether it cannot be held in any one place: who holds it, holds it over everything.
+    pub fn is_in_no_place(&self) -> bool {
+        matches!(self.places, HeldIn::None)
     }
     /// Whether it can be held in places of this kind.
     pub fn held_in(&self, kind: &str) -> bool {
@@ -199,6 +204,8 @@ impl From<PlaceAt> for Scope {
 #[derive(Clone, Debug, Default)]
 pub struct RoleNow {
     pub name: String,
+    /// What it is called.
+    pub title: String,
     /// All there are, and those still to come.
     pub all: bool,
     pub permissions: BTreeSet<String>,
@@ -211,21 +218,25 @@ pub struct Grant {
     pub id: Id<Grant>,
     pub role: Arc<RoleNow>,
     pub scope: Scope,
+    /// Until when; none: until it is taken back.
+    pub until: Option<Timestamp>,
+    /// None: the system.
+    pub given_by: Option<Id<Account>>,
 }
 
 /// All that somebody may do, as it is at this request.
 #[derive(Clone, Default)]
 pub struct Held {
-    grants: Vec<Grant>,
+    pub(crate) grants: Vec<Grant>,
     places: Arc<Places>,
     /// With a key that is only for some things, no more than these.
-    only: Option<Arc<BTreeSet<String>>>,
-    /// What he may do with some record or other that was shared with him.
-    shared: BTreeSet<String>,
+    pub(crate) only: Option<Arc<BTreeSet<String>>>,
+    /// What he may do with some record or other that was shared with him, and a mark of with which: another where these are others.
+    pub(crate) shared: BTreeMap<String, String>,
     /// How far each permission goes, once it was asked: a request asks the same of every kind and every operation.
     reached: Arc<Mutex<HashMap<String, Arc<Reach>>>>,
     /// Those he stands in for now. What else is said here of what he holds is of what is his own.
-    stands_for: Arc<Vec<StandsFor>>,
+    pub(crate) stands_for: Arc<Vec<StandsFor>>,
 }
 
 /// Somebody who is stood in for, with what he holds by the roles that are for the one who stands in.
@@ -233,16 +244,6 @@ pub struct Held {
 pub struct StandsFor {
     pub account: Id<Account>,
     pub held: Held,
-}
-
-/// By what right something was done ([`crate::Tx::by_right`]): to be kept with it, for who asks later why he could.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct ByRight {
-    /// Of whom, where it was by the right of somebody he stands in for; none: by his own.
-    pub of: Option<Id<Account>>,
-    /// The grant that let it be: the nearest where more than one would have. Several where no single one would, or where it was not asked
-    /// over what. None where it was by no grant: over what is his own, by what was shared with him, or for the system.
-    pub grants: Vec<Id<Grant>>,
 }
 
 impl std::fmt::Debug for Held {
@@ -304,7 +305,7 @@ impl Held {
             grants,
             places,
             only: None,
-            shared: BTreeSet::new(),
+            shared: BTreeMap::new(),
             reached: Arc::default(),
             stands_for: Arc::default(),
         }
@@ -329,10 +330,11 @@ impl Held {
             ..self
         }
     }
+    /// By permission a mark of the records that were shared with him for it.
     #[must_use]
-    pub fn with_shared(self, permissions: impl IntoIterator<Item = String>) -> Self {
+    pub fn with_shared(self, permissions: BTreeMap<String, String>) -> Self {
         Self {
-            shared: permissions.into_iter().collect(),
+            shared: permissions,
             ..self
         }
     }
@@ -345,8 +347,7 @@ impl Held {
         }
     }
 
-    /// The grants that give any of these, the nearest first: in a place, over what is his own, over everything; of those alike, the one that
-    /// was given first.
+    /// The grants that give any of these, as they were given: in an order that stays while a statement is under way.
     pub(crate) fn giving(&self, permissions: &[Permission]) -> Vec<&Grant> {
         let gives = |grant: &&Grant| {
             permissions.iter().any(|one| {
@@ -354,20 +355,13 @@ impl Held {
             })
         };
         let mut all: Vec<_> = self.grants.iter().filter(gives).collect();
-        all.sort_by_key(|grant| {
-            let far = match grant.scope {
-                Scope::Place { .. } => 0,
-                Scope::Own => 1,
-                Scope::Everything => 2,
-            };
-            (far, grant.id.uuid())
-        });
+        all.sort_unstable_by_key(|grant| grant.id.uuid());
         all
     }
     /// He with this grant alone; with none, what was shared with him.
     pub(crate) fn by(&self, one: Option<&Grant>) -> Self {
         let shared = match one {
-            Some(_) => BTreeSet::new(),
+            Some(_) => BTreeMap::new(),
             None => self.shared.clone(),
         };
         Self {
@@ -389,7 +383,15 @@ impl Held {
 
     /// Whether some record or other was shared with him for this, and is open to him with this key.
     pub(crate) fn shared(&self, permission: &str) -> bool {
-        self.shared.contains(permission) && self.lets(permission)
+        self.shared.contains_key(permission) && self.lets(permission)
+    }
+
+    /// How many places a grant in one of them goes over.
+    pub(crate) fn how_many(&self, kind: &str, id: Uuid, below: bool) -> usize {
+        match below {
+            true => self.places.within(kind, id).len(),
+            false => 1,
+        }
     }
 
     /// Each grant is weighed whole, its role with its scope; what they give together is all of it.
@@ -518,7 +520,7 @@ impl Held {
     /// Whether he holds it over anything at all.
     pub fn has(&self, permission: &str) -> bool {
         self.lets(permission)
-            && (self.shared.contains(permission)
+            && (self.shared.contains_key(permission)
                 || self
                     .grants
                     .iter()

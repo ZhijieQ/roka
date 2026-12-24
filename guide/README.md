@@ -78,6 +78,23 @@ pub fn module() -> Module {
 5. The module into `app()`; `check` says what does not fit.
 6. A test of it from outside, as below.
 
+## What says that something is written wrongly
+
+What would go wrong in silence is told as early as it can be: by the compiler; at the start, all at once, with what is lacking (`check` and every test
+say it too); else where it is done, by a request that fails (500, with the reason under `cause` and in the log) and leaves nothing behind. This last is
+looked for in development and in tests only: production loses no time on it, and goes on.
+
+| Written wrongly | Told where |
+| --- | --- |
+| a setting is read that no module names | it is read, in production too |
+| a notice or a letter without a text in one of the languages | it is sent; of a notice at the start, where another language has it |
+| a lock for an operation the kind does not name | it is locked |
+| a record is locked, and neither saved nor deleted nor said to be `tx.unchanged(&it)` | before it is committed: what was changed of it would be lost |
+| a record of a kind with `places()` is made, and nobody asked whether the caller may in that place | it is made. A permission held in no place, asked by the route or by `require_…`, is asked for all. Not where he is its `owner()`, nor what follows by itself (`whenever`, `hears`), nor what is the place itself |
+| a `.live()` answer reads a kind by SQL of your own without watching it, or watches nothing | the page gets the error as `end` |
+| `watch` or `changed` of a name that is no kind, no place and in no `Module::topics` | the same; `changed` where it is said |
+| a deadline changes a kind that is not in its `OVER`, or that it was started without `.also(…)` | where it is reached |
+
 ## A database to look at
 
 `.seed("demo", demo::demo)` in the system, and `seed demo` on the command line fills a new database. It does what people would have done, by the
@@ -98,6 +115,8 @@ pub async fn demo(seed: Seeding) -> Result<()> {
 - `seed.admin()` may do all, `seed.grant(&ann, "clerk", Some(("store", &store["id"])))` gives a role. Where a module makes the account itself,
   `seed.who(&id, "ann")` is the one it is of. What is refused ends the seed and says who asked for what.
 - Each has a password, the same for all, which the command says at the end; it comes out of the keys of the deployment.
+- What is due by the clock counts from the earliest moment `seed.at` went to: a round of every night has all the nights since, by the command and in a
+  test alike.
 - Done once: again it does nothing. One that broke off begins on a new database.
 - Never in production, and not where people have accounts that no seed made. Mail is not sent.
 - A test runs it too, so that it follows the system: `app.program.seed("demo").await`.
@@ -124,27 +143,31 @@ async fn an_order_is_refunded_once() {
 | --- | --- |
 | be somebody | `app.person(login)`, by a name or a mail address; `app.anyone()`, not signed in; `app.sign_up(email)`, where anyone may sign up; `app.program(name)` gives a client and its account; `app.admin()` lends one: `.clone()` keeps it |
 | ask | `get`, `post`, `put`, `patch`, `delete`, `upload`, `live`; `post_with_key(path, body, key)` for the same request again; of the answer `ok()` gives the JSON, `refused(status, code)` holds it to that, `code()` |
-| let time pass | `app.now()`; `app.later(SignedDuration::from_mins(45))`, which waits for nothing; then `app.rounds().await` for what the clock does and `app.work().await` for the tasks |
+| let time pass | `app.now()`; `app.later(SignedDuration::from_mins(45))`, which waits for nothing and leaves everybody signed in; `app.away(…)`, where nobody was there and sessions end; then `app.rounds().await` for what the clock does and `app.work().await` for the tasks |
 | see what went out | `app.mails()`, `app.link_to(address)`; `Receiver` stands for another system, `Company` for a login elsewhere, `Device` for passkeys |
+| be another system that sends here (`Verify::StandardWebhooks`) | `let bank = app.source("payments", &["cashier"]).await`, whose account holds these roles; `bank.says("msg_1", json!({"order": id})).await`, then `app.work().await`. In one place only: `app.grant(&bank.account.to_string(), …)` |
 | look into the database | `app.sql(sql, &[])`; `app.trips()` counts the trips to it |
 | ask every route as a stranger | `app.strangers(…)`, below |
 | go on from one state many times | `app.leave()`, then `again` on what it gives |
 
-Every module with an address that names a record has a test in which somebody without any right asks them all:
+The log goes to where a failed test shows it; with RUST_LOG set to warn what went well is left out. `cargo doc -p roka-testing` runs in a clone of this repository, not in the system's own folder.
+
+Every module with an address that names a record, or a route that is sent ids of records, has a test in which somebody without any right asks them all:
 
 ```rust
 let found = app
     .strangers(
         &stranger,
-        &[&order, &store],                                                       // ids: each is put into every address
-        &[("PUT", "/api/orders/{id}/address", json!({"address": "9 Road"}))],    // bodies that pass the checks; else {}
+        &[&order, &store],                                     // ids: each is put into every address, and into every body that has one of its kind
+        &[("PUT", "/api/products/{id}", json!({"sku": "A-1"}))], // what of a body cannot be made from its description
         &["1 High Street"],                                                      // texts of the records no answer may hold
     )
     .await;
-assert_eq!(found.let_in, ["GET /api/stores/{id} 200"]);
+assert_eq!(found.let_in, ["GET /api/stores/{id} 200", "POST /api/orders 201"]);
 assert!(found.not_reached.is_empty(), "{:?}", found.not_reached);
 ```
 
 - `let_in` holds what did as asked or told of the record: exactly what everybody may, named in the test; empty where there is none.
 - `not_reached` was refused before anything was learnt (400, 422, 409, 500): empty; give those a body that is right.
+- Not asked: ids after a `?`, and an address of his own with somebody else's record in the body. A route with such has a test of its own.
 - `not_given` are the tables no record was given of. The answers about them say nothing: give one, or say in the test why not.

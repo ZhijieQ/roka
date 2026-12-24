@@ -723,12 +723,12 @@ async fn an_order_and_a_list_cost_few_trips_to_the_database_however_much_there_i
         costs.push((placed, app.trips() - before));
     }
     // Counted for the whole process: nextest runs each test in one of its own.
-    // Who is calling (1); the beginning, the key and the goods, locked (1); their stock, each in its history (1); the order and
+    // Who is calling (1); the beginning, the key and what the form lets be chosen (1); the goods, locked (1); their stock, each in its history (1); the order and
     // its lines, sent together (1, or 2 where the first is answered before the second goes out);
     // the audit, the answer and the commit (1). A list: who is calling, and count and page together.
     for (placed, listed) in costs {
         assert!(
-            (5..=6).contains(&placed) && listed == 2,
+            (6..=7).contains(&placed) && listed == 2,
             "{placed} {listed}"
         );
     }
@@ -754,8 +754,8 @@ async fn an_order_of_many_lines_costs_no_more_trips_than_one_of_two() {
         let before = app.trips();
         let order = json!({"store_id": store, "lines": lines, "address": "1 High Street"});
         let order = bob.post("/api/orders", order).await.ok();
-        // The order and its lines go out together, in one trip or two.
-        let placed = (app.trips() - before).max(6);
+        // The order and its lines go out together, in one trip or two; what all the products are called comes in one more.
+        let placed = (app.trips() - before).max(8);
         app.hears(&app).await;
         let before = app.trips();
         let cancel = format!(
@@ -938,9 +938,18 @@ async fn a_store_sets_how_much_one_order_may_have() {
     let most = "/api/settings/orders.most_items";
     let here = format!("{most}?place_kind=store&place_id={store}");
     manager.put(&here, json!({"value": 2})).await.ok();
-    bob.post("/api/orders", order(&store, &product, 3))
-        .await
-        .refused(422, "too_many_items");
+    // One line alone is more than its form offers; two together are more than the whole order may have.
+    let no = bob.post("/api/orders", order(&store, &product, 3)).await;
+    no.refused(422, "input_invalid");
+    let most_of_it =
+        json!([{"field": "lines.0.quantity", "code": "too_large", "values": {"most": 2}}]);
+    assert_eq!(no.body["faults"], most_of_it);
+    let mut two = order(&store, &product, 2);
+    let line = two["lines"][0].clone();
+    two["lines"].as_array_mut().unwrap().push(line);
+    let no = bob.post("/api/orders", two).await;
+    no.refused(422, "too_many_items");
+    assert_eq!(no.body["values"], json!({"most": 2}));
     bob.post("/api/orders", order(&other_store, &other_product, 3))
         .await
         .ok();
@@ -1666,11 +1675,7 @@ async fn a_stranger_asking_every_route_about_others_records_learns_nothing() {
     let stranger = app.sign_up("eve@example.com").await;
     let mine = json!({"name": "Mine now", "price": {"amount": 1, "currency": "EUR"}, "stock": 1, "published": true});
     let bodies = [
-        (
-            "PUT",
-            "/api/orders/{id}/address",
-            json!({"address": "9 Other Road"}),
-        ),
+        ("POST", "/api/orders", order(&other_store, &product, 1)),
         ("POST", "/api/stores/{store}/products", mine.clone()),
         ("PUT", "/api/products/{id}", mine),
     ];
@@ -1682,8 +1687,9 @@ async fn a_stranger_asking_every_route_about_others_records_learns_nothing() {
             &["1 High Street", "Hidden tea"],
         )
         .await;
-    // Everybody sees the stores, to buy there; nobody but its manager puts anything in.
-    assert_eq!(found.let_in, ["GET /api/stores/{id} 200"]);
+    // Everybody sees the stores, and buys there; nobody but its manager puts anything in.
+    let everybodys = ["GET /api/stores/{id} 200", "POST /api/orders 201"];
+    assert_eq!(found.let_in, everybodys);
     assert!(found.not_reached.is_empty(), "{:?}", found.not_reached);
     assert!(found.not_given.is_empty(), "{:?}", found.not_given);
 }
@@ -1997,6 +2003,13 @@ async fn a_list_counts_on_its_first_page_or_when_asked() {
     assert_eq!(asked["total"], 4);
 }
 
+/// By what right this was done to a record the last time, as the audit has it.
+async fn done_by(app: &TestApp, action: &str) -> Value {
+    let at = format!("/api/audit?action={action}&outcome=done&kind=order");
+    let lines = app.admin().await.get(&at).await.ok();
+    lines["data"][0]["by"].clone()
+}
+
 /// A program that takes payments in a store, as the shop's admin sets it up.
 pub(crate) async fn payer(app: &TestApp, store: &str) -> String {
     let (_, account) = app.program("payments").await;
@@ -2145,8 +2158,6 @@ async fn a_hook_that_fails_is_tried_again_stopped_after_three_days_and_given_wha
         &[
             ("APP_REGISTRATION", "open"),
             ("APP_OUTGOING_ALLOW", &other.allow()),
-            ("APP_SESSION_IDLE", "2000h"),
-            ("APP_SESSION_LONGEST", "8000h"),
         ],
     )
     .await;
@@ -2373,6 +2384,10 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
     app.work().await;
     let seen = bob.get(&format!("/api/orders/{id}")).await.ok();
     assert_eq!(seen["order"]["status"], "paid");
+    // By the grant of the account it is taken as.
+    let by = done_by(&app, "payments.inbound").await;
+    assert_eq!(by["grants"][0]["role"], "store_clerk");
+    assert_eq!(by["grants"][0]["account_id"], json!(account));
     let refused: Vec<i64> = app
         .sql(
             "SELECT count(*) FROM roka.audit WHERE action = 'hooks.arrive' AND outcome = 'refused'",
@@ -2385,7 +2400,24 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
         .sql("SELECT count(*) FROM roka_hooks.received", &[])
         .await;
     assert_eq!(kept, [1]);
-    // What cannot be done waits for a person, and is done again when asked.
+    // The same said again in another message is nothing new, and nobody has to look at it.
+    let (again, again_body) = signed(secret, "msg_0", now, &json!({"order": id}));
+    assert_eq!(sent_in(&app, &again, again_body).await, 204);
+    app.work().await;
+    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok();
+    assert_eq!(stuck, json!([]));
+    let receipts =
+        "SELECT count(*) FROM roka.audit WHERE action = 'payments.inbound' AND op = 'update'";
+    assert_eq!(app.sql::<i64>(receipts, &[]).await, [1]);
+    // What cannot be done waits for a person, and is done again when asked: it was cancelled before.
+    let cancelled = async || {
+        let placed = bob.post("/api/orders", order(&store, &product, 1)).await;
+        let id = placed.ok()["order"]["id"].as_str().unwrap().to_owned();
+        let cancel = format!("/api/orders/{id}/cancel");
+        bob.post(&cancel, json!({})).await.ok();
+        id
+    };
+    let id = cancelled().await;
     let (again, again_body) = signed(secret, "msg_4", now, &json!({"order": id}));
     assert_eq!(sent_in(&app, &again, again_body).await, 204);
     app.work().await;
@@ -2424,6 +2456,7 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
         (&json!("done"), &json!(null))
     );
     // One nobody wants any more waits for nobody: it is known again, not done, and who let it go said why.
+    let id = cancelled().await;
     let (twice, twice_body) = signed(secret, "msg_5", now, &json!({"order": id}));
     assert_eq!(sent_in(&app, &twice, twice_body.clone()).await, 204);
     app.work().await;
@@ -3408,6 +3441,8 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
         .sql("SELECT credential FROM roka.audit WHERE action = 'orders.post_orders_id_cancel' AND kind = 'order' AND outcome = 'done'", &[])
         .await;
     assert_eq!(by_assistant, ["assistant"]);
+    let by = done_by(&app, "orders.post_orders_id_cancel").await;
+    assert_eq!((&by["key"], &by["grants"]), (&json!("Helper"), &json!([])));
     // Renewed, both tokens are new; the old one to renew by, shown again, ends it all.
     let refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
     let renew = |r: &str| format!("grant_type=refresh_token&refresh_token={r}&client_id={client}");
@@ -3437,15 +3472,7 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
 
 #[tokio::test]
 async fn an_assistant_s_access_lasts_ten_minutes_and_ends_with_his_sessions() {
-    let app = TestApp::start(
-        shop::app(),
-        &[
-            ("APP_REGISTRATION", "open"),
-            ("APP_SESSION_IDLE", "2000h"),
-            ("APP_SESSION_LONGEST", "2000h"),
-        ],
-    )
-    .await;
+    let app = TestApp::start(shop::app(), &[("APP_REGISTRATION", "open")]).await;
     let bob = app.sign_up("bob@example.com").await;
     let client = app
         .anyone()
@@ -3684,18 +3711,17 @@ async fn what_came_keeps_no_signature_and_what_is_stuck_says_why_and_shows_bytes
         )
         .await
         .ok();
-    let placed = app
-        .sign_up("bob@example.com")
-        .await
+    let bob = app.sign_up("bob@example.com").await;
+    let placed = bob
         .post("/api/orders", order(&store, &product, 1))
         .await
         .ok();
     let id = placed["order"]["id"].as_str().unwrap().to_owned();
+    let cancel = format!("/api/orders/{id}/cancel");
+    bob.post(&cancel, json!({})).await.ok();
     let now = app.now().as_second();
-    for nth in ["m1", "m2"] {
-        let (headers, body) = signed(secret, nth, now, &json!({"order": id}));
-        assert_eq!(sent_in(&app, &headers, body).await, 204);
-    }
+    let (headers, body) = signed(secret, "m2", now, &json!({"order": id}));
+    assert_eq!(sent_in(&app, &headers, body).await, 204);
     // Bytes that are no text, signed as they are.
     let bytes = vec![0xff, 0xfe, 0x00, 0x7b];
     let headers = vec![
@@ -3746,8 +3772,6 @@ async fn a_hook_opened_again_is_not_stopped_by_its_first_failure_nor_by_two_days
         &[
             ("APP_REGISTRATION", "open"),
             ("APP_OUTGOING_ALLOW", &other.allow()),
-            ("APP_SESSION_IDLE", "2000h"),
-            ("APP_SESSION_LONGEST", "8000h"),
         ],
     )
     .await;
@@ -3915,15 +3939,7 @@ pub(crate) async fn let_in(app: &TestApp, bob: &Client, tools: Value) -> (Value,
 #[tokio::test]
 async fn a_token_renewed_by_long_ago_or_a_code_shown_again_ends_the_assistant_and_ninety_days_end_it_whatever()
  {
-    let app = TestApp::start(
-        shop::app(),
-        &[
-            ("APP_REGISTRATION", "open"),
-            ("APP_SESSION_IDLE", "2000h"),
-            ("APP_SESSION_LONGEST", "8000h"),
-        ],
-    )
-    .await;
+    let app = TestApp::start(shop::app(), &[("APP_REGISTRATION", "open")]).await;
     let bob = app.sign_up("bob@example.com").await;
     // Renewed twice: the first token shown again still ends it.
     let (tokens, client, _) = let_in(&app, &bob, json!([])).await;
@@ -4070,4 +4086,32 @@ async fn if_match_is_compared_once_a_record_never_on_a_read_and_refused_where_no
         14,
         "refused, it changed nothing"
     );
+}
+
+/// Whoever listens without having said from where on is told what is new since his first answer, each time it is sent again: not from
+/// that later moment on, or he would never be told anything.
+#[tokio::test]
+async fn whoever_listens_from_now_on_is_told_what_comes() {
+    let app = shop().await;
+    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let bob = app.sign_up("bob@example.com").await;
+    let mut open = bob.live("/api/changes?kinds=order").await;
+    let soon = std::time::Duration::from_secs(8);
+    open.next(soon).await.unwrap();
+    for _ in 0..2 {
+        let mine = bob
+            .post("/api/orders", order(&store, &product, 1))
+            .await
+            .ok();
+        let told = async {
+            loop {
+                let said = open.next(soon).await.unwrap();
+                let all = said["data"].as_array().unwrap().clone();
+                if all.iter().any(|one| one["id"] == mine["order"]["id"]) {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(soon, told).await.unwrap();
+    }
 }

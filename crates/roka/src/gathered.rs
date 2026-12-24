@@ -17,6 +17,7 @@ pub(crate) struct Gathered {
     pub kinds: roka_core::Kinds,
     /// What the lists need an index for.
     pub indexes: Vec<Wanted>,
+    pub glances: Vec<roka_web::Glance>,
     pub settings: Vec<&'static dyn roka_core::AnySetting>,
     pub checks: Vec<(&'static str, roka_web::Check)>,
     pub personal: Vec<roka_web::Personal>,
@@ -31,6 +32,7 @@ pub(crate) struct Gathered {
     pub shareable: Vec<Shareable>,
     pub rounds: Vec<Round>,
     pub notices: roka_notices::Kinds,
+    pub topics: roka_core::Topics,
 }
 
 /// What a permission is told from another of its name by.
@@ -167,7 +169,12 @@ impl Gathered {
         wrong: &mut Vec<String>,
     ) {
         let at_routes = module.routes.iter().filter_map(roka_web::Route::permission);
-        let permissions: Vec<_> = module.permissions.drain(..).chain(at_routes).collect();
+        let of_glances = module.glances.iter().filter_map(|one| match one.access() {
+            roka_core::Access::Needs(permission) => Some(permission),
+            roka_core::Access::Public | roka_core::Access::SignedIn => None,
+        });
+        let all = module.permissions.drain(..).chain(at_routes);
+        let permissions: Vec<_> = all.chain(of_glances).collect();
         let in_roles = module.roles.iter().flat_map(|r| r.permissions);
         for one in permissions.iter().chain(in_roles) {
             wrong.extend(names.take("permission", one.name, &told(one), module.name));
@@ -190,6 +197,18 @@ impl Gathered {
                 whose: route.at(),
             });
             self.indexes.extend(needs);
+        }
+        for glance in module.glances.drain(..) {
+            if self.glances.iter().any(|one| one.name() == glance.name()) {
+                wrong.push(format!("the glance {} is there twice", glance.name()));
+            }
+            let needs = glance.needs().iter().map(|(table, needs)| Wanted {
+                table,
+                needs: needs.clone(),
+                whose: format!("the glance {}", glance.name()),
+            });
+            self.indexes.extend(needs);
+            self.glances.push(glance);
         }
         for kind in module.kinds.drain(..) {
             wrong.extend(names.take("resource", kind.name, kind.type_name, module.name));
@@ -250,9 +269,7 @@ impl Gathered {
                 ));
             }
         }
-        for codes in module.heard_refuses.drain(..) {
-            self.kinds.add_heard(codes);
-        }
+        self.kinds.add_heard(module.heard_refuses.drain(..));
         let meets = std::mem::take(&mut module.meets);
         self.meetings.add(module.name, meets);
         self.shareable.append(&mut module.shareable);
@@ -260,5 +277,6 @@ impl Gathered {
         self.checks.append(&mut module.checks);
         self.personal.append(&mut module.personal);
         self.notices.0.extend(module.notices.drain(..));
+        self.topics.0.extend(module.topics.drain(..));
     }
 }

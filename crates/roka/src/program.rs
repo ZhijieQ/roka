@@ -31,6 +31,8 @@ pub struct Program {
     pub(crate) rounds: Arc<Rounds>,
     /// What the modules say of how they stand, for `check`.
     pub(crate) checks: Vec<(&'static str, roka_web::Check)>,
+    /// What can be seen at a glance, and by whom.
+    pub(crate) glances: Vec<(&'static str, roka_core::Access)>,
     pub(crate) seeds: Vec<crate::seed::Seed>,
 }
 
@@ -114,6 +116,20 @@ fn words_of(
         words.languages().join(", ")
     );
     Ok(words)
+}
+
+/// The sorts of notices that have a text in one language of the system and not in another: some would be told in a language they do not
+/// read. One without any text is of words as they are, or is told when it is sent.
+fn wordless(notices: &roka_notices::Kinds, words: &roka_words::Words) -> Vec<String> {
+    let known = notices.0.iter().filter(|key| words.knows_key(key));
+    let lacking = known.map(|key| (key, words.lacking(key)));
+    let lacking = lacking.filter(|(_, lacks)| !lacks.is_empty());
+    lacking
+        .map(|(key, lacks)| {
+            let lacks = lacks.join(", ");
+            format!("notices of {key} have a text in one language and none in {lacks}: App::words")
+        })
+        .collect()
 }
 
 /// Who may sign in, and how: as the settings say, and what the system adds to them.
@@ -297,6 +313,7 @@ impl Program {
             places,
             kinds,
             indexes,
+            glances,
             settings: settings_known,
             checks,
             personal,
@@ -310,17 +327,27 @@ impl Program {
             shareable,
             rounds,
             notices,
+            topics,
         } = Gathered::of(&mut modules, &notice_defaults, &usual)?;
+        let glanced: Vec<_> = glances.iter().map(|g| (g.name(), g.access())).collect();
+        // The address is there only where there is something to be seen at a glance.
+        if !glances.is_empty() {
+            modules.push(roka_web::glances(glances, settings.connections).brings());
+        }
         let (places, queue) = (Arc::new(places), Arc::new(queue));
         shared.add(Arc::new(meetings));
         shared.add(Arc::new(notice_defaults));
-        shared.add(Arc::new(notices));
+        let notices = Arc::new(notices);
+        shared.add(Arc::new(topics));
+        shared.add(notices.clone());
         shared.add(queue.clone());
         let deadlines = Arc::new(deadlines);
         shared.add(deadlines.clone());
         shared.add(Arc::new(roka_core::Owing(Box::new(roka_tasks::DueFirst(
             deadlines,
         )))));
+        let known = settings_known.iter().map(|setting| setting.name());
+        shared.add(Arc::new(roka_core::Values::of(known)));
         shared.add(Arc::new(crate::adjust::Known(settings_known)));
         shared.add(Arc::new(crate::known::Known(personal)));
         shared.add(Arc::new(roka_core::Zones {
@@ -330,10 +357,11 @@ impl Program {
         shared.add(Arc::new(clocks));
         let usual = usual.into_iter().map(|(name, value, _)| (name, value));
         shared.add(Arc::new(roka_core::Usual(usual.collect())));
-        shared.add(Arc::new(roka_core::Values::default()));
         shared.add(Arc::new(roka_core::WorkDays::default()));
 
         let words = words_of(name, &settings, language, texts)?;
+        let wordless = wordless(&notices, &words);
+        ensure!(wordless.is_empty(), "{}", wordless.join("\n"));
         let accounts = Arc::new(
             accounts_of(
                 &settings,
@@ -415,6 +443,7 @@ impl Program {
             write,
             reports,
             clock: settings.clock.clone(),
+            strict: settings.environment != crate::Environment::Production,
             zone: settings.zone.clone(),
             keys: settings.keys.clone(),
             places,
@@ -456,6 +485,7 @@ impl Program {
             indexes,
             rounds,
             checks,
+            glances: glanced,
             seeds,
         })
     }

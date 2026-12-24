@@ -109,6 +109,7 @@ struct Texts {
 /// Its labels, these now.
 async fn relabel(tx: Tx, Path(id): Path<Id<Owned>>, Json(input): Json<Texts>) -> Result<()> {
     let it: Owned = tx.lock(id, anyone()).await?;
+    tx.unchanged(&it)?;
     let rows: Vec<Label> = input
         .texts
         .iter()
@@ -131,6 +132,7 @@ struct Other {
 /// A label that says it belongs to another that is there.
 async fn stray(tx: Tx, Path(id): Path<Id<Owned>>, Json(input): Json<Other>) -> Result<()> {
     let it: Owned = tx.lock(id, anyone()).await?;
+    tx.unchanged(&it)?;
     let row = Label {
         owned_id: input.other,
         text: "stray".to_owned(),
@@ -241,6 +243,7 @@ async fn both_ways(tx: Tx, Path(id): Path<Id<Owned>>) -> Result<Json<i64>> {
 /// The same, of one this transaction did not make.
 async fn renumber(tx: Tx, Path(id): Path<Id<Owned>>) -> Result<()> {
     let it: Owned = tx.lock(id, anyone()).await?;
+    tx.unchanged(&it)?;
     tx.gapless_number(it.id, Owned::number, "owned.number", "")
 }
 
@@ -291,6 +294,7 @@ struct Depots {
 /// Puts one parcel in each depot named, in place of those it had.
 async fn repack(tx: Tx, Path(id): Path<Id<Consignment>>, Json(input): Json<Depots>) -> Result<()> {
     let it: Consignment = tx.lock(id, anyone()).await?;
+    tx.unchanged(&it)?;
     let rows: Vec<Parcel> = input
         .depots
         .into_iter()
@@ -325,7 +329,7 @@ async fn one_more(tx: Tx, Path(id): Path<Id<Owned>>, Json(input): Json<More>) ->
         "rows" => tx.insert_rows("through.label", &row).await,
         "unlocked" => tx.insert_parts(&row).await,
         _ => {
-            tx.lock::<Owned>(id, anyone()).await?;
+            tx.unchanged(&tx.lock::<Owned>(id, anyone()).await?)?;
             tx.insert_parts(&row).await
         }
     }

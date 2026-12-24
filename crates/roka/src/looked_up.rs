@@ -5,11 +5,13 @@
 
 use jiff::{Timestamp, civil::Date};
 use roka_core::{
-    Account, Choice, Event, Fault, History, Id, Outcome, Permission, Reader, Record, Refusal,
-    Result, Schema,
+    __private::{BytesMut, IsNull, SqlError, ToSql, Type},
+    Account, Choice, Event, Fault, Grant, History, Id, Outcome, Over, Permission, Reader, Record,
+    Refusal, Result, Schema,
 };
 use roka_web::{Json, Module, Query, SIGNED_IN, get};
 use serde::{Deserialize, Serialize};
+use tokio_postgres::types::{self, FromSql, to_sql_checked};
 use uuid::Uuid;
 
 /// To look up what anybody did: over everything or not at all, for the audit is of the whole system.
@@ -60,7 +62,7 @@ enum Came {
 
 /// How it was done ([`roka_core::Way`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
-enum By {
+enum Through {
     Person,
     Program,
     Assistant,
@@ -114,7 +116,7 @@ struct Found {
     /// Who it was in truth, where he looked as that account.
     #[serde(skip_serializing_if = "Option::is_none")]
     acting_id: Option<Id<Account>>,
-    way: By,
+    way: Through,
     /// The key of the program, or the assistant.
     key_id: Option<Uuid>,
     /// What had the system do it.
@@ -123,14 +125,84 @@ struct Found {
     record_id: Option<Uuid>,
     /// What became of the record: `insert`, `update`, `delete`; none where it was only about it.
     op: Option<String>,
-    /// The grants by which he could, or whom he did it for (`GET /api/grants/{id}`, those that are over too); none where by no grant.
-    grants: Vec<Id<roka_core::Grant>>,
+    by: InFull,
     /// What was said of it where it was done, and there is no record to open: which setting, from what to what.
     #[serde(skip_serializing_if = "Option::is_none")]
     said: Option<serde_json::Value>,
     /// The same number as in the log.
     trace: Option<Uuid>,
 }
+
+/// By what right it was done, whatever has become of that since.
+#[derive(Clone, Debug, Serialize, Deserialize, Schema)]
+#[schema(name = "AuditBy")]
+struct InFull {
+    /// The grants by which he could, or whom he did it for, the tightest first; none where it took none.
+    grants: Vec<ItsGrant>,
+    /// Where he stood in for that account: by which stand-in.
+    stand_ins: Vec<ItsStandIn>,
+    /// What the key is called he came with, or the assistant; none where there was none, or it is no more.
+    key: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Schema)]
+#[schema(name = "AuditGrant")]
+struct ItsGrant {
+    id: Id<Grant>,
+    account_id: Id<Account>,
+    role: String,
+    /// What the role is called now.
+    title: String,
+    scope: Over,
+    place_kind: Option<String>,
+    place_id: Option<Uuid>,
+    /// In the place and all within it; else in the place alone.
+    below: bool,
+    until: Option<Timestamp>,
+    /// None: the system.
+    given_by: Option<Id<Account>>,
+    given_at: Timestamp,
+    /// When it was taken back, or another took its place.
+    ended_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Schema)]
+#[schema(name = "AuditStandIn")]
+struct ItsStandIn {
+    id: Uuid,
+    begins_at: Timestamp,
+    until: Timestamp,
+    /// None: the system.
+    given_by: Option<Id<Account>>,
+}
+
+/// As the database puts it together, out of a line `h`.
+const IN_FULL: &str = "json_build_object(
+ 'grants', (SELECT coalesce(json_agg(json_build_object('id', g.id, 'account_id', g.account_id, 'role', g.role, 'title', coalesce(r.title, g.role), 'scope', g.scope, 'place_kind', g.place_kind, 'place_id', g.place_id, 'below', g.below, 'until', g.until, 'given_by', g.given_by, 'given_at', g.given_at, 'ended_at', g.ended_at) ORDER BY o.nth), '[]')
+   FROM unnest(h.grants) WITH ORDINALITY o (id, nth) JOIN roka_permissions.grant g ON g.id = o.id LEFT JOIN roka_permissions.role r ON r.name = g.role),
+ 'stand_ins', (SELECT coalesce(json_agg(json_build_object('id', s.id, 'begins_at', s.begins_at, 'until', s.until, 'given_by', s.given_by) ORDER BY s.id), '[]')
+   FROM roka_permissions.stand_in s WHERE s.by_id = h.acting_id AND s.for_id = h.account_id AND s.begins_at <= h.at AND s.until > h.at AND (s.ended_at IS NULL OR s.ended_at >= h.at)
+   AND EXISTS (SELECT FROM roka_permissions.grant g WHERE g.id = ANY (h.grants) AND g.role = ANY (s.roles))),
+ 'key', (SELECT s.name FROM roka_accounts.session s WHERE s.id = h.key_id))";
+
+impl<'a> FromSql<'a> for InFull {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> std::result::Result<Self, SqlError> {
+        types::Json::from_sql(ty, raw).map(|types::Json(it)| it)
+    }
+    fn accepts(ty: &Type) -> bool {
+        <types::Json<Self> as FromSql>::accepts(ty)
+    }
+}
+impl ToSql for InFull {
+    fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> std::result::Result<IsNull, SqlError> {
+        types::Json(self).to_sql(ty, out)
+    }
+    fn accepts(ty: &Type) -> bool {
+        <types::Json<Self> as ToSql>::accepts(ty)
+    }
+    to_sql_checked!();
+}
+impl roka_core::Single for InFull {}
 
 #[derive(Serialize, Schema)]
 #[schema(name = "AuditPage")]
@@ -173,9 +245,9 @@ async fn search(db: Reader, Query(sought): Query<Sought>) -> Result<Json<FoundPa
     // What is done to one of these stands in its own history.
     let records: Vec<&str> = cx.kinds.all().map(|kind| kind.name).collect();
     let sql = format!(
-        "SELECT h.id, h.at, h.action, h.outcome, h.codes, h.account_id, (SELECT value FROM roka_accounts.login l WHERE l.account_id = h.account_id ORDER BY l.kind DESC LIMIT 1) AS account, h.acting_id, h.way, h.key_id, h.cause, h.kind, h.record_id, h.op, CASE WHEN h.outcome = 'done' AND (h.kind IS NULL OR h.kind <> ALL ($9)) THEN h.detail END AS said, h.trace, h.grants
+        "SELECT h.*, {IN_FULL} AS by FROM (SELECT h.id, h.at, h.action, h.outcome, h.codes, h.account_id, (SELECT value FROM roka_accounts.login l WHERE l.account_id = h.account_id ORDER BY l.kind DESC LIMIT 1) AS account, h.acting_id, h.way, h.key_id, h.cause, h.kind, h.record_id, h.op, CASE WHEN h.outcome = 'done' AND (h.kind IS NULL OR h.kind <> ALL ($9)) THEN h.detail END AS said, h.trace, h.grants
          FROM roka.audit h WHERE ($1::uuid IS NULL OR h.account_id = $1 OR h.acting_id = $1) AND ($2::text[] IS NULL OR h.action = ANY ($2) OR h.kind || ':' || substring(h.action FROM '[^.]*$') = ANY ($2)) AND ($3::text IS NULL OR h.outcome = $3) AND ($4::text IS NULL OR h.kind = $4) AND ($5::uuid IS NULL OR h.record_id = $5)
-         AND ($6::uuid IS NULL OR h.id >= $6) AND ($7::uuid IS NULL OR h.id < $7) AND ($8::uuid IS NULL OR h.id < $8) ORDER BY h.id DESC LIMIT {}",
+         AND ($6::uuid IS NULL OR h.id >= $6) AND ($7::uuid IS NULL OR h.id < $7) AND ($8::uuid IS NULL OR h.id < $8) ORDER BY h.id DESC LIMIT {}) h ORDER BY h.id DESC",
         PAGE + 1
     );
     let mut data: Vec<Found> = db

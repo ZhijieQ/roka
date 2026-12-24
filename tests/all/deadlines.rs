@@ -54,6 +54,12 @@ impl Resource for Offer {
     fn visible() -> Rule<Self> {
         anyone()
     }
+    fn operations() -> Vec<Operation<Self>> {
+        vec![taking()]
+    }
+}
+fn taking() -> Operation<Offer> {
+    Operation::new("take", anyone()).when(Offer::state.is(State::Open), "offer_closed")
 }
 
 /// Whether what makes an offer lapse stops in the middle, for a test that ends it there.
@@ -154,6 +160,7 @@ async fn room(tx: Tx) -> Result<Created<Room>> {
 /// Somebody has the room: how often it was released before that.
 async fn enter(tx: Tx, Path(id): Path<Id<Room>>) -> Result<Json<i64>> {
     let it: Room = tx.lock(id, anyone()).await?;
+    tx.unchanged(&it)?;
     Ok(Json(it.released))
 }
 
@@ -173,6 +180,7 @@ async fn offer(tx: Tx, Json(input): Json<New>) -> Result<Created<Offer>> {
 
 async fn again(tx: Tx, Path(id): Path<Id<Offer>>, Json(long): Json<Lasts>) -> Result<()> {
     let it: Offer = tx.lock(id, anyone()).await?;
+    tx.unchanged(&it)?;
     lasts(&tx, &it, long).await
 }
 
@@ -183,7 +191,8 @@ struct Does {
 
 async fn time(tx: Tx, Path(id): Path<Id<Offer>>, Json(input): Json<Does>) -> Result<()> {
     if input.does != "unlocked" {
-        let _: Offer = tx.lock(id, may(HANDLE)).await?;
+        let it: Offer = tx.lock(id, may(HANDLE)).await?;
+        tx.unchanged(&it)?;
     }
     let lapse = tx.deadline::<Lapse>(id);
     match input.does.as_str() {
@@ -195,8 +204,7 @@ async fn time(tx: Tx, Path(id): Path<Id<Offer>>, Json(input): Json<Does>) -> Res
 }
 
 async fn take(tx: Tx, Path(id): Path<Id<Offer>>) -> Result<()> {
-    let open = Operation::new("take", anyone()).when(Offer::state.is(State::Open), "offer_closed");
-    let mut it: Offer = tx.lock(id, open).await?;
+    let mut it: Offer = tx.lock(id, taking()).await?;
     it.state = State::Taken;
     tx.save(&mut it).await?;
     tx.deadline::<Lapse>(id).stop().await
@@ -285,6 +293,86 @@ async fn made_wrong(who: &Client, long: Value, goes_wrong: Value) -> (String, St
         format!("/api/rooms/{}/enter", id(room)),
         format!("/api/offers/{}", id(offer)),
     )
+}
+
+/// What a transaction finds, by each way there is to find it; whether it holds them too.
+async fn found(app: &TestApp, id: Id<Offer>, holds: bool) -> Result<[i64; 6]> {
+    let (nobody, looks) = (Caller::system("a test"), Action::new("offers.look"));
+    let is = |state| Offer::state.is(state);
+    app.context()
+        .transaction(&nobody, &looks, |tx| async move {
+            #[derive(Record)]
+            struct Many {
+                many: i64,
+            }
+            let sql = "SELECT count(*) AS many FROM through.offer WHERE state = 'open' AND {visible:offer}";
+            let summed: Vec<Many> = tx.all_visible(sql, &[]).await?;
+            let named: Offer = tx.find(id).await?;
+            let open = is(State::Open);
+            let held: Vec<Offer> = if holds {
+                tx.hold_all(open).await?
+            } else {
+                tx.find_all(open.sort(Offer::id).first(9)).await?
+            };
+            Ok([
+                summed[0].many,
+                tx.count(is(State::Open)).await?,
+                tx.find_all(is(State::Open)).await?.len() as i64,
+                tx.exists(is(State::Open)).await?.into(),
+                held.len() as i64,
+                (named.state == State::Open).into(),
+            ])
+        })
+        .await
+}
+fn id_in(address: &str) -> Id<Offer> {
+    Id::new(address.rsplit('/').next().unwrap().parse().unwrap())
+}
+
+/// Nobody works and nobody came for it: what is looked for by a rule, and what is opened by its id, is as it is with that done.
+#[tokio::test]
+async fn what_is_looked_for_in_a_transaction_has_done_what_was_due_of_it() {
+    let app = TestApp::start(app(), &[]).await;
+    let ann = app.admin().await;
+    let (_, lapses) = made(ann, json!({"minutes": 60})).await;
+    made(ann, json!({"minutes": 600})).await;
+    let id = id_in(&lapses);
+    let before = app.trips();
+    assert_eq!(found(&app, id, true).await.unwrap(), [2, 2, 2, 1, 2, 1]);
+    let trips = app.trips() - before;
+    app.later(minutes(60));
+    // Who only looks changes nothing: it stands there until somebody does.
+    assert_eq!(ann.get(&lapses).await.ok()["state"], "open");
+    assert_eq!(found(&app, id, true).await.unwrap(), [1, 1, 1, 1, 1, 0]);
+    assert_eq!(ann.get(&lapses).await.ok()["state"], "lapsed");
+    // It costs no trip where nothing is due: as many as where no deadline ever was of them.
+    let before = app.trips();
+    found(&app, id, true).await.unwrap();
+    assert_eq!(app.trips() - before, trips);
+    let sql = "SELECT count(*) FROM roka_tasks.deadline";
+    app.sql::<i64>(
+        "WITH gone AS (DELETE FROM roka_tasks.deadline RETURNING 1) SELECT count(*) FROM gone",
+        &[],
+    )
+    .await;
+    assert_eq!(app.sql::<i64>(sql, &[]).await, [0]);
+    let before = app.trips();
+    found(&app, id, true).await.unwrap();
+    assert_eq!(app.trips() - before, trips);
+}
+
+/// What one of them comes to keeps nobody from looking: it is found as it is, and the others with theirs done.
+#[tokio::test]
+async fn one_that_goes_wrong_is_looked_for_as_it_is() {
+    let app = TestApp::start(app(), &[]).await;
+    let ann = app.admin().await;
+    let (_, wrong) = made_wrong(ann, json!({"minutes": 60}), json!("error")).await;
+    made(ann, json!({"minutes": 60})).await;
+    app.later(minutes(60));
+    let id = id_in(&wrong);
+    assert_eq!(found(&app, id, false).await.unwrap(), [1, 1, 1, 1, 1, 1]);
+    // To have it for himself he waits until it is done, as whoever names it does.
+    assert!(found(&app, id, true).await.is_err());
 }
 
 #[tokio::test]

@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio_postgres::error::SqlState;
 
+use crate::told::{Tells, WhyNot};
+
 /// An answer that is a no: the caller can do something about it, or has no right to what it asked for. The code is for programs;
 /// what a person reads is up to the pages.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +21,13 @@ pub struct Refusal {
     pub permission: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub faults: Vec<Fault>,
+    /// What is told with the code, by name: what a page puts into its words for it. Which ones is said where the code is
+    /// ([`crate::Code::tells`]).
+    #[serde(default, skip_serializing_if = "Tells::is_empty")]
+    pub values: Tells,
+    /// Why not by the rights of the others by whose he could do it, where that is something else: he stands in for somebody.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<WhyNot>,
     /// What it is about, where the code speaks of several things: each as the code has it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub about: Vec<Json>,
@@ -80,6 +89,27 @@ impl Refusal {
             ..self
         })
     }
+    /// Tells this too, for a page to put into its words: `refuse("over_the_limit").with("left", left)`. Whoever is refused reads it:
+    /// nothing he does not see.
+    pub fn with(mut self, name: &str, value: impl Serialize) -> Error {
+        match serde_json::to_value(value) {
+            Ok(value) => {
+                self.values.insert(name.to_owned(), value);
+                self.into()
+            }
+            Err(error) => anyhow::Error::from(error)
+                .context(format!("{name}, told with {}", self.code))
+                .into(),
+        }
+    }
+    /// Why it cannot be done, and why not by the rights of others.
+    pub(crate) fn because((why, others): (WhyNot, Vec<WhyNot>)) -> Self {
+        Self {
+            values: why.values,
+            others,
+            ..Self::new(422, why.code)
+        }
+    }
     #[must_use]
     pub fn again_in(self, after: Duration) -> Self {
         Self {
@@ -87,6 +117,14 @@ impl Refusal {
             passes: true,
             ..self
         }
+    }
+    /// Its faults, for where it goes and they stay: each has what was told with its code.
+    fn faults_alone(self) -> Vec<Fault> {
+        let mut faults = self.faults;
+        for one in faults.iter_mut().filter(|one| one.code == self.code) {
+            one.values = self.values.clone();
+        }
+        faults
     }
     /// About this field of what was sent: a page says it there.
     #[must_use]
@@ -165,7 +203,7 @@ pub fn both<A, B>(one: Result<A>, other: Result<B>) -> Result<(A, B)> {
         (Err(Error::Refused(one)), Err(Error::Refused(other)))
             if !one.faults.is_empty() && !other.faults.is_empty() =>
         {
-            Err(Refusal::invalid([one.faults, other.faults].concat()).into())
+            Err(Refusal::invalid([one.faults_alone(), other.faults_alone()].concat()).into())
         }
         // What the program failed at comes first: a refusal beside it may be only what came of that.
         (Err(failed @ Error::Failed(_)), _) | (_, Err(failed @ Error::Failed(_))) => Err(failed),
@@ -237,6 +275,14 @@ impl Error {
         match self {
             Self::Refused(no) => Some(no),
             Self::Failed(_) => None,
+        }
+    }
+    /// Tells this too, as [`Refusal::with`]; what is no refusal stays what it is.
+    #[must_use]
+    pub fn with(self, name: &str, value: impl Serialize) -> Self {
+        match self {
+            Self::Refused(no) => no.with(name, value),
+            failed @ Self::Failed(_) => failed,
         }
     }
     /// The refusal it is, also one the database says of what was sent; what is none stays what it is.
@@ -372,6 +418,8 @@ pub trait ResultExt<T> {
     fn if_missing(self, code: &str) -> Result<T>;
     /// Says of a refusal which field of what was sent it is about: `check(fits, "mobile_invalid").at_field("mobile")?`.
     fn at_field(self, field: &str) -> Result<T>;
+    /// Tells this with the code: `check(asked <= left, "over_the_limit").with("left", left)?`.
+    fn with(self, name: &str, value: impl Serialize) -> Result<T>;
     /// And what was given there, where the refusal is read by somebody who does not see what was sent:
     /// `product(tx, &sku).await.at_field("lines.0.sku").given(&sku)?`.
     fn given(self, value: impl std::fmt::Display) -> Result<T>;
@@ -403,11 +451,23 @@ impl<T> ResultExt<T> for Result<T> {
             failed @ Error::Failed(_) => failed,
         })
     }
+    fn with(self, name: &str, value: impl Serialize) -> Result<T> {
+        self.map_err(|error| error.with(name, value))
+    }
     fn given(self, value: impl std::fmt::Display) -> Result<T> {
         self.map_err(|error| match error {
             Error::Refused(refusal) => refusal.given(value).into(),
             failed @ Error::Failed(_) => failed,
         })
+    }
+}
+
+impl Schema for WhyNot {
+    fn schema() -> Json {
+        json!({"type": "object", "title": "WhyNot", "required": ["code"], "additionalProperties": false, "properties": {
+            "code": {"type": "string"},
+            "values": {"type": "object", "description": "What is told with the code, by name; left out where that is nothing."}
+        }})
     }
 }
 
@@ -421,8 +481,11 @@ impl Schema for Refusal {
             "faults": {"type": "array", "description": "What is wrong, field by field.", "items": {"type": "object", "required": ["field", "code"], "additionalProperties": false, "properties": {
                 "field": {"type": "string"},
                 "code": {"type": "string"},
-                "given": {"type": "string"}
+                "given": {"type": "string"},
+                "values": {"type": "object", "description": "What is told with the code."}
             }}},
+            "values": {"type": "object", "description": "What is told with the code, by name."},
+            "others": {"type": "array", "description": "Why not by the rights of others by whose he could do it.", "items": WhyNot::schema()},
             "about": {"type": "array", "description": "Which things it is about, where the code speaks of several.", "items": {"type": "object"}}
         }})
     }

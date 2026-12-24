@@ -50,9 +50,9 @@ CREATE INDEX orders_placed ON shop.orders (placed_at, id);
 
 CREATE TABLE shop.order_lines (
   order_id       uuid NOT NULL REFERENCES shop.orders ON DELETE CASCADE,
-  product_id     uuid NOT NULL REFERENCES shop.products,
+  product        uuid NOT NULL REFERENCES shop.products,
   quantity       integer NOT NULL CHECK (quantity > 0),
   price          bigint NOT NULL,
   price_currency text NOT NULL,
-  PRIMARY KEY (order_id, product_id)
+  PRIMARY KEY (order_id, product)
 );

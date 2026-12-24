@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, Event, Id, Outcome, Permission, Record, Result, Role, Scope, Tx, check, refuse,
+    Account, Event, Id, Outcome, Over, Permission, Record, Result, Role, Scope, Tx, check, refuse,
     rights_of,
 };
 use serde_json::json;
@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     ADMINISTRATOR, Permissions,
-    grants::{Given, Over, end_grant, keep_one_administrator, put},
+    grants::{Given, end_grant, keep_one_administrator, put},
     pauses::{Of, Pause, begin, end, end_with},
     stand_ins::{StandIn, all_over, over, rights_changed, stands},
 };

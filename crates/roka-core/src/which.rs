@@ -206,12 +206,17 @@ impl Reader {
 
     /// The kind whose records, or whose parts, are in this table.
     pub(crate) fn watch_table(&self, table: &str) {
-        let kinds = &self.context().kinds;
-        let part = kinds.parts().find(|part| part.table == table);
-        let kind = kinds.all().find(|kind| kind.table == table);
-        if let Some(name) = part.map(|part| part.of).or(kind.map(|kind| kind.name)) {
+        if let Some(name) = self.kind_told(table) {
             self.watch(Topic::new(name));
         }
+    }
+    /// The kind that what is changed in this table is told of: of two that look at one table, the one that is written.
+    pub(crate) fn kind_told(&self, table: &str) -> Option<&'static str> {
+        let kinds = &self.context().kinds;
+        let part = kinds.parts().find(|part| part.table == table);
+        let mut all = kinds.all().filter(|kind| kind.table == table);
+        let kind = all.find(|kind| !kind.shown_only);
+        part.map(|part| part.of).or(kind.map(|kind| kind.name))
     }
 
     /// Each of them, or where they are many the kind.

@@ -4,14 +4,14 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use roka_core::{Account, CallersOf, Id, Reader, Record, Refusal, Result, Schema, Tx, check};
+use roka_core::{Account, CallersOf, Id, Over, Reader, Record, Refusal, Result, Schema, Tx, check};
 use roka_web::{Created, Json, Path, Query};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     MANAGE_GRANTS,
-    grants::{GrantRow, Over, SEEN, in_their_reach, may_give_again, may_give_what_was, places_of},
+    grants::{GrantRow, SEEN, in_their_reach, may_give_again, may_give_what_was, places_of},
     keep_one_administrator,
     stand_ins::rights_changed,
 };

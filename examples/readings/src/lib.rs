@@ -136,7 +136,7 @@ async fn change_site(
     tx: Tx,
     Path(id): Path<Id<Site>>,
     Json(input): Json<NewSite>,
-) -> Result<Json<Site>> {
+) -> Result<Json<Opened<Site>>> {
     let mut site = tx.lock(id, may(MANAGE)).await?;
     if site.within_id != input.within_id {
         may_put_in(&tx, site.within_id)?;
@@ -152,7 +152,7 @@ async fn change_site(
     site.within_id = input.within_id;
     site.name = input.name;
     tx.save(&mut site).await?;
-    Ok(Json(site))
+    tx.open(id).await.map(Json)
 }
 
 #[derive(Deserialize, Schema)]

@@ -121,6 +121,11 @@ impl<'a> Both<'a> {
                 }
             }
         }
+        for (code, told) in object(values(was)) {
+            if let Some(n) = values(is).and_then(|all| all.get(code)) {
+                self.schema(code, told, n, Way::Out);
+            }
+        }
         for (status, one) in new.iter().filter(|(status, _)| done(status)) {
             if !old.contains_key(status) && one.get("x-tried").is_none() {
                 self.found.push(format!("it may answer {status} now"));
@@ -302,6 +307,11 @@ impl<'a> Both<'a> {
             }
         }
     }
+}
+
+/// What an address tells with each of its own codes.
+fn values(route: &Value) -> Option<&Value> {
+    route.pointer("/responses/default/content/application~1problem+json/schema/allOf/1/properties/code/anyOf/1/x-values")
 }
 
 fn said(at: &str) -> String {

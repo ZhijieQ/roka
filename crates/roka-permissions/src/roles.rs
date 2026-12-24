@@ -22,6 +22,9 @@ pub(crate) struct Mine {
     permissions: Vec<Reaches>,
     /// Places, by their kind: each once, however many permissions reach just these.
     places: Vec<BTreeMap<String, Vec<Uuid>>>,
+    /// Another than before: what the caller may see has become another, by what was shared with him by itself too, and whatever he
+    /// keeps of what he fetched is to be fetched anew. The same as in `GET /api/me`.
+    sight: String,
 }
 
 #[derive(Serialize, Schema)]
@@ -63,6 +66,7 @@ pub(crate) async fn mine(db: Reader) -> Result<Json<Mine>> {
     Ok(Json(Mine {
         permissions,
         places: places.into_iter().map(by_kind).collect(),
+        sight: db.caller().sight(db.context()),
     }))
 }
 

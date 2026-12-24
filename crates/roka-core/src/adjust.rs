@@ -1,14 +1,18 @@
 //! What the people who run a system may set for themselves while it runs: a limit, a number of days. The program knows each by its
 //! name, with what it is where nobody has set it; one place can have its own.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
+use anyhow::anyhow;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
 use crate::{Fault, PlaceAt, Reader, Result, Schema, Shape, memory::InMemory};
-use roka_schema::in_place;
+use roka_schema::{InRange, in_place, limit};
 
 /// One of them: `const MOST: Setting<i32> = Setting::new("orders.most_items", "Most items in one order", || 50).least(1);`
 pub struct Setting<T: 'static> {
@@ -19,7 +23,7 @@ pub struct Setting<T: 'static> {
     pub usual: fn() -> T,
     /// What it may be set to, beside what its type says.
     pub fits: fn(&T) -> bool,
-    /// Of a number: no less, and no more. A page says so before it is sent.
+    /// Of a number, or of the amount of money: no less, and no more. A page says so before it is sent.
     pub least: Option<i64>,
     pub most: Option<i64>,
 }
@@ -35,9 +39,12 @@ impl<T> Setting<T> {
             most: None,
         }
     }
-    /// A number that is no less than this; one that may be left out may still be.
+    /// A number that is no less than this, or money of no less an amount; one that may be left out may still be.
     #[must_use]
-    pub const fn least(self, least: i64) -> Self {
+    pub const fn least(self, least: i64) -> Self
+    where
+        T: InRange,
+    {
         Self {
             least: Some(least),
             ..self
@@ -45,7 +52,10 @@ impl<T> Setting<T> {
     }
     /// A number that is no more than this.
     #[must_use]
-    pub const fn most(self, most: i64) -> Self {
+    pub const fn most(self, most: i64) -> Self
+    where
+        T: InRange,
+    {
         Self {
             most: Some(most),
             ..self
@@ -56,38 +66,32 @@ impl<T> Setting<T> {
     pub const fn fits(self, fits: fn(&T) -> bool) -> Self {
         Self { fits, ..self }
     }
-    /// How a number is out of its bounds; what is none is within them.
-    fn out_of_bounds(&self, value: &Json) -> Option<&'static str> {
-        let n = value.as_i64()?;
-        if self.least.is_some_and(|least| n < least) {
-            Some("too_small")
-        } else if self.most.is_some_and(|most| n > most) {
-            Some("too_large")
-        } else {
-            None
-        }
+    /// Whether a number, or the amount of money, is within its bounds; what is none is.
+    fn is_within(&self, value: &Json) -> bool {
+        let number = value.get("amount").unwrap_or(value);
+        let least = |by: i64| match number.as_i64() {
+            Some(n) => n >= by,
+            None => number.as_f64().is_none_or(|n| n >= by as f64),
+        };
+        let most = |by: i64| match number.as_i64() {
+            Some(n) => n <= by,
+            None => number.as_f64().is_none_or(|n| n <= by as f64),
+        };
+        self.least.is_none_or(least) && self.most.is_none_or(most)
     }
-}
 
-/// The bounds of a number, said of each number a schema may be.
-fn bounded(schema: &mut Json, least: Option<i64>, most: Option<i64>) {
-    if let Some(parts) = schema.get_mut("anyOf").and_then(Json::as_array_mut) {
-        for part in parts {
-            bounded(part, least, most);
+    /// What may be there: what its type says, within its bounds.
+    fn bounded(&self) -> Json
+    where
+        T: Schema,
+    {
+        let mut schema = T::schema();
+        for (name, bound) in [("minimum", self.least), ("maximum", self.most)] {
+            if let Some(bound) = bound {
+                limit(&mut schema, name, bound.into());
+            }
         }
-        return;
-    }
-    let is_number = |t: &Json| matches!(t.as_str(), Some("integer" | "number"));
-    let number = schema
-        .get("type")
-        .is_some_and(|t| is_number(t) || t.as_array().is_some_and(|all| all.iter().any(is_number)));
-    let Some(schema) = schema.as_object_mut().filter(|_| number) else {
-        return;
-    };
-    for (name, bound) in [("minimum", least), ("maximum", most)] {
-        if let Some(bound) = bound {
-            schema.insert(name.to_owned(), bound.into());
-        }
+        schema
     }
 }
 
@@ -113,22 +117,18 @@ impl<T: Schema + Serialize + DeserializeOwned + Send + Sync + 'static> AnySettin
         serde_json::to_value((self.usual)()).unwrap_or_default()
     }
     fn schema(&self) -> Json {
-        let mut schema = T::schema();
-        bounded(&mut schema, self.least, self.most);
+        let mut schema = self.bounded();
         in_place(&mut schema);
         schema
     }
     fn faults(&self, value: &Json) -> Vec<Fault> {
         let whole = |code: &str| vec![Fault::new("", code)];
-        let faults = match Shape::new(&T::schema()) {
+        let faults = match Shape::new(&self.bounded()) {
             Ok(shape) => shape.check(value),
             Err(_) => whole("invalid"),
         };
         if !faults.is_empty() {
             return faults;
-        }
-        if let Some(code) = self.out_of_bounds(value) {
-            return whole(code);
         }
         match serde_json::from_value::<T>(value.clone()) {
             Ok(value) if (self.fits)(&value) => Vec::new(),
@@ -157,20 +157,31 @@ impl Usual {
 pub const SETTINGS_CHANGED: &str = "roka.settings";
 
 /// What is set, by name: for everything, and for some places. Read from the database when something was changed.
-#[derive(Default)]
-pub struct Values(InMemory<Set>);
+pub struct Values {
+    kept: InMemory<Set>,
+    /// The names of those there are.
+    known: HashSet<&'static str>,
+}
 
 #[derive(Default)]
 struct Set(HashMap<String, Vec<(Option<(String, Uuid)>, Json)>>);
 
 impl Values {
+    /// Of the settings of these names, which are all there are.
+    pub fn of(known: impl IntoIterator<Item = &'static str>) -> Self {
+        Self {
+            kept: InMemory::default(),
+            known: known.into_iter().collect(),
+        }
+    }
+
     /// Something was changed: read anew before it is asked next.
     pub fn changed(&self) {
-        self.0.changed();
+        self.kept.changed();
     }
 
     async fn now(&self, db: &Reader) -> Result<Arc<Set>> {
-        if let Some(kept) = self.0.get() {
+        if let Some(kept) = self.kept.get() {
             return Ok(kept);
         }
         let rows: Vec<Row> = db
@@ -184,7 +195,7 @@ impl Values {
             let at = row.place_kind.zip(row.place_id);
             set.0.entry(row.name).or_default().push((at, row.value));
         }
-        Ok(self.0.keep_of(db, set))
+        Ok(self.kept.keep_of(db, set))
     }
 }
 
@@ -224,6 +235,11 @@ impl Reader {
         at: Option<PlaceAt>,
     ) -> Result<T> {
         let values: Arc<Values> = self.context().shared()?;
+        if !values.known.contains(setting.name) {
+            // Nobody could set it, and what the code says of it would count for ever.
+            let name = setting.name;
+            return Err(anyhow!("the setting {name} is not registered: Module::setting").into());
+        }
         let values = values.now(self).await?;
         let above = match at {
             Some(at) => self.context().places.above_in(self, at).await?,
@@ -238,7 +254,7 @@ impl Reader {
         let Some(set) = values.get(setting.name, at, &above) else {
             return Ok(usual());
         };
-        let within = setting.out_of_bounds(&set).is_none();
+        let within = setting.is_within(&set);
         match serde_json::from_value::<T>(set) {
             Ok(value) if within && (setting.fits)(&value) => Ok(value),
             Ok(_) | Err(_) => {

@@ -54,7 +54,7 @@ const SPAN: Duration = Duration::from_mins(10);
 impl Limits {
     pub fn new((rate, burst): (u32, u32)) -> Self {
         Self {
-            rates: Rates::new(rate * OFFICE, burst * OFFICE),
+            rates: Rates::new(rate.saturating_mul(OFFICE), burst.saturating_mul(OFFICE)),
             good: Mutex::new(Good {
                 by: RandomState::new(),
                 now: HashSet::new(),

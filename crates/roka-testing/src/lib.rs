@@ -14,6 +14,8 @@ mod database_of;
 pub use database_of::{migrations_block_nobody, server};
 mod device;
 mod receiver;
+mod sessions;
+mod source;
 mod strangers;
 
 pub use axum::{
@@ -27,6 +29,7 @@ pub use jiff::SignedDuration;
 pub use receiver::{Got, Receiver};
 pub use roka::mail::Sent;
 pub use serde_json::{Value, json};
+pub use source::Source;
 pub use strangers::Strangers;
 
 use std::{
@@ -49,6 +52,7 @@ pub struct TestApp {
     made: Arc<database_of::Made>,
     /// The administrator, made when he is first asked for.
     admin: OnceLock<Client>,
+    sessions: Arc<sessions::Sessions>,
     /// Whether he is there already: made in the system this one goes on from.
     has_admin: bool,
     settings_given: Vec<(String, String)>,
@@ -133,6 +137,7 @@ impl TestApp {
         Self {
             program,
             router,
+            sessions: Arc::new(sessions::Sessions::of(&made.0)),
             made,
             admin: OnceLock::new(),
             has_admin,
@@ -157,6 +162,12 @@ impl TestApp {
         }
     }
 
+    /// The settings it stands on, by the names they have in the environment: for the program itself, run beside it on the same
+    /// database.
+    pub fn settings(&self) -> &[(String, String)] {
+        &self.settings_given
+    }
+
     pub fn context(&self) -> &Context {
         &self.program.cx
     }
@@ -173,7 +184,15 @@ impl TestApp {
         self.program.cx.now()
     }
     /// Turns the clock on by so long. Nothing is done by it: [`TestApp::rounds`] and [`TestApp::work`] do what has come due.
+    ///
+    /// Whoever is signed in stays so, as one who is there all the while; [`TestApp::away`] is for what ends unused.
     pub fn later(&self, by: jiff::SignedDuration) {
+        self.away(by);
+        self.sessions.fall_behind(by);
+    }
+    /// The same with nobody there: sessions end that are not used for so long, and who wants to do something that matters shows anew that
+    /// it is he.
+    pub fn away(&self, by: jiff::SignedDuration) {
         self.clock().turn(self.now() + by).unwrap();
     }
     /// All its routes, to be served at an address of its own.
@@ -279,12 +298,14 @@ impl TestApp {
     /// Does the rounds that are due by the clock, as a running system does; what they put in waits for
     /// [`TestApp::work`].
     pub async fn rounds(&self) {
+        self.sessions.keep_up().await;
         self.program.run_rounds().await.unwrap();
     }
 
     /// Does one round now, due or not, and the work it puts in, until `done` says what was waited for is there or five seconds
     /// are over: for what waits on other transactions of the same server to end (the changes others are told of).
     pub async fn round_until(&self, name: &str, done: impl Fn() -> bool) {
+        self.sessions.keep_up().await;
         for _ in 0..100 {
             self.program.run_round(name).await.unwrap();
             self.work().await;
@@ -298,6 +319,7 @@ impl TestApp {
 
     /// Does all tasks that are due, one after the other.
     pub async fn work(&self) -> usize {
+        self.sessions.keep_up().await;
         on_heap(|| self.program.queue.work(&self.program.cx))
             .await
             .unwrap()
@@ -327,6 +349,20 @@ impl TestApp {
         };
         let body = json!({"account_id": account, "role": role, "scope": scope, "place_kind": kind, "place_id": id});
         self.admin().await.post("/api/grants", body).await.ok();
+    }
+
+    /// Takes a role from somebody again, wherever he holds it, as the administrator.
+    pub async fn revoke(&self, account: &str, role: &str) {
+        let admin = self.admin().await;
+        let his = admin
+            .get(&format!("/api/grants?account={account}"))
+            .await
+            .ok();
+        let all = his["data"].as_array().into_iter().flatten();
+        let these = all.filter(|one| one["role"] == role);
+        for id in these.filter_map(|one| one["id"].as_str()) {
+            admin.delete(&format!("/api/grants/{id}")).await.ok();
+        }
     }
 
     /// Where the files people send are kept: a folder of the test's own.
@@ -360,6 +396,7 @@ impl TestApp {
         Self {
             program,
             router,
+            sessions: self.sessions.clone(),
             made: self.made.clone(),
             admin: OnceLock::new(),
             has_admin: self.has_admin || self.admin.get().is_some(),

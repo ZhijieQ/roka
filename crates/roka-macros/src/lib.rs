@@ -30,6 +30,16 @@ pub fn schema(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// The fields of what is sent for something, beside `#[derive(Schema)]`: an `Entry` for each, such as `Refund::amount`, for what a form
+/// says of it.
+#[proc_macro_derive(Fields, attributes(serde))]
+pub fn fields(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    schema::entries(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 /// An enum whose variants hold nothing, kept in a text column and sent as its name in snake case: `#[derive(Choice)]` gives it
 /// `Serialize`, `Deserialize`, `Schema`, `Display`, `FromStr` and what a column needs.
 #[proc_macro_derive(Choice)]

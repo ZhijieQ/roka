@@ -207,6 +207,7 @@ fn of(bill_id: Id<Bill>, lines: Vec<bool>) -> Vec<Line> {
 }
 async fn lines(tx: Tx, Path(id): Path<Id<Bill>>, Json(all): Json<Vec<bool>>) -> Result<()> {
     let it: Bill = tx.unchecked("a test sees no bill").lock(id).await?;
+    tx.unchanged(&it)?;
     tx.replace_parts(it.id, &of(it.id, all)).await
 }
 async fn pay(

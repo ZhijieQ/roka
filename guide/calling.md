@@ -34,6 +34,45 @@ An address that is not there, a field that is missing and an answer read wrongly
 
 A type is called in it as in the code. Two that share a name and differ are refused by the command: `#[schema(name = "StockSeen")]` on one of them gives it another.
 
+## What has to be filled in
+
+Where the description has an address with `/form` behind that of something that is done, a `get` of it says what is asked for that one, of whoever asks, and now:
+
+```json
+{"can": true, "fields": [
+  {"name": "store_id", "type": "id", "of": "store", "required": true, "again": true, "options": [{"value": "…", "label": "Corner"}]},
+  {"name": "lines", "type": "row", "many": true, "required": true, "count": {"least": 1, "most": 100}, "fields": [
+    {"name": "product_id", "type": "id", "of": "product", "required": true, "options": [], "more": true},
+    {"name": "quantity", "type": "integer", "required": true, "least": 1, "most": 50, "usual": 1}]}]}
+```
+
+- What it offers is what is taken: it is checked by the same where it is done. What is not offered is `not_among`, be it another or one he does not see.
+- `can` is false where it cannot be done now, with `code`, `values` and `others` as it would be refused. Who may not do it at all is told 403, who does not see the record 404.
+- `type` is what is written there: `text`, `integer`, `money`, `date`, `choice`, `id` (a record, of the kind `of`), `row` (with `fields` of its own)…; the description has them all. `many`: a list of them.
+- `least` and `most` bound the value, `length` its letters, `count` how many there are. `usual` is what stands there before he writes; what records in it are called is in `labels`, by their kind and id.
+- `again`: what else is asked hangs on this field. When it has changed, ask again with it: `given.store_id=…`. Of the other fields nothing goes into the address.
+- `more`: there are more to choose from than the two hundred that are given; `like.lines.product_id=tea` finds them by some letters.
+- With `Accept: text/event-stream` it comes again when anything of it has changed. Asking it does nothing, and is not in the audit.
+
+## What a page keeps
+
+A page that keeps what it fetched has to throw it away when he may see more or less than before. `sight` says when: a short text in the answers of `GET /api/me`, `GET /api/me/permissions` and `GET /api/changes`, another whenever what he may
+do or over what has become another. For whatever reason: something given or taken back, begun or over by the clock, a role changed, a place moved, somebody he stands in for.
+
+```ts
+const from = await api.get('/api/changes', { kinds });               // before anything is kept
+let { sight } = from;
+const heard = (now) => {                                             // sent again also where only `sight` is another
+  if (now.sight !== sight) forget('all');
+  for (const one of now.data) forget(one.kind, one.id);              // all since `after`: from time to time anew from `now.after`
+  sight = now.sight;
+};
+void api.follow('/api/changes', { kinds, after: from.after }, heard, closed);
+```
+
+It says that something is another and not what. Two people never have the same one, and it is no secret. It may once be another for no reason (the keys of the system were changed); it never stays where something is.
+Not in it is a record that comes to him or leaves him by what it says itself (another owner, another store): that is in `data`, for the kinds that were asked for.
+
 ## What is sent with a request
 
 | Header | When |
@@ -45,6 +84,13 @@ A type is called in it as in the code. Two that share a name and differ are refu
 | `Authorization: Bearer …` | the key of a program, or the token of a device; a browser has its cookie |
 
 ## Asking a list
+
+```json
+{ "data": [{ "id": "…", "status": "paid" }], "page": 1, "page_size": 50, "total": 2 }
+{ "data": [{ "id": "…", "status": "paid" }], "next_cursor": "…" }
+```
+
+The first by `page`, the second by `cursor`; what was found stands in `data` in both.
 
 | Written | Gives |
 | --- | --- |
@@ -61,14 +107,25 @@ A type is called in it as in the code. Two that share a name and differ are refu
 | `total=EUR:1200..EUR:5000`, `weight=kg:1.5..` | an amount in the smallest unit behind its currency, a quantity behind its unit |
 | `id=…,…` | those of these ids, in every list |
 | `can=approve,pay` | those the caller can do one of these with now: what waits for him |
+| `view=waiting` | those the system calls so, in the order it gives them unless `sort` says another; one of the names the description has (`enum`) |
 | the header `Accept: text/csv`, without a page or a limit | where the description has it, all of them as a file (CSV); `columns=status:State,placed_at` says which columns and what they are called |
 
+A field that names another record is `{"id": "…", "label": "…"}` where the description says so (a type ending in `Ref`), and `null` where nothing is named or the caller does
+not see it; it is narrowed by the id, and sent as the id.
+
 At most 200 at once; more, or a field the list does not name, is a 400 `query_invalid` whose `faults` say which.
+
+## Several things at a glance
+
+`GET /api/glances?names=…,…` gives the numbers and first rows a page shows beside each other, in one answer, also live; the description has each name with what its value is. Each has
+`value` and `code`, one of them null. `not_allowed`: not for him, show nothing. `took_too_long`: ask again in a while. `failed`: the program's mistake. `unknown`: there is none of that name. The others are
+there all the same, and the answer is a 200. It is not there in a system that has none.
 
 ## Refusals
 
 `application/problem+json` with `status` and `code`; the code never changes its meaning. `faults` say the field (`lines.0.quantity`) and what is wrong with it: `required`, `invalid`, `too_long`,
-`too_short`, `too_large`, `too_small`, `unknown`, `locked` (not to be changed now), or a code of the system. `given` is what was there, where the code says so. A 429 has `Retry-After`.
+`too_short`, `too_large`, `too_small`, `unknown`, `locked` (not to be changed now), `not_among` (none of those he can choose), `not_asked` (this time it is not to be filled in), or a code of the system. `given` is what was there, where the code says so. `values` has what is told with the code, by name (`{"left": 5}`): beside the codes of an address
+the description says which, `x-values`. `others`: why not by the rights of those he stands in for, where that is something else, each with its `code` and `values`. A 429 has `Retry-After`.
 
 | Status | Code | When |
 | --- | --- | --- |

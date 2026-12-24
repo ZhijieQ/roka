@@ -12,14 +12,15 @@ use tokio_postgres::{
 };
 use uuid::Uuid;
 
-use super::{Before, Touched, its_own, locked, read::only_one};
+use super::{Before, Touched, grants::Grants, its_own, locked, read::only_one};
 use crate::{
-    ByRight, Caller, Column, Fault, Field, Grant, Moves, Operation, Params, Reader, Record,
-    Refusal, Resource, Result, Rule, StandsFor, Topic, Tx, Which,
+    Account, Caller, Column, Fault, Field, Grant, Id, Moves, Operation, Params, Reader, Record,
+    Refusal, Resource, Result, Rule, StandsFor, Topic, Tx, Which, WhyNot,
     audit::difference,
     field::select,
     many::{MANY, Many},
     record::{BytesMut, IsNull},
+    told::whys,
     which::Sight,
 };
 
@@ -138,7 +139,29 @@ impl Tx {
         sight: Sight,
         why: Option<&'static str>,
     ) -> Result<Vec<T>> {
+        let all = self.lock_as_they_are(which, operation, sight, why).await?;
+        Ok(all.into_iter().map(|(his, _)| his).collect())
+    }
+    /// One as he sees it, and as it is where that is more.
+    pub(crate) async fn lock_whole<T: Resource>(
+        &self,
+        id: crate::Id<T>,
+        operation: &Operation<T>,
+    ) -> Result<(T, Option<T>)> {
+        let mut found = self
+            .lock_as_they_are(id.into(), operation, Sight::His, None)
+            .await?;
+        found.pop().ok_or_else(|| Refusal::not_found().into())
+    }
+    async fn lock_as_they_are<T: Resource>(
+        &self,
+        which: Which<T>,
+        operation: &Operation<T>,
+        sight: Sight,
+        why: Option<&'static str>,
+    ) -> Result<Vec<(T, Option<T>)>> {
         const { is_written::<T>() };
+        self.is_told(operation)?;
         let columns = |params: &mut Params| self.asked_of(operation, sight, params);
         let rows = self
             .kept(&which, sight, "FOR NO KEY UPDATE", columns)
@@ -148,6 +171,19 @@ impl Tx {
         rows.iter()
             .map(|row| self.locked(row, operation, sight, why))
             .collect()
+    }
+
+    /// While it is made: an operation with a name is among those of its kind, or no page would ever hear that it can be done.
+    fn is_told<T: Resource>(&self, operation: &Operation<T>) -> Result<()> {
+        let name = operation.name;
+        if !self.context().strict
+            || name.is_empty()
+            || T::operations().iter().any(|one| one.name == name)
+        {
+            return Ok(());
+        }
+        let kind = T::NAME;
+        Err(anyhow!("a {kind} is locked for the operation {name}, which is not among those it says can be done with it: Resource::operations").into())
     }
 
     /// Keeps the rows that are meant (`lock`: FOR SHARE, FOR NO KEY UPDATE) and gives these columns of them, in their order.
@@ -187,7 +223,12 @@ impl Tx {
                     which.tail()
                 )
             };
-            return self.rows_of(&sql, &params.refs().collect::<Vec<_>>()).await;
+            let with: Vec<_> = params.refs().collect();
+            return match which.ids() {
+                // Of those it named, once it has them ([`Tx::nothing_first`]).
+                Some(_) => self.rows_of(&sql, &with).await,
+                None => self.rows_due(&[T::NAME], None, &sql, &with).await,
+            };
         }
         let read = |ids: Vec<Uuid>| -> Result<(String, Vec<Param>)> {
             let mut params = Params::default();
@@ -214,9 +255,8 @@ impl Tx {
                 which.tail()
             };
             let sql = format!("SELECT id FROM {table} WHERE {meant}{tail} {lock}");
-            let rows = self
-                .rows_of(&sql, &params.refs().collect::<Vec<_>>())
-                .await?;
+            let with: Vec<_> = params.refs().collect();
+            let rows = self.rows_due(&[T::NAME], None, &sql, &with).await?;
             rows.iter()
                 .map(|row| row.try_get(0))
                 .collect::<Result<_, _>>()?
@@ -261,6 +301,10 @@ impl Tx {
                 let holds = says(&when.holds);
                 all.push(format!("({holds}) IS TRUE AS \"when {by} {nth}\""));
             }
+            for (nth, when) in operation.when.iter().enumerate() {
+                all.extend(when.columns(self, turn, &format!("{by} {nth}"), params));
+            }
+            let mut says = |rule: &Rule<T>| self.rule_in(turn, rule, params);
             for field in &operation.given {
                 // One it does not name as only for some is a mistake of the code: refused, not let through.
                 let only = operation.only.iter().find(|(name, _)| name == field);
@@ -274,7 +318,7 @@ impl Tx {
         Ok(all.join(", "))
     }
 
-    /// The grants of his, or of whom he stands in for, by which a rule may let him.
+    /// The grants of his, or of whom he stands in for, by which a rule may let him: in the order the statement asks them.
     fn giving<'a, T>(&'a self, turn: Option<&'a StandsFor>, rule: &Rule<T>) -> Vec<&'a Grant> {
         let held = turn.map_or(&self.caller().held, |one| &one.held);
         let asks: Vec<_> = rule
@@ -319,17 +363,15 @@ impl Tx {
         operation: &Operation<T>,
         sight: Sight,
         why: Option<&'static str>,
-    ) -> Result<T> {
+    ) -> Result<(T, Option<T>)> {
         let holds = |name: String| row.try_get::<_, bool>(name.as_str());
-        // By his own right, or as the first he stands in for who may; where nobody may, it is told what the one who comes furthest
-        // lacks.
+        // By his own right, or as one he stands in for who may, of several by the tightest; where nobody may, it is told what the one
+        // who comes furthest lacks.
         let mut furthest: Option<Weighed> = None;
+        let mut others = Vec::new();
         for (by, turn) in operation.turns(self.caller()).enumerate() {
             let mut one = Weighed {
-                by_right: ByRight {
-                    of: turn.map(|other| other.account),
-                    grants: Vec::new(),
-                },
+                of: turn.map(|other| other.account),
                 ..Weighed::default()
             };
             if holds(format!("allowed {by}"))? {
@@ -338,15 +380,16 @@ impl Tx {
                 if !giving.is_empty() && holds(format!("free {by}"))? {
                     giving.clear();
                 }
+                let held = turn.map_or(&self.caller().held, |other| &other.held);
+                let mut alone = Vec::new();
                 if giving.len() > 1 {
-                    for nth in 0..giving.len() {
+                    for (nth, grant) in giving.iter().enumerate() {
                         if holds(format!("grant {by} {nth}"))? {
-                            giving = vec![giving.swap_remove(nth)];
-                            break;
+                            alone.push(grant.id);
                         }
                     }
                 }
-                one.by_right.grants = giving.into_iter().map(|grant| grant.id).collect();
+                one.by = Grants::enough(held, giving, |one| alone.contains(&one.id));
                 for field in &operation.given {
                     if !holds(format!("only {by} {field}"))? {
                         one.not_for_him.push(*field);
@@ -354,19 +397,19 @@ impl Tx {
                 }
                 for (nth, when) in operation.when.iter().enumerate() {
                     if !holds(format!("when {by} {nth}"))? {
-                        one.fails = Some((nth, when.code));
+                        one.fails = Some((nth, when.why(row, &format!("{by} {nth}"))?));
                         break;
                     }
                 }
             }
-            if furthest
-                .as_ref()
-                .is_none_or(|before| one.far() > before.far())
-            {
-                furthest = Some(one);
+            if furthest.as_ref().is_none_or(|before| one.beats(before)) {
+                others.extend(furthest.replace(one));
+            } else {
+                others.push(one);
             }
         }
         let weighed = furthest.unwrap_or_default();
+        others.sort_by_key(|one| std::cmp::Reverse(one.far()));
         if !weighed.may {
             return Err(self.lacking(&operation.who).into());
         }
@@ -385,18 +428,25 @@ impl Tx {
             return Err(Refusal::conflict("changed_meanwhile").into());
         }
         let whole = if sees_not_all::<T>(sight) {
-            Some(serde_json::to_value(T::read_whole(row)?)?)
+            Some(T::read_whole(row)?)
         } else {
             None
         };
+        let as_kept = whole.as_ref().map(serde_json::to_value).transpose()?;
+        let sees_all = as_kept.as_ref().is_none_or(|kept| *kept == seen);
         let sealed = T::SEALED.iter().map(|(field, _)| row.try_get(*field));
         let before = Before {
             seen,
-            whole,
+            whole: as_kept,
             sealed: sealed.collect::<Result<_, _>>()?,
         };
-        if let Some((_, code)) = weighed.fails {
-            return Err(crate::refuse(code));
+        if weighed.fails.is_some() {
+            // Why not by the rights of the others too, where the fields that were sent are his by them.
+            let others = others.into_iter().filter(|one| one.not_for_him.is_empty());
+            let fails = std::iter::once(weighed.fails).chain(others.map(|one| one.fails));
+            if let Some(no) = whys(fails.flatten().map(|(_, why)| why)) {
+                return Err(Refusal::because(no).into());
+            }
         }
         let mut not_his = Vec::new();
         for rule in T::fields_seen().into_iter().filter(|_| sight == Sight::His) {
@@ -407,10 +457,11 @@ impl Tx {
         self.mine(T::TABLE, id);
         let mut changes = self.changes();
         changes.before.insert((T::TABLE, id), before);
+        self.opened(&it, id, operation.who.asks(), &mut changes);
         changes.not_his.insert((T::TABLE, id), not_his);
         // One that asks for no right says of nobody by whose it is done.
         if !operation.who.is_open() {
-            let right = weighed.by_right;
+            let right = weighed.by.by(weighed.of);
             self.first_by(|| right.clone());
             // Locked twice for two things: it stays with the first, but for one that he could do only for somebody else.
             match changes.by_right.entry((T::TABLE, id)) {
@@ -424,7 +475,7 @@ impl Tx {
         if let Some(why) = why {
             changes.unchecked.insert((T::TABLE, id), why);
         }
-        Ok(it)
+        Ok((it, whole.filter(|_| !sees_all)))
     }
 
     /// Puts something new into its table. It is in the audit, and told to whoever looks.
@@ -433,6 +484,15 @@ impl Tx {
     }
     /// The same for many, in one trip.
     pub async fn insert_all<T: Resource>(&self, all: &[T]) -> Result<()> {
+        self.may_be_made(all)?;
+        self.put_in(all, None).await
+    }
+
+    pub(super) async fn put_in<T: Resource>(
+        &self,
+        all: &[T],
+        why: Option<&'static str>,
+    ) -> Result<()> {
         const { is_written::<T>() };
         self.known::<T>()?;
         let ids = all.iter().map(identified).collect::<Result<Vec<_>>>()?;
@@ -441,7 +501,12 @@ impl Tx {
         // Made in this transaction, they are this transaction's to change: nobody else sees them before the commit. Known before
         // they are sent, for their parts may go with them; where they come to nothing, so does the whole transaction.
         for id in &ids {
-            self.changes().created.insert((T::TABLE, *id));
+            let mut changes = self.changes();
+            changes.created.insert((T::TABLE, *id));
+            if let Some(why) = why {
+                changes.unchecked.insert((T::TABLE, *id), why);
+            }
+            drop(changes);
             self.mine(T::TABLE, *id);
         }
         self.before_moving::<T>(&ids).await?;
@@ -496,6 +561,7 @@ impl Tx {
         why: Option<&'static str>,
     ) -> Result<Vec<T>> {
         const { is_written::<T>() };
+        self.is_told(operation)?;
         self.known::<T>()?;
         self.watch_these::<T>(
             all.iter()
@@ -547,6 +613,9 @@ impl Tx {
                 self.mine(T::TABLE, id);
                 self.touched::<T>(id, None, None, "insert");
                 self.names_first(&mut moves, id, &it);
+                if why.is_none() {
+                    self.may_be_made(std::slice::from_ref(&it))?;
+                }
                 made.insert(id, it);
             }
             self.have_moved(moves).await?;
@@ -571,7 +640,7 @@ impl Tx {
                     None if !row.try_get::<_, bool>("roka seen")? => {
                         return Err(Refusal::not_found().into());
                     }
-                    None => self.locked(&row, operation, sight, why)?,
+                    None => self.locked(&row, operation, sight, why)?.0,
                 });
             }
             wanted.retain(|nth| have[*nth].is_none());
@@ -659,6 +728,7 @@ impl Tx {
         let mut moves = Moves::of::<T>();
         for it in all {
             let id = identified(it)?;
+            self.changes().open.remove(&(T::TABLE, id));
             let writes = if self.changes().created.contains(&(T::TABLE, id)) {
                 // Made in this transaction: written whole, and in the audit once, as made.
                 self.names_first(&mut moves, id, it);
@@ -817,6 +887,7 @@ impl Tx {
             changes
                 .numbered
                 .retain(|n| !(n.table == T::TABLE && n.id == id));
+            changes.open.remove(&at);
             let before = changes.before.remove(&at);
             if before.is_none() && !changes.created.remove(&at) {
                 return Err(
@@ -966,17 +1037,24 @@ impl Tx {
 /// How an operation comes out for a record by the rights of one.
 #[derive(Default)]
 struct Weighed {
-    by_right: ByRight,
+    /// Of whom, where it is one he stands in for.
+    of: Option<Id<Account>>,
+    by: Grants,
     may: bool,
     not_for_him: Vec<&'static str>,
     /// The first that does not hold, and its code.
-    fails: Option<(usize, &'static str)>,
+    fails: Option<(usize, WhyNot)>,
 }
 impl Weighed {
     /// The furthest is where nothing is in the way.
     fn far(&self) -> (bool, bool, usize) {
-        let held = self.fails.map_or(usize::MAX, |(nth, _)| nth);
+        let held = self.fails.as_ref().map_or(usize::MAX, |(nth, _)| *nth);
         (self.may, self.may && self.not_for_him.is_empty(), held)
+    }
+    /// It comes further than another, or as far by a tighter grant. What he may do himself he does himself.
+    fn beats(&self, other: &Self) -> bool {
+        let as_far = || self.far() == other.far() && other.of.is_some();
+        self.far() > other.far() || as_far() && self.by.tight < other.by.tight
     }
 }
 
@@ -1034,7 +1112,7 @@ fn sees_not_all<T: Resource>(sight: Sight) -> bool {
 }
 
 /// What it keeps sealed, by the names in [`Record::SEALED`].
-fn sealed_in<T: Resource>(it: &T) -> Vec<Option<Vec<u8>>> {
+pub(super) fn sealed_in<T: Resource>(it: &T) -> Vec<Option<Vec<u8>>> {
     if T::SEALED.is_empty() {
         return Vec::new();
     }

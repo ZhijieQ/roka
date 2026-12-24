@@ -9,7 +9,7 @@ use axum::{
 use bytes::Bytes;
 use futures_util::StreamExt;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use roka_core::{Exported, Page, Refusal, Result, Schema};
+use roka_core::{Exported, Named, Page, Reader, Refusal, Result, Schema, WhyNot, Written};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
@@ -26,6 +26,10 @@ pub struct Reply {
     pub(crate) replayed: bool,
     /// Instead of a body: a file, sent as it is made. Only of what is asked for (GET), which is kept for nobody.
     pub(crate) file: Option<File>,
+    /// Records it names, whose labels are still to be asked for ([`Reply::labelled`]): until then nothing stands there.
+    refs: Vec<Named>,
+    /// Why something cannot be done, as a form says it: looked at as what it is refused with.
+    pub(crate) whys: Vec<WhyNot>,
 }
 
 /// It is sent once: whoever sends it takes it out.
@@ -78,11 +82,28 @@ impl Reply {
         }
     }
     pub fn json(status: u16, body: &impl Serialize) -> Result<Self> {
+        let Written { json, refs } = Written::of(body)?;
         Ok(Self {
             status,
-            body: serde_json::to_vec(body)?.into(),
+            body: json.into(),
+            refs,
             ..Self::default()
         })
+    }
+    /// With what the records are called that it names.
+    pub(crate) async fn labelled(mut self, by: &Reader) -> Result<Self> {
+        if !self.refs.is_empty() {
+            let written = Written {
+                json: self.body.into(),
+                refs: std::mem::take(&mut self.refs),
+            };
+            self.body = by.labelled(written).await?.into();
+        }
+        Ok(self)
+    }
+    /// It names records whose labels are to be asked for.
+    pub(crate) fn names_any(&self) -> bool {
+        !self.refs.is_empty()
     }
     /// With a `Set-Cookie`.
     #[must_use]

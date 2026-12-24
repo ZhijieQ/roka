@@ -5,7 +5,10 @@ use serde::Serialize;
 use serde_json::{Map, Value as Json, json};
 use uuid::Uuid;
 
-use crate::{Account, Id, Params, Reader, Refusal, Resource, Result, Schema};
+use crate::{
+    Account, Id, Params, Pointer, Reader, Refusal, Resource, Result, Schema, label::shown,
+    tx::PARTS,
+};
 
 /// How many there are at a time.
 const PAGE: usize = 50;
@@ -85,6 +88,42 @@ pub fn changed<const N: usize>(fields: [(&str, Json, Json); N]) -> Json {
         .into()
 }
 
+fn id_in(value: &Json) -> Option<Uuid> {
+    value.as_str()?.parse().ok()
+}
+
+/// Every value among the changes that names another record by what that is called ([`crate::Ref`]), with the type it names.
+fn each_named<T: Resource>(
+    kinds: &crate::Kinds,
+    all: &mut [Happened],
+    does: &mut impl FnMut(&'static str, &mut Json),
+) {
+    let labelled = |points: &'static [Pointer]| points.iter().filter(|one| one.labelled);
+    for changes in all.iter_mut().map(|one| &mut one.changes) {
+        for one in labelled(T::points()) {
+            let both = changes.get_mut(one.field).and_then(Json::as_array_mut);
+            both.into_iter()
+                .flatten()
+                .for_each(|value| does(one.to, value));
+        }
+        for part in kinds.parts().filter(|part| part.of == T::NAME) {
+            let Some(rows) = changes.get_mut(&format!("{PARTS}{}", part.table)) else {
+                continue;
+            };
+            let rows = rows.as_object_mut().into_iter();
+            let rows = rows.flat_map(|sets| sets.values_mut());
+            let rows = rows.filter_map(Json::as_array_mut).flatten();
+            for row in rows {
+                for one in labelled((part.points)()) {
+                    if let Some(value) = row.get_mut(one.field) {
+                        does(one.to, value);
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Reader {
     /// What was done to a record, the newest first, from behind `after` on. 404 where he does not see the record or its kind has no
     /// history for anybody; 403 where he sees it and not its history.
@@ -152,7 +191,7 @@ impl Reader {
         let with: Vec<_> = params.refs().collect();
         let rows = self.rows_of(&sql, &with).await?;
         let more = rows.len() > PAGE;
-        let data = rows
+        let mut data = rows
             .iter()
             .take(PAGE)
             .map(|row| {
@@ -178,7 +217,28 @@ impl Reader {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        self.name_changes::<T>(&mut data).await?;
         let next = data.last().filter(|_| more).map(|last| last.id);
         Ok(History { data, next })
+    }
+
+    /// What a field named and names is told as the record itself tells it: by what that is called, and as nothing where he does not
+    /// see it. The same in the rows that belong to it.
+    async fn name_changes<T: Resource>(&self, all: &mut [Happened]) -> Result<()> {
+        let kinds = &self.context().kinds;
+        let mut named = Vec::new();
+        each_named::<T>(kinds, all, &mut |of, value| {
+            named.extend(id_in(value).map(|id| (of, id)));
+        });
+        if named.is_empty() {
+            return Ok(());
+        }
+        let labels = self.labels(named).await?;
+        each_named::<T>(kinds, all, &mut |of, value| {
+            if let Some(id) = id_in(value) {
+                *value = shown(&labels, of, id);
+            }
+        });
+        Ok(())
     }
 }

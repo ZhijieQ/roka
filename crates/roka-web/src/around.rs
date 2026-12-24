@@ -100,6 +100,13 @@ pub(crate) fn same_site(headers: &HeaderMap) -> Result<()> {
     }
 }
 
+/// What a panic said.
+pub(crate) fn said_by(panic: &(dyn std::any::Any + Send)) -> &str {
+    let said = panic.downcast_ref::<String>().map(String::as_str);
+    let said = said.or_else(|| panic.downcast_ref::<&str>().copied());
+    said.unwrap_or_default()
+}
+
 struct Headers<'a>(&'a HeaderMap);
 impl Extractor for Headers<'_> {
     fn get(&self, key: &str) -> Option<&str> {
@@ -145,9 +152,7 @@ pub(crate) async fn logged(
             .catch_unwind()
             .await;
         done.unwrap_or_else(|panic| {
-            let said = panic.downcast_ref::<String>().map(String::as_str);
-            let said = said.or_else(|| panic.downcast_ref::<&str>().copied());
-            let error = anyhow::anyhow!("panic: {}", said.unwrap_or_default());
+            let error = anyhow::anyhow!("panic: {}", said_by(&*panic));
             Problem(Error::Failed(error)).into_response()
         })
     }

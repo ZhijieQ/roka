@@ -9,5 +9,5 @@ mod quantity;
 pub use clock::{Backward, Clock};
 pub use decimal::{Decimal, NoDecimal};
 pub use id::{least, made};
-pub use money::{Each, Money, NOT_CONFIGURED, NoRate, Other, Rate, decimals};
+pub use money::{Each, Money, NOT_CONFIGURED, NoRate, Other, Rate, decimals, is_currency};
 pub use quantity::{Quantity, Rounding, Same, Unfit, Units, is_unit};

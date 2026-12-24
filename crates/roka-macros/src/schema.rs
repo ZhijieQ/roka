@@ -1,8 +1,8 @@
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::{
     Attribute, Data, DeriveInput, Error, Expr, ExprRange, Fields, Lit, LitStr, Meta, RangeLimits,
-    Result, Token, meta::ParseNestedMeta,
+    Result, Token, meta::ParseNestedMeta, spanned::Spanned,
 };
 
 pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
@@ -25,12 +25,8 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
         if said.skip {
             continue;
         }
-        let plain = ident.to_string().trim_start_matches("r#").to_owned();
-        let name = said
-            .rename
-            .or_else(|| renamed(&plain, whole.rename_all.as_deref()?))
-            .unwrap_or(plain);
-        let (ty, limits) = (&field.ty, limits(&field.attrs)?);
+        let name = said.name(ident, &whole);
+        let (ty, limits) = (&field.ty, limits(&field.attrs, &field.ty)?);
         // Without it serde takes one left out for `null`: a change of the name alone would empty all the rest.
         if !said.default && !whole.default && is_edit(ty) {
             return Err(Error::new_spanned(
@@ -81,6 +77,62 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
                 ::roka::__private::describe(&mut all, #doc);
                 all
             }
+        }
+    })
+}
+
+/// An `Entry` for each field, by the name it is sent by, and what each of them says as it was sent.
+pub fn entries(input: &DeriveInput) -> Result<TokenStream> {
+    let Data::Struct(syn::DataStruct {
+        fields: Fields::Named(fields),
+        ..
+    }) = &input.data
+    else {
+        return Err(Error::new_spanned(
+            input,
+            "Fields are those of a struct, each with a name",
+        ));
+    };
+    if !input.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            &input.generics,
+            "what is sent for a form has no generics",
+        ));
+    }
+    let whole = Serde::of(&input.attrs)?;
+    let name = &input.ident;
+    let (mut constants, mut sent) = (Vec::new(), Vec::new());
+    for field in &fields.named {
+        let said = Serde::of(&field.attrs)?;
+        let Some(ident) = &field.ident else { continue };
+        if said.skip {
+            continue;
+        }
+        let (ty, vis, called) = (&field.ty, &field.vis, said.name(ident, &whole));
+        let doc = format!("The field `{called}`.");
+        constants.push(quote! {
+            #[doc = #doc]
+            #vis const #ident: ::roka::__private::Entry<#name, #ty> = ::roka::__private::Entry::new(#called);
+        });
+        sent.push(quote! {
+            if let ::std::option::Option::Some(is) = ::roka::__private::Sent::sent(&self.#ident)? {
+                all.insert(#called.to_owned(), is);
+            }
+        });
+    }
+    Ok(quote! {
+        #[automatically_derived]
+        impl ::roka::__private::Fields for #name {
+            fn sent(&self) -> ::std::result::Result<::roka::__private::Map<::std::string::String, ::roka::__private::Json>, ::roka::__private::JsonError> {
+                let mut all = ::roka::__private::Map::new();
+                #(#sent)*
+                ::std::result::Result::Ok(all)
+            }
+        }
+        #[automatically_derived]
+        #[allow(non_upper_case_globals, dead_code, reason = "an entry is called as its field is")]
+        impl #name {
+            #(#constants)*
         }
     })
 }
@@ -162,6 +214,15 @@ impl Serde {
     }
 }
 
+impl Serde {
+    /// What a field is called as JSON, in something of which `whole` is said.
+    fn name(&self, ident: &syn::Ident, whole: &Self) -> String {
+        let plain = ident.to_string().trim_start_matches("r#").to_owned();
+        let by_rule = || renamed(&plain, whole.rename_all.as_deref()?);
+        self.rename.clone().or_else(by_rule).unwrap_or(plain)
+    }
+}
+
 fn text(meta: &ParseNestedMeta<'_>) -> Result<String> {
     Ok(meta.value()?.parse::<LitStr>()?.value())
 }
@@ -191,17 +252,35 @@ fn renamed(name: &str, rule: &str) -> Option<String> {
 }
 
 /// What `#[check(...)]` adds to the schema of a field.
-fn limits(attributes: &[Attribute]) -> Result<TokenStream> {
+fn limits(attributes: &[Attribute], ty: &syn::Type) -> Result<TokenStream> {
     let mut all = TokenStream::new();
+    if let Some(of_a_type) = attributes.iter().find(|a| a.path().is_ident("schema")) {
+        return Err(Error::new_spanned(
+            of_a_type,
+            "#[schema(…)] is said of a type; what a field keeps to is #[check(…)]",
+        ));
+    }
     for attribute in attributes.iter().filter(|a| a.path().is_ident("check")) {
         attribute.parse_nested_meta(|meta| {
+            // What it is written on is asked where the type stands, so that the compiler points there.
+            let mut holds = |what: &str| {
+                let what = syn::Ident::new(what, ty.span());
+                all.extend(quote_spanned!(ty.span()=> {
+                    const fn holds<T: ::roka::__private::#what>() {}
+                    holds::<#ty>();
+                }));
+            };
             let keys = if meta.path.is_ident("length") {
+                holds("OfText");
                 ("minLength", "maxLength")
             } else if meta.path.is_ident("items") {
+                holds("OfItems");
                 ("minItems", "maxItems")
             } else if meta.path.is_ident("range") {
+                holds("InRange");
                 ("minimum", "maximum")
             } else if meta.path.is_ident("format") {
+                holds("OfText");
                 let format = text(&meta)?;
                 all.extend(quote!(::roka::__private::limit(&mut one, "format", #format.into());));
                 return Ok(());

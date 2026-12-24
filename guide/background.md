@@ -90,9 +90,14 @@ The module says `.deadline::<Unpaid>()`. In a transaction that has the record lo
 `Remains::Until(moment)`, a `Remains::Still(left)` or, of one in working days, a `Remains::StillDays(days, time_of_day)` for each that has one.
 
 - Whoever locks the record after the time is over finds it done: before he has it, all that is due of it is done in its order, each in a transaction of its own as the system. So a
-  handler never sees an order that should have been cancelled a second ago, and needs no look at the clock.
+  handler never has an order that should have been cancelled a second ago, and needs no look at the clock.
+- The same for what a `Tx` looks for by a rule or an id (`find`, `find_all`, `count`, `exists`, `lock_all`, `all_visible`): what is due of that kind is done before it is found, so
+  `tx.find_all(Order::status.is(Status::Placed))` leaves out the one whose time to be paid ended a second ago. What cannot be done now is found as it is.
+- Not so for what only looks: a `Reader` (every `GET`), a listing, SQL of your own past what he may see (`unchecked("…").all`). They change nothing, so they may show it as it was until the task that sees to it
+  has run, mostly within a second. Where that matters on a page, show what `db.deadlines::<Unpaid>(&ids)` says of it; what decides something takes a `Tx`.
 - It is done once, whatever ends in the middle, and goes with the record when that is deleted.
 - It changes other records too: `const OVER: &'static [&'static str] = &["room"];` and `.also(About::of(room_id))` before `.start(…)`. Nobody has those before it either.
+  `OVER` names every kind it changes; one of which nobody knows yet which it will be (who is next in the queue) is named there and not given.
 - Where it comes to nothing it is tried again after ten seconds, a minute and five; meanwhile whoever comes is refused with 409 `due_first`. Refused, or given up, it waits for a person like any
   task, and keeps nobody from the record any more.
 - One that the program has no more does nothing and keeps nobody out. `check`, and the log at the start, say how many are left; a migration deletes them, or gives them their new name.
@@ -107,6 +112,7 @@ The module says `.deadline::<Unpaid>()`. In a transaction that has the record lo
 | `.keep(Order::placed_at, &KEEP_CANCELLED, \|\| rule)` | lets records go that are old enough; `KEEP_CANCELLED` is a `Setting<Option<i64>>` |
 
 `work` takes a `Due` and is done as the system, by one instance. What it changes and looks at goes by its name, which it does not say again;
+A daily one counts from when the system first has it: what was before that is no time it missed.
 `due.day()` and `due.at()` tell for which of its times it is done, which is not now where one was missed:
 
 ```rust

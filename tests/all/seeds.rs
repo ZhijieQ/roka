@@ -4,6 +4,9 @@
     reason = "a test stops where something is not as it should be"
 )]
 
+use std::sync::Mutex;
+
+use jiff::civil::time;
 use roka::{Environment, Seeding, prelude::*};
 use roka_testing::TestApp;
 
@@ -75,4 +78,37 @@ async fn one_that_is_refused_says_where_and_begins_on_a_new_database() {
     assert!(no.contains("not_today"), "{no}");
     let no = app.program.seed("half").await.unwrap_err().to_string();
     assert!(no.contains("begins on a new database"), "{no}");
+}
+
+/// What is done every night is done in the nights a seed goes through, whether the system was put together only now (the command) or
+/// stood there for a while (a test).
+#[tokio::test]
+async fn the_nights_it_goes_through_have_their_rounds() {
+    #[derive(Default)]
+    struct Nights(Mutex<Vec<String>>);
+    async fn night(due: Due) -> Result<()> {
+        let nights = due.shared::<Nights>()?;
+        nights.0.lock().unwrap().push(due.day().to_string());
+        Ok(())
+    }
+    let five = |seed: Seeding| async move {
+        let day = SignedDuration::from_hours(24);
+        seed.at(seed.now() - day * 10);
+        for _ in 0..5 {
+            seed.later(day);
+            seed.work().await?;
+        }
+        Ok(())
+    };
+    let three = When::Daily(time(3, 0, 0, 0));
+    let app = App::new("nights", "0.1.0")
+        .module(Module::new("nights").round(Round::at(three, "nights.night", night)))
+        .share(Nights::default())
+        .seed("five", five);
+    let app = TestApp::start(app, &[]).await;
+    app.program.seed("five").await.unwrap().unwrap();
+    let nights: std::sync::Arc<Nights> = app.context().shared().unwrap();
+    let done = nights.0.lock().unwrap().join(" ");
+    let past = "2026-12-26 2026-12-27 2026-12-28 2026-12-29 2026-12-30";
+    assert_eq!(done, past);
 }

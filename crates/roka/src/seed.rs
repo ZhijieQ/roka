@@ -5,7 +5,7 @@
 use std::{
     net::{IpAddr, Ipv4Addr},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -44,7 +44,15 @@ struct Inner {
     password: String,
     /// How many things were asked for so far.
     asked: AtomicU64,
+    past: Mutex<Past>,
     administrator: Id<Account>,
+}
+
+/// How far back the clock was set, from where on what is done by the clock is due.
+struct Past {
+    first: Timestamp,
+    /// The rounds do not know of it yet.
+    new: bool,
 }
 
 /// One of its people, who does what he does by the interface: refused, the seed ends with what the refusal was.
@@ -57,9 +65,17 @@ pub struct Seeded {
 }
 
 impl Seeding {
-    /// The clock stands at this moment from now on: earlier than now, for what has a past.
+    /// The clock stands at this moment from now on: earlier than now, for what has a past. What is done by the clock is due from
+    /// the earliest of them on.
     pub fn at(&self, moment: Timestamp) {
         self.0.cx.clock.set(moment);
+        let mut past = self.0.past.lock().unwrap_or_else(PoisonError::into_inner);
+        if moment < past.first {
+            *past = Past {
+                first: moment,
+                new: true,
+            };
+        }
     }
     /// The clock goes on by so long. What comes due by it is done by [`Seeding::work`].
     pub fn later(&self, by: SignedDuration) {
@@ -74,6 +90,13 @@ impl Seeding {
         let Inner {
             cx, queue, rounds, ..
         } = &*self.0;
+        let first = {
+            let mut past = self.0.past.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut past.new).then_some(past.first)
+        };
+        if let Some(first) = first {
+            rounds.anew(cx, first).await?;
+        }
         rounds.work(cx).await?;
         queue.work(cx).await.map(drop)
     }
@@ -228,6 +251,10 @@ impl Program {
             name: seed.name,
             password: password.clone(),
             asked: AtomicU64::new(0),
+            past: Mutex::new(Past {
+                first: self.cx.now(),
+                new: true,
+            }),
             administrator,
         }));
         let done = (seed.does)(seeding.clone()).await;

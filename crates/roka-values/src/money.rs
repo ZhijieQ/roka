@@ -100,6 +100,29 @@ impl Money {
     }
 }
 
+/// The currencies there are (ISO 4217), in the order of the alphabet, with those that ended lately, for what was paid in them. Not
+/// among them: metals, units of funds and markets, the code for tests and that for none.
+const CURRENCIES: [&str; 166] = [
+    "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT",
+    "BGN", "BHD", "BIF", "BMD", "BND", "BOB", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD",
+    "CDF", "CHF", "CLF", "CLP", "CNY", "COP", "CRC", "CUC", "CUP", "CVE", "CZK", "DJF", "DKK",
+    "DOP", "DZD", "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP", "GMD",
+    "GNF", "GTQ", "GYD", "HKD", "HNL", "HRK", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR",
+    "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF", "KPW", "KRW", "KWD", "KYD", "KZT",
+    "LAK", "LBP", "LKR", "LRD", "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP",
+    "MRU", "MUR", "MVR", "MWK", "MXN", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK", "NPR", "NZD",
+    "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG", "QAR", "RON", "RSD", "RUB", "RWF",
+    "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP", "SLE", "SLL", "SOS", "SRD", "SSP", "STN",
+    "SVC", "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH",
+    "UGX", "USD", "UYI", "UYU", "UYW", "UZS", "VED", "VES", "VND", "VUV", "WST", "XAD", "XAF",
+    "XCD", "XCG", "XDR", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG", "ZWL",
+];
+
+/// Whether there is a currency of this code: `EUR`; neither `eur` nor `XYZ`.
+pub fn is_currency(code: &str) -> bool {
+    CURRENCIES.binary_search(&code).is_ok()
+}
+
 /// How many decimals a currency has (ISO 4217, its minor unit): two but for these.
 pub fn decimals(currency: &str) -> u32 {
     match currency {
@@ -257,6 +280,22 @@ pub const NOT_CONFIGURED: &str = "currency_not_configured";
 mod tests {
     use super::*;
     use std::num::NonZeroU32;
+
+    #[test]
+    fn a_currency_is_one_there_is() {
+        assert!(CURRENCIES.is_sorted());
+        for (code, there) in [
+            ("EUR", true),
+            ("CNY", true),
+            ("BGN", true), // until 2026
+            ("eur", false),
+            ("XYZ", false),
+            ("XXX", false),
+            ("", false),
+        ] {
+            assert_eq!(is_currency(code), there, "{code}");
+        }
+    }
 
     #[test]
     fn currencies_are_not_mixed() {

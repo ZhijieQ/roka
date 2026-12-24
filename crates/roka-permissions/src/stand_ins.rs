@@ -80,7 +80,7 @@ pub(crate) struct Give {
     for_id: Option<Id<Account>>,
     by_id: Id<Account>,
     /// Which of his roles.
-    #[check(length = 1..=50)]
+    #[check(items = 1..=50)]
     roles: Vec<String>,
     /// From when on; from now where nothing is said.
     begins_at: Option<Timestamp>,

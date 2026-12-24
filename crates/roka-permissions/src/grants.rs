@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, Choice, Grant, Id, Permission, Reach, Reader, Record, Refusal, Result, Schema, Tx,
+    Account, Grant, Id, Over, Permission, Reach, Reader, Record, Refusal, Result, Schema, Tx,
     check, refuse,
 };
 use roka_web::{Created, Json, Path, Query};
@@ -16,13 +16,6 @@ use crate::{
     store::Row,
     vouching::InOtherHands,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
-pub enum Over {
-    Everything,
-    Own,
-    Place,
-}
 
 /// A role somebody holds.
 #[derive(Clone, Debug, Serialize, Schema, Record)]
@@ -55,22 +48,17 @@ pub(crate) const SEEN: &str = "g.*, EXISTS (SELECT FROM roka_permissions.pause p
 impl GrantRow {
     /// As the database gives what somebody holds.
     pub(crate) fn row(&self) -> Row {
-        let scope = match self.scope {
-            Over::Everything => "everything",
-            Over::Own => "own",
-            Over::Place => "place",
-        };
-        let place = (self.place_kind.clone(), self.place_id);
-        let role = self.role.clone();
-        (
-            self.id,
-            None,
-            role,
-            scope.to_owned(),
-            place.0,
-            place.1,
-            self.below,
-        )
+        Row {
+            grant: self.id,
+            as_id: None,
+            role: self.role.clone(),
+            scope: self.scope.as_str().to_owned(),
+            place_kind: self.place_kind.clone(),
+            place_id: self.place_id,
+            below: self.below,
+            until: self.until,
+            given_by: self.given_by,
+        }
     }
     pub(crate) fn of(&self) -> Of {
         Of {
@@ -86,7 +74,7 @@ pub(crate) struct WhichGrants {
     /// Those of this account.
     account: Option<Id<Account>>,
     /// Those of these accounts, with commas between: at most a hundred.
-    #[check(length = ..=100)]
+    #[check(items = ..=100)]
     accounts: Option<Vec<Id<Account>>>,
     /// Those in this place, with its kind.
     place_kind: Option<String>,

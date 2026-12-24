@@ -50,7 +50,7 @@ async fn gives(tx: Tx, Json(input): Json<Whose>) -> Result<()> {
 
 /// What takes a permission of one role and one of another.
 async fn both_rights(tx: Tx, Path(id): Path<Id<Claim>>) -> Result<Json<Value>> {
-    tx.lock(id, may(APPROVE).and(may(EXEMPT))).await?;
+    tx.unchanged(&tx.lock(id, may(APPROVE).and(may(EXEMPT))).await?)?;
     let right = tx.by_right(id);
     Ok(Json(json!({"of": right.of, "grants": right.grants})))
 }
@@ -362,7 +362,7 @@ async fn what_was_done_says_by_which_grant() {
         approves(who, &one).await.ok();
         assert_eq!(through(&one).await, hers);
     }
-    // Of several the nearest, whichever was given first: in the office before everywhere.
+    // Of several the tightest, whichever was given first: in the office before everywhere.
     app.grant(&b, "chief", None).await;
     let everywhere = grant_of(&app, &b, "chief").await;
     app.grant(&b, "chief", Some(("office", SOUTH))).await;
@@ -395,7 +395,7 @@ async fn what_was_done_says_by_which_grant() {
     boss.delete(&format!("/api/grants/{hers}")).await.ok();
     let found = boss.get(&format!("/api/audit?account={a}")).await.ok();
     let mut found = found["data"].as_array().unwrap().iter();
-    assert!(found.any(|line| line["grants"] == json!([hers])));
+    assert!(found.any(|line| line["by"]["grants"][0]["id"] == json!(hers)));
     let was = boss.get(&format!("/api/grants/{hers}")).await.ok();
     assert_eq!(
         (&was["role"], &was["place_id"]),
@@ -440,9 +440,9 @@ async fn at_once_and_on_another_instance() {
     }
     begins(&boss, json!({"account_id": a})).await;
     let each = all.join_all().await;
-    assert!(each.iter().all(|s| [204, 404].contains(s)), "{each:?}");
+    assert!(each.iter().all(|s| [200, 404].contains(s)), "{each:?}");
     let sql = "SELECT count(*) FROM through.claim WHERE state = 'approved'";
-    let done = each.iter().filter(|s| **s == 204).count();
+    let done = each.iter().filter(|s| **s == 200).count();
     assert_eq!(
         app.sql::<i64>(sql, &[]).await,
         [i64::try_from(done).unwrap()]

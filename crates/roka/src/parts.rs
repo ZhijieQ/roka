@@ -9,19 +9,22 @@ use crate::{Program, adjust, partners::Partners};
 
 impl Program {
     /// All that its modules and Roka's put in, as JSON: `operations` (name, method, path, and `access`: `public`, `signed_in` or
-    /// the name of a permission), `permissions`, `roles`, `records` with their fields, `settings`, `notices`, `rounds`, `tasks`,
+    /// the name of a permission), `glances`, `permissions`, `roles`, `records` with their fields, `settings`, `notices`, `rounds`, `tasks`,
     /// `partners` and `meets` (what modules tell each other and who hears it, what they ask and who answers). The interface in full, with what is sent and answered, is what `openapi` writes.
     pub fn parts(&self) -> anyhow::Result<Value> {
         let shared = |wrong: roka_core::Error| wrong.into_anyhow();
+        let who = |access: Access| match access {
+            Access::Public => "public",
+            Access::SignedIn => "signed_in",
+            Access::Needs(permission) => permission.name,
+        };
+        let glances = self.glances.iter();
+        let glances = glances.map(|(name, access)| json!({"name": name, "access": who(*access)}));
         let operations: Vec<_> = self
             .server
             .operations()
             .map(|(method, path, action)| {
-                let access = match action.access {
-                    Access::Public => "public",
-                    Access::SignedIn => "signed_in",
-                    Access::Needs(permission) => permission.name,
-                };
+                let access = who(action.access);
                 json!({"name": action.name, "method": method, "path": path, "access": access})
             })
             .collect();
@@ -71,6 +74,7 @@ impl Program {
             "name": self.name,
             "version": self.version,
             "operations": operations,
+            "glances": glances.collect::<Vec<_>>(),
             "permissions": permissions,
             "roles": roles,
             "records": records,

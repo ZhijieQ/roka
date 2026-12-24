@@ -22,7 +22,7 @@ use roka_core::{
 };
 use roka_tasks::Enqueue as _;
 use roka_web::{Module, SIGNED_IN, delete, get, post, put};
-use roka_words::Text;
+use roka_words::{Text, Words};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -190,6 +190,9 @@ impl Notify for Tx {
                 "a notice about a {about} that is no resource of a module: Module::resource"
             )
             .into());
+        }
+        if self.context().strict {
+            notice.said.is_whole(&*self.shared::<Words>()?)?;
         }
         let mut seen = BTreeSet::new();
         let to: Vec<Uuid> = to

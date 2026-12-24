@@ -83,4 +83,6 @@ CREATE TABLE roka_tasks.deadline (
   CHECK ((at IS NULL) <> (remains IS NULL)),
   CHECK ((place_kind IS NULL) = (place_id IS NULL))
 );
+-- What is due of a kind, asked wherever records of it are looked for by a rule.
+CREATE INDEX deadline_due ON roka_tasks.deadline (name, at) WHERE NOT gave_up;
 CREATE INDEX deadline_over ON roka_tasks.deadline USING gin (over) WHERE over <> '{}';

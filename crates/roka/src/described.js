@@ -64,8 +64,11 @@ function show() {
     parts.push(el('h3', {}, `${status} `, el('span', { class: 'soft' }, answer.description)));
     for (const [kind, content] of Object.entries(answer.content ?? {})) parts.push(el('pre', {}, el('span', { class: 'soft' }, `${kind}\n`), type(content.schema)));
   }
-  const own = o.responses.default?.content?.['application/problem+json']?.schema?.allOf?.[1]?.properties.code.anyOf[1].enum;
-  if (own) parts.push(el('h3', {}, 'Refused with, beside what any may be'), el('p', { class: 'codes' }, own.map((c) => el('code', {}, c))));
+  const own = o.responses.default?.content?.['application/problem+json']?.schema?.allOf?.[1]?.properties.code.anyOf[1];
+  if (own) {
+    parts.push(el('h3', {}, 'Refused with, beside what any may be'), el('p', { class: 'codes' }, own.enum.map((c) => el('code', {}, c))));
+    for (const [code, values] of Object.entries(own['x-values'] ?? {})) parts.push(el('pre', {}, el('span', { class: 'soft' }, `${code} tells\n`), type(values)));
+  }
   parts.push(...tryIt(o));
   main.replaceChildren(...parts);
 }

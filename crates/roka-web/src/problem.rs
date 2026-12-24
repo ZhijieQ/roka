@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use roka_core::{Error, Refusal};
+use roka_core::{Error, Refusal, Tells, WhyNot};
 use serde::Serialize;
 
 /// What every request that came to nothing is answered with, in the form of RFC 9457. What went wrong inside is only in the log,
@@ -45,6 +45,10 @@ struct Said<'a> {
     permission: &'a str,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     faults: &'a [roka_core::Fault],
+    #[serde(skip_serializing_if = "Tells::is_empty")]
+    values: &'a Tells,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    others: &'a [WhyNot],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     about: &'a [serde_json::Value],
 }
@@ -55,6 +59,8 @@ fn said(no: &Refusal) -> Said<'_> {
         reason: &no.reason,
         permission: &no.permission,
         faults: &no.faults,
+        values: &no.values,
+        others: &no.others,
         about: &no.about,
     }
 }
@@ -85,10 +91,14 @@ impl Problem {
 
     /// As it is sent, without the rest of an answer.
     pub fn json(&self) -> Vec<u8> {
+        self.said(false)
+    }
+    /// The same with its cause, where the system is one that is being made.
+    pub(crate) fn said(&self, with_cause: bool) -> Vec<u8> {
         if let Error::Failed(error) = &self.0 {
             tracing::error!(error = format!("{error:#}"), "request failed");
         }
-        self.written(false)
+        self.written(with_cause)
     }
     fn written(&self, with_cause: bool) -> Vec<u8> {
         let status = self.status();

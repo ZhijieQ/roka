@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    Asked, Caller, Column, Kinds, Origin, Params, Refusal, Resource, Result, Rule, Tx, anyone,
-    which::Sight,
+    Asked, Caller, Code, Column, Kinds, Origin, Params, Refusal, Resource, Result, Rule, Tx,
+    anyone, which::Sight,
 };
 
 type Does<T> = Arc<dyn Fn(Tx, T) -> BoxFuture<'static, Result<()>> + Send + Sync>;
@@ -25,7 +25,7 @@ type OrElse<T> = Arc<dyn Fn(Tx, T, Refusal) -> BoxFuture<'static, Result<()>> + 
 ///
 /// ```ignore
 /// Module::new("shop").whenever(
-///     Whenever::new("orders.paid", having(Line::open.is(false)).and(Order::paid_at.is_none()), |tx, mut order: Order| async move {
+///     Whenever::new("orders.paid", having(Line::open.is(false)).and(Order::paid_at.is_missing()), |tx, mut order: Order| async move {
 ///         order.paid_at = Some(tx.now());
 ///         tx.save(&mut order).await
 ///     })
@@ -35,7 +35,7 @@ pub struct Whenever<T> {
     name: &'static str,
     holds: Arc<Rule<T>>,
     by: Vec<By>,
-    refuses: Vec<&'static str>,
+    refuses: Vec<Code>,
     does: Does<T>,
     or_else: Option<OrElse<T>>,
 }
@@ -82,8 +82,8 @@ impl<T: Resource> Whenever<T> {
     /// The codes `does` refuses with: whatever makes the condition hold may be refused with them, and the description of the interface
     /// says so. Of what is not said, as of a route, a 500 is made outside of production.
     #[must_use]
-    pub fn refuses(mut self, codes: &[&'static str]) -> Self {
-        self.refuses.extend(codes);
+    pub fn refuses(mut self, codes: &[impl Into<Code> + Clone]) -> Self {
+        self.refuses.extend(codes.iter().cloned().map(Into::into));
         self
     }
 
@@ -126,7 +126,11 @@ impl<T: Resource> Whenever<T> {
         // It goes on by itself, whatever he may: the audit says by which condition.
         let (all, why) = (anyone().into(), Some(self.name));
         let its = tx.lock_them(it.into(), &all, Sight::Whole, why).await?;
-        Ok(its.into_iter().next())
+        let it = its.into_iter().next();
+        if let Some(it) = &it {
+            tx.handed_on(it);
+        }
+        Ok(it)
     }
 }
 
@@ -142,7 +146,7 @@ pub struct Watched {
     broken: Option<String>,
     searched: Vec<(&'static str, &'static str)>,
     by: Vec<By>,
-    refuses: Vec<&'static str>,
+    refuses: Vec<Code>,
     pub(crate) goes_on: Arc<GoesOn>,
 }
 
@@ -175,7 +179,7 @@ impl Watched {
         self.name
     }
     /// The codes it refuses with.
-    pub fn refuses(&self) -> &[&'static str] {
+    pub fn refuses(&self) -> &[Code] {
         &self.refuses
     }
     /// The columns it looks rows up by: (table, column).

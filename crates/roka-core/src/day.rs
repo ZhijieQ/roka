@@ -16,6 +16,11 @@ pub fn day_in(day: Date, zone: &TimeZone) -> Range<Timestamp> {
 }
 
 impl Reader {
+    /// What day it is by the clock of the system (`APP_TIME_ZONE`). By that of a place:
+    /// `db.calendar(Some(STORE.at(id))).await?.there(db.now()).date()`.
+    pub fn today(&self) -> Date {
+        self.context().zone.to_datetime(self.now()).date()
+    }
     /// The moments of a day as the system counts them (`APP_TIME_ZONE`): `Order::placed_at.is_within(db.day(today))`.
     pub fn day(&self, day: Date) -> Range<Timestamp> {
         day_in(day, &self.context().zone)

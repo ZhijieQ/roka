@@ -192,6 +192,14 @@ impl SendMail for Tx {
         if mail.too_large() {
             return Err(refuse("mail_too_large"));
         }
+        if self.context().strict {
+            let words = self.shared::<Words>()?;
+            mail.subject.is_whole(&words)?;
+            mail.text.is_whole(&words)?;
+            if let Html::Own(html) = &mail.html {
+                html.is_whole(&words)?;
+            }
+        }
         self.enqueue(mail)
     }
 }

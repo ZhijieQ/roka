@@ -34,6 +34,9 @@ impl Resource for Product {
     fn visible() -> Rule<Self> {
         Product::published.is(true).or(may(EDIT))
     }
+    fn label() -> Option<Label<Self>> {
+        Some(Product::name.into())
+    }
     fn fields_seen() -> Vec<FieldRule<Self>> {
         vec![hidden(Product::cost, may(EDIT))]
     }
@@ -137,7 +140,7 @@ async fn change(
     tx: Tx,
     Path(id): Path<Id<Product>>,
     Json(input): Json<ProductInput>,
-) -> Result<Json<Product>> {
+) -> Result<Json<Opened<Product>>> {
     let mut product = tx.lock(id, may(EDIT)).await?;
     let input = input.checked()?;
     product.name = input.name;
@@ -148,7 +151,7 @@ async fn change(
     product.cost = input.cost;
     tx.save(&mut product).await?;
     tx.forget::<Published>(&product.store_id.to_string())?;
-    Ok(Json(product))
+    tx.open(id).await.map(Json)
 }
 
 /// Takes goods of a store out of its stock for somebody who orders them, and gives each with how many, at the price it has now.

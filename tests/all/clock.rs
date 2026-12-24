@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use jiff::civil::time;
 use roka::prelude::*;
-use roka_testing::{Client, PASSWORD, SignedDuration, TestApp, json};
+use roka_testing::{Client, SignedDuration, TestApp, json};
 
 /// The days each was done for, and one that goes wrong.
 #[derive(Default)]
@@ -56,13 +56,6 @@ fn days(done: &Mutex<Vec<String>>) -> Vec<String> {
         .collect()
 }
 
-/// The administrator, signed in again: the clock went on by days.
-async fn admin(app: &TestApp) -> Client {
-    app.admin().await;
-    let anyone = app.anyone();
-    anyone.signed_in("admin@example.test", PASSWORD).await
-}
-
 const DAY: SignedDuration = SignedDuration::from_hours(24);
 
 #[tokio::test]
@@ -93,14 +86,14 @@ async fn a_day_that_goes_wrong_is_not_passed_over_until_somebody_says_so() {
     app.later(DAY * 3);
     app.rounds().await;
     assert_eq!(days(&done.takings), ["05"], "the next waits for this one");
-    let admin = admin(&app).await;
+    let admin = app.admin().await;
     let seen = async |admin: &Client| {
         let all = admin.get("/api/rounds").await.ok()["data"].clone();
         let all = all.as_array().unwrap().clone();
         let one = all.into_iter().find(|one| one["name"] == "shop.takings");
         one.unwrap()
     };
-    let one = seen(&admin).await;
+    let one = seen(admin).await;
     assert_eq!(one["due"], "2027-01-06T03:00:00Z", "{one}");
     assert_eq!(
         (&one["how"], &one["time"]),
@@ -116,13 +109,13 @@ async fn a_day_that_goes_wrong_is_not_passed_over_until_somebody_says_so() {
     assert!(days(&done.takings).is_empty());
     let why = || json!({"why": "the till of that day is lost"});
     let of = |does: &str| format!("/api/rounds/shop.takings/{does}");
-    let admin = self::admin(&app).await;
+    let admin = app.admin().await;
     admin.post(&of("skip"), why()).await.ok();
     app.rounds().await;
     assert_eq!(days(&done.takings), ["07", "08", "09"]);
     let refused = admin.post(&of("skip"), why()).await;
     refused.refused(422, "round_not_due");
-    let one = seen(&admin).await;
+    let one = seen(admin).await;
     assert_eq!((&one["tries"], &one["failed"]), (&json!(0), &json!(null)));
     assert_eq!(one["due"], "2027-01-10T03:00:00Z");
 }
@@ -130,7 +123,7 @@ async fn a_day_that_goes_wrong_is_not_passed_over_until_somebody_says_so() {
 #[tokio::test]
 async fn it_waits_when_somebody_says_so_and_is_done_at_once_when_asked() {
     let (app, done) = start().await;
-    let admin = admin(&app).await;
+    let admin = app.admin().await;
     let of = |does: &str| format!("/api/rounds/shop.clean/{does}");
     let why = |why: &str| json!({ "why": why });
     admin.post(&of("now"), why("a look")).await.ok();
@@ -142,7 +135,7 @@ async fn it_waits_when_somebody_says_so_and_is_done_at_once_when_asked() {
     assert!(days(&done.cleaned).is_empty());
     let late = app.program.unattended().await.unwrap();
     assert!(late.iter().all(|one| one.what != "rounds"), "{late:?}");
-    let admin = self::admin(&app).await;
+    let admin = app.admin().await;
     let refused = admin.post(&of("now"), why("a look")).await;
     refused.refused(422, "round_paused");
     let seen = admin.get("/api/rounds").await.ok()["data"].clone();
@@ -161,4 +154,34 @@ async fn it_waits_when_somebody_says_so_and_is_done_at_once_when_asked() {
         .post("/api/rounds/shop.none/now", why("a look"))
         .await
         .refused(404, "not_found");
+}
+
+/// Whoever is signed in stays so while a test turns the clock by days, unless it says that nobody was there.
+#[tokio::test]
+async fn who_is_signed_in_stays_so_while_the_clock_is_turned() {
+    let app = TestApp::start(App::new("days", "0.1.0"), &[]).await;
+    let ann = app.person("ann").await;
+    app.later(SignedDuration::from_hours(24 * 30));
+    ann.get("/api/me").await.ok();
+    // The administrator, who has to have shown lately that it is he, is not in the way of what a test sets up.
+    let bob = app.person("bob").await;
+    let auditor = json!({"name": "auditor", "title": "Auditor", "permissions": ["audit.read"]});
+    app.admin().await.post("/api/roles", auditor).await.ok();
+    app.grant(&bob.account().await, "auditor", None).await;
+    app.away(SignedDuration::from_hours(13));
+    assert_eq!(ann.get("/api/me").await.status, 401);
+}
+
+#[tokio::test]
+async fn what_day_it_is_goes_by_the_clock_of_the_system() {
+    let days = |zone: &'static str| async move {
+        let settings = [("APP_TIME_ZONE", zone)];
+        let app = TestApp::start(App::new("days", "0.1.0"), &settings).await;
+        app.later(SignedDuration::from_hours(8));
+        let (system, looks) = (Caller::system("a test"), Action::new("test.look"));
+        let db = Reader::begin(app.context(), system, looks).await.unwrap();
+        db.today().to_string()
+    };
+    assert_eq!(days("Europe/Berlin").await, "2027-01-04");
+    assert_eq!(days("Asia/Shanghai").await, "2027-01-05");
 }

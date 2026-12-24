@@ -1,6 +1,6 @@
 //! What a route may be refused with: those that any may answer, and its own ([`crate::Route::refuses`]).
 
-use roka_core::{Error, Kind, Kinds};
+use roka_core::{__private::LABEL_OF, Code, Error, Kind, Kinds, Tells};
 use serde_json::Value;
 
 use crate::endpoint::Endpoint;
@@ -43,8 +43,13 @@ pub(crate) const GENERAL: &[&str] = &[
 impl Endpoint {
     /// Told which kinds of records there are: what it does to one of them may be refused with what that operation needs, and the ids
     /// it takes and gives are said to be of a kind.
-    pub(crate) fn hears_of(&mut self, kinds: &Kinds) {
-        if let Some((kind, operation)) = self.does(kinds) {
+    /// The program does not start with what cannot be said of it: an answer that names records nothing is known to be called by.
+    pub(crate) fn hears_of(&mut self, kinds: &Kinds) -> Result<(), String> {
+        let does = self.does(kinds);
+        if let Some(form) = &self.form {
+            form.fits_address(does.as_ref(), kinds)?;
+        }
+        if let Some((kind, operation)) = does {
             let all = (kind.operations)();
             let codes = all.into_iter().filter(|(name, _)| *name == operation);
             self.options
@@ -57,17 +62,16 @@ impl Endpoint {
                 .filter_map(|name| self.kind_at(kinds, name))
                 .any(|kind| kind.version.is_some());
         if !self.reads() {
-            self.goes_on = kinds.refused_beside().collect();
+            self.goes_on = each_once(kinds.refused_beside().cloned())?;
         }
-        self.options.refuses.sort_unstable();
-        self.options.refuses.dedup();
+        self.options.refuses = each_once(std::mem::take(&mut self.options.refuses))?;
         let described = &mut self.described;
         described
             .parameters
             .iter_mut()
             .chain(&mut described.body)
             .chain(&mut self.answer)
-            .for_each(|schema| of_kinds(schema, kinds));
+            .try_for_each(|schema| of_kinds(schema, kinds))
     }
 
     /// Which operation of which kind it is, by its address: `/api/orders/{id}/cancel`, or a PUT or DELETE of `/api/orders/{id}`.
@@ -93,22 +97,36 @@ impl Endpoint {
         kinds.of_type(one.pointer("/schema/x-of")?.as_str()?)
     }
 
+    /// What is wrong with this code, or with what is told with it, by what its route says; none where nothing is.
+    pub(crate) fn is_wrong(&self, code: &str, values: &Tells) -> Option<String> {
+        let mut own = self.options.refuses.iter().chain(&self.goes_on);
+        let general = GENERAL.contains(&code).then(|| Code::new(""));
+        let Some(said) = own.find(|one| one.name() == code).or(general.as_ref()) else {
+            return Some(format!(
+                "{code}, which its route does not say: .refuses(&[{code:?}])"
+            ));
+        };
+        let told: Vec<_> = values.keys().collect();
+        (!said.is_told_by(values)).then(|| {
+            format!(
+                "{code} telling {told:?}, and its route says that it tells {:?}: .refuses(&[Code::new({code:?}).tells::<…>(…)])",
+                said.names()
+            )
+        })
+    }
+
     /// The error as it is answered. A code nobody was told of is a mistake of the program: 500 outside of production.
     pub(crate) fn told(&self, error: Error, strict: bool) -> Error {
         let Some(no) = error.refusal() else {
             return error;
         };
-        let code = no.code.as_ref();
-        if [GENERAL, &self.options.refuses, &self.goes_on]
-            .iter()
-            .any(|codes| codes.contains(&code))
-        {
+        let why = std::iter::once((&no.code, &no.values))
+            .chain(no.others.iter().map(|other| (&other.code, &other.values)));
+        let mut wrong = why.filter_map(|(code, values)| self.is_wrong(code, values));
+        let Some(why) = wrong.next() else {
             return error;
-        }
-        let why = format!(
-            "{} was refused with {code}, which its route does not say: .refuses(&[{code:?}])",
-            self.action.name
-        );
+        };
+        let why = format!("{} was refused with {why}", self.action.name);
         if strict {
             return anyhow::anyhow!(why).into();
         }
@@ -117,19 +135,46 @@ impl Endpoint {
     }
 }
 
+/// Each of them once, by its name. One that is said twice has to tell the same.
+fn each_once(codes: impl IntoIterator<Item = Code>) -> Result<Vec<Code>, String> {
+    let mut all: Vec<Code> = Vec::new();
+    for code in codes {
+        match all.iter().find(|one| one.name() == code.name()) {
+            Some(one) if one.schema() != code.schema() => {
+                return Err(format!(
+                    "it is said twice that it is refused with {}, and not with the same values: the operation of a record says its own codes",
+                    code.name()
+                ));
+            }
+            Some(_) => {}
+            None => all.push(code),
+        }
+    }
+    all.sort_unstable_by_key(Code::name);
+    Ok(all)
+}
+
 /// Says of each id in it which kind of record it is of, as the system calls it; nothing where it is of none.
-fn of_kinds(schema: &mut Value, kinds: &Kinds) {
+fn of_kinds(schema: &mut Value, kinds: &Kinds) -> Result<(), String> {
     match schema {
         Value::Object(all) => {
+            if let Some(Value::String(named)) = all.remove(LABEL_OF)
+                && !kinds.of_type(&named).is_some_and(|kind| kind.labelled)
+            {
+                return Err(format!(
+                    "its answer has a Ref to {named}, which has no label: Resource::label, and Module::resource"
+                ));
+            }
             if let Some(kind) = all.get("x-of").and_then(Value::as_str) {
                 match kinds.of_type(kind) {
                     Some(kind) => all.insert("x-of".to_owned(), kind.name.into()),
                     None => all.remove("x-of"),
                 };
             }
-            all.values_mut().for_each(|inner| of_kinds(inner, kinds));
+            all.values_mut()
+                .try_for_each(|inner| of_kinds(inner, kinds))
         }
-        Value::Array(all) => all.iter_mut().for_each(|inner| of_kinds(inner, kinds)),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        Value::Array(all) => all.iter_mut().try_for_each(|inner| of_kinds(inner, kinds)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
     }
 }

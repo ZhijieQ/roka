@@ -118,7 +118,7 @@ async fn a_page_gets_the_interface_with_its_types() {
     let refund = refund.unwrap().split("\n  };").next().unwrap();
     for has in [
         "id: Id<\"order\">;",
-        "gives: Order;",
+        "gives: OpenedOrder;",
         "refuses: \"order_not_paid\";",
     ] {
         assert!(refund.contains(has), "{has} is not in {refund}");

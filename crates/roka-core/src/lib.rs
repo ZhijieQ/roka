@@ -6,6 +6,7 @@ extern crate self as roka;
 mod adjust;
 mod at_work;
 mod audit;
+mod by;
 mod caller;
 mod context;
 mod day;
@@ -13,9 +14,11 @@ mod error;
 mod events;
 mod export;
 mod field;
+mod form;
 mod history;
 mod id;
 mod keep;
+mod label;
 mod language;
 mod listing;
 mod many;
@@ -34,6 +37,8 @@ mod round;
 mod rule;
 mod run;
 mod secret;
+mod sight;
+mod told;
 mod tx;
 mod when;
 mod whenever;
@@ -44,6 +49,7 @@ mod zone;
 pub use adjust::{AnySetting, SETTINGS_CHANGED, Setting, Usual, Values};
 pub use at_work::AtWork;
 pub use audit::{Event, Outcome};
+pub use by::{By, ByGrant, ByRight, Over};
 pub use caller::{Caller, Callers, CallersOf, Origin, RIGHTS_CHANGED, Way, rights_of};
 pub use context::{
     Along, Belonging, Comes, Context, Kind, Kinds, Moves, PartKind, Parts, Shared, WOKEN,
@@ -53,9 +59,11 @@ pub use error::{Error, Refusal, Result, ResultExt, both, check, refuse};
 pub use events::{CHANNEL, Events, Said, Topic};
 pub use export::Exported;
 pub use field::{FieldRule, Marked, Sealed, Seals, covered, hidden, sealed_place};
+pub use form::{AskedForm, Asks, Form, Measured, New, Plan, Standing};
 pub use history::{Happened, History, changed, said};
 pub use id::{Account, Id};
 pub use keep::{clear_out, let_old_go};
+pub use label::{Label, Named, Ref, Written};
 pub use language::{asked as asked_languages, is_language};
 pub use listing::{ListQuery, Listing, Needs, Page, SortBy};
 pub use meet::{Departure, Happening, Leaves, Meetings, Meets, Question, Returns, Verified};
@@ -67,12 +75,12 @@ pub use owing::{Owed, Owing};
 pub use params::Params;
 pub use pass::{Pass, PassKind, Passes, Vouched};
 pub use permission::{
-    Access, ByRight, Grant, Held, HeldIn, PUBLIC, Permission, Place, PlaceAt, Reach, Role, RoleAt,
-    RoleNow, SIGNED_IN, Scope, StandsFor,
+    Access, Grant, Held, HeldIn, PUBLIC, Permission, Place, PlaceAt, Reach, Role, RoleAt, RoleNow,
+    SIGNED_IN, Scope, StandsFor,
 };
 pub use places::{PLACES_CHANGED, Places, Tree, places};
 pub use record::{Column, Field, Kept, NotOneOf, Ordered, Part, Pointer, Record, Single};
-pub use roka_macros::{Choice, Record, Schema, migrations};
+pub use roka_macros::{Choice, Fields, Record, Schema, migrations};
 pub use round::{Due, Round};
 pub use rule::{
     Asked, Moment, OwnerColumn, PlaceColumn, Points, Resource, Rule, all, along, along_only, any,
@@ -83,7 +91,8 @@ pub use run::{Action, Done, IfMatch, Weighed};
 #[doc(hidden)]
 pub use secret::{HIDDEN, SEALED, secret_of};
 pub use secret::{Secret, hide};
-pub use tx::{Key, Reader, Together, Tx, Unchecked};
+pub use told::{Code, Tells, Told, WhyNot};
+pub use tx::{Key, Reader, Together, Topics, Tx, Unchecked};
 pub use when::When;
 pub use whenever::{Watched, Whenever};
 pub use which::Which;
@@ -93,7 +102,7 @@ pub use work_days::{
 };
 pub use zone::{ByZone, Zone, Zones};
 
-pub use roka_schema::{Edit, Fault, Format, Schema, Shape};
+pub use roka_schema::{Edit, Entry, Fault, Fields, Format, Schema, Shape};
 pub use roka_values::{Clock, Decimal, Each, Money, Quantity, Rate, Rounding, Same, Units};
 
 /// What the derives write; not for anybody else.
@@ -104,9 +113,12 @@ pub mod __private {
         record::{BytesMut, IsNull, SqlError, Type},
     };
     pub use roka_database::{File, Param, Set};
-    pub use roka_schema::{ABOUT, OF, about, describe, in_place, is_nullable, limit, never_null};
+    pub use roka_schema::{
+        ABOUT, AMOUNT, Entry, Fields, InRange, LABEL_OF, OF, OfItems, OfText, Sent, about,
+        describe, in_place, is_nullable, limit, never_null,
+    };
     pub use serde;
-    pub use serde_json::{Map, Value as Json, json};
+    pub use serde_json::{Error as JsonError, Map, Value as Json, json};
     pub use tokio_postgres::{
         Error as PgError, Row,
         types::{FromSql, ToSql},

@@ -114,6 +114,11 @@ impl Batch {
         self.all.is_empty() && self.after.is_empty()
     }
 
+    /// Nothing in it changes anything.
+    pub fn only_reads(&self) -> bool {
+        self.after.is_empty() && self.all.iter().all(|one| matches!(one.kind, Kind::Read))
+    }
+
     /// How much is in it by now, for [`Batch::back_to`].
     pub fn mark(&self) -> (usize, usize) {
         (self.all.len(), self.after.len())

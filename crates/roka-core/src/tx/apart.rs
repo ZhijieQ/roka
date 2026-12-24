@@ -6,7 +6,7 @@ use roka_database::Batch;
 use serde_json::{Map, Value as Json};
 use uuid::Uuid;
 
-use super::{Before, locked, touched::AllTouched, watching::Watching};
+use super::{Before, Open, locked, touched::AllTouched, watching::Watching};
 use crate::{ByRight, Refusal, Result, Topic, Tx, error::Earlier};
 
 /// How a transaction stood before the part.
@@ -25,6 +25,7 @@ struct Stood {
     numbered: usize,
     together: BTreeMap<&'static str, usize>,
     watching: Watching,
+    open: Open,
     held: HashSet<(&'static str, Uuid)>,
     told: BTreeSet<Topic>,
     after: usize,
@@ -78,6 +79,7 @@ impl Tx {
             numbered: changes.numbered.len(),
             together: together.map(|(name, all)| (*name, all.len())).collect(),
             watching: changes.watching.clone(),
+            open: changes.open.clone(),
             held: locked(&self.reader.0.held).clone(),
             told: locked(&self.reader.0.changed).clone(),
             after: self
@@ -110,6 +112,7 @@ impl Tx {
             first > 0
         });
         changes.watching = stood.watching;
+        changes.open = stood.open;
         drop(changes);
         let inner = &self.reader.0;
         *locked(&inner.held) = stood.held;

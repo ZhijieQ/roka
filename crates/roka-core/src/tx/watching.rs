@@ -141,6 +141,7 @@ impl Tx {
     /// Goes on with what began to hold of what was changed, and with what that makes hold, until nothing more does.
     pub(crate) async fn go_on(&self) -> Result<()> {
         let kinds = self.context().kinds.clone();
+        self.changes().goes_on = true;
         for _ in 0..ROUNDS {
             let moved = std::mem::take(&mut self.changes().watching.moved);
             let mut now = Vec::new();

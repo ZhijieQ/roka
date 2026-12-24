@@ -274,7 +274,8 @@ async fn parts(db: Reader, Path(id): Path<Id<Hidden>>) -> Result<Json<usize>> {
 
 /// Locked unchecked, its parts are his transaction's to read, through the transaction or the reader it is.
 async fn count_parts(tx: Tx, Path(id): Path<Id<Hidden>>) -> Result<Json<Vec<usize>>> {
-    let _: Hidden = tx.unchecked("it moves with what he does").lock(id).await?;
+    let it: Hidden = tx.unchecked("it moves with what he does").lock(id).await?;
+    tx.unchanged(&it)?;
     let reader: &Reader = &tx;
     Ok(Json(vec![
         tx.parts_of::<Piece>(id).await?.len(),

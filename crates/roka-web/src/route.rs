@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use axum::http::Method;
 use futures_util::future::BoxFuture;
-use roka_core::{Access, ListQuery, Listing, Needs, Once, Reader, Resource, Result, Schema};
+use roka_core::{
+    Access, Asks, Code, ListQuery, Listing, Needs, Once, Reader, Resource, Result, Schema,
+};
 use serde_json::Value;
 
 use crate::{
-    Act, Described, Handler, Incoming, Look, Output, Reply, Visit, argument::AsFile,
+    Act, Described, Handler, Incoming, Look, Output, Reply, Visit, argument::AsFile, form,
     handler::Answered, often::Often, old::Old, reply::Listed,
 };
 
@@ -21,6 +23,8 @@ pub struct Route {
     pub(crate) prepare: Box<dyn FnOnce(Described) -> Result<Prepared, String> + Send + Sync>,
     /// What it needs an index for, by table.
     pub(crate) needs: Vec<(&'static str, Needs)>,
+    /// What has to be filled in for it is asked at its address with `/form` behind it.
+    pub(crate) form: Option<form::Its>,
 }
 
 #[derive(Clone, Debug)]
@@ -37,10 +41,31 @@ pub(crate) struct Options {
     pub often: Option<Often>,
     pub body_limit: usize,
     /// What it is refused with, besides what any route is ([`crate::codes`]).
-    pub refuses: Vec<&'static str>,
+    pub refuses: Vec<Code>,
     pub deprecated: Option<Old>,
     /// It is a tool an AI assistant may be given, and when to use it.
     pub assistants: Option<&'static str>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            repeatable: false,
+            audited: true,
+            live: false,
+            confirmed: false,
+            before_second_factor: false,
+            while_looking: false,
+            shown_once: false,
+            scoped: false,
+            tried: false,
+            often: None,
+            body_limit: BODY,
+            refuses: Vec::new(),
+            deprecated: None,
+            assistants: None,
+        }
+    }
 }
 
 /// Two megabytes.
@@ -85,24 +110,10 @@ impl Route {
             path: path.to_owned(),
             access,
             name: name.to_owned(),
-            options: Options {
-                repeatable: false,
-                audited: true,
-                live: false,
-                confirmed: false,
-                before_second_factor: false,
-                while_looking: false,
-                shown_once: false,
-                scoped: false,
-                tried: false,
-                often: None,
-                body_limit: BODY,
-                refuses: Vec::new(),
-                deprecated: None,
-                assistants: None,
-            },
+            options: Options::default(),
             prepare: Box::new(prepare),
             needs: Vec::new(),
+            form: None,
         }
     }
 
@@ -216,10 +227,22 @@ impl Route {
     /// The codes it is refused with, for whoever calls it: the description of the interface names them, and what is generated from it
     /// knows them. Those any route may answer (`not_allowed`, `input_invalid`) need not be said, nor those of the operation of a
     /// record that this address does ([`roka_core::Operation::when`]). Outside of production one that is answered and was not said
-    /// is a mistake of the program: 500, which says so.
+    /// is a mistake of the program: 500, which says so. One that tells something is a [`Code`] that says what,
+    /// `.refuses(&[Code::new("over_the_limit").tells::<Money>("left")])`: told without it, or with something else, is the same mistake.
     #[must_use]
-    pub fn refuses(mut self, codes: &[&'static str]) -> Self {
-        self.options.refuses.extend(codes);
+    pub fn refuses(mut self, codes: &[impl Into<Code> + Clone]) -> Self {
+        self.options
+            .refuses
+            .extend(codes.iter().cloned().map(Into::into));
+        self
+    }
+    /// What has to be filled in for it is asked at its address with `/form` behind it: what there is to choose from, how much at most, what
+    /// stands there usually, and what is in the way ([`Asks`]). `T` is what it takes as [`crate::Json`], and the transaction that does it
+    /// checks what came by the same: [`roka_core::Tx::lock_for`], or [`roka_core::Tx::fits`] where it makes something. One that does
+    /// neither is a mistake of the program: 500, and nothing is done.
+    #[must_use]
+    pub fn asks<T: Asks>(mut self) -> Self {
+        self.form = Some(form::Its::of::<T>());
         self
     }
     /// It is to go, on this day (`"2027-06-01"`), for what is there now instead (`"/api/orders/{id}"`): each answer says so by its

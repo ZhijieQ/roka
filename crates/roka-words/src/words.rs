@@ -1,5 +1,9 @@
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap},
+};
 
+use anyhow::anyhow;
 use roka_core::{Caller, Context, Result, secret_of};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
@@ -63,6 +67,23 @@ impl Text {
         }
     }
 
+    /// What it lacks before it can be said to everybody, while the system is made: a text of its key in each language the system has
+    /// words in.
+    pub fn is_whole(&self, words: &Words) -> Result<()> {
+        let Self::Words { key, .. } = self else {
+            return Ok(());
+        };
+        let lacks = words.lacking(key);
+        if lacks.is_empty() {
+            return Ok(());
+        }
+        Err(anyhow!(
+            "there is no text of {key} in {}: App::words",
+            lacks.join(", ")
+        )
+        .into())
+    }
+
     /// To somebody, as HTML: the text of the key is HTML already, what goes into it is escaped, words as they are are escaped
     /// whole. Who sends a name like `<b>` gets it shown, not obeyed.
     pub fn say_html<'a>(&self, words: &Words, to: impl Into<To<'a>>) -> String {
@@ -101,6 +122,8 @@ pub struct Words {
     by: HashMap<Cow<'static, str>, HashMap<Cow<'static, str>, Cow<'static, str>>>,
     /// The deployment's: APP_LANGUAGE.
     usual: String,
+    /// The languages the system itself has words in.
+    spoken: BTreeSet<&'static str>,
 }
 
 /// The key of what the system is called, as people know it: a shop is not known to its customers by the name of its program.
@@ -121,9 +144,11 @@ impl Words {
         let mut words = Self {
             by: HashMap::new(),
             usual: usual.to_owned(),
+            spoken: BTreeSet::new(),
         };
         words.add("en", crate::words_of_roka::ENGLISH);
         words.add("zh", crate::words_of_roka::CHINESE);
+        words.spoken.clear();
         words
     }
 
@@ -133,6 +158,7 @@ impl Words {
         for (key, text) in texts {
             there.insert(Cow::Borrowed(key), Cow::Borrowed(text));
         }
+        self.spoken.insert(language);
     }
 
     /// Its name where no text of [`SYSTEM`] says another.
@@ -224,6 +250,24 @@ impl Words {
         }
         all.sort_unstable();
         all
+    }
+
+    /// The languages a key has no text in, of those the system has words in (the deployment's, where it has none of its own): people
+    /// would be told it in another, or by the key itself. Of a key of Roka's own none is: it is in English where nobody put it in theirs.
+    pub fn lacking(&self, key: &str) -> Vec<&str> {
+        if key.starts_with("roka.") {
+            return Vec::new();
+        }
+        let mut all: Vec<&str> = self.spoken.iter().copied().collect();
+        if all.is_empty() {
+            all.push(&self.usual);
+        }
+        all.retain(|language| !self.has(language, key));
+        all
+    }
+    /// Whether a key has a text in any language.
+    pub fn knows_key(&self, key: &str) -> bool {
+        self.by.values().any(|texts| texts.contains_key(key))
     }
 
     /// Whether a key has a text in a language, not counting those it falls back to.

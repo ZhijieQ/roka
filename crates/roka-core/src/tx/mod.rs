@@ -2,12 +2,15 @@
 
 mod apart;
 mod belongs;
+mod due;
+mod grants;
 mod guard;
 mod numbers;
 mod parts;
 mod personal;
 mod places;
 mod read;
+mod strict;
 mod together;
 mod touched;
 mod unchecked;
@@ -37,8 +40,8 @@ use uuid::Uuid;
 use tokio_postgres::error::SqlState;
 
 use crate::{
-    Access, Account, Action, ByRight, Caller, Context, Error, Held, Id, Once, Params, Permission,
-    PlaceAt, Reach, Record, Refusal, Resource, Result, Rule, StandsFor, Topic,
+    Access, Account, Action, ByRight, Caller, Context, Error, Held, Id, Once, Opened, Params,
+    Permission, PlaceAt, Reach, Record, Refusal, Resource, Result, Rule, StandsFor, Topic,
     error::Earlier,
     once::Kept,
     owing::{First, Owing},
@@ -52,10 +55,14 @@ pub use together::Together;
 pub use unchecked::Unchecked;
 pub use write::Key;
 
+use due::Due;
+use grants::{Grants, tightest};
 use numbers::Numbered;
+pub use strict::Topics;
+use strict::{Looks, Open};
 use together::Gathered;
 use touched::AllTouched;
-pub(crate) use touched::Touched;
+pub(crate) use touched::{PARTS, Touched};
 use watching::Watching;
 
 /// Looks into the database for somebody: it sees one moment throughout, and what it opens or lists by a [`Resource`] is only
@@ -97,6 +104,8 @@ pub(crate) struct Inner {
     first: Mutex<Option<Earlier>>,
     /// It was asked whether the permission of the route goes as far as what this is about.
     weighed: Weighed,
+    /// The types whose forms were asked of what was sent.
+    asked_forms: Mutex<BTreeSet<&'static str>>,
     /// By what right the first thing was done that asked for one.
     by_right: OnceLock<ByRight>,
     watched: Mutex<BTreeSet<Topic>>,
@@ -106,6 +115,10 @@ pub(crate) struct Inner {
     after: Option<Mutex<Vec<Box<dyn FnOnce() + Send + Sync>>>>,
     /// The records this transaction locked or made, by table: their parts are its to read ([`Reader::parts_of`]).
     held: Mutex<std::collections::HashSet<(&'static str, Uuid)>>,
+    /// What tells a mistake of the code, while it is made.
+    looks: Mutex<Looks>,
+    /// What of the records it comes for is to be done first ([`crate::Owing`]).
+    due: Mutex<Due>,
 }
 
 /// What goes with the commit.
@@ -139,11 +152,12 @@ pub(crate) struct Changes {
     numbered: Vec<Numbered>,
     /// What goes with the commit in one statement for all of a sort ([`Tx::together`]), by the name of the sort.
     together: BTreeMap<&'static str, Box<dyn Gathered>>,
-    /// Something is to be done first of a record it came to lock ([`crate::Owing`]): nothing of this is kept, and it is done again
-    /// after that.
-    first: Option<First>,
     /// What is known of the conditions over what is changed here ([`crate::Whenever`]).
     watching: Watching,
+    /// The work is done, and what follows from it goes on by itself.
+    goes_on: bool,
+    /// What was locked and has not been done with yet, while the system is made.
+    open: Open,
 }
 
 /// A record as it was when it was locked.
@@ -243,6 +257,7 @@ impl Reader {
             cx: cx.clone(),
             caller,
             weighed: action.weighed.clone().unwrap_or_default(),
+            asked_forms: Mutex::default(),
             by_right: OnceLock::new(),
             action,
             now: cx.now(),
@@ -255,6 +270,8 @@ impl Reader {
             watched: Mutex::default(),
             changed: Mutex::default(),
             held: Mutex::default(),
+            looks: Mutex::default(),
+            due: Mutex::default(),
         }))
     }
 
@@ -341,34 +358,40 @@ impl Reader {
 
     /// Sends several statements in one trip.
     pub(crate) async fn send_batch(&self, batch: Batch) -> Result<Vec<Got>> {
+        if !batch.is_empty() && batch.only_reads() {
+            return self.send(batch, None).await;
+        }
         // What has to be known before anything is done goes first, by itself.
-        self.send(None).await?;
+        self.send(Batch::default(), None).await?;
         let sent = self.0.db.send(batch).await;
         sent.map_err(|error| self.failed(error))
     }
 
-    /// Sends one statement; with it, if it is the first, what has to be known before anything is done.
-    async fn send(&self, ask: Option<Ask<'_>>) -> Result<Option<Got>> {
+    /// Sends what only reads and one statement behind it, or one of the two, in one trip, and gives what each of them gave; with it, if it is
+    /// the first, what has to be known before anything is done.
+    async fn send(&self, reads: Batch, ask: Option<Ask<'_>>) -> Result<Vec<Got>> {
         let mut first = self.0.once.lock().await;
         let Some(once) = &*first else {
             drop(first);
-            let Some(ask) = ask else { return Ok(None) };
-            let sent = self.0.db.ask(Batch::default(), ask).await;
-            return sent
-                .map(|mut got| got.pop())
-                .map_err(|error| self.failed(error));
+            let sent = match ask {
+                Some(ask) => self.0.db.ask(reads, ask).await,
+                None if reads.is_empty() => return Ok(Vec::new()),
+                None => self.0.db.send(reads).await,
+            };
+            return sent.map_err(|error| self.failed(error));
         };
         let mut before = Batch::default();
         once.lock(&mut before);
         // What is done from here can be undone alone, so that a refusal is kept under the same lock.
         before.say("SAVEPOINT work");
-        let asks = ask.is_some();
+        let known = before.mark().0;
+        before.append(reads);
         let sent = match ask {
             Some(ask) => self.0.db.ask(before, ask).await,
             None => self.0.db.send(before).await,
         };
         let mut got = sent.map_err(|error| self.failed(error))?;
-        let last = asks.then(|| got.pop()).flatten();
+        let asked = got.split_off(known);
         let kept = once.before(got.remove(1))?;
         // Only now: where nobody waited for it, it is still to be asked.
         *first = None;
@@ -376,7 +399,7 @@ impl Reader {
             *locked(&self.0.answered) = Some(kept);
             return Err(anyhow!(Answered).into());
         }
-        Ok(last)
+        Ok(asked)
     }
 
     pub(crate) async fn rows_of(&self, sql: &str, with: Asking<'_>) -> Result<Vec<Row>> {
@@ -390,8 +413,9 @@ impl Reader {
             rows: true,
         };
         Ok(self
-            .send(Some(ask))
+            .send(Batch::default(), Some(ask))
             .await?
+            .pop()
             .map(Got::rows)
             .unwrap_or_default())
     }
@@ -402,11 +426,13 @@ impl Reader {
     /// `all_visible`, `save`, which keep to what he may see and write the audit. Where it has to, `unchecked("why")`.
     pub async fn all<T: Record>(&self, sql: &str, with: Asking<'_>) -> Result<Vec<T>> {
         self.over_none(sql, &[])?;
+        self.reads_by_itself(sql);
         self.all_of(sql, with).await
     }
     /// The first row of a query, if there is one.
     pub async fn maybe<T: Record>(&self, sql: &str, with: Asking<'_>) -> Result<Option<T>> {
         self.over_none(sql, &[])?;
+        self.reads_by_itself(sql);
         self.maybe_of(sql, with).await
     }
     /// The first row of a query; 404 where there is none.
@@ -418,6 +444,7 @@ impl Reader {
     /// The one value of a query; 404 where there is no row.
     pub async fn scalar<V: for<'a> FromSql<'a>>(&self, sql: &str, with: Asking<'_>) -> Result<V> {
         self.over_none(sql, &[])?;
+        self.reads_by_itself(sql);
         self.scalar_of(sql, with).await
     }
 
@@ -504,27 +531,26 @@ impl Reader {
             self.0.weighed.say();
         }
         let caller = self.caller();
-        // The nearest of his grants that is enough by itself; else it is all of them together.
-        let by = |of: Option<Id<Account>>, held: &Held| {
-            let mut giving = held.giving(&[permission]);
-            if let Some(nth) = giving.iter().position(|one| goes(&held.by(Some(one)))) {
-                giving = vec![giving.swap_remove(nth)];
-            }
-            let grants = giving.into_iter().map(|one| one.id).collect();
-            ByRight { of, grants }
+        // The tightest of his grants that is enough by itself; else it is all of them together.
+        let by = |held: &Held| {
+            Grants::enough(held, held.giving(&[permission]), |one| {
+                goes(&held.by(Some(one)))
+            })
         };
+        if permission.is_in_no_place() {
+            self.may_in(None);
+        }
         if caller.is_system() || goes(&caller.held) {
-            self.first_by(|| by(None, &caller.held));
+            self.first_by(|| by(&caller.held).by(None));
             return Ok(());
         }
-        let mut others = caller.held.stands_for().iter();
-        match others.find(|one| goes(&one.held)) {
-            Some(one) => {
-                self.first_by(|| by(Some(one.account), &one.held));
-                Ok(())
-            }
-            None => Err(missing(permission, &self.reach(permission)).into()),
+        let others = caller.held.stands_for().iter();
+        let others: Vec<_> = others.filter(|one| goes(&one.held)).collect();
+        if others.is_empty() {
+            return Err(missing(permission, &self.reach(permission)).into());
         }
+        self.first_by(|| tightest(others.into_iter().map(|one| (one.account, by(&one.held)))));
+        Ok(())
     }
     fn first_by(&self, right: impl FnOnce() -> ByRight) {
         self.0.by_right.get_or_init(right);
@@ -540,7 +566,9 @@ impl Reader {
             )
             .into());
         }
-        self.weigh(permission, |held| held.reach(permission.name).covers(at))
+        self.weigh(permission, |held| held.reach(permission.name).covers(at))?;
+        self.may_in(Some(at));
+        Ok(())
     }
     /// Refuses who has not shown lately that it is he: for an operation that wants it only for some of what it is given. One that
     /// always does says so where its route stands: `.confirmed()`.
@@ -550,7 +578,9 @@ impl Reader {
 
     /// Refuses who does not hold the permission over everything: for what is in no place.
     pub fn require_everywhere(&self, permission: Permission) -> Result<()> {
-        self.weigh(permission, |held| held.reach(permission.name).everything)
+        self.weigh(permission, |held| held.reach(permission.name).everything)?;
+        self.may_in(None);
+        Ok(())
     }
 
     /// Refuses who does not hold the permission over anything: for what hangs on no data, such as which roles there are.
@@ -560,9 +590,20 @@ impl Reader {
     }
 
     /// Says what the answer hangs on: where it is sent live, it is sent again when that changes. What is opened or listed by a
-    /// [`Resource`] is watched without this.
+    /// [`Resource`] is watched without this. All of a kind is its [`Resource::NAME`], one of them its `Id`, one place
+    /// `STORE.at(id)`; a name of one's own is said with `Module::topics`.
     pub fn watch(&self, topic: impl Into<Topic>) {
-        locked(&self.0.watched).insert(topic.into());
+        let topic = topic.into();
+        self.looks_for(&topic);
+        locked(&self.0.watched).insert(topic);
+    }
+    /// From where on an answer tells what is new, where who asks did not say it: from now. Of one that is sent live it is what the first
+    /// said, each time: from another moment each time it would never have anything to tell.
+    pub fn from_the_first(&self, now: String) -> String {
+        match &self.0.action.from {
+            Some(from) => from.get_or_init(|| now).clone(),
+            None => now,
+        }
     }
     pub fn watched(&self) -> BTreeSet<Topic> {
         locked(&self.0.watched).clone()
@@ -628,7 +669,7 @@ impl Tx {
             with: &[&at],
             rows: true,
         };
-        self.send(Some(ask)).await?;
+        self.send(Batch::default(), Some(ask)).await?;
         Ok(())
     }
 
@@ -644,7 +685,7 @@ impl Tx {
             with,
             rows: false,
         };
-        Ok(match self.send(Some(ask)).await? {
+        Ok(match self.send(Batch::default(), Some(ask)).await?.pop() {
             Some(Got::Changed(n)) => {
                 self.changes().changed |= n > 0;
                 n
@@ -655,7 +696,12 @@ impl Tx {
 
     /// Tells whoever watches it that something has changed, once this is committed.
     pub fn changed(&self, topic: impl Into<Topic>) {
-        locked(&self.reader.0.changed).insert(topic.into());
+        let topic = topic.into();
+        if let Some(unknown) = self.is_unknown(&topic) {
+            let told = format!("it is told that {unknown} has changed");
+            self.changes().mistake.get_or_insert(told);
+        }
+        locked(&self.reader.0.changed).insert(topic);
     }
 
     /// Places were put within others, or moved out: every instance reads them anew, this one at once.
@@ -697,6 +743,21 @@ impl Tx {
         self.changes().mistake.clone()
     }
 
+    /// What was sent was checked by the form of this type.
+    pub(crate) fn asks_its_form(&self, of: &'static str) {
+        locked(&self.0.asked_forms).insert(of);
+    }
+    /// The route has a form, and what was sent was never checked by it.
+    pub(crate) fn never_asked_its_form(&self) -> Option<String> {
+        let of = self.0.action.asks?;
+        (!locked(&self.0.asked_forms).contains(of)).then(|| {
+            format!(
+                "{} never asked whether what was sent is as its form has it: tx.lock_for(id, &input), or tx.fits(&input) where it makes something ({of})",
+                self.0.action.name
+            )
+        })
+    }
+
     /// Adds statements that are sent with the commit: no trip of their own, and no answer. None of them is over the table of a
     /// [`Resource`], as none of [`Tx::execute`] is: one that is, is a mistake of the code, and nothing done is kept. Where it has
     /// to be, `unchecked("why").with_commit(…)`.
@@ -735,6 +796,18 @@ impl Tx {
         self.changes().last.after_waiting(does);
     }
 
+    /// Opens one by its id to answer with it, once something was done: as [`Reader::open`] does, and by which grant it was done
+    /// ([`Opened::by`]).
+    pub async fn open<T: Resource>(&self, id: Id<T>) -> Result<Opened<T>> {
+        let opened = self.reader.open(id).await?;
+        Ok(opened.done_by(self.by(id)))
+    }
+    /// The same, and none where he does not see it any more: he is answered with nothing then.
+    pub async fn open_maybe<T: Resource>(&self, id: Id<T>) -> Result<Option<Opened<T>>> {
+        let opened = self.reader.open_maybe(id).await?;
+        Ok(opened.map(|one| one.done_by(self.by(id))))
+    }
+
     /// By what right the caller does this to a record it locked: by which grant, and of whom, where he stands in for somebody by whose
     /// right alone the operation let him. For what the record itself says of who did it, beside [`Reader::account`].
     pub fn by_right<T: Resource>(&self, id: Id<T>) -> ByRight {
@@ -751,20 +824,14 @@ impl Tx {
         let Access::Needs(permission) = self.reader.0.action.access else {
             return ByRight::default();
         };
-        let by = |of, held: &Held| {
-            let giving = held.giving(&[permission]).into_iter();
-            let grants = giving.map(|one| one.id).collect();
-            ByRight { of, grants }
-        };
+        let by = |held: &Held| Grants::of(held, held.giving(&[permission]));
         let held = &self.caller().held;
         if held.has(permission.name) {
-            return by(None, held);
+            return by(held).by(None);
         }
-        let mut others = held.stands_for().iter();
-        match others.find(|one| one.held.has(permission.name)) {
-            Some(one) => by(Some(one.account), &one.held),
-            None => ByRight::default(),
-        }
+        let others = held.stands_for().iter();
+        let others = others.filter(|one| one.held.has(permission.name));
+        tightest(others.map(|one| (one.account, by(&one.held))))
     }
     /// The caller as the audit is to have him, of what is about no record this transaction locked.
     pub fn who_did_it(&self) -> Caller {
@@ -788,17 +855,19 @@ impl Tx {
         if !owing.0.is_kept_of(kind) || !owing.0.is_owed(self, kind, &ids).await? {
             return Ok(());
         }
-        let first = First { kind, ids };
-        self.changes().first.get_or_insert_with(|| first.clone());
+        let first = First {
+            kind,
+            ids,
+            found: false,
+        };
+        let mut due = locked(&self.reader.0.due);
+        due.first.get_or_insert_with(|| first.clone());
         Err(anyhow::Error::new(first).into())
-    }
-    pub(crate) fn first(&self) -> Option<First> {
-        self.changes().first.clone()
     }
 
     /// Makes sure that it has begun, and that the same request was not answered before.
-    pub(crate) async fn open(&self) -> Result<()> {
-        self.send(None).await.map(drop)
+    pub(crate) async fn begun(&self) -> Result<()> {
+        self.send(Batch::default(), None).await.map(drop)
     }
     pub(crate) fn answered(&self) -> Option<Kept> {
         locked(&self.reader.0.answered).take()

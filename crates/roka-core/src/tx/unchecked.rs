@@ -53,10 +53,14 @@ impl<D: AsRef<Reader>> Unchecked<'_, D> {
 
     /// A query of one's own, for what the calls above do not say: sums, several tables.
     pub async fn all<T: Record>(&self, sql: &str, with: Asking<'_>) -> Result<Vec<T>> {
-        self.db.as_ref().all_of(sql, with).await
+        let db = self.db.as_ref();
+        db.reads_by_itself(sql);
+        db.all_of(sql, with).await
     }
     pub async fn maybe<T: Record>(&self, sql: &str, with: Asking<'_>) -> Result<Option<T>> {
-        self.db.as_ref().maybe_of(sql, with).await
+        let db = self.db.as_ref();
+        db.reads_by_itself(sql);
+        db.maybe_of(sql, with).await
     }
     pub async fn one<T: Record>(&self, sql: &str, with: Asking<'_>) -> Result<T> {
         self.maybe(sql, with)
@@ -64,7 +68,9 @@ impl<D: AsRef<Reader>> Unchecked<'_, D> {
             .ok_or_else(|| Refusal::not_found().into())
     }
     pub async fn scalar<V: for<'a> FromSql<'a>>(&self, sql: &str, with: Asking<'_>) -> Result<V> {
-        self.db.as_ref().scalar_of(sql, with).await
+        let db = self.db.as_ref();
+        db.reads_by_itself(sql);
+        db.scalar_of(sql, with).await
     }
 }
 
@@ -107,6 +113,15 @@ impl Unchecked<'_, Tx> {
         self.db
             .make_or_lock(all, key, &operation, Sight::Whole, Some(self.why))
             .await
+    }
+
+    /// Makes something in a place without its having been asked whether the caller may ([`Tx::insert`]): what everybody may, or what
+    /// follows from what he did. It is in the audit as ever, with `why`.
+    pub async fn insert<T: Resource>(&self, it: &T) -> Result<()> {
+        self.insert_all(std::slice::from_ref(it)).await
+    }
+    pub async fn insert_all<T: Resource>(&self, all: &[T]) -> Result<()> {
+        self.db.put_in(all, Some(self.why)).await
     }
 
     /// Sends one statement and gives how many rows it changed: none of it is in the audit.

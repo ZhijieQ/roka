@@ -65,6 +65,8 @@ pub struct Pointer {
     pub types: Option<&'static [&'static str]>,
     /// The file belongs to another record, and is only named here (`#[record(elsewhere)]`).
     pub elsewhere: bool,
+    /// It is answered with what that one is called ([`crate::Ref`]).
+    pub labelled: bool,
 }
 
 /// What a column has to be for a field to be kept in it.
@@ -142,6 +144,8 @@ pub trait Field: Sized {
     const OPTIONAL: bool = false;
     /// It is one of a few there are, of which an index finds none faster.
     const FEW: bool = false;
+    /// It names another record, and only whoever sees that one learns which ([`crate::Ref`]).
+    const REF: bool = false;
     /// How one of several columns is written in a filter, for whoever reads what a list takes.
     const WRITTEN: &'static str = "";
 
@@ -199,6 +203,8 @@ pub trait Single: ToSql + for<'a> FromSql<'a> + Clone + Send + Sync + 'static {
     const RANGED: bool = false;
     const OPTIONAL: bool = false;
     const FEW: bool = false;
+    /// It names another record, and only whoever sees that one learns which ([`crate::Ref`]).
+    const REF: bool = false;
     /// The words it can be, where it is one of a few the program has.
     const WORDS: &'static [&'static str] = &[];
     fn parse(_: &str) -> Option<Self> {
@@ -233,6 +239,7 @@ impl<T: Single> Field for T {
     const RANGED: bool = <T as Single>::RANGED;
     const OPTIONAL: bool = <T as Single>::OPTIONAL;
     const FEW: bool = <T as Single>::FEW;
+    const REF: bool = <T as Single>::REF;
 
     fn kept(field: &'static str, into: &mut Vec<Kept>) {
         into.push(Kept {
@@ -360,6 +367,7 @@ impl<T: Single> Single for Option<T> {
     const RANGED: bool = T::RANGED;
     const OPTIONAL: bool = true;
     const FEW: bool = T::FEW;
+    const REF: bool = T::REF;
     const WORDS: &'static [&'static str] = T::WORDS;
 
     fn parse(raw: &str) -> Option<Self> {

@@ -19,7 +19,7 @@ Each can come from a file: the same name with `_FILE` after it says which (`/run
 pub const MOST_ITEMS: Setting<i32> = Setting::new("orders.most_items", "Most items in one order", || 50).least(1).most(1000);
 ```
 
-- The module says `.setting(&MOST_ITEMS)`; code reads `tx.setting(&MOST_ITEMS, Some(STORE.at(store))).await?`, with `None` for everything.
+- The module says `.setting(&MOST_ITEMS)`, or reading it is an error; code reads `tx.setting(&MOST_ITEMS, Some(STORE.at(store))).await?`, with `None` for everything.
 - `.least`, `.most` are told to whoever sets it; `.fits(|value| …)` is not, so say in its text what fits.
 - One amount for each currency: `Setting<Each>`, read by `tx.setting_in(&setting, place, &money)`.
 - `App::usual(&setting, value)` gives a setting of somebody else another usual value in this system.

@@ -2,6 +2,7 @@
 
 use anyhow::anyhow;
 use serde_json::Value as Json;
+use tokio_postgres::types::FromSql;
 use uuid::Uuid;
 
 use super::{Asking, its_own};
@@ -58,7 +59,9 @@ impl Reader {
             T::TABLE,
             which.tail()
         );
-        self.all_of(&sql, &params.refs().collect::<Vec<_>>()).await
+        let with: Vec<_> = params.refs().collect();
+        let rows = self.rows_due(&[T::NAME], which.ids(), &sql, &with).await?;
+        Ok(rows.iter().map(T::read).collect::<Result<_, _>>()?)
     }
 
     pub(super) async fn count_them<T: Resource>(
@@ -77,16 +80,26 @@ impl Reader {
         } else {
             format!("SELECT count(*) FROM {} WHERE {meant}", T::TABLE)
         };
-        self.scalar_of(&sql, &params.refs().collect::<Vec<_>>())
-            .await
+        self.value_of(&which, &sql, &params).await
     }
 
     pub(super) async fn is_any<T: Resource>(&self, which: Which<T>, sight: Sight) -> Result<bool> {
         let mut params = Params::default();
         let meant = self.meant(&which, sight, &mut params)?;
         let sql = format!("SELECT EXISTS (SELECT FROM {} WHERE {meant})", T::TABLE);
-        self.scalar_of(&sql, &params.refs().collect::<Vec<_>>())
-            .await
+        self.value_of(&which, &sql, &params).await
+    }
+    /// The one value a statement gives of these.
+    async fn value_of<T: Resource, V: for<'a> FromSql<'a>>(
+        &self,
+        which: &Which<T>,
+        sql: &str,
+        params: &Params,
+    ) -> Result<V> {
+        let with: Vec<_> = params.refs().collect();
+        let rows = self.rows_due(&[T::NAME], which.ids(), sql, &with).await?;
+        let row = rows.first().ok_or_else(Refusal::not_found)?;
+        Ok(row.try_get(0)?)
     }
 
     /// A query of one's own over the tables of [`Resource`]s, one kind or several, each with `{visible:<its name>}` in the WHERE
@@ -121,10 +134,12 @@ impl Reader {
         self.over_none(sql, &tables)?;
         said.push_str(rest);
         let all: Vec<_> = with.iter().copied().chain(params.refs()).collect();
-        for kind in kinds {
-            self.watch(Topic::new(kind.name));
+        let names: Vec<_> = kinds.iter().map(|kind| kind.name).collect();
+        for name in &names {
+            self.watch(Topic::new(*name));
         }
-        self.all_of(&said, &all).await
+        let rows = self.rows_due(&names, None, &said, &all).await?;
+        Ok(rows.iter().map(R::read).collect::<Result<_, _>>()?)
     }
 
     /// Which of these he sees: those that are there and his to see.

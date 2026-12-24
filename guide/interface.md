@@ -1,4 +1,4 @@
-# The interface: routes, answers, lists, live answers, what comes in, tools for assistants
+# The interface: routes, answers, lists, live answers, glances, what comes in, tools for assistants
 
 How it is asked from outside, with all codes: [calling](calling.md).
 
@@ -40,6 +40,7 @@ async fn refund(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Order>> {
 | `.before_second_factor()` | also for who has yet to set one up |
 | `.shown_once()` | a secret in the answer is not given again |
 | `.live()` | a `get` that is answered again when it changes |
+| `.asks::<PlaceOrder>()` | what has to be filled in for it is asked at its address with `/form` behind it (below) |
 | `.for_assistants("when to use it")` | a tool for AI assistants (feature `assistants`); not with `.confirmed()` nor an `Upload` |
 | `.refuses(&["nothing_ordered"])` | the codes of its own it is refused with: not those any address may answer (`not_allowed`, `input_invalid`, `not_found`, …), nor those of the operation it does to a record (below). Outside of production one that was not said is a 500 that names it |
 | `.deprecated("2027-06-01", "/api/orders/{id}")` | it goes on that day, for what is there instead: headers `Sunset` and `Link`, the description says it, and the metric `app.http.deprecated` counts who still asks |
@@ -64,7 +65,9 @@ let came = orders.run(body, Some(&key)).await?;  // done, once for the key; `cam
 ## What is sent
 
 A struct with `#[derive(Deserialize, Schema)]`; its limits stand at the field and are in the description too: `#[check(length = 1..=300)]` for a
-text, `items` for a list, `range` for a number, `format` for a text of a known form. A field that is not known is refused.
+text, `items` for a list, `range` for a number and for the amount of a `Money`, `format` for a text of a known form. One that says nothing of its
+type does not compile. A field that is not known is refused.
+Each field that is not right is told in `faults`, with the bound it did not keep: `{"field": "lines.0.quantity", "code": "too_large", "values": {"most": 1000}}`.
 
 To change some fields only, what is left out has to be told from what is emptied:
 
@@ -80,10 +83,62 @@ change.boss.onto(&mut person.boss);     // `onto_text` for a String that is kept
 
 `Edit` without `#[serde(default)]` does not compile: left out would be emptied.
 
+## What has to be filled in
+
+What a page has to know before it is done, what there is to choose from and how much at most, is said beside what is sent, once: the page asks for it by a
+`get` of the address with `/form` behind it ([calling](calling.md)), and what comes is checked by the same.
+
+```rust
+#[derive(Serialize, Deserialize, Schema, Fields)]
+struct PlaceOrder {
+    store_id: Id<Store>,
+    #[check(items = 1..=100)]
+    lines: Vec<WantedLine>,
+    #[check(length = 1..=500)]
+    address: String,
+}
+
+impl Asks for PlaceOrder {
+    type Of = New;                                      // it makes something
+    async fn form(form: &mut Form<Self>, _: &New, db: &Reader) -> Result<()> {
+        form.among(PlaceOrder::store_id, anyone());
+        let Some(store) = form.given(PlaceOrder::store_id) else { … };
+        let most = db.setting(&MOST_ITEMS, Some(STORE.at(store))).await?;
+        form.each(PlaceOrder::lines, |line| {
+            line.among(WantedLine::product_id, Product::store_id.is(store).and(Product::published.is(true)))
+                .most(WantedLine::quantity, most)
+                .usual(WantedLine::quantity, 1);
+        });
+        Ok(())
+    }
+}
+
+post("/api/orders", SIGNED_IN, place).asks::<PlaceOrder>()
+
+async fn place(tx: Tx, Json(input): Json<PlaceOrder>) -> Result<Created<OrderWithLines>> {
+    tx.fits(&input).await?;                             // checks what came by the form
+    …
+}
+```
+
+- Of something that is done to a record: `type Of = Order;` and `fn operation() -> Operation<Order> { refunding() }`; `form` is given the order, for bounds such as
+  `.most(…, order.total.amount)`, and `let mut order = tx.lock_for(id, &input).await?;` locks it for the operation and checks what came.
+- Its fields, their kinds, whether they are needed, their `#[check]`s and the words of a `Choice` follow from the struct. The form adds only what is another
+  each time: `among` (records by a rule, and only those he sees), `one_of`, `least`, `most`, `count`, `required`, `not_asked`, `usual`, and `each` for the rows of a list.
+- `tx.fits` or `tx.lock_for`, one of both has to be there: without it nothing is done, and it is a 500.
+- `form.given(field)`: what stands in another field so far. The page is told to ask again when it changes.
+- A `check(…)?` in it says why it cannot be done now: `can` is false with the code. What the operation needs is told by itself, and fields of
+  `only("field", rule)` are not asked of whom they are not for, nor taken from him: `given` need not be said.
+- The record is as he sees it where the form is asked, and all of it where it is done: a bound worked out of a field he does not see is kept, and he is not told it.
+- What hangs on several fields together, or is another for each row, is a `check` in the code that does it.
+
 ## Refusals
 
 - `check(holds, "code")?` or `Err(refuse("code"))`: 422 with the code. Another status: `Refusal::new(409, "code")`. The route says it: `.refuses(&["code"])`; what another part refuses with stands with it (`roka::files::ATTACHING`).
-- `.at_field("mobile")` says at which field, `.given(value)` what was there, for who does not see what was sent.
+- What a page needs for its words is told with the code: `check(asked <= left, "over_the_limit").with("left", left)?` answers `"values": {"left": 5}`. The
+  route says what it is, `.refuses(&[Code::new("over_the_limit").tells::<i64>("left")])`: one that is missing, or was not said, is a 500 outside of production.
+  Whoever is refused reads it: nothing he does not see.
+- `.at_field("mobile")` says at which field, `.given(value)` what was there, for who does not see what was sent. They stand on the `Result`: `check(n <= most, "too_many").at_field("quantity").given(most)?`, `return Err(refuse("too_many")).at_field("quantity").given(most);`.
 - `both(one, other)?` looks at two fields and tells both, where each says its field (`.at_field`); else the first alone.
 - Any other error by `?` is the program's: 500, with what happened in the log only. `.doing(|| …)` says what was being done.
 
@@ -100,13 +155,19 @@ fn refunding() -> Operation<Order> {
 - The name is the last part of the address; `change` for a `put` of the record, `remove` for a `delete`.
 - `when`: elsewhere the page does not hear of it. `needs`: it does, with the code of why not yet.
 - Several may follow each other: the first that does not hold is told.
+- What is told with the code follows its condition, and is asked in the same statement: `.tells("total", Order::total)`, a field, `null` to whom does not
+  see it whole; or worked out, `.tells("lines", Told::new::<i64, _>(|asked| [format!("(SELECT count(*) FROM shop.order_lines WHERE order_id = {}id)", asked.prefix)]))`,
+  of the very type the value has (`5::bigint`). It is in `can` as it is in the refusal, and the route need not say it.
+- Who may do it by his own right and in place of somebody else is told why not by the one by which he comes furthest; `others` has why not by the rest,
+  where that is something else.
 - `only("field", rule)`: a field that is only for some; the lock is asked with `refunding().given(…)`, the fields that were sent.
-- `Resource::operations` names them all; `db.open(id)` gives an `Opened<Order>`: beside the fields of the record
-  `"can": [{"name": "cancel"}, {"name": "refund", "code": "order_not_paid"}]`. With a code it cannot be done yet; what is not named is not for him; `without` names fields that are not.
+- `Resource::operations` names them all, and a lock for one it does not name is an error while the system is made; `db.open(id)` gives an `Opened<Order>`: beside the fields of the record
+  `"can": [{"name": "cancel"}, {"name": "refund", "code": "order_not_paid"}]`. With a code, and its `values`, it cannot be done yet; what is not named is not for him; `without` names fields that are not.
+  An act answers with `tx.open(id)`: that has `by` as well ([by which grant](people.md#by-which-grant-and-on-which-day)).
 
 ## Lists
 
-`Listing::<Order>::new()` with `.filter(field)`, `.filter_part(Line::product_id)` (a field of its rows), `.sort(field)`, `.search(field)`, and
+`Listing::<Order>::new()` with `.filter(field)`, `.filter_part(Line::product)` (a field of its rows), `.sort(field)`, `.search(field)`, and
 `.search_also(|typed| …)` where people say it another way than it is kept. Each needs an index, which `check` asks for:
 
 | For | Index |
@@ -115,11 +176,27 @@ fn refunding() -> Operation<Order> {
 | `.sort_by([Order::status.up(), Order::placed_at.down()])`, asked by `sort=status,-placed_at` or all of it the other way | `(status, placed_at DESC, id DESC)`: the `id` as the last |
 | the search | `USING gin (roka.letter_pairs(name))`, of several `roka.letter_pairs(coalesce(a, '') \|\| ' ' \|\| coalesce(b, ''))` |
 
+It gives the fields of its own table, and names what else belongs there by its id: the page asks for those once for all it shows (`GET /api/products?id=…,…`), each list by its own rule, so nobody
+is told a name by a list he would not be told by its own.
+
 `.can(["approve", "pay"])` lets it be asked for those he can do one of these with now, by the names of the `Operation`s of the kind: `can=approve,pay`. It is the operation itself that is
 asked, who, `when` and `needs`: what is on such a list he can do, and what he can do is on it. It is for "what waits for me"; what the operations look at needs an index, which `check` asks for.
 
+`.view("waiting", rule, [Order::placed_at.up()])` gives some of the list a name: `view=waiting`. What "waiting", "late", "mine" are, and in which order they come, is then written here
+once, not in each page. The rule is one as in `visible()`, and narrows what he sees; the order is `[]` for the newest first, and gives way to a `sort` that is asked for. It goes with every
+filter, the search, `can`, both ways of leafing and the file. One view at a time; a name the list does not have is a 400, never all of it. Each needs an index, which `check` asks for:
+
+| The rule | Index |
+| --- | --- |
+| holds a field to one value (`Order::status.is(Status::Placed)`, `owned()`) | that field, then the order: `(status, placed_at, id)`. By `(placed_at, id)` alone the oldest that wait are found behind all that are done |
+| looks at others only (`Order::paid_at.has_passed()`) | one of them; and one for the order |
+| looks at records that name it (`named_by(…)`, `having(…)`) | one of what it asks of those |
+| is SQL of your own (`Rule::new`) | what it says with `.looks_up(table, column)`; without that it is refused as the list is made |
+
+A view does not look at a field that is not seen whole by everybody. One that moves with the clock (`has_passed`) is asked anew at least every five minutes by who has it open live.
+
 `.exported("orders", 10_000)` gives all of it as a file (CSV) to who asks for `text/csv`, up to so many rows: every column of the table the
-caller sees, moments by his clock, amounts in whole units; the audit keeps who took it. What has to be told in other words, or has more rows,
+caller sees, moments by his clock, amounts in whole units, a `Ref` by its label; the audit keeps who took it. What has to be told in other words, or has more rows,
 is a route with a `Report` or a task.
 
 A list of your own by `db.list(&listing, &query)` takes no condition beside: what always holds stands in `visible()`, any other is a filter, or
@@ -128,7 +205,50 @@ A list of your own by `db.list(&listing, &query)` takes no condition beside: wha
 ## Live answers
 
 A route with `.live()` is answered again when a record it opened or listed changes. What it read by SQL of its own: `db.watch(topic)`, and whoever
-changes that says `tx.changed(topic)`.
+changes that says `tx.changed(topic)`. A topic is a kind of record or one of them, a place, or a name of the module's own, told once by `Module::topics(&["ticks"])`; another
+name is an error. A route with `.live()` takes a `Reader`: a `Visit` does not start. Forgotten is told where the SQL is over the table of a kind (`unchecked`), or where nothing at
+all is watched; a table of no kind read beside something that is watched is not, so watch it. An answer put together of several things, of
+which only what has changed is to be worked out again, is made of glances.
+
+## Glances
+
+What a page shows of many things at once: how many wait, the five that are due first. A module says each once, by a name with whose it is before a point:
+
+```rust
+Module::new("orders")
+    .glance(Glance::count("orders.unpaid", SIGNED_IN, listing(), "view=unpaid"))
+    .glance(Glance::first("orders.oldest", VIEW, listing(), "view=unpaid", 5))
+    .glance(Glance::new("orders.taken", VIEW, async |db: Reader| { … }))
+```
+
+| Made by | Its value |
+| --- | --- |
+| `Glance::count(name, who, listing, asked)` | `{"total": 12, "total_is_capped": false}`: how many of the list he sees, counted to 10000 |
+| `Glance::first(name, who, listing, asked, 5)` | `{"data": […], "more": true}`: the first of it, 200 at most |
+| `Glance::new(name, who, async fn(Reader) -> Result<T>)` | `T`, for a sum or something of several kinds. It says over what its permission is held as any route does, and `db.watch(topic)` for what it reads by SQL of its own |
+
+`asked` is written as behind the address of the list (`view=…&store_id=…&sort=…&can=…`), without the pages; best by a view, so that the number and the list one goes on to are the
+same rule. A name the list does not have stops the program as it is put together; two glances of one name, or one whose list lacks an index, do not start.
+
+`GET /api/glances?names=…,…` answers with those asked for, 50 at most, also live. It is there as soon as there is one glance. Each has `value` and `code`, one of them null:
+
+```json
+{"glances": {"orders.unpaid": {"value": {"total": 12, "total_is_capped": false}, "code": null}, "orders.oldest": {"value": null, "code": "not_allowed"}}}
+```
+
+| Code | When |
+| --- | --- |
+| `not_allowed` | he has not the permission, or what it opens is not for him (its handler refused with 401, 403 or 404). Nothing is told of why |
+| `took_too_long` | not worked out within two seconds, or the database was too busy; it may be the next time |
+| `failed` | anything else that went wrong: the log says it, with the name |
+| `unknown` | there is no such glance: a page older or newer than the program |
+
+One without a value leaves the others. Each reads in a transaction of its own, the number and the first of a list in one trip, several beside each other. So that slow ones do not keep the connections from
+all other requests, no more than a third of `APP_DB_MAX_CONNS` works on glances at once, and no more than half of that on the same one, one at least each; what is not done in time is
+ended in the database too. With fewer than six connections glances are worked out one after the other: give a page with many of them more. `app.glances.duration` counts them by name and outcome.
+
+Live, a glance is worked out again when what it hangs on has changed, and the others stay as they were; all of them when what he may do is another, and every five minutes, which is how late one may be that
+moves with the clock alone (`has_passed`). One that came to nothing is tried again after half a minute, or as soon as what it read has changed.
 
 ## What other systems send
 
@@ -152,4 +272,15 @@ fn from_the_bank(got: &Arrived<'_>) -> Arrival {
   Another answer to one of the usual ways: call `Verify::….judge(got)` and change what it gives.
 - `.needs(&[…])` the permissions its account has to hold; `.about("/order/id")` where the body says which one it is; `.keeps(&["x-event"])` headers the
   task wants, no other is kept; `.sealed()` keeps the body encrypted; `.stopped(…)` tells your module of one that waits for a person.
+- The same message (one id) is taken once, however often it is sent, for a year. What it says may come again under another id, late, or before what it is about:
+
+| Comes | Do |
+| --- | --- |
+| said already, in another message or here by hand | `lock` by the permission alone (`may(TAKE_PAYMENT)`), look at the state, and give back `tx.unchanged(&order)`: nothing new is no refusal |
+| older than what is known | the same, by the time or the version in the body: messages are done in no order |
+| of a record that is not there yet | `return Err(got.not_yet("the order"))`: tried again after 1 and 5 minutes, half an hour, 2 and 8 hours, each up to half as long again; then it stops |
+| what cannot be right (paid, and it was cancelled) | refuse: it stops at once |
+
+- A refusal, a 404 of `find` and `lock` too, is not tried again by itself: the message stops, stands under `GET /api/inbound/stuck` for who holds `hooks.manage`, and `.stopped(…)` hears of it. He has it done
+  again, or drops it and says why.
 - Several modules, one source: one says `Inbound::by_type(name, verify, "type")`, each `Inbound::types(name, &["payment.succeeded"], take)`.

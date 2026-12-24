@@ -2856,6 +2856,7 @@ dependencies = [
 name = "roka-hooks"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "aws-lc-rs",
  "axum",
  "base64 0.23.1",
@@ -3154,6 +3155,7 @@ dependencies = [
 name = "roka-words"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "jiff",
  "roka-core",
  "roka-values",
@@ -3532,6 +3534,7 @@ version = "0.1.0"
 dependencies = [
  "roka",
  "roka-hack",
+ "roka-testing",
  "serde",
  "tokio",
 ]

@@ -15,7 +15,7 @@ use axum::{
     routing::{MethodFilter, on},
 };
 use futures_util::future::BoxFuture;
-use roka_core::{Action, Caller, Context, Origin, Refusal, Result};
+use roka_core::{Action, Caller, Context, Kinds, Origin, Refusal, Result};
 use roka_guard::Gate;
 use serde_json::Value;
 use tokio::sync::{Semaphore, watch};
@@ -30,7 +30,7 @@ use tower_http::{
 };
 
 use crate::{
-    Brought, Problem, Visit,
+    Brought, Problem, Route, Visit,
     around::{self, origin},
     coming,
     door::Door,
@@ -118,6 +118,19 @@ pub struct Server {
     routers: Vec<(String, Plain)>,
 }
 
+/// A route ready to answer, and behind it its form, where it has one.
+fn with_its_form(module: &str, route: Route, kinds: &Kinds) -> Result<Vec<Endpoint>, String> {
+    let mut endpoint = Endpoint::new(module, route)?;
+    let mut form = endpoint.its_form()?;
+    endpoint.hears_of(kinds)?;
+    if let Some(form) = &mut form {
+        form.hears_of(kinds)?;
+        // What it says that is in the way is what the other is refused with.
+        form.options.refuses.clone_from(&endpoint.options.refuses);
+    }
+    Ok(std::iter::once(endpoint).chain(form).collect())
+}
+
 impl Server {
     /// Puts the routes of all modules together. What does not fit is a mistake of who wrote them: all of it is told.
     pub fn new(
@@ -132,18 +145,20 @@ impl Server {
         for module in modules {
             for route in module.routes {
                 let at = route.at();
-                match Endpoint::new(module.name, route) {
-                    Ok(mut endpoint) => {
-                        endpoint.hears_of(&cx.kinds);
-                        if !names.insert(endpoint.action.name.clone()) {
-                            wrong.push(format!("{at}: there is another {}; give it a name of its own with .named(…)", endpoint.action.name));
+                match with_its_form(module.name, route, &cx.kinds) {
+                    Ok(all) => {
+                        for endpoint in all {
+                            let at = endpoint.at();
+                            if !names.insert(endpoint.action.name.clone()) {
+                                wrong.push(format!("{at}: there is another {}; give it a name of its own with .named(…)", endpoint.action.name));
+                            }
+                            if !addresses.insert(at.clone()) {
+                                wrong.push(format!("{at}: it is there twice"));
+                            }
+                            endpoints.push(Arc::new(endpoint));
                         }
-                        endpoints.push(Arc::new(endpoint));
                     }
                     Err(why) => wrong.push(format!("{at}: {why}")),
-                }
-                if !addresses.insert(at.clone()) {
-                    wrong.push(format!("{at}: it is there twice"));
                 }
             }
             for (at, operation) in module.described {

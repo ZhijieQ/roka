@@ -18,14 +18,70 @@ pub trait Schema {
     fn schema() -> Json;
 }
 
-/// Puts a limit on a schema; on that of what is in an `Option`.
+/// What `#[check(range = …)]` can be written on: a number, and money, of which it is the amount.
+#[diagnostic::on_unimplemented(
+    message = "`#[check(range = …)]` says nothing of a `{Self}`",
+    label = "neither a number nor money",
+    note = "it is for whole numbers, numbers with a point and money (its amount), and for one of them in an Option; what else has to hold, the handler says: `check(…, \"a_code\")?`"
+)]
+pub trait InRange: Schema {}
+/// What `#[check(length = …)]` and `#[check(format = …)]` can be written on.
+#[diagnostic::on_unimplemented(
+    message = "`#[check(length = …)]` and `#[check(format = …)]` say nothing of a `{Self}`",
+    label = "no text",
+    note = "they are for a String, and for one in an Option; of a list `#[check(items = …)]` says how many"
+)]
+pub trait OfText: Schema {}
+/// What `#[check(items = …)]` can be written on.
+#[diagnostic::on_unimplemented(
+    message = "`#[check(items = …)]` says nothing of a `{Self}`",
+    label = "no list",
+    note = "it is for a Vec, and for one in an Option; of a text `#[check(length = …)]` says how long"
+)]
+pub trait OfItems: Schema {}
+
+macro_rules! limited {
+    ($($limited:ident: $($ty:ty),+;)*) => {$(
+        $(impl $limited for $ty {})+
+        impl<T: $limited> $limited for Option<T> {}
+        impl<T: $limited> $limited for Box<T> {}
+        impl<T: $limited> $limited for crate::Edit<T> {}
+    )*};
+}
+limited! {
+    InRange: i16, i32, i64, u16, u32, u64, usize, f32, f64, Money;
+    OfText: String;
+    OfItems: roka_values::Each;
+}
+impl<T: Schema> OfItems for Vec<T> {}
+
+/// Puts a limit on a schema: on that of what is in an `Option`, on the amount of money.
 pub fn limit(schema: &mut Json, key: &str, value: Json) {
     let inner = match schema.get_mut("anyOf").and_then(|any| any.get_mut(0)) {
         Some(inner) => inner,
         None => schema,
     };
-    if let Some(all) = inner.as_object_mut() {
+    let Some(all) = inner.as_object_mut() else {
+        return;
+    };
+    if all.get("type") != Some(&json!("object")) {
         all.insert(key.to_owned(), value);
+        return;
+    }
+    // Money is described once, wherever it stands: this is said beside it.
+    let amount = all.entry(AMOUNT).or_insert_with(|| json!({}));
+    if let Some(amount) = amount.as_object_mut() {
+        amount.insert(key.to_owned(), value);
+    }
+}
+/// Of money: the limits of its amount, kept beside what money is until each stands by itself ([`in_place`]).
+pub const AMOUNT: &str = "x-amount";
+/// Puts the limits of its amount into what is said of money.
+fn amount_in_place(all: &mut Map<String, Json>) {
+    let limits = all.remove(AMOUNT);
+    let amount = all.get_mut("properties").and_then(|p| p.get_mut("amount"));
+    if let (Some(Json::Object(limits)), Some(Json::Object(amount))) = (limits, amount) {
+        amount.extend(limits);
     }
 }
 /// Whether it is what is said of an `Option`.
@@ -33,10 +89,12 @@ pub fn is_nullable(schema: &Json) -> bool {
     let any = schema.get("anyOf").and_then(Json::as_array);
     any.is_some_and(|any| any.iter().any(|one| one["type"] == "null"))
 }
-/// Of a field that is left out where there is none: where it is there, it is something.
+/// Of a field that is left out where there is none: where it is there, it is something. Not of one that names another record, which
+/// is nothing to whom does not see that one.
 pub fn never_null(schema: &mut Json) {
     if is_nullable(schema)
         && let Some(inner) = schema.pointer_mut("/anyOf/0")
+        && inner.get(LABEL_OF).is_none()
     {
         *schema = inner.take();
     }
@@ -54,12 +112,15 @@ pub fn about(schema: &mut Json, doc: &str) {
 pub const ABOUT: &str = "x-about";
 /// Of an id: which kind of record it is one of.
 pub const OF: &str = "x-of";
+/// Of an object that stands for another record, by its id and what that is called: the type it is, as the code calls it.
+pub const LABEL_OF: &str = "x-label-of";
 pub fn in_place(schema: &mut Json) {
     match schema {
         Json::Object(all) => {
             if let Some(doc) = all.remove(ABOUT) {
                 all.insert("description".to_owned(), doc);
             }
+            amount_in_place(all);
             all.values_mut().for_each(in_place);
         }
         Json::Array(all) => all.iter_mut().for_each(in_place),
@@ -146,7 +207,11 @@ impl Schema for roka_values::Each {
 impl<T: Schema> Schema for Option<T> {
     const OPTIONAL: bool = true;
     fn schema() -> Json {
-        json!({"anyOf": [T::schema(), {"type": "null"}]})
+        let schema = T::schema();
+        if is_nullable(&schema) {
+            return schema;
+        }
+        json!({"anyOf": [schema, {"type": "null"}]})
     }
 }
 impl<T: Schema> Schema for Vec<T> {
@@ -174,6 +239,7 @@ pub enum Format {
     Date,
     DateTime,
     Time,
+    /// The code of a currency there is ([`roka_values::is_currency`]).
     Currency,
     /// The name of a unit ([`roka_values::is_unit`]).
     Unit,
@@ -207,7 +273,7 @@ impl Format {
             Self::Date => text.parse::<Date>().is_ok(),
             Self::DateTime => text.parse::<DateTime>().is_ok(),
             Self::Time => text.parse::<Time>().is_ok(),
-            Self::Currency => text.len() == 3 && text.bytes().all(|b| b.is_ascii_uppercase()),
+            Self::Currency => roka_values::is_currency(text),
             Self::Unit => roka_values::is_unit(text),
             Self::Decimal => text.parse::<roka_values::Decimal>().is_ok(),
             Self::Rate => text.parse::<roka_values::Rate>().is_ok(),
@@ -296,7 +362,7 @@ impl Shape {
             "examples",
             "deprecated",
         ];
-        const KNOWN: [&str; 14] = [
+        const KNOWN: [&str; 15] = [
             "type",
             "anyOf",
             "enum",
@@ -311,13 +377,20 @@ impl Shape {
             "properties",
             "required",
             "additionalProperties",
+            AMOUNT,
         ];
+        if schema.get(AMOUNT).is_some() {
+            let mut whole = schema.clone();
+            if let Some(all) = whole.as_object_mut() {
+                amount_in_place(all);
+            }
+            return Self::new(&whole);
+        }
         for word in schema.as_object().into_iter().flat_map(|all| all.keys()) {
             if !KNOWN.contains(&word.as_str()) && !TELL.contains(&word.as_str()) {
                 return Err(format!("{word:?} is nothing that is checked: {schema}"));
             }
         }
-        let number = |key: &str| schema.get(key).and_then(Json::as_i64);
         let count = |key: &str| {
             schema
                 .get(key)
@@ -338,10 +411,19 @@ impl Shape {
         Ok(match kind.as_str().unwrap_or_default() {
             "null" => Self::Null,
             "boolean" => Self::Bool,
-            "integer" => Self::Integer {
-                least: number("minimum"),
-                most: number("maximum"),
-            },
+            "integer" => {
+                let whole = |key: &str| match schema.get(key) {
+                    None => Ok(None),
+                    Some(end) => end
+                        .as_i64()
+                        .map(Some)
+                        .ok_or_else(|| format!("{end} is no {key} of a whole number")),
+                };
+                Self::Integer {
+                    least: whole("minimum")?,
+                    most: whole("maximum")?,
+                }
+            }
             "number" => Self::Number {
                 least: schema.get("minimum").and_then(Json::as_f64),
                 most: schema.get("maximum").and_then(Json::as_f64),
@@ -407,7 +489,13 @@ impl Shape {
         if faults.len() >= MOST {
             return;
         }
-        let mut wrong = |code: &str| faults.push(Fault::new(at.clone(), code));
+        let mut wrong = |code: &str, bound: Option<(&str, Json)>| {
+            let fault = Fault::new(at.clone(), code);
+            faults.push(match bound {
+                Some((name, is)) => fault.telling(name, is),
+                None => fault,
+            });
+        };
         match (self, value) {
             (Self::Any, _)
             | (Self::Maybe(_) | Self::Null, Json::Null)
@@ -416,17 +504,27 @@ impl Shape {
             (Self::Integer { least, most }, Json::Number(n)) => match n.as_i64() {
                 // Above what an i64 holds it is for a u64, whose limits are its own.
                 None if n.is_u64() && most.is_none() => {}
-                None => wrong("invalid"),
-                Some(n) if least.is_some_and(|least| n < least) => wrong("too_small"),
-                Some(n) if most.is_some_and(|most| n > most) => wrong("too_large"),
-                Some(_) => {}
+                None => wrong("invalid", None),
+                Some(n) => match (least, most) {
+                    (Some(least), _) if n < *least => {
+                        wrong("too_small", Some(("least", (*least).into())));
+                    }
+                    (_, Some(most)) if n > *most => {
+                        wrong("too_large", Some(("most", (*most).into())));
+                    }
+                    _ => {}
+                },
             },
             (Self::Number { least, most }, Json::Number(n)) => {
                 let n = n.as_f64().unwrap_or(f64::NAN);
-                if least.is_some_and(|least| n < least) {
-                    wrong("too_small");
-                } else if most.is_some_and(|most| n > most) {
-                    wrong("too_large");
+                match (least, most) {
+                    (Some(least), _) if n < *least => {
+                        wrong("too_small", Some(("least", (*least).into())));
+                    }
+                    (_, Some(most)) if n > *most => {
+                        wrong("too_large", Some(("most", (*most).into())));
+                    }
+                    _ => {}
                 }
             }
             (
@@ -439,31 +537,28 @@ impl Shape {
                 Json::String(text),
             ) => {
                 if text.contains('\0') || (!one_of.is_empty() && !one_of.contains(text)) {
-                    wrong("invalid");
+                    wrong("invalid", None);
                 } else if *least > 0 && text.trim().is_empty() {
-                    wrong("required"); // blanks say nothing
+                    wrong("required", None); // blanks say nothing
                 } else if format.is_some_and(|format| !format.fits(text)) {
-                    wrong("invalid");
+                    wrong("invalid", None);
                 } else {
                     // Bytes first: most texts are told by them alone.
-                    let long =
-                        most.is_some_and(|most| text.len() > most && text.chars().count() > most);
-                    if long {
-                        wrong("too_long");
+                    let long = |most: &usize| text.len() > *most && text.chars().count() > *most;
+                    if let Some(most) = most.filter(long) {
+                        wrong("too_long", Some(("most", most.into())));
                     } else if text.trim().chars().take(*least).count() < *least {
-                        wrong("too_short");
+                        wrong("too_short", Some(("least", (*least).into())));
                     }
                 }
             }
             (Self::List { of, least, most }, Json::Array(all)) => {
-                if all.len() < *least {
-                    wrong(if all.is_empty() {
-                        "required"
-                    } else {
-                        "too_short"
-                    });
-                } else if most.is_some_and(|most| all.len() > most) {
-                    wrong("too_long");
+                if all.is_empty() && *least > 0 {
+                    wrong("required", None);
+                } else if all.len() < *least {
+                    wrong("too_short", Some(("least", (*least).into())));
+                } else if let Some(most) = most.filter(|most| all.len() > *most) {
+                    wrong("too_long", Some(("most", most.into())));
                 } else {
                     for (i, one) in all.iter().enumerate() {
                         within(at, &i.to_string(), |at| of.look(one, at, faults));
@@ -518,7 +613,7 @@ impl Shape {
                 | Self::Map(_)
                 | Self::Object { .. },
                 _,
-            ) => wrong("invalid"),
+            ) => wrong("invalid", None),
         }
     }
 
@@ -628,6 +723,88 @@ mod tests {
         }
         let error = of(json!({"type": "string", "pattern": "^a$"})).unwrap_err();
         assert!(error.contains("\"pattern\""), "{error}");
+    }
+
+    /// Of money the amount, also in an `Option`; and what money is stays one and the same.
+    #[test]
+    fn a_limit_on_money_is_one_on_its_amount() {
+        let money = |amount: i64| json!({"amount": amount, "currency": "EUR"});
+        for mut schema in [Money::schema(), Option::<Money>::schema()] {
+            limit(&mut schema, "minimum", json!(1));
+            limit(&mut schema, "maximum", json!(500));
+            let shape = Shape::new(&schema).unwrap();
+            assert_eq!(shape.check(&money(1)), []);
+            assert_eq!(
+                shape.check(&money(0)),
+                [Fault::new("amount", "too_small").telling("least", 1)]
+            );
+            assert_eq!(
+                shape.check(&money(501)),
+                [Fault::new("amount", "too_large").telling("most", 500)]
+            );
+            in_place(&mut schema);
+            let money = schema.pointer("/anyOf/0").unwrap_or(&schema);
+            let amount = &money["properties"]["amount"];
+            assert_eq!(amount["minimum"], 1);
+            assert_eq!(amount["maximum"], 500);
+            assert_eq!(money.get(AMOUNT), None);
+        }
+        let unknown = Shape::new(&Money::schema()).unwrap();
+        let faults = unknown.check(&json!({"amount": 1, "currency": "XYZ"}));
+        assert_eq!(faults, [Fault::new("currency", "invalid")]);
+    }
+
+    #[test]
+    fn an_end_that_is_no_whole_number_is_a_mistake_told_at_the_start() {
+        let mut schema = i32::schema();
+        limit(&mut schema, "minimum", json!(0.5));
+        let error = Shape::new(&schema).unwrap_err();
+        assert_eq!(error, "0.5 is no minimum of a whole number");
+    }
+
+    #[test]
+    fn a_bound_that_is_not_kept_is_told() {
+        let told = |inner: Json, value: Json| {
+            let faults = Shape::new(&inner).unwrap().check(&value);
+            faults.into_iter().next().map(|one| (one.code, one.values))
+        };
+        let is = |code: &str, name: &str, bound: Json| {
+            Some((code.to_owned(), Map::from_iter([(name.to_owned(), bound)])))
+        };
+        let whole = json!({"type": "integer", "minimum": 1, "maximum": 5});
+        assert_eq!(
+            told(whole.clone(), json!(0)),
+            is("too_small", "least", json!(1))
+        );
+        assert_eq!(told(whole, json!(6)), is("too_large", "most", json!(5)));
+        let half = json!({"type": "number", "maximum": 0.5});
+        assert_eq!(told(half, json!(1.5)), is("too_large", "most", json!(0.5)));
+        let text = json!({"type": "string", "minLength": 2, "maxLength": 3});
+        assert_eq!(
+            told(text.clone(), json!("a")),
+            is("too_short", "least", json!(2))
+        );
+        assert_eq!(
+            told(text.clone(), json!("éééé")),
+            is("too_long", "most", json!(3))
+        );
+        assert_eq!(
+            told(text, json!(" ")),
+            Some(("required".to_owned(), Map::new()))
+        );
+        let list = json!({"type": "array", "items": {}, "minItems": 2, "maxItems": 2});
+        assert_eq!(
+            told(list.clone(), json!([1])),
+            is("too_short", "least", json!(2))
+        );
+        assert_eq!(
+            told(list.clone(), json!([1, 2, 3])),
+            is("too_long", "most", json!(2))
+        );
+        assert_eq!(
+            told(list, json!([])),
+            Some(("required".to_owned(), Map::new()))
+        );
     }
 
     #[test]

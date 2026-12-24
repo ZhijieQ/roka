@@ -67,6 +67,19 @@ impl Resource for Goods {
     fn version() -> Option<Column<Self, i64>> {
         Some(Goods::version)
     }
+    fn operations() -> Vec<Operation<Self>> {
+        vec![selling(), buying(), parting()]
+    }
+}
+fn selling() -> Operation<Goods> {
+    Operation::new("sell", may(KEEP)).when(Goods::state.is(State::Open), "not_open")
+}
+fn buying() -> Operation<Goods> {
+    Operation::new("buy", may(BUY))
+}
+fn parting() -> Operation<Goods> {
+    let whole = not(having(Lot::maker.is("sold")));
+    Operation::new("part", may(KEEP)).when(whole, "sold_already")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Schema, Record)]
@@ -193,7 +206,7 @@ impl Halls {
                 let all: Vec<_> = (0..many)
                     .map(|n| goods(&tx, hall, &format!("{code}{n}"), n))
                     .collect();
-                tx.insert_all(&all).await?;
+                stocked(&tx, &all).await?;
                 Ok(all)
             }
         })
@@ -205,6 +218,12 @@ impl Halls {
         work.await;
         self.app.trips() - before
     }
+}
+
+/// Made in whichever hall, also where the keeper keeps none.
+async fn stocked(tx: &Tx, all: &[Goods]) -> Result<()> {
+    let why = "a test has goods in every hall";
+    tx.unchecked(why).insert_all(all).await
 }
 
 fn goods(tx: &Tx, hall: Id<Hall>, code: &str, amount: i32) -> Goods {
@@ -303,7 +322,7 @@ async fn fields_are_compared_as_everybody_does_and_an_empty_one_is_nothing() {
                 all[2].due_at = Some(day.end);
                 all[3].state = State::Sold;
                 all[4].state = State::Gone;
-                tx.insert_all(&all).await
+                stocked(&tx, &all).await
             }
         })
         .await
@@ -394,27 +413,25 @@ async fn all_that_were_named_are_locked_or_none() {
             }
         })
     };
-    let sell = || Operation::new("sell", may(KEEP)).when(Goods::state.is(State::Open), "not_open");
     // One he does not see.
     let all = [ids(&mine), ids(&theirs)].concat();
     assert_eq!(
-        refused(lock(all, sell).await),
+        refused(lock(all, selling).await),
         (404, "not_found".to_owned())
     );
     // One he sees and may not.
-    let buys = || Operation::new("buy", may(BUY));
-    assert_eq!(refused(lock(ids(&mine), buys).await).0, 403);
-    assert_eq!(lock(ids(&mine[..1]), sell).await.unwrap(), 1);
+    assert_eq!(refused(lock(ids(&mine), buying).await).0, 403);
+    assert_eq!(lock(ids(&mine[..1]), selling).await.unwrap(), 1);
     // One that is not open any more.
     assert_eq!(
-        refused(lock(ids(&mine), sell).await),
+        refused(lock(ids(&mine), selling).await),
         (422, "not_open".to_owned())
     );
     let sold = "SELECT count(*) FROM through.goods WHERE state = 'sold'";
     assert_eq!(halls.app.sql::<i64>(sold, &[]).await, [1]);
     // Named twice it is one.
     let twice = vec![mine[1].id, mine[1].id];
-    assert_eq!(lock(twice, sell).await.unwrap(), 1);
+    assert_eq!(lock(twice, selling).await.unwrap(), 1);
 
     // By a rule: the first in an order, though locked in that of their ids.
     let most = halls
@@ -424,6 +441,7 @@ async fn all_that_were_named_are_locked_or_none() {
             let mut found: Vec<Goods> = tx.lock_all(which, may(KEEP)).await?;
             let one: Goods = tx.lock(Goods::code.is("a0"), may(KEEP)).await?;
             assert_eq!(one.code, "a0");
+            tx.unchanged(&one)?;
             found.iter_mut().for_each(|one| one.amount = 0);
             tx.save_all(&mut found).await?;
             Ok(found)
@@ -468,6 +486,10 @@ async fn one_that_is_not_there_is_made_and_one_that_is_is_locked() {
         halls.does(move |tx| {
             let codes = codes.clone();
             async move {
+                // Who may lock one that is there may not make one for that.
+                if hall != halls.other {
+                    tx.require(KEEP, HALL.at(hall))?;
+                }
                 let new: Vec<_> = codes.iter().map(|code| goods(&tx, hall, code, 0)).collect();
                 let key = (Goods::hall_id, Goods::code);
                 let mut all = tx.insert_or_lock_all(&new, key, may(KEEP)).await?;
@@ -578,6 +600,7 @@ async fn parts_of_many_are_read_with_those_he_sees_and_records_found_by_them() {
                     .lock_all::<Goods>(anyone())
                     .await?;
                 assert_eq!(all.len(), 4);
+                tx.unchanged_all(&all)?;
                 tx.insert_parts(&lots).await
             }
         })
@@ -616,6 +639,8 @@ async fn places_moved_at_once_never_come_to_lie_within_themselves() {
                 hall.within_id = Some(to);
                 tx.save(&mut hall).await?;
                 tx.places_moved();
+            } else {
+                tx.unchanged(&hall)?;
             }
             Ok(may)
         })
@@ -664,7 +689,7 @@ async fn a_list_is_narrowed_to_what_is_empty_and_to_what_is_not() {
                 all[3].state = State::Sold;
                 all[4].state = State::Gone;
                 let ids: Vec<_> = all.iter().map(|one| one.id).collect();
-                tx.insert_all(&all).await?;
+                stocked(&tx, &all).await?;
                 // a0 has none; a3 has two of the same, and is there once.
                 let made = [
                     (1, "oak"),
@@ -744,7 +769,7 @@ async fn every_list_gives_those_of_some_ids() {
                     .map(|n| goods(&tx, one, &format!("a{n}"), n))
                     .collect();
                 all.push(goods(&tx, other, "b0", 0));
-                tx.insert_all(&all).await?;
+                stocked(&tx, &all).await?;
                 Ok(all.iter().map(|g| g.id.to_string()).collect::<Vec<_>>())
             }
         })
@@ -820,9 +845,6 @@ fn a_list_is_not_narrowed_by_two_fields_of_one_name() {
 #[tokio::test]
 async fn what_hangs_on_the_parts_is_asked_when_the_record_is_locked() {
     let halls = Arc::new(Halls::open().await);
-    let unsold = || {
-        Operation::new("sell", may(KEEP)).when(not(having(Lot::maker.is("sold"))), "sold_already")
-    };
     for (nth, by_id) in [true, false].into_iter().enumerate() {
         let code = format!("c{nth}");
         let id = halls.goods(halls.one, &code, 1).await[0].id;
@@ -833,7 +855,7 @@ async fn what_hangs_on_the_parts_is_asked_when_the_record_is_locked() {
                 .does(|tx| {
                     let seen = seen.clone();
                     async move {
-                        tx.lock::<Goods>(id, may(KEEP)).await?;
+                        tx.unchanged(&tx.lock::<Goods>(id, may(KEEP)).await?)?;
                         seen.notify_one();
                         tokio::time::sleep(Duration::from_millis(400)).await;
                         let sold = Lot {
@@ -851,10 +873,10 @@ async fn what_hangs_on_the_parts_is_asked_when_the_record_is_locked() {
             halls
                 .does(|tx| async move {
                     if by_id {
-                        tx.lock::<Goods>(id, unsold()).await.map(|_| 1)
+                        tx.lock::<Goods>(id, parting()).await.map(|_| 1)
                     } else {
                         let code = Goods::code.is(format!("c{nth}0"));
-                        tx.lock_all(code, unsold()).await.map(|all| all.len())
+                        tx.lock_all(code, parting()).await.map(|all| all.len())
                     }
                 })
                 .await
@@ -872,7 +894,7 @@ async fn what_hangs_on_the_parts_is_asked_when_the_record_is_locked() {
             .does(|tx| async move {
                 let one = goods(&tx, hall, &format!("c{nth}0"), 1);
                 let key = (Goods::hall_id, Goods::code);
-                tx.insert_or_lock(&one, key, unsold()).await
+                tx.insert_or_lock(&one, key, parting()).await
             })
             .await;
         assert_eq!(refused(again), (422, "sold_already".to_owned()));
@@ -998,7 +1020,7 @@ async fn the_version_is_what_it_is_until_it_is_saved_and_changed() {
         all.extend(halls.app.sql::<i64>(lines, &[&id]).await);
         all
     };
-    // Locked and not saved, and saved as it was: nothing is another.
+    // Saved as it was, nothing is another; changed and not saved it is a mistake.
     let does = async |changes: bool, saves: bool| {
         halls
             .does(|tx| async move {
@@ -1013,15 +1035,13 @@ async fn the_version_is_what_it_is_until_it_is_saved_and_changed() {
                 Ok(it.version)
             })
             .await
-            .unwrap()
     };
-    assert_eq!((does(false, true).await, there().await), (1, vec![1, 0]));
-    assert_eq!((does(true, true).await, there().await), (2, vec![2, 1]));
-    assert_eq!((does(true, false).await, there().await), (40, vec![2, 1]));
-    let locked = halls
-        .does(|tx| async move { Ok(tx.lock::<Goods>(id, may(KEEP)).await?.version) })
-        .await;
-    assert_eq!(locked.unwrap(), 2);
+    let first = does(false, true).await.unwrap();
+    assert_eq!((first, there().await), (1, vec![1, 0]));
+    let then = does(true, true).await.unwrap();
+    assert_eq!((then, there().await), (2, vec![2, 1]));
+    assert_eq!(refused(does(true, false).await).0, 500);
+    assert_eq!(there().await, [2, 1]);
 }
 
 #[tokio::test]
@@ -1057,7 +1077,9 @@ async fn one_is_found_by_its_key_however_that_is_written() {
                         to_at: day.start,
                     })
                     .collect();
-                tx.insert_or_lock_all(&all, Bin::size, anyone()).await
+                let all = tx.insert_or_lock_all(&all, Bin::size, anyone()).await?;
+                tx.unchanged_all(&all)?;
+                Ok(all)
             })
             .await
     };
@@ -1112,7 +1134,7 @@ async fn a_part_with_a_key_is_changed_and_what_points_at_it_stays() {
             .does(|tx| {
                 let all = all.clone();
                 async move {
-                    tx.lock::<Goods>(id, may(KEEP)).await?;
+                    tx.unchanged(&tx.lock::<Goods>(id, may(KEEP)).await?)?;
                     tx.replace_parts(id, &all).await
                 }
             })
@@ -1178,7 +1200,7 @@ async fn what_is_there_already_is_told_by_a_field_there_is() {
     let made = halls
         .does(|tx| async move {
             let both = [goods(&tx, hall, "a", 1), goods(&tx, hall, "a", 2)];
-            tx.insert_all(&both).await
+            stocked(&tx, &both).await
         })
         .await
         .unwrap_err();

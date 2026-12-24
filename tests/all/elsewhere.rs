@@ -227,7 +227,7 @@ async fn one_is_tied_only_by_himself_and_after_showing_it_is_he() {
     bob.post("/api/me/logins/nobody", json!({}))
         .await
         .refused(404, "not_found");
-    app.later(SignedDuration::from_hours(1));
+    app.away(SignedDuration::from_hours(1));
     bob.post("/api/me/logins/firm", json!({}))
         .await
         .refused(401, "confirmation_required");
@@ -296,7 +296,7 @@ async fn one_shows_anew_that_it_is_he_by_the_one_he_comes_in_by() {
     let app = open_with(&[(&google, &[("TRUST_ADDRESS", "yes")])]).await;
     let bob = app.anyone();
     google.sign_in(&bob, "2", "bob@example.com", "").await;
-    app.later(SignedDuration::from_hours(1));
+    app.away(SignedDuration::from_hours(1));
     let wanted = json!({"password": PASSWORD});
     let asks = async || bob.put("/api/me/password", wanted.clone()).await;
     asks().await.refused(401, "confirmation_required");

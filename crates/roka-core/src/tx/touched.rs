@@ -9,7 +9,7 @@ use crate::ByRight;
 
 /// What the rows that belong to a record are under in what changed of it: `parts.<table>`, `{"removed": […], "added": […]}`.
 /// Everything else there is a field, `[before, after]`.
-pub(super) const PARTS: &str = "parts.";
+pub(crate) const PARTS: &str = "parts.";
 
 #[derive(Clone)]
 pub(crate) struct Touched {
@@ -52,6 +52,11 @@ impl AllTouched {
                 self.all.push(one);
             }
         }
+    }
+
+    pub(super) fn each(&self) -> impl Iterator<Item = (&'static str, Uuid)> + '_ {
+        let done = self.all.iter().filter(|one| one.op.is_some());
+        done.map(|one| (one.kind, one.id))
     }
 
     pub(crate) fn into_vec(self) -> Vec<Touched> {

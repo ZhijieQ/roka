@@ -70,9 +70,13 @@ tx.go_on(one.id).await?;
 
 ## By which grant, and on which day
 
-- `tx.by_right(id)` after `lock` gives a `ByRight`: `grants`, the one that let him, the nearest of several, or those that did only together; and `of`, whom
-  he stands in for. Keep it with the record in fields of type `Vec<Id<Grant>>` and `Option<Id<Account>>`; `tx.by_first_right()` where nothing was locked. None
-  where it took no grant: over his own, by a share, for the system. The audit has them by itself.
+- What a handler answers with by `tx.open(id)` tells whoever did it by which grant (`by`), beside `can`; an answer of another shape takes `tx.by(id)`, or
+  `tx.by_first()` where nothing was locked, in a field of type `roka::core::By`. He gets id, role, where, until when and who gave it; for somebody he
+  stands in for only `for_id`, role and where; with a key all but who gave it. `GET /api/audit` has the whole for each line, stand-in and key too.
+- `tx.by_right(id)` gives the same as ids, to be kept with the record in fields of type `Vec<Id<Grant>>` and `Option<Id<Account>>`: `grants`, and `of`, whom he
+  stands in for; `tx.by_first_right()` where nothing was locked. None where it took no grant: over his own, by a share, for the system.
+- Of several that would each have let him it is the tightest: over his own before in a place before over everything; in fewer places; in the place alone; whose role
+  gives less; that ends sooner; that was given first. Where no single one would, all that did it together.
 - A grant that is over keeps its id and says what it was (`GET /api/grants/{id}`): one given anew is another.
 - What somebody held at a moment that has passed: `GET /api/held?account=…&at=…`, or in code `permissions.held_then(db, account, at).await?` of the
   `Arc<Permissions>` that `db.shared()?` gives, and of that `.reach(REFUND.name).covers(STORE.at(store))`; what he had by standing in is in `.stands_for()`. Single shares are not in it. It is known for as long as the audit is kept.

@@ -14,6 +14,7 @@ use jiff::{SignedDuration, Timestamp, civil::Time};
 use roka_core::{
     Action, Caller, Context, Id, Owed, PlaceAt, Reader, Record, Resource, Result, Tx, anyone,
 };
+use roka_database::Param;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -502,6 +503,31 @@ impl Deadlines {
     }
 }
 
+/// How many others it was started over.
+#[derive(Record)]
+struct Over {
+    cardinality: i32,
+}
+
+/// While it is made: what it changes beside its record it says it is over, or whoever has that before the task comes sees it as it no
+/// longer is.
+fn says_all<D: Deadline>(tx: &Tx, id: Uuid, over: i32) -> Result<()> {
+    if !tx.context().strict {
+        return Ok(());
+    }
+    let own = (D::Of::NAME, id);
+    for (kind, _) in tx.changed_so_far().into_iter().filter(|one| *one != own) {
+        let name = D::NAME;
+        if !D::OVER.contains(&kind) {
+            return Err(anyhow!("the deadline {name} changes a {kind}, which it does not say it is over: Deadline::OVER, and .also(About::of(id)) before .start(…) for each that is known by then").into());
+        }
+        if over == 0 {
+            return Err(anyhow!("the deadline {name} changes a {kind} and was started without saying which: .also(About::of(id)) before .start(…)").into());
+        }
+    }
+    Ok(())
+}
+
 /// Does what a deadline says, once: the row goes in the same transaction.
 async fn reach<D: Deadline>(cx: Context, id: Uuid, cause: String) -> Result<()> {
     let action = Action {
@@ -524,15 +550,21 @@ async fn reach<D: Deadline>(cx: Context, id: Uuid, cause: String) -> Result<()> 
             }
             locked => locked?,
         };
-        let sql = "DELETE FROM roka_tasks.deadline WHERE record_id = $1 AND name = $2 AND at <= $3";
+        let sql = "DELETE FROM roka_tasks.deadline WHERE record_id = $1 AND name = $2 AND at <= $3 RETURNING cardinality(over)";
         // Another did it, or set it anew, while this waited for the record.
-        if tx.execute(sql, &[&id, &D::NAME, &tx.now()]).await? == 0 {
+        tx.handed_on(&it);
+        let over: Option<Over> = tx.maybe(sql, &[&id, &D::NAME, &tx.now()]).await?;
+        let Some(Over { cardinality }) = over else {
             return Ok(());
-        }
-        D::reached(tx, it).await
+        };
+        D::reached(tx.clone(), it).await?;
+        says_all::<D>(&tx, id, cardinality)
     })
     .await
 }
+
+/// So many are done before what was looked for is looked for again: the tasks do the rest meanwhile.
+const AT_ONCE: usize = 100;
 
 /// What the rest of Roka is told of them ([`roka_core::Owing`]).
 pub struct DueFirst(pub std::sync::Arc<Deadlines>);
@@ -555,6 +587,35 @@ impl Owed for DueFirst {
         );
         let names = self.0.names();
         Box::pin(async move { db.scalar(&sql, &[&ids, &db.now(), &names]).await })
+    }
+
+    fn due_of(
+        &self,
+        kind: &str,
+        now: Timestamp,
+        ids: Option<Vec<Uuid>>,
+    ) -> Option<(String, Vec<Param>)> {
+        let all = self.0.all.iter();
+        let names = all.filter(|(_, one)| one.of == kind || one.over.contains(&kind));
+        let names: Vec<&'static str> = names.map(|(name, _)| *name).collect();
+        if names.is_empty() {
+            return None;
+        }
+        let mut with: Vec<Param> = Vec::new();
+        let these = match ids {
+            None => String::new(),
+            Some(ids) => {
+                with.push(Box::new(ids));
+                format!(" AND ({})", self.0.over(kind))
+            }
+        };
+        let (at, name) = (with.len() + 1, with.len() + 2);
+        with.push(Box::new(now));
+        with.push(Box::new(names));
+        let sql = format!(
+            "SELECT record_id FROM roka_tasks.deadline WHERE at <= ${at} AND NOT gave_up AND name = ANY (${name}){these} ORDER BY at LIMIT {AT_ONCE}"
+        );
+        Some((sql, with))
     }
 
     fn settle<'a>(

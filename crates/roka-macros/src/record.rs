@@ -78,6 +78,7 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
                     to,
                     types: #kinds,
                     elsewhere: #elsewhere,
+                    labelled: <#ty as ::roka::__private::Field>::REF,
                 })
             });
         }

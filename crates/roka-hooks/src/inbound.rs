@@ -306,6 +306,13 @@ impl Received {
     pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
         serde_json::from_slice(&self.body).map_err(|_| roka_core::refuse("body_invalid"))
     }
+    /// What it is about is not there yet, and will be: `return Err(got.not_yet("the order"))`. Nothing of it is done, and it is tried
+    /// again after a minute, five, half an hour, two hours and eight; then it stops, and waits for a person. A refusal is not tried
+    /// again.
+    pub fn not_yet(&self, what: &str) -> roka_core::Error {
+        let (source, id) = (&self.source, &self.id);
+        anyhow::anyhow!("{what} is not there yet, of which {source} says something in {id}").into()
+    }
 }
 
 /// What came in and stopped: it waits for a person.

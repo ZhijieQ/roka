@@ -3,13 +3,13 @@ use std::sync::Arc;
 use axum::Router;
 use futures_util::future::BoxFuture;
 use roka_core::{
-    Access, Caller, Context, Happening, Id, Permission, Place, Question, Reader, Refusal, Resource,
-    Result, Role, Round, Rule, Tx, Watched, Whenever, by_himself, may, owned,
+    Access, Caller, Code, Context, Happening, Id, Permission, Place, Question, Reader, Refusal,
+    Resource, Result, Role, Round, Rule, Tx, Watched, Whenever, by_himself, may, owned,
 };
 use roka_tasks::{Deadline, Deadlines, Queue, Task};
 use uuid::Uuid;
 
-use crate::Route;
+use crate::{Glance, Route};
 
 /// A part of a system, put together in one place: its routes, the roles and places it brings, its tasks. `App::module` takes it.
 #[derive(Default)]
@@ -20,6 +20,7 @@ pub struct Module(Brought);
 pub struct Brought {
     pub name: &'static str,
     pub routes: Vec<Route>,
+    pub glances: Vec<Glance>,
     pub routers: Vec<Plain>,
     /// What those routers say of their addresses.
     pub described: Vec<(&'static str, serde_json::Value)>,
@@ -45,13 +46,15 @@ pub struct Brought {
     /// What it tells other modules and hears of them, and what it asks and answers.
     pub meets: roka_core::Meets,
     /// With what it refuses what it hears.
-    pub heard_refuses: Vec<&'static [&'static str]>,
+    pub heard_refuses: Vec<Code>,
     /// What it is told of somebody, beside the records that are his: shown to him before he goes, and given to him to take away.
     pub personal: Vec<Personal>,
     /// What it says of how it stands, for whoever looks after the system.
     pub checks: Vec<(&'static str, Check)>,
     /// The sorts of notices it sends (`orders.shipped`): people choose by them where else they are told.
     pub notices: Vec<&'static str>,
+    /// The names of changes it tells of, beside those of its records.
+    pub topics: Vec<&'static str>,
     /// The types of files it has a use for, besides those a system takes anyway.
     pub files: Vec<FileType>,
 }
@@ -146,7 +149,7 @@ fn may_share<T: Resource>(
             Err(Refusal::not_allowed("longer_than_his", permission.name).into())
         };
         let shares = || by_himself(owned().or(may(SHARE)));
-        tx.lock(id, shares()).await?;
+        tx.unchanged(&tx.lock(id, shares()).await?)?;
         lasts(shares(), SHARE).await?;
         let seen = T::visible();
         for permission in permissions {
@@ -157,7 +160,7 @@ fn may_share<T: Resource>(
                     may(permission)
                 })
             };
-            tx.lock(id, rule()).await?;
+            tx.unchanged(&tx.lock(id, rule()).await?)?;
             lasts(rule(), permission).await?;
         }
         tx.changed(id);
@@ -185,6 +188,13 @@ impl Module {
     #[must_use]
     pub fn routes(mut self, routes: impl IntoIterator<Item = Route>) -> Self {
         self.0.routes.extend(routes);
+        self
+    }
+
+    /// A number or a few rows that a page asks for beside others, by a name no other has: `GET /api/glances?names=orders.waiting`.
+    #[must_use]
+    pub fn glance(mut self, glance: Glance) -> Self {
+        self.0.glances.push(glance);
         self
     }
 
@@ -277,8 +287,10 @@ impl Module {
     /// The codes with which it refuses what it hears ([`Module::hears`]). The routes of the module that tells cannot know them: they stand in
     /// the description of the interface among those any route that writes may answer.
     #[must_use]
-    pub fn refuses(mut self, codes: &'static [&'static str]) -> Self {
-        self.0.heard_refuses.push(codes);
+    pub fn refuses(mut self, codes: &[impl Into<Code> + Clone]) -> Self {
+        self.0
+            .heard_refuses
+            .extend(codes.iter().cloned().map(Into::into));
         self
     }
 
@@ -352,6 +364,14 @@ impl Module {
     #[must_use]
     pub fn notices(mut self, kinds: &[&'static str]) -> Self {
         self.0.notices.extend_from_slice(kinds);
+        self
+    }
+
+    /// The names of changes it tells of by itself (`tx.changed("tides")`) and live answers watch (`db.watch("tides")`), beside those of
+    /// its records and of places. One of many by such a name: `Topic::of("tides", id)`.
+    #[must_use]
+    pub fn topics(mut self, names: &[&'static str]) -> Self {
+        self.0.topics.extend_from_slice(names);
         self
     }
 

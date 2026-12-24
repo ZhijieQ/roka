@@ -226,6 +226,40 @@ async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
     );
 }
 
+/// What a message is about may come after it: tried again by itself for half a day, and then a person looks at it.
+#[tokio::test]
+async fn what_is_not_there_yet_is_done_once_it_is() {
+    static THERE: Mutex<bool> = Mutex::new(false);
+    let orders = Inbound::new("parcels", Verify::StandardWebhooks, |_tx, got| {
+        std::future::ready(match *THERE.lock().unwrap() {
+            true => Ok(()),
+            false => Err(got.not_yet("the order")),
+        })
+    });
+    let app = TestApp::start(App::new("feeds", "0.1.0").inbound(orders), &[]).await;
+    let parcels = app.source("parcels", &[]).await;
+    let states = "SELECT string_agg(state, ' ' ORDER BY their_id) FROM roka_hooks.received";
+    // Each a little later than it says, so that what failed together is not tried together.
+    let tried = async |minutes: i64| {
+        app.later(SignedDuration::from_mins(minutes) * 3 / 2);
+        app.work().await;
+        app.sql::<String>(states, &[]).await.remove(0)
+    };
+    assert_eq!(parcels.says("p1", json!({})).await.status, 204);
+    assert_eq!(tried(0).await, "waiting");
+    *THERE.lock().unwrap() = true;
+    assert_eq!(tried(1).await, "done");
+    *THERE.lock().unwrap() = false;
+    parcels.says("p2", json!({})).await.ok();
+    for minutes in [0, 1, 5, 30, 120] {
+        assert_eq!(tried(minutes).await, "done waiting");
+    }
+    assert_eq!(tried(480).await, "done stuck");
+    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok();
+    let why = stuck[0]["error"].as_str().unwrap();
+    assert!(why.starts_with("the order is not there yet"), "{why}");
+}
+
 #[tokio::test]
 #[should_panic(expected = "the messages refund.failed of the source payments go to two")]
 async fn one_type_taken_by_two_modules_does_not_start() {

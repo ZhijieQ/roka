@@ -10,7 +10,7 @@ use serde_json::{Value as Json, json};
 
 use crate::{
     Action, Caller, Context, Event, Kept, ListQuery, Listing, Outcome, Reader, Refusal, Resource,
-    Result, listing::wrong,
+    Result, Written, listing::wrong,
 };
 
 /// So many rows are read at once.
@@ -141,9 +141,10 @@ impl<T: Resource> Making<T> {
         let action = Action::new(self.action.clone());
         let db = Reader::for_reports(&self.cx, self.caller.clone(), action).await?;
         let part = db.list_on(&self.how, &self.query, after, PART).await?;
+        // As it would be answered: what a row names stands there by what that is called, where he sees it.
+        let rows = db.labelled(Written::of(&part.data)?).await?;
         let mut out = String::new();
-        for one in &part.data {
-            let one = serde_json::to_value(one)?;
+        for one in serde_json::from_slice::<Vec<Json>>(&rows)? {
             let cells = self.columns.iter();
             line(
                 &mut out,
@@ -214,6 +215,7 @@ fn text(is: Is, value: &Json, zone: &TimeZone) -> Option<String> {
             }
             (amount, _) => plain(amount?),
         },
+        (Is::Whole, Json::Object(it)) if it.contains_key("label") => plain(it.get("label")?),
         (Is::Of, Json::Object(it)) => plain(it.get("currency").or(it.get("unit"))?),
         (_, Json::Array(all)) => {
             let all: Vec<_> = all.iter().filter_map(plain).collect();

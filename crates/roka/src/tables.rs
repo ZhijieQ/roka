@@ -277,6 +277,17 @@ pub(crate) fn draft(kinds: &Kinds, name: &str, wanted: &[Wanted]) -> Option<Stri
     Some(out)
 }
 
+/// The fields an order is by, as its index is called after them.
+fn fields(table: &Table, order: &[(String, bool)]) -> String {
+    let field = |(column, _): &(String, bool)| {
+        let field = table.kept.iter().find(|one| one.column == *column);
+        field.map_or(column.clone(), |one| one.field.to_owned())
+    };
+    let mut fields: Vec<_> = order.iter().map(field).collect();
+    fields.dedup();
+    fields.join("_")
+}
+
 fn write(out: &mut String, table: &Table, version: Option<&str>, wanted: &[Wanted]) {
     let mut lines: Vec<(String, &str)> = Vec::new();
     for one in &table.kept {
@@ -342,19 +353,18 @@ fn write(out: &mut String, table: &Table, version: Option<&str>, wanted: &[Wante
                 indexes.insert(index(field, &by.join(", ")));
             }
             Needs::Order(each) => {
-                let field = |(column, _): &(String, bool)| {
-                    let field = table.kept.iter().find(|one| one.column == *column);
-                    field.map_or(column.clone(), |one| one.field.to_owned())
-                };
-                let mut fields: Vec<_> = each.iter().map(field).collect();
-                fields.dedup();
-                indexes.insert(index(&fields.join("_"), &crate::indexes::in_order(each)));
+                indexes.insert(index(&fields(table, each), &crate::indexes::in_order(each)));
+            }
+            Needs::Held { held, by, .. } => {
+                let called = format!("{}_{}", held.join("_"), fields(table, by));
+                let by = format!("{}, {}", held.join(", "), crate::indexes::in_order(by));
+                indexes.insert(index(&called, &by));
             }
             // Which of them leaves the fewest, only who knows the data can say.
-            Needs::OneOf(operation, any) => {
+            Needs::OneOf(what, any) => {
                 let any: Vec<_> = any.iter().map(|(of, by)| format!("{of} ({by})")).collect();
                 indexes.insert(format!(
-                    "-- For what can be done by {operation}, an index that begins with one of these: {}\n",
+                    "-- For {what}, an index that begins with one of these: {}\n",
                     any.join(", ")
                 ));
             }

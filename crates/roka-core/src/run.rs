@@ -4,7 +4,7 @@ use std::{
     future::Future,
     panic::AssertUnwindSafe,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -39,6 +39,10 @@ pub struct Action {
     pub weighed: Option<Weighed>,
     /// It is itself what was to be done to the records it locks before anybody else ([`crate::Owing`]): it does not wait for that.
     pub owed: bool,
+    /// The type whose form ([`crate::Asks`]) what was sent is checked by: one that is never asked is a mistake of the code.
+    pub asks: Option<&'static str>,
+    /// Of an answer that is sent live: from where on it tells, as said by the first ([`crate::Reader::from_the_first`]).
+    pub from: Option<Arc<OnceLock<String>>>,
 }
 
 /// Whether it was asked over what the permission of a route is held: said by whatever asks it, looked at before anything is
@@ -85,6 +89,8 @@ impl Action {
             tried: false,
             weighed: None,
             owed: false,
+            asks: None,
+            from: None,
         }
     }
 }
@@ -166,14 +172,21 @@ impl Context {
     {
         // Three times at most in all: the first, and twice again.
         let mut again = 2;
-        let mut rounds = 0;
+        let (mut rounds, mut looks) = (0, 0);
+        let mut as_they_are = Vec::new();
         loop {
-            let error = match self.attempt(caller, action, keep, &work).await {
+            let tried = self.attempt(caller, action, keep, &as_they_are, &work);
+            let error = match tried.await {
                 Err(error) => error,
                 done => return done,
             };
-            // Something is to be done first of a record it came to lock; all it had locked is free again meanwhile.
-            if let Some(first) = error.first() {
+            // Something is to be done first of a record it came for; all it had locked is free again meanwhile.
+            if let Some(first) = error.first().filter(|first| first.found) {
+                looks += 1;
+                if !self.settle_found(first).await? || looks == owing::ROUNDS {
+                    as_they_are.push(first.kind);
+                }
+            } else if let Some(first) = error.first() {
                 if rounds == owing::ROUNDS {
                     return Err(owing::come_again(caller, first));
                 }
@@ -192,6 +205,7 @@ impl Context {
         caller: &Caller,
         action: &Action,
         keep: Option<&Keep<'_, O>>,
+        as_they_are: &[&'static str],
         work: &F,
     ) -> Result<Done<O>>
     where
@@ -200,15 +214,19 @@ impl Context {
     {
         let once = keep.map(|k| k.once.clone());
         let tx = Tx::begin(self, caller.clone(), action.clone(), once).await?;
+        tx.finds_as_they_are(as_they_are);
         let mut result = safely(async {
             let answer = work(tx.clone()).await?;
+            if let Some(open) = tx.left_open() {
+                return Err(anyhow!(open).into());
+            }
             tx.go_on().await?;
             Ok(answer)
         })
         .await;
         if keep.is_some() && !tx.is_broken() {
             // Work that asked the database nothing, or went wrong before it did: the same request may have been answered.
-            if let Err(error) = tx.open().await {
+            if let Err(error) = tx.begun().await {
                 result = Err(error);
             }
         }
@@ -221,7 +239,9 @@ impl Context {
         if result.is_ok() {
             if tx.is_broken() {
                 result = Err(anyhow!("a statement went wrong and nothing was made of it").into());
-            } else if let Some(mistake) = tx.mistake() {
+            } else if let Some(mistake) = tx.mistake().or_else(|| tx.left_open()) {
+                result = Err(anyhow!(mistake).into());
+            } else if let Some(mistake) = tx.never_asked_its_form() {
                 result = Err(anyhow!(mistake).into());
             } else if let Err(error) = tx.check_weighed() {
                 result = Err(error);

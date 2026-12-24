@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{
     Permissions,
     grants::GrantRow,
-    store::{Part, Roles, Row, held_with},
+    store::{Part, ROWS, Roles, Row, Shared, held_with},
 };
 
 /// Those in other hands, and what the account held before it got more.
@@ -58,7 +58,7 @@ impl InOtherHands {
         let more = More {
             account: given.account_id,
             until: given.until,
-            more: held_with(&roles, places.clone(), vec![given.row()], Vec::new()),
+            more: held_with(&roles, places.clone(), vec![given.row()], Shared::new()),
             had: held_as_long(&roles, &places, &self.had, given.until),
         };
         weigh(tx, &places, self.passes, &[more], vouches_for).await
@@ -94,6 +94,7 @@ pub(crate) async fn weigh_role(
     let of = |permissions| {
         all.in_use(RoleNow {
             name: role.to_owned(),
+            title: String::new(),
             all: false,
             permissions,
         })
@@ -108,8 +109,13 @@ pub(crate) async fn weigh_role(
                 account: account_id,
                 until: part.until,
                 // Without what he has by standing in for others: no key of his has it.
-                more: held_with(&only_new, places.clone(), part.grants.0.clone(), Vec::new())
-                    .by_himself(),
+                more: held_with(
+                    &only_new,
+                    places.clone(),
+                    part.grants.0.clone(),
+                    Shared::new(),
+                )
+                .by_himself(),
                 had: held_as_long(&before, &places, &had, part.until),
             });
         }
@@ -140,7 +146,7 @@ fn held_as_long(
     let rows = parts
         .flat_map(|part| part.grants.0.iter().cloned())
         .collect();
-    held_with(roles, places.clone(), rows, Vec::new())
+    held_with(roles, places.clone(), rows, Shared::new())
 }
 
 async fn weigh(
@@ -157,11 +163,13 @@ async fn weigh(
     let by: BTreeSet<Id<Account>> = passes.iter().filter_map(|pass| pass.by).collect();
     let by: Vec<_> = by.into_iter().collect();
     // Of his own, as it is now. Whoever is shut out reaches nothing, and may still have the key.
-    let sql = "SELECT h.account_id, h.until, json_agg(json_build_array(h.grant_id, h.as_id, h.role, h.scope, h.place_kind, h.place_id, h.below)) AS grants
-         FROM roka_permissions.held($2) h JOIN roka_accounts.account a ON a.id = h.account_id AND a.state = 'active'
-         WHERE h.account_id = ANY ($1) AND h.as_id IS NULL GROUP BY 1, 2";
+    let sql = format!(
+        "SELECT account_id, until, {ROWS} AS grants
+         FROM roka_permissions.held($2) JOIN roka_accounts.account a ON a.id = account_id AND a.state = 'active'
+         WHERE account_id = ANY ($1) AND as_id IS NULL GROUP BY 1, 2"
+    );
     let mut holds: BTreeMap<Id<Account>, Vec<Part>> = BTreeMap::new();
-    for one in tx.all::<His>(sql, &[&by, &tx.now()]).await? {
+    for one in tx.all::<His>(&sql, &[&by, &tx.now()]).await? {
         let His {
             account_id,
             until,

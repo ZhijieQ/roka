@@ -1,27 +1,42 @@
 /** One field that was not right, by the way to it (`lines.0.quantity`), and what was wrong with it. `given`: what was there, where who
  * asks does not see it before him. */
-export type Fault = { field: string; code: string; given?: string | undefined };
+export type Fault = { field: string; code: string; given?: string | undefined; values?: Values | undefined };
+
+/** What is told with a code, by name: for a page to put into its words for it. */
+export type Values = Record<string, unknown>;
+
+/** Why something cannot be done. */
+export type WhyNot = { code: string; values?: Values | undefined };
 
 /** An answer that is no: of the business (a code; a reason and the permission that is missing, where it is not his to do), or of the
  * program (`trace`, to find it in its log). */
-export class Refused<C extends string = string> extends Error {
+export class Refused<C extends string = string, T = unknown> extends Error {
   readonly status: number;
   readonly code: C | AnyCode | undefined;
   readonly reason: string | undefined;
   readonly permission: string | undefined;
   readonly faults: Fault[];
+  readonly values: Values;
+  /** Why not by the rights of those he stands in for, where that is something else. */
+  readonly others: WhyNot[];
   /** Which things it is about, where the code speaks of several: each as the code has it. */
   readonly about: Record<string, unknown>[];
   readonly trace: string | undefined;
-  constructor(status: number, { code, reason, permission, faults = [], about = [], trace }: { code?: string; reason?: string; permission?: string; faults?: Fault[]; about?: Record<string, unknown>[]; trace?: string } = {}) {
+  constructor(status: number, { code, reason, permission, faults = [], values = {}, others = [], about = [], trace }: { code?: string; reason?: string; permission?: string; faults?: Fault[]; values?: Values; others?: WhyNot[]; about?: Record<string, unknown>[]; trace?: string } = {}) {
     super(code ?? `status ${status}`);
     this.status = status;
     this.code = code as C | undefined;
     this.reason = reason;
     this.permission = permission;
     this.faults = faults;
+    this.values = values;
+    this.others = others;
     this.about = about;
     this.trace = trace;
+  }
+  /** What is told with this code, where it is the one: `no.told('over_the_limit')?.left`. */
+  told<K extends keyof T & string>(code: K): T[K] | undefined {
+    return this.code === code ? (this.values as T[K]) : undefined;
   }
 }
 
@@ -135,6 +150,7 @@ async function follow(path: string, given: $Given, heard: (answer: unknown) => v
     } catch {
       // It broke off, or was told to stop.
     }
+    if (stop.aborted) break;
     await new Promise<void>((on) => {
       const later = setTimeout(on, wait);
       stop.addEventListener('abort', () => (clearTimeout(later), on()), { once: true });
@@ -156,15 +172,16 @@ async function every(path: string, given: $Given = {}): Promise<unknown[]> {
   }
 }
 
-/** What is asked for, or a {@link Refused}; `refuses` is only there for its type, by which {@link outcome} knows the codes. */
-export type Pending<T, C extends string = string> = Promise<T> & { readonly refuses?: C };
+/** What is asked for, or a {@link Refused}; `refuses` and `tells` are only there for their types, by which {@link outcome} knows the codes
+ * and what is told with them. */
+export type Pending<T, C extends string = string, V = unknown> = Promise<T> & { readonly refuses?: C; readonly tells?: V };
 
 /** For whoever does something else for each no, by its code; one that is none of an answer (nothing came back) is thrown all the same. */
-export async function outcome<T, C extends string>(asked: Pending<T, C>): Promise<{ done: true; gives: T } | { done: false; no: Refused<C> }> {
+export async function outcome<T, C extends string, V>(asked: Pending<T, C, V>): Promise<{ done: true; gives: T } | { done: false; no: Refused<C, V> }> {
   try {
     return { done: true, gives: await asked };
   } catch (no) {
-    if (no instanceof Refused) return { done: false, no: no as Refused<C> };
+    if (no instanceof Refused) return { done: false, no: no as Refused<C, V> };
     throw no;
   }
 }
@@ -173,7 +190,7 @@ type $At<M extends string, Is = unknown> = { [K in keyof Api]: K extends `${M} $
 type $Of<M extends string, P extends string> = `${M} ${P}` extends infer K ? (K extends keyof Api ? Api[K] : never) : never;
 type $Anywhere = <T = unknown>(path: string, given?: $Given) => Promise<T>;
 type $Asks<R extends { asks: object }> = object extends R['asks'] ? [asks?: R['asks']] : [asks: R['asks']];
-type $Asking<M extends string> = <P extends $At<M>>(path: P, ...asks: $Asks<$Of<M, P>>) => Pending<$Of<M, P>['gives'], $Of<M, P>['refuses']>;
+type $Asking<M extends string> = <P extends $At<M>>(path: P, ...asks: $Asks<$Of<M, P>>) => Pending<$Of<M, P>['gives'], $Of<M, P>['refuses'], $Of<M, P> extends { tells: infer V } ? V : object>;
 type $Paged = { gives: { data: unknown[] } };
 
 const by = (method: string) => ((path: string, given?: $Given) => ask(method, path, given)) as unknown;

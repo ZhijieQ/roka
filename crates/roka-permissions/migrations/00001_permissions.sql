@@ -92,16 +92,16 @@ CREATE INDEX stand_in_until ON roka_permissions.stand_in (until);
 -- the database reads it as a part of what asks. What is over or paused is so whatever the clock of who asks says: only what begins
 -- or ends by the clock is weighed by it.
 CREATE FUNCTION roka_permissions.held(p_now timestamptz)
-RETURNS TABLE (grant_id uuid, account_id uuid, as_id uuid, role text, scope text, place_kind text, place_id uuid, below boolean, until timestamptz)
+RETURNS TABLE (grant_id uuid, account_id uuid, as_id uuid, role text, scope text, place_kind text, place_id uuid, below boolean, until timestamptz, given_by uuid)
 LANGUAGE sql STABLE AS $$
-  SELECT g.id, g.account_id, NULL::uuid, g.role, g.scope, g.place_kind, g.place_id, g.below, g.until
+  SELECT g.id, g.account_id, NULL::uuid, g.role, g.scope, g.place_kind, g.place_id, g.below, g.until, g.given_by
   FROM roka_permissions.grant g
   WHERE g.ended_at IS NULL AND (g.begins_at IS NULL OR g.begins_at <= p_now) AND (g.until IS NULL OR g.until > p_now)
     AND NOT EXISTS (
       SELECT FROM roka_permissions.pause p WHERE p.account_id = g.account_id AND p.ended_at IS NULL AND (p.until IS NULL OR p.until > p_now)
       AND (p.role IS NULL OR (p.role, p.scope) = (g.role, g.scope) AND (p.place_kind, p.place_id) IS NOT DISTINCT FROM (g.place_kind, g.place_id)))
   UNION ALL
-  SELECT g.id, s.by_id, s.for_id, g.role, g.scope, g.place_kind, g.place_id, g.below, s.until
+  SELECT g.id, s.by_id, s.for_id, g.role, g.scope, g.place_kind, g.place_id, g.below, least(g.until, s.until), g.given_by
   FROM roka_permissions.stand_in s
   JOIN roka_accounts.account a ON a.id = s.for_id AND a.state = 'active'
   JOIN roka_permissions.grant g ON g.account_id = s.for_id AND g.role = ANY (s.roles)

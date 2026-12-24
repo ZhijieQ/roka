@@ -65,7 +65,18 @@ impl Rounds {
 
     /// Writes down those that are new: due by their calendar, or at once.
     pub async fn known(&self, cx: &Context) -> Result<()> {
-        let now = cx.now();
+        self.known_from(cx, cx.now()).await
+    }
+
+    /// As if each were new at this moment, whatever was written down of it: for a seed, which goes through a past of its own.
+    pub async fn anew(&self, cx: &Context, from: Timestamp) -> Result<()> {
+        let names: Vec<&str> = self.0.iter().map(|job| job.name).collect();
+        let sql = "DELETE FROM roka.round WHERE name = ANY ($1)";
+        cx.write.get().await?.execute(sql, &[&names]).await?;
+        self.known_from(cx, from).await
+    }
+
+    async fn known_from(&self, cx: &Context, now: Timestamp) -> Result<()> {
         let (names, first): (Vec<&str>, Vec<Timestamp>) = self
             .0
             .iter()

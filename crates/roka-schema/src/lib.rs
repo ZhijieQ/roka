@@ -3,10 +3,15 @@
 
 mod edit;
 mod fault;
+mod fields;
 mod schema;
 
 pub use edit::Edit;
 pub use fault::Fault;
+pub use fields::{Entry, Fields, Holds, MayBeLeftOut, Sent};
 #[doc(hidden)]
-pub use schema::{ABOUT, OF, about, describe, in_place, is_nullable, limit, never_null};
+pub use schema::{
+    ABOUT, AMOUNT, InRange, LABEL_OF, OF, OfItems, OfText, about, describe, in_place, is_nullable,
+    limit, never_null,
+};
 pub use schema::{Format, Schema, Shape};

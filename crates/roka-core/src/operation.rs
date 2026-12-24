@@ -6,16 +6,45 @@ use serde_json::{Value as Json, json};
 use tokio_postgres::Row;
 
 use crate::{
-    Caller, Id, Params, Reader, Refusal, Resource, Result, Rule, Schema, StandsFor, rule::NO,
+    By, Caller, Code, Id, Params, Reader, Refusal, Resource, Result, Rule, Schema, StandsFor, Told,
+    WhyNot, rule::NO, told::whys,
 };
 
 /// Something that has to hold for it to be done.
 pub(crate) struct When<T> {
     pub(crate) holds: Rule<T>,
     /// What it is refused with.
-    pub(crate) code: &'static str,
+    code: &'static str,
+    /// What is told with the code.
+    tells: Vec<(&'static str, Told<T>)>,
     /// Whoever may do it is told beforehand that it does not hold.
     told: bool,
+}
+
+impl<T: Resource> When<T> {
+    /// What is told with the code, as columns of the statement that asks whether it holds; `at` tells them from others.
+    pub(crate) fn columns(
+        &self,
+        db: &Reader,
+        turn: Option<&StandsFor>,
+        at: &str,
+        params: &mut Params,
+    ) -> Vec<String> {
+        let each = self.tells.iter();
+        each.flat_map(|(name, value)| value.columns(db, turn, &format!("told {at} {name}"), params))
+            .collect()
+    }
+    /// Why it cannot be done where this does not hold, by those columns.
+    pub(crate) fn why(&self, row: &Row, at: &str) -> Result<WhyNot> {
+        let each = self.tells.iter().map(|(name, value)| {
+            let value = value.read(row, &format!("told {at} {name}"))?;
+            Ok(((*name).to_owned(), value))
+        });
+        Ok(WhyNot {
+            code: self.code.to_owned(),
+            values: each.collect::<Result<_>>()?,
+        })
+    }
 }
 
 /// Something that can be done with a record of `T`.
@@ -25,6 +54,8 @@ pub struct Operation<T> {
     pub(crate) when: Vec<When<T>>,
     pub(crate) only: Vec<(&'static str, Rule<T>)>,
     pub(crate) given: Vec<&'static str>,
+    /// What is wrong with how it was said.
+    wrong: Option<&'static str>,
 }
 
 impl<T> Operation<T> {
@@ -37,6 +68,7 @@ impl<T> Operation<T> {
             when: Vec::new(),
             only: Vec::new(),
             given: Vec::new(),
+            wrong: None,
         }
     }
     /// It is there to be done only where this holds, which is mostly the state it is done in: `.when(Order::status.is(Placed),
@@ -54,7 +86,23 @@ impl<T> Operation<T> {
         self.and(holds, code, true)
     }
     fn and(mut self, holds: Rule<T>, code: &'static str, told: bool) -> Self {
-        self.when.push(When { holds, code, told });
+        self.when.push(When {
+            holds,
+            code,
+            tells: Vec::new(),
+            told,
+        });
+        self
+    }
+    /// What is told where the condition said just before does not hold, for a page to put into its words: a field of the record
+    /// (`.tells("total", Order::total)`), or worked out ([`Told::new`]). It goes with the code into the refusal and into what an
+    /// opened record says of what can be done with it.
+    #[must_use]
+    pub fn tells(mut self, name: &'static str, value: impl Into<Told<T>>) -> Self {
+        match self.when.last_mut() {
+            Some(when) => when.tells.push((name, value.into())),
+            None => self.wrong = Some("tells a value before it says what has to hold"),
+        }
         self
     }
     /// A field of what is sent for it that is only for whom this lets: a page does not ask the others for it, and whoever sends it
@@ -92,8 +140,54 @@ impl<T> Operation<T> {
         all.extend(when.map(|rule| format!("({})", says(rule))));
         Some(all.join(" AND "))
     }
-    /// What is told of it by the columns of [`Reader::open`]; none where it is not for him, or not there to be done.
-    fn as_told(&self, row: &Row, at: &str) -> Result<Option<Can>> {
+    /// The columns that ask how it stands with a record, by the rights of each he may do it by; `at` tells them from those of others.
+    /// `says`: what a rule says by the rights of one.
+    fn columns(
+        &self,
+        db: &Reader,
+        at: &str,
+        says: impl Fn(Option<&StandsFor>, &Rule<T>, &mut Params) -> String,
+        params: &mut Params,
+    ) -> Vec<String>
+    where
+        T: Resource,
+    {
+        let mut columns = Vec::new();
+        for (by, turn) in self.turns(db.caller()).enumerate() {
+            let mut asks = |rule: &Rule<T>, called: String, params: &mut Params| {
+                let says = says(turn, rule, params);
+                columns.push(format!("({says}) IS TRUE AS \"{called}\""));
+            };
+            asks(&self.who, format!("may {at}{by}"), params);
+            for (nth, when) in self.when.iter().enumerate() {
+                asks(&when.holds, format!("when {at}{by} {nth}"), params);
+            }
+            for (field, who) in &self.only {
+                asks(who, format!("only {at}{by} {field}"), params);
+            }
+            for (nth, when) in self.when.iter().enumerate() {
+                columns.extend(when.columns(db, turn, &format!("{at}{by} {nth}"), params));
+            }
+        }
+        columns
+    }
+    /// What those columns say: the furthest he comes with it ([`furthest`]); none where it is not for him. `all`: also what is in the way
+    /// where it is not there to be done, which an opened record does not name.
+    fn stands(&self, db: &Reader, row: &Row, at: &str, all: bool) -> Result<Option<Can>>
+    where
+        T: Resource,
+    {
+        let mut each = Vec::new();
+        for by in 0..self.turns(db.caller()).count() {
+            each.extend(self.stands_by(row, &format!("{at}{by}"), all)?);
+        }
+        Ok(furthest(each))
+    }
+    /// The same by the rights of one, and how far he comes by them.
+    fn stands_by(&self, row: &Row, at: &str, all: bool) -> Result<Option<(usize, Can)>>
+    where
+        T: Resource,
+    {
         let is = |name: String| row.try_get::<_, bool>(name.as_str());
         if !is(format!("may {at}"))? {
             return Ok(None);
@@ -101,10 +195,10 @@ impl<T> Operation<T> {
         let mut fails = Vec::new();
         for (nth, when) in self.when.iter().enumerate() {
             if !is(format!("when {at} {nth}"))? {
-                fails.push(when);
+                fails.push((nth, when));
             }
         }
-        if fails.iter().any(|when| !when.told) {
+        if !all && fails.iter().any(|(_, when)| !when.told) {
             return Ok(None);
         }
         let mut without = Vec::new();
@@ -113,11 +207,17 @@ impl<T> Operation<T> {
                 without.push(*field);
             }
         }
-        Ok(Some(Can {
+        let (far, why) = match fails.first() {
+            Some((nth, when)) => (*nth, Some(when.why(row, &format!("{at} {nth}"))?)),
+            None => (usize::MAX, None),
+        };
+        let can = Can {
             name: self.name,
-            code: fails.first().map(|when| when.code),
+            why,
+            others: Vec::new(),
             without,
-        }))
+        };
+        Ok(Some((far, can)))
     }
     /// By which columns those few are found that he can do it with: its own, and those of other tables.
     pub(crate) fn found_by(&self) -> Vec<(&'static str, &'static str)>
@@ -133,15 +233,28 @@ impl<T> Operation<T> {
         .collect()
     }
     /// Its name, and what it is refused with where that does not hold.
-    pub(crate) fn codes(&self) -> (&'static str, Vec<&'static str>) {
-        (self.name, self.when.iter().map(|one| one.code).collect())
+    pub(crate) fn codes(&self) -> (&'static str, Vec<Code>)
+    where
+        T: Resource,
+    {
+        let each = self.when.iter().map(|one| {
+            let tells = one
+                .tells
+                .iter()
+                .map(|(name, value)| (*name, value.schema()));
+            Code::telling(one.code, tells)
+        });
+        (self.name, each.collect())
     }
     /// What is wrong with how its rules were made.
-    fn broken(&self) -> Option<&str> {
+    fn broken(&self) -> Option<String> {
+        if let Some(wrong) = self.wrong {
+            return Some(format!("the operation {} {wrong}", self.name));
+        }
         let when = self.when.iter().map(|one| &one.holds);
         let only = self.only.iter().map(|(_, rule)| rule);
         let mut all = std::iter::once(&self.who).chain(when).chain(only);
-        all.find_map(Rule::broken)
+        all.find_map(Rule::broken).map(str::to_owned)
     }
 }
 
@@ -156,9 +269,12 @@ impl<T> From<Rule<T>> for Operation<T> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Can {
     pub name: &'static str,
-    /// What it needs first ([`Operation::needs`]); none: he can.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub code: Option<&'static str>,
+    /// What it needs first ([`Operation::needs`]), as it would be refused: a code, and what is told with it. None: he can.
+    #[serde(flatten)]
+    pub why: Option<WhyNot>,
+    /// Why not by the rights of those he stands in for, where that is something else.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<WhyNot>,
     /// The fields of what is sent for it that are not for him.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub without: Vec<&'static str>,
@@ -174,6 +290,16 @@ pub struct Opened<T> {
     /// He may see what was done to it (`GET /api/history`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub history: bool,
+    /// By which grant he did what this is the answer to ([`crate::Tx::open`]); left out where it was only looked at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<By>,
+}
+
+impl<T> Opened<T> {
+    pub(crate) fn done_by(mut self, by: By) -> Self {
+        self.by = Some(by);
+        self
+    }
 }
 
 impl<T: Schema> Schema for Opened<T> {
@@ -192,6 +318,8 @@ impl<T: Schema> Schema for Opened<T> {
                 json!({"type": "array", "description": "What the caller may do with it now.", "items": {"type": "object", "required": ["name"], "properties": {
                     "name": {"type": "string", "description": "The last part of the address it is done at; change is a PUT, remove a DELETE."},
                     "code": {"type": "string", "description": "What it needs before it can be done; left out where it can."},
+                    "values": {"type": "object", "description": "What is told with the code, by name, as where it is done all the same."},
+                    "others": {"type": "array", "items": WhyNot::schema(), "description": "Why not by the rights of those he stands in for, where that is something else."},
                     "without": {"type": "array", "items": {"type": "string"}, "description": "The fields of what is sent for it that are not for him; left out where there are none."}
                 }}}),
             );
@@ -199,6 +327,7 @@ impl<T: Schema> Schema for Opened<T> {
                 "history".to_owned(),
                 json!({"type": "boolean", "description": "The caller may see what was done to it (GET /api/history); left out where he may not."}),
             );
+            fields.insert("by".to_owned(), By::schema());
         }
         if let Some(Json::Array(needed)) = all.get_mut("required") {
             needed.push("can".into());
@@ -211,16 +340,16 @@ impl<T: Schema> Schema for Opened<T> {
 pub(crate) fn wrong<T: Resource>() -> Option<String> {
     let all = T::operations();
     if let Some(said) = all.iter().find_map(Operation::broken) {
-        return Some(said.to_owned());
+        return Some(said);
     }
     if let Some(said) = nowhere_held::<T>(&all) {
         return Some(said);
     }
     let told = !all.is_empty() || T::history().is_some();
     let mut fields = T::fields().iter().map(|(name, _)| *name);
-    if let Some(name) = fields.find(|name| told && ["can", "history"].contains(name)) {
+    if let Some(name) = fields.find(|name| told && ["can", "history", "by"].contains(name)) {
         return Some(format!(
-            "{} has a field called {name}: a page is told by that name what may be done with one, or that its history may be seen",
+            "{} has a field called {name}: a page is told by that name what may be done with one, that its history may be seen, or by which grant something was done",
             T::NAME
         ));
     }
@@ -257,6 +386,20 @@ fn nowhere_held<T: Resource>(operations: &[Operation<T>]) -> Option<String> {
     ))
 }
 
+/// What he can do now by one right counts before what another lets him do later; and where none lets him yet, the one by which he comes
+/// furthest says why, as where he does it all the same ([`crate::Tx::lock`]), and beside it the others.
+fn furthest(mut each: Vec<(usize, Can)>) -> Option<Can> {
+    each.sort_by_key(|(far, _)| std::cmp::Reverse(*far));
+    let all = each.iter_mut().filter_map(|(_, can)| can.why.take());
+    let all: Vec<_> = all.collect();
+    let (far, mut can) = each.into_iter().next()?;
+    if far != usize::MAX {
+        let (why, others) = whys(all)?;
+        (can.why, can.others) = (Some(why), others);
+    }
+    Some(can)
+}
+
 impl Reader {
     /// Opens one by its id, with what the caller may do with it: 404 as [`Reader::find`].
     pub async fn open<T: Resource>(&self, id: Id<T>) -> Result<Opened<T>> {
@@ -274,26 +417,11 @@ impl Reader {
         let visible = self.rule(&T::visible(), &mut params);
         // Asked aside: what he may do lets him do nothing here, so it is not over this that the route's permission is weighed.
         let operations = T::operations();
+        let says = |turn: Option<&StandsFor>, rule: &Rule<T>, params: &mut Params| {
+            self.aside_in(turn, rule, params)
+        };
         for (nth, one) in operations.iter().enumerate() {
-            for (by, turn) in one.turns(self.caller()).enumerate() {
-                let mut says = |rule: &Rule<T>| self.aside_in(turn, rule, &mut params);
-                columns.push(format!(
-                    "({}) IS TRUE AS \"may {nth} {by}\"",
-                    says(&one.who)
-                ));
-                for (at, when) in one.when.iter().enumerate() {
-                    columns.push(format!(
-                        "({}) IS TRUE AS \"when {nth} {by} {at}\"",
-                        says(&when.holds)
-                    ));
-                }
-                for (field, who) in &one.only {
-                    columns.push(format!(
-                        "({}) IS TRUE AS \"only {nth} {by} {field}\"",
-                        says(who)
-                    ));
-                }
-            }
+            columns.extend(one.columns(self, &format!("{nth} "), says, &mut params));
         }
         if let Some(who) = &T::history() {
             let sees = self.aside(who, &mut params);
@@ -311,25 +439,44 @@ impl Reader {
         };
         let mut can = Vec::new();
         for (nth, one) in operations.iter().enumerate() {
-            let mut first: Option<Can> = None;
-            for by in 0..one.turns(self.caller()).count() {
-                // What he can do now by one right counts before what another lets him do later.
-                if let Some(this) = one.as_told(row, &format!("{nth} {by}"))?
-                    && (first.is_none() || this.code.is_none())
-                {
-                    let now = this.code.is_none();
-                    first = Some(this);
-                    if now {
-                        break;
-                    }
-                }
-            }
-            can.extend(first);
+            can.extend(one.stands(self, row, &format!("{nth} "), false)?);
         }
         Ok(Some(Opened {
             record: T::read(row)?,
             can,
             history: T::history().is_some() && row.try_get("sees history")?,
+            by: None,
         }))
+    }
+
+    /// Opens one to do this to it, with how that stands: 404 as [`Reader::find`], 403 where it is not for him. What is in the way is all
+    /// told, as where he does it.
+    pub(crate) async fn about_to<T: Resource>(
+        &self,
+        id: Id<T>,
+        operation: &Operation<T>,
+    ) -> Result<(T, Can)> {
+        self.known::<T>()?;
+        self.watch(id);
+        let mut params = Params::default();
+        let at = params.add(id);
+        let mut columns = vec![crate::field::select::<T>(self, &mut params, false, false)];
+        let visible = self.rule(&T::visible(), &mut params);
+        let says = |turn: Option<&StandsFor>, rule: &Rule<T>, params: &mut Params| {
+            self.rule_in(turn, rule, params)
+        };
+        columns.extend(operation.columns(self, "", says, &mut params));
+        let sql = format!(
+            "SELECT {} FROM {} WHERE id = {at} AND {visible}",
+            columns.join(", "),
+            T::TABLE
+        );
+        let rows = self
+            .rows_of(&sql, &params.refs().collect::<Vec<_>>())
+            .await?;
+        let row = rows.first().ok_or_else(Refusal::not_found)?;
+        let can = operation.stands(self, row, "", true)?;
+        let can = can.ok_or_else(|| self.lacking(&operation.who))?;
+        Ok((T::read(row)?, can))
     }
 }

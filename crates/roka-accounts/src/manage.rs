@@ -11,6 +11,7 @@ use roka_guard::{Place, Purpose as For};
 use roka_tasks::Enqueue;
 use roka_web::{Created, Json, Path, Query, Visit};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::{
     Accounts, Departure, Leaves, MANAGE_ACCOUNTS, Returns, beside,
@@ -61,10 +62,32 @@ pub(crate) struct AccountSeen {
 
 const SEEN: &str = "SELECT a.id, a.kind, a.state, (SELECT value FROM roka_accounts.login WHERE account_id = a.id AND kind = 'username') AS username, e.value AS email, e.verified_at IS NOT NULL AS email_verified, (SELECT value FROM roka_accounts.number WHERE account_id = a.id) AS number, a.password IS NOT NULL AS has_password, (EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = a.id)) AS has_second_factor, EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) AS has_code, EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = a.id) AS has_login_elsewhere, a.language, e.bounced_at IS NOT NULL AS email_bounced, NULL::boolean AS waits, a.created_at FROM roka_accounts.account a LEFT JOIN roka_accounts.login e ON e.account_id = a.id AND e.kind = 'email'";
 
-pub(crate) async fn me(db: Reader) -> Result<Json<AccountSeen>> {
-    db.one(&format!("{SEEN} WHERE a.id = $1"), &[&db.account()?])
-        .await
-        .map(Json)
+/// His own account, as he sees it.
+#[derive(Serialize)]
+pub(crate) struct Me {
+    #[serde(flatten)]
+    account: AccountSeen,
+    sight: String,
+}
+
+impl Schema for Me {
+    fn schema() -> serde_json::Value {
+        let mut schema = AccountSeen::schema();
+        schema["title"] = "Me".into();
+        schema["properties"]["sight"] = json!({"type": "string", "description": "Another than before: what the caller may see has become another, and whatever he keeps of what he fetched is to be fetched anew. The same as in GET /api/changes, which tells of it."});
+        if let Some(needed) = schema["required"].as_array_mut() {
+            needed.push("sight".into());
+        }
+        schema
+    }
+}
+
+pub(crate) async fn me(db: Reader) -> Result<Json<Me>> {
+    let account = db
+        .one(&format!("{SEEN} WHERE a.id = $1"), &[&db.account()?])
+        .await?;
+    let sight = db.caller().sight(db.context());
+    Ok(Json(Me { account, sight }))
 }
 
 /// By which clock he is told moments.

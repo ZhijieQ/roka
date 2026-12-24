@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use crate::{
-    Column, Error, Fault, Field, Id, Params, Part, Reader, Refusal, Resource, Result, Schema,
+    Column, Error, Fault, Field, Id, Params, Part, Reader, Refusal, Resource, Result, Rule, Schema,
     Topic, rule::NO,
 };
 
@@ -29,9 +29,17 @@ pub struct Listing<T> {
     also: fn(&str) -> Option<String>,
     /// The operations it can be asked by: only what he can do that with now.
     can: Vec<&'static str>,
+    views: Vec<View<T>>,
     /// What the file of all of it is called, and how many rows it has at most.
     pub(crate) exported: Option<(&'static str, u32)>,
-    of: std::marker::PhantomData<fn() -> T>,
+}
+
+/// Some of a list under a name of their own ([`Listing::view`]).
+struct View<T> {
+    name: &'static str,
+    rule: Rule<T>,
+    /// None: the newest first.
+    by: Vec<Key>,
 }
 
 struct Filter {
@@ -43,8 +51,10 @@ struct Filter {
     ranged: bool,
     optional: bool,
     schema: fn() -> Json,
+    /// The type it names, where only whoever sees that one learns which ([`crate::Ref`]).
+    names: Option<&'static str>,
     /// The condition for what was said of it; none where that is no such thing.
-    says: fn(&str, &str, &mut Params) -> Option<Said>,
+    says: fn(&str, &str, Option<&str>, &mut Params) -> Option<Said>,
     /// It is a field of the rows that belong to each, not of its own.
     part: Option<Rows>,
 }
@@ -73,15 +83,33 @@ impl Filter {
             ranged: V::RANGED,
             optional: <V as Field>::OPTIONAL,
             schema: V::schema,
+            names: V::points_to().filter(|_| V::REF),
             says: narrowed::<V>,
             part,
         }
     }
 
-    /// The condition on a record of this table for what was said.
-    fn sql(&self, table: &str, said: &str, params: &mut Params) -> Option<String> {
-        let Said { not, any } = (self.says)(self.name, said, params)?;
-        Some(match (self.part, not) {
+    /// The condition on a record of this table for what was said; none where that is no such thing.
+    fn sql(
+        &self,
+        db: &Reader,
+        table: &str,
+        said: &str,
+        params: &mut Params,
+    ) -> Result<Option<String>> {
+        let seen = match self.names {
+            None => None,
+            Some(of) => {
+                let kind = db.kind_named(of)?;
+                db.watch_table(kind.table);
+                let of = self.part.map_or(table, |rows| rows.table);
+                Some((kind.seen_at)(db, &format!("{of}.{}", self.name), params))
+            }
+        };
+        let Some(Said { not, any }) = (self.says)(self.name, said, seen.as_deref(), params) else {
+            return Ok(None);
+        };
+        Ok(Some(match (self.part, not) {
             (None, false) => format!("({any})"),
             (None, true) => format!("({any}) IS NOT TRUE"),
             // Their columns are found before those of the record of the same name.
@@ -91,7 +119,7 @@ impl Filter {
                 rows = rows.table,
                 of = rows.of,
             ),
-        })
+        }))
     }
 }
 
@@ -114,6 +142,12 @@ impl<T, V: Field> Column<T, V> {
 
 impl<T> SortBy<T> {
     fn new<V: Field>(by: Column<T, V>, down: bool) -> Self {
+        const {
+            assert!(
+                !V::REF,
+                "a list is ordered by what is seen: where a record is that names one he does not see would tell of it"
+            );
+        }
         let again = |json: &Json, params: &mut Params| {
             let mut marks = V::again(json)?.marks(params);
             marks.reverse();
@@ -169,8 +203,53 @@ pub enum Needs {
     Order(Vec<(String, bool)>),
     /// A GIN index of this expression: the pairs of letters of what is searched.
     Pairs(String),
-    /// For what can be done by this operation, an index that begins with one of these: (table, column).
-    OneOf(&'static str, Vec<(&'static str, &'static str)>),
+    /// For what is said here (what can be done by an operation, a view), an index that begins with one of these: (table, column).
+    OneOf(String, Vec<(&'static str, &'static str)>),
+    /// For what is said here, of which each of some columns has only one value: an index that begins with any of those and goes on in
+    /// an order; or one that begins with one of these of other tables.
+    Held {
+        what: String,
+        held: Vec<&'static str>,
+        by: Vec<(String, bool)>,
+        found: Vec<(&'static str, &'static str)>,
+    },
+}
+
+/// The columns of an order, each with whether it goes from the largest on.
+fn ways(by: &[Key]) -> Vec<(String, bool)> {
+    let each = by.iter();
+    each.flat_map(|key| key.columns.iter().map(|c| (c.clone(), key.down)))
+        .collect()
+}
+
+impl<T: Resource> View<T> {
+    /// What it is found by, in its order: those of it may be few among very many, whichever end one begins at.
+    fn needs(&self) -> Vec<Needs> {
+        let (held, by) = (self.rule.held(), ways(&self.by));
+        let what = format!("the view {}", self.name);
+        let found = self.rule.found().iter().copied();
+        if !held.is_empty() {
+            // One that is held to a value puts nothing in order.
+            let by = by.into_iter();
+            let mut by: Vec<_> = by
+                .filter(|(column, _)| !held.contains(&column.as_str()))
+                .collect();
+            if by.is_empty() {
+                by.push(("id".to_owned(), true));
+            }
+            return vec![Needs::Held {
+                what,
+                held: held.to_vec(),
+                by,
+                found: found.collect(),
+            }];
+        }
+        let own = self.rule.reads().iter().map(|column| (T::TABLE, *column));
+        let any: Vec<_> = own.chain(found).collect();
+        let any = (!any.is_empty()).then_some(Needs::OneOf(what, any));
+        let order = (!by.is_empty()).then_some(Needs::Order(by));
+        any.into_iter().chain(order).collect()
+    }
 }
 
 /// What somebody asks of a list, as it stands in the address: `?status=paid&sort=-placed_at&page=2`.
@@ -223,8 +302,8 @@ impl<T: Resource> Listing<T> {
             search: Vec::new(),
             also: |_| None,
             can: Vec::new(),
+            views: Vec::new(),
             exported: None,
-            of: std::marker::PhantomData,
         };
         empty.filter(Column::<T, Id<T>>::new("id"))
     }
@@ -235,8 +314,8 @@ impl<T: Resource> Listing<T> {
     pub fn filter<V: Field + Schema>(self, by: Column<T, V>) -> Self {
         self.narrowed_by(Filter::new(by, None))
     }
-    /// The same by a field of the rows that belong to it: `.filter_part(Line::product_id)` on orders gives by `?product_id=…` those
-    /// with at least one line of that product, by `?product_id=!…` those with none. It is asked for as a field of its own is, and
+    /// The same by a field of the rows that belong to it: `.filter_part(Line::product)` on orders gives by `?product=…` those
+    /// with at least one line of that product, by `?product=!…` those with none. It is asked for as a field of its own is, and
     /// needs an index on the table of the rows.
     #[must_use]
     pub fn filter_part<P: Part<Of = T>, V: Field + Schema>(self, by: Column<P, V>) -> Self {
@@ -254,7 +333,52 @@ impl<T: Resource> Listing<T> {
             filter.name
         );
         self.filters.push(filter);
+        self.tells_its_views()
+    }
+    fn tells_its_views(self) -> Self {
+        assert!(
+            self.views.is_empty() || self.filters.iter().all(|f| f.name != "view"),
+            "the list of {} has views, and is narrowed by a field called view",
+            T::NAME
+        );
         self
+    }
+    /// `?view=waiting` gives only those of which the rule holds, in this order (`[Order::placed_at.up()]`; `[]`: the newest first)
+    /// unless another is asked for: what "waiting", "late", "mine" are is written here once, and whoever asks says the name alone. It
+    /// goes with everything else that is asked, and gives nobody more than he sees. A name the list does not have is refused.
+    ///
+    /// The program does not start without what finds them: where the rule holds a column to one value (`Order::status.is(…)`), an index
+    /// that begins with such columns and goes on in the order, `(status, placed_at, id)`; else one on any column the rule looks at, and
+    /// one for the order. SQL of one's own says what it looks at ([`Rule::looks_up`]).
+    #[must_use]
+    pub fn view<const N: usize>(
+        mut self,
+        name: &'static str,
+        rule: Rule<T>,
+        by: [SortBy<T>; N],
+    ) -> Self {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        assert!(
+            !name.is_empty() && name.chars().all(plain),
+            "a view of the list of {} is called {name:?}: small letters, digits and _",
+            T::NAME
+        );
+        assert!(
+            self.views.iter().all(|view| view.name != name),
+            "the list of {} has two views called {name}",
+            T::NAME
+        );
+        assert!(
+            !rule.is_untold(),
+            "the view {name} of the list of {} does not say what its SQL looks at: Rule::looks_up",
+            T::NAME
+        );
+        self.views.push(View {
+            name,
+            rule,
+            by: by.into_iter().map(|one| one.key).collect(),
+        });
+        self.tells_its_views()
     }
     /// `?sort=name`, or `-name` from the last on. Without it the newest come first.
     #[must_use]
@@ -312,8 +436,8 @@ impl<T: Resource> Listing<T> {
 
     /// All of it can be taken as a file (CSV) by who asks for `text/csv`: called so and with the day behind it, of at most so many
     /// rows; more is refused (422 `export_too_large`) and is for a task to make. Each column is a column of the table; a moment is
-    /// told by his clock, an amount in whole units. What is to be told in another way (the name of what an id points at) is a
-    /// route of one's own.
+    /// told by his clock, an amount in whole units, a [`crate::Ref`] by what is named. What is to be told in another way is a route of
+    /// one's own.
     #[must_use]
     pub fn exported(mut self, name: &'static str, most: u32) -> Self {
         self.exported = Some((name, most));
@@ -324,9 +448,12 @@ impl<T: Resource> Listing<T> {
     }
 
     fn found_by(&self, words: &str, params: &mut Params) -> String {
-        let said = searched(&self.search, words, params);
+        let said = searched(&self.search, true, words, params);
         match (self.also)(words).filter(|also| !also.trim().is_empty()) {
-            Some(also) => format!("({said} OR {})", searched(&self.search, &also, params)),
+            Some(also) => format!(
+                "({said} OR {})",
+                searched(&self.search, true, &also, params)
+            ),
             None => said,
         }
     }
@@ -338,21 +465,38 @@ impl<T: Resource> Listing<T> {
             Some((table, f.found_by.clone()?))
         });
         let filters = filters.map(|(table, column)| (table, Needs::Column(column)));
-        let sorts = self.sorts.iter().map(|sort| {
-            let each = sort.0.iter();
-            let each = each.flat_map(|key| key.columns.iter().map(|c| (c.clone(), key.down)));
-            (T::TABLE, Needs::Order(each.collect()))
-        });
+        let sorts = self.sorts.iter();
+        let sorts = sorts.map(|sort| (T::TABLE, Needs::Order(ways(&sort.0))));
         let mut all: Vec<_> = filters.chain(sorts).collect();
         if !self.search.is_empty() {
             all.push((T::TABLE, Needs::Pairs(letter_pairs(&self.search))));
         }
         for one in T::operations() {
             if self.can.contains(&one.name()) {
-                all.push((T::TABLE, Needs::OneOf(one.name(), one.found_by())));
+                let what = format!("what can be done by {}", one.name());
+                all.push((T::TABLE, Needs::OneOf(what, one.found_by())));
             }
         }
+        for view in &self.views {
+            all.extend(view.needs().into_iter().map(|needs| (T::TABLE, needs)));
+        }
         all
+    }
+
+    /// Refuses what is written into the program to be asked of it, over and over, where the list does not have that; and what only
+    /// whoever leafs through it says (`page`, `limit`, `cursor`, `count`).
+    pub fn fits(&self, query: &ListQuery) -> Result<()> {
+        let leafs = ["page", "page_size", "limit", "cursor", "count"];
+        if let Some((name, _)) = query.0.iter().find(|(n, _)| leafs.contains(&n.as_str())) {
+            return Err(wrong(name));
+        }
+        for (filter, said) in Wanted::read(self, query)?.filters {
+            // Whether it can be read so, whoever asks: that he sees what it names stands for itself here.
+            let seen = filter.names.map(|_| "true");
+            (filter.says)(filter.name, said, seen, &mut Params::default())
+                .ok_or_else(|| wrong(filter.name))?;
+        }
+        Ok(())
     }
 
     /// The parameters of it, as OpenAPI has them.
@@ -398,10 +542,23 @@ impl<T: Resource> Listing<T> {
                 .iter()
                 .flat_map(|sort| [sort.said(false), sort.said(true)])
                 .collect();
+            let usual = if self.views.is_empty() {
+                "The newest first where nothing is said."
+            } else {
+                "Where nothing is said a view has its own order, and all else the newest first."
+            };
             all.push(one(
                 "sort",
                 json!({"type": "string", "enum": names}),
-                "With a minus from the last on. The newest first where nothing is said.".to_owned(),
+                format!("With a minus from the last on. {usual}"),
+            ));
+        }
+        if !self.views.is_empty() {
+            let names: Vec<_> = self.views.iter().map(|view| view.name).collect();
+            all.push(one(
+                "view",
+                json!({"type": "string", "enum": names}),
+                "Only these, by the name of what they are. One alone.".to_owned(),
             ));
         }
         if !self.can.is_empty() {
@@ -473,8 +630,14 @@ pub(crate) fn wrong(name: &str) -> Error {
     .into()
 }
 
-/// The condition for what was said of a field: `a,b`, `!a,!b`, `1..5`, `` for what is empty, `!` for what is not.
-fn narrowed<V: Field>(name: &str, said: &str, params: &mut Params) -> Option<Said> {
+/// The condition for what was said of a field: `a,b`, `!a,!b`, `1..5`, `` for what is empty, `!` for what is not. `seen`: that he sees
+/// what it names; where he does not it is as if it were empty, for him to find nothing by it.
+fn narrowed<V: Field>(
+    name: &str,
+    said: &str,
+    seen: Option<&str>,
+    params: &mut Params,
+) -> Option<Said> {
     let mut columns = Vec::new();
     V::columns(name, &mut columns);
     // One that is empty is so in each of its columns.
@@ -492,7 +655,8 @@ fn narrowed<V: Field>(name: &str, said: &str, params: &mut Params) -> Option<Sai
             if !V::OPTIONAL {
                 return None;
             }
-            any.push(format!("{first} IS NULL"));
+            let unseen = seen.map(|seen| format!(" OR NOT {seen}"));
+            any.push(format!("{first} IS NULL{}", unseen.unwrap_or_default()));
         } else if let Some((from, to)) = one.split_once("..").filter(|_| V::RANGED) {
             let mut both = Vec::new();
             for (how, end) in [(">=", from), ("<=", to)] {
@@ -515,7 +679,11 @@ fn narrowed<V: Field>(name: &str, said: &str, params: &mut Params) -> Option<Sai
         }
     }
     if !values.is_empty() {
-        any.push(V::one_of(&values, &columns, params));
+        let one = V::one_of(&values, &columns, params);
+        any.push(match seen {
+            Some(seen) => format!("({one} AND {seen})"),
+            None => one,
+        });
     }
     Some(Said {
         not,
@@ -660,6 +828,28 @@ impl Reader {
         self.listed(how, query, asked).await
     }
 
+    /// The first of a list as it was asked for, no more than so many (200 at most), and whether there are others behind them.
+    pub async fn first_of_list<T: Resource>(
+        &self,
+        how: &Listing<T>,
+        query: &ListQuery,
+        most: u8,
+    ) -> Result<(Vec<T>, bool)> {
+        let size = i64::from(most).clamp(1, LARGEST);
+        let page = self.list_on(how, query, None, size).await?;
+        Ok((page.data, page.next_cursor.is_some()))
+    }
+
+    /// How many of a list the caller sees, as it was asked for: counted no further than 10000, and whether there are more.
+    pub async fn count_of_list<T: Resource>(
+        &self,
+        how: &Listing<T>,
+        query: &ListQuery,
+    ) -> Result<(i64, bool)> {
+        let there = self.count_listed(how, query, MOST_COUNTED).await?;
+        Ok((there.min(MOST_COUNTED), there > MOST_COUNTED))
+    }
+
     /// How many there are, counted no further than one more than this.
     pub(crate) async fn count_listed<T: Resource>(
         &self,
@@ -667,7 +857,7 @@ impl Reader {
         query: &ListQuery,
         most: i64,
     ) -> Result<i64> {
-        self.known::<T>()?;
+        self.begun(how)?;
         let asked = Wanted::read(how, query)?;
         let mut params = Params::default();
         let wanted = self.wanted(how, &asked, &mut params)?;
@@ -679,12 +869,19 @@ impl Reader {
     fn wanted<T: Resource>(
         &self,
         how: &Listing<T>,
-        asked: &Wanted<'_>,
+        asked: &Wanted<'_, T>,
         params: &mut Params,
     ) -> Result<String> {
         let mut wanted = vec![self.rule(&T::visible(), params)];
+        if let Some(view) = asked.view {
+            for (table, _) in [view.rule.found(), view.rule.searched()].concat() {
+                self.watch_table(table);
+            }
+            // Asked aside: it is by what he sees that the route's permission is weighed.
+            wanted.push(self.aside(&view.rule, params));
+        }
         for (filter, said) in &asked.filters {
-            let sql = filter.sql(T::TABLE, said, params);
+            let sql = filter.sql(self, T::TABLE, said, params)?;
             wanted.push(sql.ok_or_else(|| wrong(filter.name))?);
         }
         if !asked.can.is_empty() {
@@ -726,26 +923,26 @@ impl Reader {
         }
     }
 
+    /// What a list is asked with is known, and it is told when it changes.
+    fn begun<T: Resource>(&self, how: &Listing<T>) -> Result<()> {
+        self.known::<T>()?;
+        self.watch(Topic::new(T::NAME));
+        let own = how.filters.iter().filter(|f| f.part.is_none());
+        let sorts = how.sorts.iter().map(|sort| &sort.0);
+        let keys = sorts.chain(how.views.iter().map(|view| &view.by)).flatten();
+        let looked_at = how.views.iter().flat_map(|view| view.rule.reads());
+        let by = own.map(|f| f.name).chain(keys.map(|key| key.name));
+        let by = by.chain(how.search.iter().chain(looked_at).copied());
+        crate::field::not_by_ruled::<T>(by)
+    }
+
     async fn listed<T: Resource>(
         &self,
         how: &Listing<T>,
         query: &ListQuery,
-        asked: Wanted<'_>,
+        asked: Wanted<'_, T>,
     ) -> Result<Page<T>> {
-        self.known::<T>()?;
-        self.watch(Topic::new(T::NAME));
-        let by = how
-            .filters
-            .iter()
-            .filter(|f| f.part.is_none())
-            .map(|f| f.name)
-            .chain(
-                how.sorts
-                    .iter()
-                    .flat_map(|sort| &sort.0)
-                    .map(|key| key.name),
-            );
-        crate::field::not_by_ruled::<T>(by.chain(how.search.iter().copied()))?;
+        self.begun(how)?;
         match asked.page {
             Some(page) => self.leafed(how, asked, page).await,
             None => self.gone_on(how, query, asked).await,
@@ -757,7 +954,7 @@ impl Reader {
         &self,
         how: &Listing<T>,
         query: &ListQuery,
-        mut asked: Wanted<'_>,
+        mut asked: Wanted<'_, T>,
     ) -> Result<Page<T>> {
         let mut params = Params::default();
         let wanted = self.wanted(how, &asked, &mut params)?;
@@ -814,7 +1011,7 @@ impl Reader {
     async fn leafed<T: Resource>(
         &self,
         how: &Listing<T>,
-        asked: Wanted<'_>,
+        asked: Wanted<'_, T>,
         page: i64,
     ) -> Result<Page<T>> {
         let mut params = Params::default();
@@ -901,7 +1098,8 @@ fn counted<T: Resource>(wanted: &str, most: i64) -> String {
 }
 
 /// What was asked for, read.
-struct Wanted<'a> {
+struct Wanted<'a, T> {
+    view: Option<&'a View<T>>,
     filters: Vec<(&'a Filter, &'a str)>,
     search: Option<String>,
     can: Vec<&'a str>,
@@ -914,9 +1112,10 @@ struct Wanted<'a> {
     count: bool,
 }
 
-impl<'a> Wanted<'a> {
-    fn read<T>(how: &'a Listing<T>, query: &'a ListQuery) -> Result<Self> {
+impl<'a, T> Wanted<'a, T> {
+    fn read(how: &'a Listing<T>, query: &'a ListQuery) -> Result<Self> {
         let mut all = Self {
+            view: None,
             filters: Vec::new(),
             search: None,
             can: Vec::new(),
@@ -926,6 +1125,7 @@ impl<'a> Wanted<'a> {
             cursor: None,
             count: false,
         };
+        let mut order = None;
         for (name, said) in &query.0 {
             let number = |most: i64| {
                 said.parse::<i64>()
@@ -951,6 +1151,12 @@ impl<'a> Wanted<'a> {
                         return Err(wrong(name));
                     }
                 }
+                "view" if !how.views.is_empty() => {
+                    let one = how.views.iter().find(|view| view.name == said);
+                    // Of two, neither is what he asked for.
+                    let one = one.filter(|_| all.view.is_none());
+                    all.view = Some(one.ok_or_else(|| wrong(name))?);
+                }
                 "sort" => {
                     let asked = how.sorts.iter().find_map(|sort| {
                         let ends = [false, true].into_iter();
@@ -960,7 +1166,7 @@ impl<'a> Wanted<'a> {
                             from_the_end,
                         })
                     });
-                    all.order = asked.ok_or_else(|| wrong("sort"))?;
+                    order = Some(asked.ok_or_else(|| wrong("sort"))?);
                 }
                 _ => {
                     let filter =
@@ -982,29 +1188,43 @@ impl<'a> Wanted<'a> {
             return Err(wrong("page"));
         }
         all.count |= all.page == Some(1);
+        let its = all.view.filter(|view| !view.by.is_empty());
+        let its = its.map(|view| Order {
+            by: &view.by,
+            from_the_end: false,
+        });
+        all.order = order.or(its).unwrap_or(Order::USUAL);
         Ok(all)
     }
 }
 
 /// The pairs of letters of some columns together, as their index has them.
-fn letter_pairs(columns: &[&'static str]) -> String {
+fn letter_pairs(columns: &[impl AsRef<str>]) -> String {
     let joined = match columns {
-        [one] => (*one).to_owned(),
+        [one] => one.as_ref().to_owned(),
         more => {
-            let each: Vec<_> = more.iter().map(|c| format!("coalesce({c}, '')")).collect();
+            let each: Vec<_> = more
+                .iter()
+                .map(|c| format!("coalesce({}, '')", c.as_ref()))
+                .collect();
             each.join(" || ' ' || ")
         }
     };
     format!("roka.letter_pairs({joined})")
 }
 
-/// That every word is in one of the columns. The pairs of letters in them are in an index, which leaves few to look at.
-fn searched(columns: &[&'static str], words: &str, params: &mut Params) -> String {
+/// That every word is in one of the columns. The pairs of letters in them are in an index (`has_index`), which leaves few to look at.
+pub(crate) fn searched(
+    columns: &[impl AsRef<str>],
+    has_index: bool,
+    words: &str,
+    params: &mut Params,
+) -> String {
     let mut all = Vec::new();
     // One letter of ASCII alone is in no index, and most texts have it.
     let in_index = |word: &&str| word.len() > 1;
     let indexed: Vec<_> = words.split_whitespace().filter(in_index).collect();
-    if !indexed.is_empty() {
+    if has_index && !indexed.is_empty() {
         all.push(format!(
             "{} @> roka.wanted_pairs({}::text[])",
             letter_pairs(columns),
@@ -1019,7 +1239,7 @@ fn searched(columns: &[&'static str], words: &str, params: &mut Params) -> Strin
         let mark = params.add(format!("%{literal}%"));
         let any: Vec<_> = columns
             .iter()
-            .map(|c| format!("{c} ILIKE {mark}"))
+            .map(|c| format!("({}) ILIKE {mark}", c.as_ref()))
             .collect();
         all.push(format!("({})", any.join(" OR ")));
     }
@@ -1033,12 +1253,12 @@ mod tests {
     #[test]
     fn a_field_that_is_empty_leaves_the_others_to_be_searched() {
         let mut params = Params::default();
-        let said = searched(&["name", "city"], "tea", &mut params);
+        let said = searched(&["name", "city"], true, "tea", &mut params);
         assert!(
             said.contains("roka.letter_pairs(coalesce(name, '') || ' ' || coalesce(city, ''))"),
             "{said}"
         );
         let mut params = Params::default();
-        assert!(searched(&["name"], "tea", &mut params).contains("roka.letter_pairs(name)"));
+        assert!(searched(&["name"], true, "tea", &mut params).contains("roka.letter_pairs(name)"));
     }
 }

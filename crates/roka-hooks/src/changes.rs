@@ -17,7 +17,7 @@ const PAGE: i64 = 200;
 
 #[derive(Deserialize, Schema)]
 pub(crate) struct Asked {
-    /// The `after` of the page before; none: from now on.
+    /// The `after` of the page before; none: from now on, and where it is sent live from its first answer on.
     #[check(length = 1..=100)]
     after: Option<String>,
     /// The kinds, apart by commas: `order,product`.
@@ -31,6 +31,9 @@ pub(crate) struct Changes {
     data: Vec<Change>,
     /// What to ask with next.
     after: String,
+    /// Another than before: what the caller may see has become another, and whatever he keeps of what he fetched is to be fetched
+    /// anew. The same as in `GET /api/me`.
+    sight: String,
 }
 
 #[derive(Serialize, Schema)]
@@ -121,19 +124,25 @@ pub(crate) async fn changes(db: Reader, Query(asked): Query<Asked>) -> Result<Js
         }
         db.watch(Topic::new(kind.clone()));
     }
+    let sight = db.caller().sight(db.context());
     let written = |at: Place| format!("{}:{}", at.xid, at.id);
     let up_to = horizon(&db).await?;
-    let Some(after) = &asked.after else {
-        // From now on: all that comes after the oldest transaction still under way.
-        let now = Place {
-            xid: up_to,
-            id: Uuid::nil(),
-        };
+    // From now on: all that comes after the oldest transaction still under way.
+    let now = written(Place {
+        xid: up_to.clone(),
+        id: Uuid::nil(),
+    });
+    let after = match asked.after {
+        Some(after) => after,
+        None => db.from_the_first(now.clone()),
+    };
+    if after == now {
         return Ok(Json(Changes {
             data: Vec::new(),
-            after: written(now),
+            after,
+            sight,
         }));
-    };
+    }
     let mut from = after
         .split_once(':')
         .and_then(|(x, i)| Some((x.parse::<u64>().ok()?, i.parse::<Uuid>().ok()?)))
@@ -197,6 +206,7 @@ pub(crate) async fn changes(db: Reader, Query(asked): Query<Asked>) -> Result<Js
     Ok(Json(Changes {
         data,
         after: written(next),
+        sight,
     }))
 }
 

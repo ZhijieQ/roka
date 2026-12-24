@@ -14,6 +14,8 @@ It is written by itself. What code adds:
 
 SQL of your own (`execute`) and rows of no kind (`insert_rows`) leave one line that names the operation, not what changed.
 
+A page reads what was done with one record at `GET /api/history?kind=order&record_id=…`.
+
 ## Notices
 
 ```rust
@@ -21,6 +23,7 @@ tx.notify(order.customer_id, Notice::words("shop.order_paid", json!({"order": id
 ```
 
 - The key is its sort too: the module says `.notices(&["shop.order_paid"])`. The same to many: `tx.notify_all(&accounts, notice)`.
+- Its text stands in every language the system has words in: with one missing it does not start, with none at all sending it is an error while the system is made. A letter likewise.
 - To whoever holds a role: `tx.notify_role(&MANAGER, notice).await?`, or in one place `MANAGER.at(STORE.at(store))`: those who hold it there or around it, and who
   stands in for them; of a notice `.about(id)` those who see that record by this role. It says how many were told: with none, nobody will hear of
   it, so refuse or tell somebody else.

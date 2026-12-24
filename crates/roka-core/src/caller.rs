@@ -216,11 +216,12 @@ pub trait Callers: Send + Sync {
         role: &'a str,
     ) -> futures_util::future::BoxFuture<'a, crate::Result<Vec<Caller>>>;
 
-    /// When next, if at all, something begins or ends by the clock of what he holds: nobody tells of that.
+    /// When next after `since`, if at all, something begins or ends by the clock of what he holds: nobody tells of that.
     fn changes_at<'a>(
         &'a self,
         cx: &'a crate::Context,
         account: Id<Account>,
+        since: Timestamp,
     ) -> futures_util::future::BoxFuture<'a, crate::Result<Option<Timestamp>>>;
 
     /// Whether the system has a permission of this name.

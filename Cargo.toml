@@ -107,7 +107,7 @@ uuid = { version = "1.29.3", features = ["serde", "v7"] }
 
 [profile.dev]
 debug = "line-tables-only"
-incremental = false
+incremental = true
 
 # Hashes are slow beyond use without this: every new connection to PostgreSQL makes one of its password.
 [profile.dev.package."*"]

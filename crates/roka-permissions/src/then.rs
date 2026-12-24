@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, Context, Grant, Held, Id, Reader, Record, Result, RoleNow, Schema, check,
+    Account, Context, Grant, Held, Id, Over, Reader, Record, Result, RoleNow, Schema, check,
 };
 use roka_web::{Json, Query};
 use serde::{Deserialize, Serialize};
@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 use crate::{
     MANAGE_GRANTS, Permissions,
-    grants::{Over, in_their_reach, places_of},
-    store::{Roles, held_with},
+    grants::{in_their_reach, places_of},
+    store::{Roles, Row, Shared, held_with},
 };
 
 #[derive(Deserialize, Schema)]
@@ -82,24 +82,26 @@ impl Permissions {
         for one in then {
             let role = RoleNow {
                 name: one.role.clone(),
+                title: String::new(),
                 all: one.everything,
                 permissions: one.permissions.into_iter().collect(),
             };
             roles.insert(role.name.clone(), self.in_use(role));
-            rows.push((
-                one.grant_id,
-                one.as_id.map(|id| id.uuid()),
-                one.role,
-                roka_core::Single::word(&one.scope)
-                    .unwrap_or_default()
-                    .to_owned(),
-                one.place_kind,
-                one.place_id,
-                one.below,
-            ));
+            rows.push(Row {
+                grant: one.grant_id,
+                as_id: one.as_id.map(|id| id.uuid()),
+                role: one.role,
+                scope: one.scope.as_str().to_owned(),
+                place_kind: one.place_kind,
+                place_id: one.place_id,
+                below: one.below,
+                // It is what counted at one moment: nothing is done by it now.
+                until: None,
+                given_by: None,
+            });
         }
         let places = Arc::new(self.places.read_in(db).await?);
-        Ok(held_with(&roles, places, rows, Vec::new()))
+        Ok(held_with(&roles, places, rows, Shared::new()))
     }
 
     /// What is over goes with the audit of that time ([`Permissions::held_then`] then knows nothing of it): some at a time.

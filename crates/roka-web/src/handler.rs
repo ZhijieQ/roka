@@ -1,7 +1,7 @@
-use std::{future::Future, sync::Arc};
+use std::{collections::BTreeSet, future::Future, sync::Arc};
 
 use futures_util::future::BoxFuture;
-use roka_core::{Once, Reader, Result, Tx};
+use roka_core::{Once, Reader, Result, Topic, Tx};
 
 use crate::{Argument, Described, Incoming, Output, Reply, Visit};
 
@@ -58,8 +58,8 @@ handler!(A1 p1, A2 p2, A3 p3, A4 p4);
 /// How an answer came about.
 pub struct Answered {
     pub reply: Reply,
-    /// What it hangs on, for who wants it live.
-    pub watched: std::collections::BTreeSet<roka_core::Topic>,
+    /// What it hangs on, for who wants it live; an error where that is not all said.
+    pub watched: Result<BTreeSet<Topic>>,
 }
 
 /// What a route that changes nothing (GET) can be answered with.
@@ -87,9 +87,10 @@ impl Look for Reader {
             let reader = visit.reader().await?;
             let reply = ready(reader.clone(), &incoming)?.await?;
             reader.check_weighed()?;
+            let reply = reply.labelled(&reader).await?;
             Ok(Answered {
                 reply,
-                watched: reader.watched(),
+                watched: reader.hangs_on(),
             })
         })
     }
@@ -122,9 +123,38 @@ impl Look for Report {
             let reader = visit.report().await?;
             let reply = ready(Self(reader.clone()), &incoming)?.await?;
             reader.check_weighed()?;
+            let reply = reply.labelled(&reader).await?;
             Ok(Answered {
                 reply,
-                watched: reader.watched(),
+                watched: reader.hangs_on(),
+            })
+        })
+    }
+}
+
+/// What is no one transaction looks up in one of its own what the records are called that its answer names, where it names any.
+async fn named(visit: &Visit, reply: Reply) -> Result<Reply> {
+    if !reply.names_any() {
+        return Ok(reply);
+    }
+    reply.labelled(&visit.reader().await?).await
+}
+
+/// A [`Visit`] whose answer is put together of parts that each say what they hang on ([`Visit::watch`]): it can be sent live.
+pub(crate) struct InParts(pub Visit);
+
+impl Look for InParts {
+    const BY_ITSELF: bool = false;
+    fn look(
+        visit: Visit,
+        ready: Ready<Self>,
+        incoming: Arc<Incoming>,
+    ) -> BoxFuture<'static, Result<Answered>> {
+        Box::pin(async move {
+            let reply = ready(Self(visit.clone()), &incoming)?.await?;
+            Ok(Answered {
+                reply,
+                watched: Ok(visit.watched()),
             })
         })
     }
@@ -141,8 +171,8 @@ impl Look for Visit {
             let reply = ready(visit.clone(), &incoming)?.await?;
             visit.check_weighed()?;
             Ok(Answered {
-                reply,
-                watched: Default::default(),
+                reply: named(&visit, reply).await?,
+                watched: Ok(BTreeSet::new()),
             })
         })
     }
@@ -173,8 +203,10 @@ impl Act for Tx {
     ) -> BoxFuture<'static, Result<Reply>> {
         Box::pin(async move {
             let work = |tx: Self| {
+                let reader = Reader::clone(&tx);
                 let work = ready(tx, &incoming);
-                async move { work?.await }
+                // Before it is committed: what is kept for the same request again is the whole answer.
+                async move { work?.await?.labelled(&reader).await }
             };
             let Some(once) = once else {
                 return visit.transaction(work).await;
@@ -202,7 +234,7 @@ impl Act for Visit {
         Box::pin(async move {
             let reply = ready(visit.clone(), &incoming)?.await?;
             visit.check_weighed()?;
-            Ok(reply)
+            named(&visit, reply).await
         })
     }
 }

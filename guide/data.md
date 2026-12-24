@@ -49,9 +49,10 @@ impl Resource for Order {
 | Part of `Resource` | Says |
 | --- | --- |
 | `NAME`, `TABLE`, `visible()` | needed; two kinds of one name do not start |
-| `owner()` | whose it is: `owned()` and grants over "his own" go by it |
+| `owner()` | whose it is: `owned()` and grants over "his own" go by it. With `owned()` in `visible()` the column needs an index that begins with it, and so has a column with `.is_caller()` there: without one it does not start |
 | `places()` | which place it belongs to: grants in one place go by it |
 | `subject()` | whom it is about, not always the owner: his fields go when he goes |
+| `label()` | what it is called where another names it ([below](#records-that-name-others)) |
 | `fields_seen()` | `hidden(field, unless)` shows nothing, of an `Option`; `covered(field, unless)` the first letter and dots, of a `String` |
 | `version()` | the field that counts the saves, for `If-Match` |
 | `operations()`, `history()` | what may be done with one ([interface](interface.md)); who sees what was done |
@@ -73,7 +74,7 @@ impl Resource for Order {
 | amount with a unit | `Quantity` | two: `x` numeric, `x_unit` text |
 | day, time of day, moment | `Date`, `Time`, `Timestamp` | date, time, timestamptz |
 | day and time without a zone | `jiff::civil::DateTime` | timestamp |
-| a record | `Id<Store>` | uuid |
+| a record | `Id<Store>`; `Ref<Store>` to be answered with what it is called | uuid |
 | a file of its own | `Id<File>` | uuid that refers to `roka_files.file` |
 | one of several | an enum with `#[derive(Choice)]` | text with a CHECK |
 | sealed | `Option<Sealed>` | bytea, may be null |
@@ -88,6 +89,20 @@ impl Resource for Order {
 - No serde renaming of a field, and in a `Resource` no `skip` or `with`: neither compiles, for changes are told from the JSON.
 - A type of your own that one column holds can be a field: implement `roka::core::Single`.
 - `sum()` of a bigint is numeric in PostgreSQL: write `sum(x)::bigint` to read an `i64`.
+
+### Records that name others
+
+A field `store: Ref<Store>` is answered as `{"id": "…", "label": "North"}`, so that no page asks for names by ids. What it is called is said once,
+by the kind that is named: `fn label() -> Option<Label<Self>> { Some(Store::name.into()) }`, of two fields `Label::of(Person::number).and(Person::name)`.
+
+- All an answer names, of whatever kinds, costs one trip to the database; an answer that names nothing costs none.
+- Who does not see the one that is named (its `visible()`) gets `null`, as where nothing is named: neither the id nor how many name the same.
+  A list finds nothing for him by it, the history of the record and the file of a list do not tell it either. He himself is always told: a
+  `Ref` to the record that has the id of his account.
+- A label keeps to `fields_seen()` of its kind. A live answer comes again when what is named is called otherwise.
+- `store.id` is the `Id<Store>`; `store_id.into()` makes the `Ref`. What is sent in takes an `Id`. In the table, in the audit and in JSON you make
+  yourself it is the id alone.
+- `check` and the start refuse an answer with a `Ref` to a kind without a label. A list cannot be ordered by one.
 
 ## Which ones, and who sees them
 
@@ -111,7 +126,11 @@ let latest = db
 | make, or lock the one there | `insert_or_lock(&it, key, rule)` | `insert_or_lock_all` |
 
 - `find` with a rule that two fit is a mistake (500), unless it has an order.
-- `lock` before `save` or `delete`; what this transaction made needs none. Before `insert`, `tx.require(REFUND, place)`; of a kind that is in no place `tx.require_everywhere(MANAGE)`.
+- `lock` before `save` or `delete`; what this transaction made needs none. What is locked is saved or deleted: `save` writes nothing where nothing is another. Locked only to keep
+  others from it, or for the operation to be asked, say `tx.unchanged(&it)?` (`unchanged_all`): forgotten, it is an error while the system is made, for a change that is not saved is
+  answered and lost.
+- Before `insert`, `tx.require(REFUND, place)`; of a kind that is in no place `tx.require_everywhere(MANAGE)`. What everybody may make in a place:
+  `tx.unchecked("why").insert(&it)`; what is his own needs neither.
 - Many at once: `tx.lock_all(Order::status.is(Status::Placed).first(500), may(MANAGE)).await?`, change each, `tx.save_all(&mut them)`.
 - The key of `insert_or_lock` is the fields that together are of one record only, `(T::store_id, T::product_id)`; they need a
   unique constraint.
@@ -187,6 +206,7 @@ Lines of an order: `impl Part for Line` with `TABLE`, `OF` (the column that poin
 
 ## Ids, days, numbers
 
+- What day it is: `tx.today()`, by the clock of the system (`APP_TIME_ZONE`); by that of a place the day of `tx.calendar(Some(STORE.at(id))).await?.there(tx.now())`.
 - Those made after a moment: compare the id with `roka_values::least(moment)`.
 - A number that may skip: `CREATE SEQUENCE` in a migration, `tx.sequence_number("shop.order_number").await?`.
 - One without gaps: `tx.gapless_number(order.id, Order::number, "shop.invoice", "2026")?` fills the field when the transaction
@@ -198,6 +218,7 @@ Lines of an order: `impl Part for Line` with `TABLE`, `OF` (the column that poin
 
 ## Money and amounts
 
+- A currency is one there is (ISO 4217): `"ZZZ"` is refused. How much is let in is said at the field, of the amount: `#[check(range = 0..=1_000_000)]`.
 - `Money::new(1250, "EUR")`; `add`, `sub`, `Money::sum`, `over` refuse two currencies; `times(num, den)` for a share or a rate, `by(&decimal)` for a
   weight, `split(&weights)` never loses a cent, `rounded(step)`, `converted(&rate, "USD")` with `Rate` read from text; `text()` is 12.50.
 - `Quantity::new(amount, "kg")` refuses two units the same way; `times(&many, places)`, `is_whole()`. `Units::new(&[Same { this, is }])` is a table of units,

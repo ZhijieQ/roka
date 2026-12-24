@@ -110,7 +110,8 @@ fn refunding() -> Operation<Order> {
 #[derive(Clone, Debug, Serialize, Schema, Record)]
 pub struct Line {
     pub order_id: Id<Order>,
-    pub product_id: Id<Product>,
+    /// Told with its name, to whom sees it: one that is no longer sold is seen by nobody but who edits it.
+    pub product: Ref<Product>,
     pub quantity: i32,
     pub price: Money,
 }
@@ -118,8 +119,22 @@ pub struct Line {
 impl Part for Line {
     const TABLE: &'static str = "shop.order_lines";
     const OF: &'static str = "order_id";
-    const ORDER_BY: &'static str = "product_id";
+    const ORDER_BY: &'static str = "product";
     type Of = Order;
+}
+
+fn listing() -> Listing<Order> {
+    Listing::new()
+        .filter(Order::store_id)
+        .filter(Order::status)
+        .filter(Order::placed_at)
+        .sort(Order::placed_at)
+        .view(
+            "unpaid",
+            Order::status.is(Status::Placed),
+            [Order::placed_at.up()],
+        )
+        .exported("orders", 10_000)
 }
 
 pub fn module() -> Module {
@@ -132,19 +147,17 @@ pub fn module() -> Module {
             list(
                 "/api/orders",
                 SIGNED_IN,
-                Listing::<Order>::new()
-                    .filter(Order::store_id)
-                    .filter(Order::status)
-                    .filter(Order::placed_at)
-                    .sort(Order::placed_at)
-                    .exported("orders", 10_000),
+                listing(),
             )
             .for_assistants("The orders the person sees: his own, and those of the stores he works in. Filter by store_id, status, placed_at; not for products."),
             get("/api/orders/by-status", SIGNED_IN, by_status),
             get("/api/orders/{id}", SIGNED_IN, read)
                 .for_assistants("One order with its lines, by its id, where the person sees it."),
             get("/api/orders/{id}/phone", SIGNED_IN, phone).confirmed(),
-            post("/api/orders", SIGNED_IN, place).refuses(&["not_in_stock", "nothing_ordered", "several_currencies", "too_many_items"]),
+            post("/api/orders", SIGNED_IN, place)
+                .refuses(&["not_in_stock", "nothing_ordered", "several_currencies"])
+                .refuses(&[Code::new("too_many_items").tells::<i32>("most")])
+                .asks::<PlaceOrder>(),
             post("/api/orders/{id}/cancel", SIGNED_IN, cancel)
                 .for_assistants("Cancels one of the person's own orders that is not paid yet. Not for refunds of paid ones."),
             put("/api/orders/{id}/address", SIGNED_IN, readdress)
@@ -152,6 +165,9 @@ pub fn module() -> Module {
             post("/api/orders/{id}/payment", TAKE_PAYMENT, take_payment),
             post("/api/orders/{id}/refund", REFUND, refund),
         ])
+        // What the page he begins at shows of them, each for who asks: his own, and those of the stores he works in.
+        .glance(Glance::count("orders.unpaid", SIGNED_IN, listing(), "view=unpaid"))
+        .glance(Glance::first("orders.oldest", SIGNED_IN, listing(), "view=unpaid", 5))
         .task::<SendReceipt>()
         .setting(&MOST_ITEMS)
         .setting(&KEEP_CANCELLED)
@@ -201,7 +217,7 @@ async fn read(db: Reader, Path(id): Path<Id<Order>>) -> Result<Json<OrderOpened>
     Ok(Json(OrderOpened { order, lines }))
 }
 
-#[derive(Deserialize, Schema)]
+#[derive(Serialize, Deserialize, Schema, Fields)]
 struct PlaceOrder {
     store_id: Id<Store>,
     #[check(items = 1..=100)]
@@ -212,21 +228,50 @@ struct PlaceOrder {
     phone: Option<String>,
 }
 
-#[derive(Deserialize, Schema)]
+#[derive(Serialize, Deserialize, Schema, Fields)]
 struct WantedLine {
     product_id: Id<Product>,
     #[check(range = 1..=1000)]
     quantity: i32,
 }
 
+impl Asks for PlaceOrder {
+    type Of = New;
+    async fn form(form: &mut Form<Self>, _: &New, db: &Reader) -> Result<()> {
+        form.among(PlaceOrder::store_id, anyone());
+        // What there is to order, and how much of it, is another in every store.
+        let Some(store) = form.given(PlaceOrder::store_id) else {
+            form.each(PlaceOrder::lines, |line| {
+                line.among(WantedLine::product_id, nobody());
+            });
+            return Ok(());
+        };
+        let most = most_items(db, store).await?;
+        form.each(PlaceOrder::lines, |line| {
+            let sold = Product::store_id.is(store);
+            line.among(
+                WantedLine::product_id,
+                sold.and(Product::published.is(true)),
+            )
+            .most(WantedLine::quantity, most)
+            .usual(WantedLine::quantity, 1);
+        });
+        Ok(())
+    }
+}
+
+async fn most_items(db: &Reader, store: Id<Store>) -> Result<i32> {
+    db.setting(&MOST_ITEMS, Some(STORE.at(store))).await
+}
+
 async fn place(tx: Tx, Json(input): Json<PlaceOrder>) -> Result<Created<OrderWithLines>> {
-    let most = tx
-        .setting(&MOST_ITEMS, Some(STORE.at(input.store_id)))
-        .await?;
+    tx.fits(&input).await?;
+    let most = most_items(&tx, input.store_id).await?;
     check(
         input.lines.iter().map(|l| l.quantity).sum::<i32>() <= most,
         "too_many_items",
-    )?;
+    )
+    .with("most", most)?;
     let id = tx.new_id::<Order>();
     let wanted: Vec<_> = input
         .lines
@@ -238,7 +283,7 @@ async fn place(tx: Tx, Json(input): Json<PlaceOrder>) -> Result<Created<OrderWit
         .into_iter()
         .map(|(product, quantity)| Line {
             order_id: id,
-            product_id: product.id,
+            product: product.id.into(),
             quantity,
             price: product.price,
         })
@@ -286,12 +331,12 @@ async fn phone(db: Reader, Path(id): Path<Id<Order>>) -> Result<Json<Phone>> {
     Ok(Json(Phone { phone }))
 }
 
-async fn cancel(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Order>> {
+async fn cancel(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Opened<Order>>> {
     let mut order = tx.lock(id, cancelling()).await?;
     order.status = Status::Cancelled;
     put_back(&tx, id).await?;
     tx.save(&mut order).await?;
-    Ok(Json(order))
+    tx.open(id).await.map(Json)
 }
 
 #[derive(Deserialize, Schema)]
@@ -308,36 +353,38 @@ async fn readdress(
     tx: Tx,
     Path(id): Path<Id<Order>>,
     Json(input): Json<NewAddress>,
-) -> Result<Json<Order>> {
+) -> Result<Json<Opened<Order>>> {
     let mut order = tx.lock(id, readdressing()).await?;
     order.address = input.address;
     if let Some(reason) = input.reason {
         tx.note("reason", reason);
     }
     tx.save(&mut order).await?;
-    Ok(Json(order))
+    tx.open(id).await.map(Json)
 }
 
 /// Whether anybody ordered a product, whoever may see the order.
 async fn ordered(db: Reader, asked: Arc<Ordered>) -> Result<bool> {
     db.unchecked("whether anybody ordered it, whoever may see the order")
-        .exists::<Order>(having(Line::product_id.is(asked.product)))
+        .exists::<Order>(having(Line::product.is(asked.product)))
         .await
 }
 
-async fn take_payment(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Order>> {
-    paid(&tx, id).await.map(Json)
+async fn take_payment(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Opened<Order>>> {
+    let order = tx.lock(id, paying()).await?;
+    paid(&tx, order).await?;
+    tx.open(id).await.map(Json)
 }
 
-async fn paid(tx: &Tx, id: Id<Order>) -> Result<Order> {
-    let mut order = tx.lock(id, paying()).await?;
+async fn paid(tx: &Tx, mut order: Order) -> Result<()> {
+    let id = order.id;
     order.status = Status::Paid;
     order.paid_at = Some(tx.now());
     tx.save(&mut order).await?;
     tx.enqueue(SendReceipt { order: id })?;
     let paid = Notice::words("shop.order_paid", json!({"order": id})).link(format!("/orders/{id}"));
     tx.notify(order.customer_id, paid.about(id))?;
-    Ok(order)
+    Ok(())
 }
 
 /// The payment provider says an order was paid, signed as Standard Webhooks has it; done as the account the shop gives it, which
@@ -351,23 +398,31 @@ struct PaidElsewhere {
     order: Id<Order>,
 }
 
+/// The same message comes to this once, however often it is sent; that this order was paid may be said in several, and one may be late.
 async fn paid_elsewhere(tx: Tx, got: Received) -> Result<()> {
     let said: PaidElsewhere = got.json()?;
-    paid(&tx, said.order).await.map(drop)
+    let order = tx.lock(said.order, may(TAKE_PAYMENT)).await?;
+    if order.paid_at.is_some() {
+        // It is known already, whatever became of the order since: nothing new, and nothing for a person to look at.
+        return tx.unchanged(&order);
+    }
+    // Cancelled meanwhile, somebody has to give the money back: refused, it waits for him.
+    check(order.status == Status::Placed, "order_not_open")?;
+    paid(&tx, order).await
 }
 
-async fn refund(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Order>> {
+async fn refund(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Opened<Order>>> {
     let mut order = tx.lock(id, refunding()).await?;
     order.status = Status::Refunded;
     put_back(&tx, id).await?;
     tx.save(&mut order).await?;
-    Ok(Json(order))
+    tx.open(id).await.map(Json)
 }
 
 /// The goods of an order that comes to nothing are in the store again.
 async fn put_back(tx: &Tx, id: Id<Order>) -> Result<()> {
     let lines = tx.parts_of::<Line>(id).await?;
-    let back: Vec<_> = lines.iter().map(|l| (l.product_id, l.quantity)).collect();
+    let back: Vec<_> = lines.iter().map(|l| (l.product.id, l.quantity)).collect();
     products::put_back(tx, &back).await
 }
 

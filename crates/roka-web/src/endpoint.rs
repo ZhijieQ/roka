@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
-use roka_core::{Access, Action, Caller, Once, Origin, Refusal, Result};
+use roka_core::{Access, Action, Caller, Code, Once, Origin, Refusal, Result};
 use serde_json::Value;
 
 use crate::{
@@ -16,6 +16,8 @@ use crate::{
     around::origin,
     coming::Coming,
     door::Door,
+    form,
+    handler::Answered,
     live,
     old::Old,
     route::{Call, Options},
@@ -39,9 +41,13 @@ pub struct Endpoint {
     pub(crate) versioned: bool,
     /// What the conditions refuse with that whatever it changes may make hold ([`roka_core::Whenever`]), and those who hear of what it
     /// does ([`crate::Module::refuses`]).
-    pub(crate) goes_on: Vec<&'static str>,
+    pub(crate) goes_on: Vec<Code>,
+    /// What it is for, where that is said: in the description of the interface.
+    pub(crate) about: Option<String>,
+    /// What has to be filled in for it, where that can be asked.
+    pub(crate) form: Option<form::Its>,
     /// Only who holds its permission over everything comes in.
-    everywhere: bool,
+    pub(crate) everywhere: bool,
     pub(crate) call: Call,
 }
 
@@ -55,6 +61,7 @@ impl Endpoint {
             options,
             prepare,
             needs: _, // looked at when the system starts
+            form,
         } = route;
         if !path.starts_with('/') {
             return Err("an address begins with /".to_owned());
@@ -104,8 +111,14 @@ impl Endpoint {
         if let Some(wrong) = options.deprecated.and_then(Old::wrong) {
             return Err(wrong);
         }
+        if let Some(form) = &form {
+            form.fits(&prepared.described, &prepared.call)?;
+        }
         if options.live && method != Method::GET {
             return Err("only what a GET answers is sent live".to_owned());
+        }
+        if options.live && by_itself {
+            return Err("what is sent live takes a Reader: of a Visit nobody knows what its answer hangs on, and it would never be sent again".to_owned());
         }
         if let Some(often) = options.often {
             if !(1..=crate::often::MOST).contains(&often.most) || !often.within.is_positive() {
@@ -124,6 +137,7 @@ impl Endpoint {
             action: Action {
                 access,
                 audited: options.audited,
+                asks: form.as_ref().map(|form| form.name),
                 ..Action::new(format!("{module}.{name}"))
             },
             everywhere: by_itself && !options.scoped,
@@ -136,8 +150,15 @@ impl Endpoint {
             maybe: prepared.maybe,
             versioned: false,
             goes_on: Vec::new(),
+            about: None,
+            form,
             call: prepared.call,
         })
+    }
+
+    /// Where it is: `GET /api/orders`.
+    pub(crate) fn at(&self) -> String {
+        format!("{} {}", self.method, self.path)
     }
 
     /// Whether the same request has to bring a key to be known by.
@@ -306,7 +327,7 @@ impl Endpoint {
         }
         match &self.call {
             Call::Look { look, .. } => {
-                let answered = look(visit, incoming).await;
+                let answered = self.looked(visit.clone(), look(visit, incoming).await);
                 if let Err(error) = &answered {
                     cx.record_error(&caller, &self.action.name, false, error)
                         .await;
@@ -329,13 +350,27 @@ impl Endpoint {
         }
     }
 
-    pub(crate) async fn look(
-        &self,
-        visit: Visit,
-        incoming: Arc<Incoming>,
-    ) -> Result<crate::handler::Answered> {
+    /// What a form says that it would be refused with is what it may be refused with.
+    fn looked(&self, visit: Visit, answered: Result<Answered>) -> Result<Answered> {
+        let answered = answered?;
+        let whys = answered.reply.whys.iter();
+        let Some(why) = whys
+            .filter_map(|one| self.is_wrong(&one.code, &one.values))
+            .next()
+        else {
+            return Ok(answered);
+        };
+        let why = format!("{} says {why}", self.action.name);
+        if visit.is_strict() {
+            return Err(anyhow::anyhow!(why).into());
+        }
+        tracing::warn!("{why}");
+        Ok(answered)
+    }
+
+    pub(crate) async fn look(&self, visit: Visit, incoming: Arc<Incoming>) -> Result<Answered> {
         match &self.call {
-            Call::Look { look, .. } => look(visit, incoming).await,
+            Call::Look { look, .. } => self.looked(visit.clone(), look(visit, incoming).await),
             Call::Act { .. } => Err(anyhow::anyhow!("only a GET is sent live").into()),
         }
     }

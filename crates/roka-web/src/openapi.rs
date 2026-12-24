@@ -3,8 +3,8 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use roka_core::{
-    __private::{ABOUT, is_nullable},
-    Access,
+    __private::{ABOUT, AMOUNT, is_nullable},
+    Access, Code, Schema as _, WhyNot,
 };
 use serde_json::{Map, Value, json};
 
@@ -20,9 +20,17 @@ pub fn openapi(
     let mut schemas = Map::new();
     schemas.insert("Problem".to_owned(), problem());
     // What goes on by itself may follow from any that changes something.
-    let any = endpoints.iter().flat_map(|one| &one.goes_on).chain(GENERAL);
+    let goes_on: Vec<_> = endpoints.iter().flat_map(|one| &one.goes_on).collect();
+    let any = goes_on
+        .iter()
+        .map(|one| one.name())
+        .chain(GENERAL.iter().copied());
     let any: BTreeSet<_> = any.collect();
-    schemas.insert("AnyCode".to_owned(), json!({"type": "string", "description": "What any address may be refused with.", "enum": any}));
+    let mut any = json!({"type": "string", "description": "What any address may be refused with.", "enum": any});
+    if let Some(values) = values(goes_on, &mut schemas) {
+        any["x-values"] = values;
+    }
+    schemas.insert("AnyCode".to_owned(), any);
     let mut paths = Map::new();
     let mut put = |method: &str, path: &str, operation| {
         let path = paths.entry(path.to_owned()).or_insert_with(|| json!({}));
@@ -57,8 +65,12 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>) -> Value {
     let module = name.split('.').next().unwrap_or_default();
     let mut problem = reference("Problem");
     if !endpoint.options.refuses.is_empty() {
-        let code = json!({"anyOf": [reference("AnyCode"), {"enum": endpoint.options.refuses}]});
-        problem = json!({"allOf": [problem, {"properties": {"code": code}}]});
+        let codes: Vec<_> = endpoint.options.refuses.iter().map(Code::name).collect();
+        let mut own = json!({"enum": codes});
+        if let Some(values) = values(&endpoint.options.refuses, schemas) {
+            own["x-values"] = values;
+        }
+        problem = json!({"allOf": [problem, {"properties": {"code": {"anyOf": [reference("AnyCode"), own]}}}]});
     }
     let problem = json!({"description": "It came to nothing.", "content": {"application/problem+json": {"schema": problem}}});
     let mut answer = json!({"description": if endpoint.answer.is_some() { "Done." } else { "Done; nothing to say." }});
@@ -92,6 +104,9 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>) -> Value {
         }));
     }
     let mut all = json!({"operationId": name, "tags": [module], "responses": {endpoint.status.to_string(): answer, "default": problem}});
+    if let Some(about) = &endpoint.about {
+        all["description"] = about.as_str().into();
+    }
     if let Some(old) = endpoint.options.deprecated {
         all["deprecated"] = true.into();
         all["description"] =
@@ -132,6 +147,19 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>) -> Value {
         }
     }
     all
+}
+
+/// What is told with each of these codes that tells something, by the code.
+fn values<'a>(
+    codes: impl IntoIterator<Item = &'a Code>,
+    schemas: &mut Map<String, Value>,
+) -> Option<Value> {
+    let told = codes.into_iter().filter_map(|one| {
+        let schema = named(open(one.schema()?), schemas, "");
+        Some((one.name().to_owned(), schema))
+    });
+    let all: Map<_, _> = told.collect();
+    (!all.is_empty()).then(|| all.into())
 }
 
 /// How [`crate::Module::describes`] says what an address answers where it comes to nothing.
@@ -178,11 +206,14 @@ fn named(mut schema: Value, schemas: &mut Map<String, Value>, behind: &str) -> V
             for inner in all.values_mut() {
                 *inner = named(inner.take(), schemas, behind);
             }
-            let about = all.remove(ABOUT);
+            let (about, amount) = (all.remove(ABOUT), all.remove(AMOUNT));
             let there = |name: &str| {
                 let mut one = reference(name);
                 if let Some(about) = &about {
                     one["description"] = about.clone();
+                }
+                if let Some(amount) = &amount {
+                    one["properties"] = json!({"amount": amount});
                 }
                 one
             };
@@ -220,6 +251,7 @@ fn reference(name: &str) -> Value {
 }
 
 fn problem() -> Value {
+    let values = json!({"type": "object", "description": "What is told with the code, by name, for a page to put into its words: `x-values` beside the codes of an address says which."});
     json!({
         "type": "object", "required": ["type", "title", "status"], "description": "RFC 9457",
         "properties": {
@@ -229,9 +261,12 @@ fn problem() -> Value {
             "permission": {"type": "string", "description": "The one that is missing."},
             "faults": {"type": "array", "items": {"type": "object", "required": ["field", "code"], "properties": {
                 "field": {"type": "string", "description": "The way to it, such as lines.0.quantity."},
-                "code": {"type": "string", "description": "required, invalid, too_long, too_short, too_large, too_small, unknown, or one of the field's own."},
-                "given": {"type": "string", "description": "What was given there, where the code says so."}
+                "code": {"type": "string", "description": "required, invalid, unknown, or one of the field's own; too_long and too_large tell the `most`, too_short and too_small the `least`."},
+                "given": {"type": "string", "description": "What was given there, where the code says so."},
+                "values": values
             }}},
+            "values": values,
+            "others": {"type": "array", "items": WhyNot::schema(), "description": "Why not by the rights of others by whose he could do it, where that is something else."},
             "trace": {"type": "string", "description": "The number under which the failure is in the log."}
         }
     })

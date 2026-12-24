@@ -26,6 +26,10 @@ impl<T> Edit<T> {
         self.0
     }
 
+    pub(crate) fn as_said(&self) -> Option<&Option<T>> {
+        self.0.as_ref()
+    }
+
     /// Puts it where it belongs, in a field that may be empty.
     pub fn onto(self, now: &mut Option<T>) {
         if let Some(is) = self.0 {

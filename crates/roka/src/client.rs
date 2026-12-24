@@ -16,9 +16,9 @@ export type Id<_Kind extends string> = string;
 
 /// What the file calls something that others see, and what it uses of the language: no type of the system can be called so. What it
 /// keeps to itself begins with a `$`.
-const TAKEN: [&str; 12] = [
+const TAKEN: [&str; 14] = [
     "Api", "Array", "Blob", "Fault", "File", "Id", "Map", "Pending", "Promise", "Record",
-    "Refused", "Response",
+    "Refused", "Response", "Values", "WhyNot",
 ];
 
 /// All of it. An address whose parameters have a name the client has a use for itself cannot be written.
@@ -27,7 +27,7 @@ pub(crate) fn typescript(all: &Value) -> anyhow::Result<String> {
     let schemas = object(all.pointer("/components/schemas"));
     for (name, schema) in schemas {
         // How a refusal looks is said below.
-        if name == "Problem" {
+        if ["Problem", "WhyNot"].contains(&name.as_str()) {
             continue;
         }
         ensure!(
@@ -143,6 +143,16 @@ fn address(
         }
     }
     let codes = route.pointer("/responses/default/content/application~1problem+json/schema/allOf/1/properties/code/anyOf/1");
+    let told = object(codes.and_then(|codes| codes.get("x-values")));
+    let tells = if told.is_empty() {
+        String::new()
+    } else {
+        let mut each = String::new();
+        for (code, values) in told {
+            writeln!(each, "      {}: {};", key(code), of(values, "      "))?;
+        }
+        format!("\n    tells: {{\n{each}    }};")
+    };
     let codes = codes.map_or_else(|| "never".to_owned(), |codes| of(codes, ""));
     let live = if live { "\n    live: true;" } else { "" };
     let name = text(route, "operationId").unwrap_or_default();
@@ -155,7 +165,7 @@ fn address(
     }
     let gives = gives.join(" | ");
     Ok(format!(
-        "  /** {} */\n  '{method} {path}': {{\n    asks: {asks};\n    gives: {gives};\n    refuses: {codes};{live}\n  }};\n",
+        "  /** {} */\n  '{method} {path}': {{\n    asks: {asks};\n    gives: {gives};\n    refuses: {codes};{tells}{live}\n  }};\n",
         about.replace("*/", "* /")
     ))
 }

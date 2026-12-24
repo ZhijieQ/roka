@@ -49,17 +49,33 @@ pub(crate) async fn missing(db: &Connection, wanted: Vec<Wanted>) -> anyhow::Res
                 whose.push(one.whose);
             }
             Needs::Order(each) => orders.push((one.table, each, one.whose)),
-            Needs::OneOf(operation, any) => {
-                let (of, by): (Vec<_>, Vec<_>) = any.iter().copied().unzip();
-                let none = db.query(MISSING, &[&of, &by]).await?.len() == any.len();
-                if none {
+            Needs::OneOf(what, any) => {
+                if !finds_any(db, &any).await? {
                     let any: Vec<_> = any
                         .iter()
                         .map(|(table, by)| format!("{table}.{by}"))
                         .collect();
                     missing.insert(format!(
-                        "one of {} ({}, for what can be done by {operation})",
+                        "one of {} ({}, for {what})",
                         any.join(", "),
+                        one.whose
+                    ));
+                }
+            }
+            Needs::Held {
+                what,
+                held,
+                by,
+                found,
+            } => {
+                let there = ordered(db, &[one.table]).await?;
+                let mut its = there.iter().map(|(_, index)| index);
+                if !its.any(|index| goes_on(index, &held, &by)) && !finds_any(db, &found).await? {
+                    missing.insert(format!(
+                        "{} ({}, {}) ({}, for {what})",
+                        one.table,
+                        held.join(", "),
+                        in_order(&by),
                         one.whose
                     ));
                 }
@@ -79,12 +95,7 @@ pub(crate) async fn missing(db: &Connection, wanted: Vec<Wanted>) -> anyhow::Res
         missing.insert(format!("{}.{} ({})", tables[nth], columns[nth], whose[nth]));
     }
     let named: Vec<&str> = orders.iter().map(|(table, ..)| *table).collect();
-    let mut there: Vec<(usize, Vec<(String, bool)>)> = Vec::new();
-    for row in db.query(ORDERS, &[&named]).await? {
-        let (columns, down): (Vec<String>, Vec<bool>) = (row.try_get(1)?, row.try_get(2)?);
-        let nth = usize::try_from(row.try_get::<_, i64>(0)? - 1)?;
-        there.push((nth, columns.into_iter().zip(down).collect()));
-    }
+    let there = ordered(db, &named).await?;
     for (nth, (table, each, whose)) in orders.iter().enumerate() {
         let mut its = there.iter().filter(|(of, _)| *of == nth);
         if !its.any(|(_, index)| serves(index, each)) {
@@ -94,6 +105,35 @@ pub(crate) async fn missing(db: &Connection, wanted: Vec<Wanted>) -> anyhow::Res
     let told =
         |one| format!("rows are looked up or put in order by what no index begins with: {one}");
     Ok(missing.into_iter().map(told).collect())
+}
+
+/// Whether any of these columns of these tables begins an index.
+async fn finds_any(db: &Connection, any: &[(&str, &str)]) -> anyhow::Result<bool> {
+    let (of, by): (Vec<_>, Vec<_>) = any.iter().copied().unzip();
+    Ok(db.query(MISSING, &[&of, &by]).await?.len() < any.len())
+}
+
+/// The columns of an index, each with whether it goes from the largest on.
+type Index = Vec<(String, bool)>;
+
+/// The indexes of these tables that put something in order, each with which of the tables it is of.
+async fn ordered(db: &Connection, tables: &[&str]) -> anyhow::Result<Vec<(usize, Index)>> {
+    let mut there = Vec::new();
+    for row in db.query(ORDERS, &[&tables]).await? {
+        let (columns, down): (Vec<String>, Vec<bool>) = (row.try_get(1)?, row.try_get(2)?);
+        let nth = usize::try_from(row.try_get::<_, i64>(0)? - 1)?;
+        there.push((nth, columns.into_iter().zip(down).collect()));
+    }
+    Ok(there)
+}
+
+/// Whether an index begins with one or more of the columns that are held to a value, and goes on in this order.
+fn goes_on(index: &[(String, bool)], held: &[&str], each: &[(String, bool)]) -> bool {
+    let begins = index
+        .iter()
+        .take_while(|(column, _)| held.contains(&column.as_str()));
+    let begins = begins.count();
+    begins > 0 && serves(&index[begins..], each)
 }
 
 /// Whether an index gives this order, read from its beginning or from its end.
@@ -114,7 +154,7 @@ pub(crate) fn in_order(each: &[(String, bool)]) -> String {
         .iter()
         .map(|(column, down)| format!("{column}{}", way(*down)))
         .collect();
-    if let Some((_, down)) = each.last() {
+    if let Some((_, down)) = each.last().filter(|(last, _)| last != "id") {
         all.push(format!("id{}", way(*down)));
     }
     all.join(", ")

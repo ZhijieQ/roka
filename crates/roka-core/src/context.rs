@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use futures_util::future::BoxFuture;
 use uuid::Uuid;
 
-use crate::{Events, Id, Places, Pointer, Reader, Resource, Result, Topic};
+use crate::{Code, Events, Id, Places, Pointer, Reader, Resource, Result, Topic};
 
 /// What is told where something was put in to be done in the background, so that nobody waits until he looks by himself.
 pub const WOKEN: &str = "roka.woken";
@@ -32,6 +32,9 @@ pub struct Parts {
     /// it before it reads the database itself ([`crate::Reader::for_reports`]).
     pub reports: Option<(Pool, std::time::Duration)>,
     pub clock: Clock,
+    /// It is not in production: what is most likely a mistake of who wrote the system is told where it is made, at the cost of looking
+    /// for it. In production nothing is looked for, and it goes on as ever.
+    pub strict: bool,
     /// Whose calendar days and times of the day are of: APP_TIME_ZONE.
     pub zone: jiff::tz::TimeZone,
     /// Seal and sign.
@@ -85,10 +88,17 @@ pub struct Kind {
     /// Empties his personal data in those that are his, when he goes.
     pub forget: fn(crate::Tx, Id<crate::Account>) -> BoxFuture<'static, Result<u64>>,
     /// What can be done with one, each with what it is refused with where that does not hold ([`crate::Operation::when`]).
-    pub operations: fn() -> Vec<(&'static str, Vec<&'static str>)>,
+    pub operations: fn() -> Vec<(&'static str, Vec<Code>)>,
     /// SQL of what the caller may see of it, each column with this before it.
     pub visible: fn(&Reader, &str, &mut crate::Params) -> String,
-    /// The columns of other tables its rule looks rows up by (table, column): each wants an index ([`crate::through`]).
+    /// It has something it is called by where another names it ([`Resource::label`]).
+    pub labelled: bool,
+    /// SQL of what those of these are called that the caller sees: `(id, label)`.
+    pub(crate) labels: fn(&Reader, Vec<Uuid>, &mut crate::Params) -> String,
+    /// SQL of whether he sees the one this column names.
+    pub(crate) seen_at: fn(&Reader, &str, &mut crate::Params) -> String,
+    /// The columns its rule finds rows by (table, column), of other tables and of its own: each wants an index ([`crate::through`],
+    /// [`crate::owned`]).
     pub searched: fn() -> Vec<(&'static str, &'static str)>,
     /// The permissions by which somebody sees one, over it and over others it is seen through, and by which what was done to it:
     /// none where nobody does, whoever he is.
@@ -153,7 +163,10 @@ impl Kind {
                     .collect()
             },
             visible: |db, prefix, params| db.rule_at(&T::visible(), prefix, params),
-            searched: || T::visible().searched().to_vec(),
+            labelled: T::label().is_some(),
+            labels: crate::label::asked::<T>,
+            seen_at: crate::label::seen_at::<T>,
+            searched: || T::visible().wants(),
             seen_by: || T::visible().names(),
             history_by: || T::history().map(|who| who.names()),
             history: |db, id, after| {
@@ -162,6 +175,7 @@ impl Kind {
             broken: || {
                 let rule = T::visible().broken().map(str::to_owned);
                 rule.or_else(crate::operation::wrong::<T>)
+                    .or_else(crate::label::wrong::<T>)
             },
         }
     }
@@ -268,20 +282,20 @@ pub struct Kinds {
     /// What goes on by itself the moment something holds of a record, in the order it was said.
     pub(crate) whenever: Vec<crate::Watched>,
     /// With what a module refuses what another tells it, whatever is done there.
-    heard: Vec<&'static str>,
+    heard: Vec<Code>,
 }
 
 impl Kinds {
     pub fn add(&mut self, kind: Kind) {
         self.all.insert(kind.name, kind);
     }
-    pub fn add_heard(&mut self, codes: &'static [&'static str]) {
+    pub fn add_heard(&mut self, codes: impl IntoIterator<Item = Code>) {
         self.heard.extend(codes);
     }
     /// What anything that writes may be refused with beside its own: by what goes on by itself, and by whoever hears of it.
-    pub fn refused_beside(&self) -> impl Iterator<Item = &'static str> {
+    pub fn refused_beside(&self) -> impl Iterator<Item = &Code> {
         let goes_on = self.whenever.iter().flat_map(|one| one.refuses().iter());
-        goes_on.chain(&self.heard).copied()
+        goes_on.chain(&self.heard)
     }
     pub fn add_part(&mut self, part: PartKind) {
         self.parts.push(part);
