@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="558.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">谁看得到什么，只写一行</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">它变成 SQL：看一条、看列表、数个数、导出，都照它。</text>
+<rect x="48" y="128" width="1104" height="61" rx="14" fill="var(--code)" stroke="var(--line)" stroke-width="1"/>
+<text x="68" y="166" font-size="18.5" class="m" xml:space="preserve"><tspan fill="#c4a7ff">fn</tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5">visible</tspan><tspan fill="#e5ebf5">(</tspan><tspan fill="#e5ebf5">)</tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5">-</tspan><tspan fill="#e5ebf5">&gt;</tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#7cc7ff">Rule</tspan><tspan fill="#e5ebf5">&lt;</tspan><tspan fill="#7cc7ff">Order</tspan><tspan fill="#e5ebf5">&gt;</tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5">{</tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5">owned</tspan><tspan fill="#e5ebf5">(</tspan><tspan fill="#e5ebf5">)</tspan><tspan fill="#e5ebf5">.</tspan><tspan fill="#e5ebf5">or</tspan><tspan fill="#e5ebf5">(</tspan><tspan fill="#e5ebf5">may</tspan><tspan fill="#e5ebf5">(</tspan><tspan fill="#f6b26b">VIEW</tspan><tspan fill="#e5ebf5">)</tspan><tspan fill="#e5ebf5">)</tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5">}</tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#7d8aa3">// your own, or where you may look</tspan></text>
+<rect x="48" y="212" width="352" height="316" rx="18" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="66" y="230" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(75.68 239.68) scale(1.0266666666666666)" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-7 8-7s8 3 8 7" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="249" font-size="19" font-weight="700" fill="var(--ink)" xml:space="preserve">安娜，客户</text>
+<text x="122" y="273" font-size="16.5" font-weight="500" fill="var(--soft)" xml:space="preserve">看得到自己的</text>
+<rect x="66" y="292" width="316" height="37" rx="9" fill="var(--sky-bg)"/>
+<text x="80" y="317" font-size="17" font-weight="700" fill="var(--sky)" xml:space="preserve">#1</text>
+<text x="146" y="317" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">安娜</text>
+<text x="252" y="317" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">北店</text>
+<rect x="66" y="337" width="316" height="37" rx="9" fill="var(--sky-bg)"/>
+<text x="80" y="362" font-size="17" font-weight="700" fill="var(--sky)" xml:space="preserve">#2</text>
+<text x="146" y="362" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">安娜</text>
+<text x="252" y="362" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">南店</text>
+<rect x="66" y="382" width="316" height="37" rx="9" fill="var(--bg)"/>
+<path d="M80 400.5h288" stroke="var(--line)" stroke-width="2" stroke-dasharray="3 7"/>
+<rect x="66" y="427" width="316" height="37" rx="9" fill="var(--bg)"/>
+<path d="M80 445.5h288" stroke="var(--line)" stroke-width="2" stroke-dasharray="3 7"/>
+<text x="224" y="504" font-size="16.5" font-weight="650" fill="var(--sky)" text-anchor="middle" xml:space="preserve">列表 2 条 · 个数 2 · 导出 2 行</text>
+<rect x="424" y="212" width="352" height="316" rx="18" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="442" y="230" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(451.68 239.68) scale(1.0266666666666666)" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-7 8-7s8 3 8 7" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="498" y="249" font-size="19" font-weight="700" fill="var(--ink)" xml:space="preserve">米娅，北店店员</text>
+<text x="498" y="273" font-size="16.5" font-weight="500" fill="var(--soft)" xml:space="preserve">看得到自己店的</text>
+<rect x="442" y="292" width="316" height="37" rx="9" fill="var(--accent-bg)"/>
+<text x="456" y="317" font-size="17" font-weight="700" fill="var(--accent)" xml:space="preserve">#1</text>
+<text x="522" y="317" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">安娜</text>
+<text x="628" y="317" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">北店</text>
+<rect x="442" y="337" width="316" height="37" rx="9" fill="var(--bg)"/>
+<path d="M456 355.5h288" stroke="var(--line)" stroke-width="2" stroke-dasharray="3 7"/>
+<rect x="442" y="382" width="316" height="37" rx="9" fill="var(--accent-bg)"/>
+<text x="456" y="407" font-size="17" font-weight="700" fill="var(--accent)" xml:space="preserve">#3</text>
+<text x="522" y="407" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">阿波</text>
+<text x="628" y="407" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">北店</text>
+<rect x="442" y="427" width="316" height="37" rx="9" fill="var(--bg)"/>
+<path d="M456 445.5h288" stroke="var(--line)" stroke-width="2" stroke-dasharray="3 7"/>
+<text x="600" y="504" font-size="16.5" font-weight="650" fill="var(--accent)" text-anchor="middle" xml:space="preserve">列表 2 条 · 个数 2 · 导出 2 行</text>
+<rect x="800" y="212" width="352" height="316" rx="18" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="818" y="230" width="44" height="44" rx="12.32" fill="var(--ok-bg)"/>
+<path transform="translate(827.68 239.68) scale(1.0266666666666666)" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-7 8-7s8 3 8 7" fill="none" stroke="var(--ok)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="874" y="249" font-size="19" font-weight="700" fill="var(--ink)" xml:space="preserve">里奥，总部</text>
+<text x="874" y="273" font-size="16.5" font-weight="500" fill="var(--soft)" xml:space="preserve">全看得到</text>
+<rect x="818" y="292" width="316" height="37" rx="9" fill="var(--ok-bg)"/>
+<text x="832" y="317" font-size="17" font-weight="700" fill="var(--ok)" xml:space="preserve">#1</text>
+<text x="898" y="317" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">安娜</text>
+<text x="1004" y="317" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">北店</text>
+<rect x="818" y="337" width="316" height="37" rx="9" fill="var(--ok-bg)"/>
+<text x="832" y="362" font-size="17" font-weight="700" fill="var(--ok)" xml:space="preserve">#2</text>
+<text x="898" y="362" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">安娜</text>
+<text x="1004" y="362" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">南店</text>
+<rect x="818" y="382" width="316" height="37" rx="9" fill="var(--ok-bg)"/>
+<text x="832" y="407" font-size="17" font-weight="700" fill="var(--ok)" xml:space="preserve">#3</text>
+<text x="898" y="407" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">阿波</text>
+<text x="1004" y="407" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">北店</text>
+<rect x="818" y="427" width="316" height="37" rx="9" fill="var(--ok-bg)"/>
+<text x="832" y="452" font-size="17" font-weight="700" fill="var(--ok)" xml:space="preserve">#4</text>
+<text x="898" y="452" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">西西</text>
+<text x="1004" y="452" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">南店</text>
+<text x="976" y="504" font-size="16.5" font-weight="650" fill="var(--ok)" text-anchor="middle" xml:space="preserve">列表 4 条 · 个数 4 · 导出 4 行</text></svg>

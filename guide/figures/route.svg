@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 470" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="468.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">Name a route once, and all of this comes with it</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">Forgot to say who may call it? It does not compile.</text>
+<rect x="48" y="134" width="520" height="196" rx="14" fill="var(--code)" stroke="var(--line)" stroke-width="1"/>
+<text x="68" y="172" font-size="17" class="m" xml:space="preserve"><tspan fill="#e5ebf5">post</tspan><tspan fill="#e5ebf5">(</tspan></text>
+<text x="68" y="199" font-size="17" class="m" xml:space="preserve"><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#8fd6a6">"/api/orders/{id}/refund"</tspan><tspan fill="#e5ebf5">,</tspan></text>
+<text x="68" y="226" font-size="17" class="m" xml:space="preserve"><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#f6b26b">REFUND</tspan><tspan fill="#e5ebf5">,</tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#7d8aa3">// who may</tspan></text>
+<text x="68" y="253" font-size="17" class="m" xml:space="preserve"><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5">refund</tspan><tspan fill="#e5ebf5">,</tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#e5ebf5"> </tspan><tspan fill="#7d8aa3">// what it does</tspan></text>
+<text x="68" y="280" font-size="17" class="m" xml:space="preserve"><tspan fill="#e5ebf5">)</tspan></text>
+<text x="68" y="307" font-size="17" class="m" xml:space="preserve"><tspan fill="#e5ebf5">.</tspan><tspan fill="#e5ebf5">refuses</tspan><tspan fill="#e5ebf5">(</tspan><tspan fill="#e5ebf5">&amp;</tspan><tspan fill="#e5ebf5">[</tspan><tspan fill="#8fd6a6">"shipped_already"</tspan><tspan fill="#e5ebf5">]</tspan><tspan fill="#e5ebf5">)</tspan></text>
+<text x="48" y="372" font-size="18" font-weight="500" fill="var(--soft)" xml:space="preserve">This is all you write to publish it.</text>
+<polyline points="580,232 618,232" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linejoin="round"/>
+<path d="M626.0 232.0L614.0 238.0L614.0 226.0z" fill="var(--accent)"/>
+<rect x="640" y="134" width="252" height="52" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(652 148) scale(1)" d="M8 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h10M18 12v4M22 12v3" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="684" y="167" font-size="16.5" font-weight="620" fill="var(--ink)" xml:space="preserve">Who is calling</text>
+<rect x="900" y="134" width="252" height="52" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(912 148) scale(1)" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="944" y="167" font-size="16.5" font-weight="620" fill="var(--ink)" xml:space="preserve">Allowed, and here?</text>
+<rect x="640" y="196" width="252" height="52" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(652 210) scale(1)" d="M13 2L5 14h6l-1 8 8-12h-6z" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="684" y="229" font-size="16.5" font-weight="620" fill="var(--ink)" xml:space="preserve">Limits on speed</text>
+<rect x="900" y="196" width="252" height="52" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(912 210) scale(1)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="944" y="229" font-size="16.5" font-weight="620" fill="var(--ink)" xml:space="preserve">Other sites kept out</text>
+<rect x="640" y="258" width="252" height="52" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(652 272) scale(1)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="684" y="291" font-size="16.5" font-weight="620" fill="var(--ink)" xml:space="preserve">Input checked</text>
+<rect x="900" y="258" width="252" height="52" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(912 272) scale(1)" d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="944" y="291" font-size="16.5" font-weight="620" fill="var(--ink)" xml:space="preserve">Sent twice, done once</text>
+<rect x="640" y="320" width="252" height="52" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(652 334) scale(1)" d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM9 8h6M9 12h6" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="684" y="353" font-size="16.5" font-weight="620" fill="var(--ink)" xml:space="preserve">Written in the history</text>
+<rect x="900" y="320" width="252" height="52" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(912 334) scale(1)" d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="944" y="353" font-size="16.5" font-weight="620" fill="var(--ink)" xml:space="preserve">OpenAPI description</text>
+<rect x="640" y="382" width="252" height="52" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(652 396) scale(1)" d="M6 3h8l4 4v14H6zM14 3v4h4" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="684" y="415" font-size="16.5" font-weight="620" fill="var(--ink)" xml:space="preserve">TypeScript client</text>
+<rect x="900" y="382" width="252" height="52" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(912 396) scale(1)" d="M4 4v16h16M8 16v-4M12 16V8M16 16v-6" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="944" y="415" font-size="16.5" font-weight="620" fill="var(--ink)" xml:space="preserve">Trace and metrics</text></svg>

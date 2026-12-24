@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="498.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">对外，两个方向都通</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">Webhook 与变化，只说听的人看得到的。</text>
+<rect x="462" y="134" width="276" height="326" rx="20" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/>
+<rect x="572" y="226" width="56" height="56" rx="15.680000000000001" fill="var(--accent-bg)"/>
+<path transform="translate(584.32 238.32) scale(1.3066666666666669)" d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5" fill="none" stroke="var(--accent)" stroke-width="1.454081632653061" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="600" y="322" font-size="22" font-weight="720" fill="var(--ink)" text-anchor="middle" xml:space="preserve">你的系统</text>
+<text x="600" y="350" font-size="17" font-weight="500" fill="var(--soft)" text-anchor="middle" xml:space="preserve">站在 Roka 上</text>
+<rect x="48" y="134" width="340" height="96" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="160" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(73.68 169.68) scale(1.0266666666666666)" d="M10 5H5v14h14v-5M13 4h7v7M20 4l-9 9" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="177.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">收 Webhook</text>
+<text x="122" y="200.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">验明是谁、只做一次、可重来</text>
+<polyline points="390,182 452,182" fill="none" stroke="var(--sky)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M460.0 182.0L448.0 188.0L448.0 176.0z" fill="var(--sky)"/>
+<rect x="48" y="249" width="340" height="96" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="275" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(73.68 284.68) scale(1.0266666666666666)" d="M5 9h14v10H5zM12 9V5M12 5h.01M9 13v2M15 13v2M2 13v3M22 13v3" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="292.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">AI 助手（MCP）</text>
+<text x="122" y="315.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">照本人的权限，改要他点头</text>
+<polyline points="390,297 452,297" fill="none" stroke="var(--sky)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M460.0 297.0L448.0 303.0L448.0 291.0z" fill="var(--sky)"/>
+<rect x="48" y="364" width="340" height="96" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="390" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(73.68 399.68) scale(1.0266666666666666)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="407.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">Kafka、RabbitMQ</text>
+<text x="122" y="430.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">听</text>
+<polyline points="390,412 452,412" fill="none" stroke="var(--sky)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M460.0 412.0L448.0 418.0L448.0 406.0z" fill="var(--sky)"/>
+<rect x="812" y="134" width="340" height="74" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="828" y="149" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(837.68 158.68) scale(1.0266666666666666)" d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="886" y="166.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">OpenAPI</text>
+<text x="886" y="189.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">还有 TypeScript 客户端</text>
+<polyline points="740,171 802,171" fill="none" stroke="var(--warm)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M810.0 171.0L798.0 177.0L798.0 165.0z" fill="var(--warm)"/>
+<rect x="812" y="218" width="340" height="74" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="828" y="233" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(837.68 242.68) scale(1.0266666666666666)" d="M10 5H5v14h14v-5M13 4h7v7M20 4l-9 9" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="886" y="250.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">发 Webhook</text>
+<text x="886" y="273.34000000000003" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">带签名，没送到会再送</text>
+<polyline points="740,255 802,255" fill="none" stroke="var(--warm)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M810.0 255.0L798.0 261.0L798.0 249.0z" fill="var(--warm)"/>
+<rect x="812" y="302" width="340" height="74" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="828" y="317" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(837.68 326.68) scale(1.0266666666666666)" d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="886" y="334.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">从上次到现在变了什么</text>
+<text x="886" y="357.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">来取，或一直听着</text>
+<polyline points="740,339 802,339" fill="none" stroke="var(--warm)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M810.0 339.0L798.0 345.0L798.0 333.0z" fill="var(--warm)"/>
+<rect x="812" y="386" width="340" height="74" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="828" y="401" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(837.68 410.68) scale(1.0266666666666666)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="886" y="418.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">Kafka、RabbitMQ</text>
+<text x="886" y="441.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">和改动一起说出去</text>
+<polyline points="740,423 802,423" fill="none" stroke="var(--warm)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M810.0 423.0L798.0 429.0L798.0 417.0z" fill="var(--warm)"/></svg>

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="518.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">Work for afterwards is not lost</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">Written with the change itself, done at least once. No queue to install.</text>
+<rect x="48" y="134" width="330" height="172" rx="16" fill="var(--card)" stroke="var(--ok)" stroke-width="2"/>
+<text x="72" y="168" font-size="18" font-weight="700" fill="var(--ok)" xml:space="preserve">One transaction</text>
+<rect x="72" y="184" width="282" height="46" rx="10" fill="var(--ok-bg)"/>
+<path transform="translate(84 195) scale(1)" d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="118" y="214" font-size="17.5" font-weight="620" fill="var(--ink)" xml:space="preserve">Order 17 is paid</text>
+<rect x="72" y="240" width="282" height="46" rx="10" fill="var(--ok-bg)"/>
+<path transform="translate(84 251) scale(1)" d="M13 2L5 14h6l-1 8 8-12h-6z" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="118" y="270" font-size="17.5" font-weight="620" fill="var(--ink)" xml:space="preserve">Task: send the receipt</text>
+<polyline points="380,220 432,220" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M440.0 220.0L428.0 226.0L428.0 214.0z" fill="var(--soft)"/>
+<rect x="442" y="176" width="300" height="88" rx="14" fill="var(--card)" stroke="var(--bad)" stroke-width="1.5"/>
+<rect x="458" y="198" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(467.68 207.68) scale(1.0266666666666666)" d="M6 6l12 12M18 6L6 18" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="516" y="215.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">Instance 1 takes it</text>
+<text x="516" y="238.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">and dies half way</text>
+<polyline points="744,220 804,220" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path d="M812.0 220.0L800.0 226.0L800.0 214.0z" fill="var(--bad)"/>
+<rect x="814" y="176" width="338" height="88" rx="14" fill="var(--card)" stroke="var(--ok)" stroke-width="1.5"/>
+<rect x="830" y="198" width="44" height="44" rx="12.32" fill="var(--ok-bg)"/>
+<path transform="translate(839.68 207.68) scale(1.0266666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="888" y="215.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">Instance 2 goes on</text>
+<text x="888" y="238.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">steps done stay done</text>
+<text x="48" y="356" font-size="19.5" font-weight="680" fill="var(--ink)" xml:space="preserve">It did not work? Tried again, and in the end given to a person</text>
+<path d="M72 412H1000" stroke="var(--line)" stroke-width="3"/>
+<circle cx="72" cy="412" r="11" fill="var(--warm-bg)" stroke="var(--warm)" stroke-width="2.5"/>
+<circle cx="246" cy="412" r="11" fill="var(--warm-bg)" stroke="var(--warm)" stroke-width="2.5"/>
+<text x="159" y="398" font-size="16.5" font-weight="600" fill="var(--soft)" text-anchor="middle" xml:space="preserve">1 min</text>
+<circle cx="420" cy="412" r="11" fill="var(--warm-bg)" stroke="var(--warm)" stroke-width="2.5"/>
+<text x="333" y="398" font-size="16.5" font-weight="600" fill="var(--soft)" text-anchor="middle" xml:space="preserve">5 min</text>
+<circle cx="594" cy="412" r="11" fill="var(--warm-bg)" stroke="var(--warm)" stroke-width="2.5"/>
+<text x="507" y="398" font-size="16.5" font-weight="600" fill="var(--soft)" text-anchor="middle" xml:space="preserve">30 min</text>
+<circle cx="768" cy="412" r="11" fill="var(--warm-bg)" stroke="var(--warm)" stroke-width="2.5"/>
+<text x="681" y="398" font-size="16.5" font-weight="600" fill="var(--soft)" text-anchor="middle" xml:space="preserve">2 h</text>
+<circle cx="942" cy="412" r="11" fill="var(--warm-bg)" stroke="var(--warm)" stroke-width="2.5"/>
+<text x="855" y="398" font-size="16.5" font-weight="600" fill="var(--soft)" text-anchor="middle" xml:space="preserve">8 h</text>
+<polyline points="956,412 994,412" fill="none" stroke="var(--warm)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M1002.0 412.0L990.0 418.0L990.0 406.0z" fill="var(--warm)"/>
+<rect x="1006" y="396" width="146" height="32" rx="16" fill="var(--warm-bg)"/>
+<text x="1079" y="416.5" font-size="16" font-weight="650" fill="var(--warm)" text-anchor="middle" xml:space="preserve">to a person</text>
+<text x="48" y="474" font-size="17" font-weight="500" fill="var(--soft)" xml:space="preserve">Also there: steps, batches with progress and stop, one at a time per key, limits over all instances, by the clock.</text></svg>

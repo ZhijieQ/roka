@@ -95,6 +95,11 @@ looked for in development and in tests only: production loses no time on it, and
 | `watch` or `changed` of a name that is no kind, no place and in no `Module::topics` | the same; `changed` where it is said |
 | a deadline changes a kind that is not in its `OVER`, or that it was started without `.also(…)` | where it is reached |
 
+## While you write
+
+Nothing here builds and starts again by itself when a file changes: `watchexec -r -e rs,toml -- cargo run -- serve` does, or
+`bacon`.
+
 ## A database to look at
 
 `.seed("demo", demo::demo)` in the system, and `seed demo` on the command line fills a new database. It does what people would have done, by the

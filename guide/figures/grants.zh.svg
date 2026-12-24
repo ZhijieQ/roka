@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="498.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">什么角色，管哪里，到哪天</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">一处可以套着一处。谁也给不出比自己多的权限。</text>
+<rect x="48" y="134" width="250" height="84" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="154" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(73.68 163.68) scale(1.0266666666666666)" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-7 8-7s8 3 8 7" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="171.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">米娅</text>
+<text x="122" y="194.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">一个账号</text>
+<rect x="48" y="238" width="250" height="84" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="258" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(73.68 267.68) scale(1.0266666666666666)" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="275.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">店员</text>
+<text x="122" y="298.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">一个角色</text>
+<rect x="48" y="342" width="250" height="84" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="362" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(73.68 371.68) scale(1.0266666666666666)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3.5 2" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="379.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">到 6 月 30 日</text>
+<text x="122" y="402.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">到点自己失效</text>
+<polyline points="300,176 350,176 350,280 386,280" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M394.0 280.0L382.0 286.0L382.0 274.0z" fill="var(--accent)"/>
+<polyline points="300,280 350,280 350,280 386,280" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M394.0 280.0L382.0 286.0L382.0 274.0z" fill="var(--accent)"/>
+<polyline points="300,384 350,384 350,280 386,280" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M394.0 280.0L382.0 286.0L382.0 274.0z" fill="var(--accent)"/>
+<path d="M430 188V253H470" fill="none" stroke="var(--line)" stroke-width="2.2"/>
+<path d="M430 188V411H470" fill="none" stroke="var(--line)" stroke-width="2.2"/>
+<path d="M500 280V332H540" fill="none" stroke="var(--line)" stroke-width="2.2"/>
+<path d="M500 438V438H540" fill="none" stroke="var(--line)" stroke-width="2.2"/>
+<rect x="400" y="134" width="250" height="54" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<text x="418" y="168" font-size="18.5" font-weight="650" fill="var(--soft)" xml:space="preserve">公司</text>
+<path transform="translate(612 149) scale(1)" d="M6 6l12 12M18 6L6 18" fill="none" stroke="var(--soft)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="470" y="226" width="250" height="54" rx="12" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.5"/>
+<text x="488" y="260" font-size="18.5" font-weight="650" fill="var(--ok)" xml:space="preserve">北区</text>
+<path transform="translate(682 241) scale(1)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="540" y="305" width="230" height="54" rx="12" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.5"/>
+<text x="558" y="339" font-size="18.5" font-weight="650" fill="var(--ok)" xml:space="preserve">一店、二店</text>
+<path transform="translate(732 320) scale(1)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="470" y="384" width="250" height="54" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<text x="488" y="418" font-size="18.5" font-weight="650" fill="var(--soft)" xml:space="preserve">南区</text>
+<path transform="translate(682 399) scale(1)" d="M6 6l12 12M18 6L6 18" fill="none" stroke="var(--soft)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="806" y="134" width="346" height="304" rx="18" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<text x="830" y="170" font-size="18" font-weight="700" fill="var(--accent)" xml:space="preserve">还有这些</text>
+<path transform="translate(828 192) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="209" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">把一条单独分享给一个人</text>
+<path transform="translate(828 238) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="255" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">请假时有人代班</text>
+<path transform="translate(828 284) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="301" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">先停一下，再恢复</text>
+<path transform="translate(828 330) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="347" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">角色在运行中就能改</text>
+<path transform="translate(828 376) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="393" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">记着他当时凭的是哪一条</text>
+<text x="48" y="470" font-size="17.5" font-weight="500" fill="var(--soft)" xml:space="preserve">权限生效或失效的那一刻，开着的页面马上重新判断。</text></svg>

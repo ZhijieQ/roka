@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="428.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">对方挂了，不会把你拖下水</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">快递、收款、短信：每一家各有一个熔断器。</text>
+<rect x="48" y="164" width="328" height="96" rx="14" fill="var(--card)" stroke="var(--ok)" stroke-width="1.5"/>
+<rect x="64" y="190" width="44" height="44" rx="12.32" fill="var(--ok-bg)"/>
+<path transform="translate(73.68 199.68) scale(1.0266666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="207.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">正常调用</text>
+<text x="122" y="230.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">每一次都有时限</text>
+<rect x="436" y="164" width="328" height="96" rx="14" fill="var(--card)" stroke="var(--bad)" stroke-width="1.5"/>
+<rect x="452" y="190" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(461.68 199.68) scale(1.0266666666666666)" d="M6 6l12 12M18 6L6 18" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="510" y="207.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">断开</text>
+<text x="510" y="230.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">不让人白等</text>
+<rect x="824" y="164" width="328" height="96" rx="14" fill="var(--card)" stroke="var(--warm)" stroke-width="1.5"/>
+<rect x="840" y="190" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(849.68 199.68) scale(1.0266666666666666)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3.5 2" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="898" y="207.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">放一个去试</text>
+<text x="898" y="230.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">隔 1、2、4……最多 15 秒</text>
+<polyline points="378,212 426,212" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M434.0 212.0L422.0 218.0L422.0 206.0z" fill="var(--bad)"/>
+<polyline points="766,212 814,212" fill="none" stroke="var(--warm)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M822.0 212.0L810.0 218.0L810.0 206.0z" fill="var(--warm)"/>
+<text x="406" y="150" font-size="16.5" font-weight="650" fill="var(--bad)" text-anchor="middle" xml:space="preserve">连着 5 次失败</text>
+<polyline points="988,262 988,308 212,308 212,272" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M212.0 264.0L218.0 276.0L206.0 276.0z" fill="var(--ok)"/>
+<text x="600" y="334" font-size="17" font-weight="650" fill="var(--ok)" text-anchor="middle" xml:space="preserve">连着 3 次有回答：全部放行</text>
+<path transform="translate(48 370) scale(1)" d="M13 2L5 14h6l-1 8 8-12h-6z" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="389" font-size="17" font-weight="600" fill="var(--ink)" xml:space="preserve">后台任务等一阵再来</text>
+<path transform="translate(424 370) scale(1)" d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="458" y="389" font-size="17" font-weight="600" fill="var(--ink)" xml:space="preserve">对方认键的，重试带同一个</text>
+<path transform="translate(800 370) scale(1)" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="834" y="389" font-size="17" font-weight="600" fill="var(--ink)" xml:space="preserve">“不知道成没成”不当成失败</text></svg>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 330" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4338ca"/><stop offset=".55" stop-color="#6d3fd1"/><stop offset="1" stop-color="#d9622b"/></linearGradient></defs><rect width="1200" height="330" rx="22" fill="url(#g)"/>
+<g transform="translate(60 74)" stroke="#fff" stroke-width="5" stroke-linejoin="round" fill="#fff"><path d="M46 46l46 24-46 24L0 70z" fill-opacity=".25"/><path d="M46 24l46 24-46 24L0 48z" fill-opacity=".5"/><path d="M46 2l46 24-46 24L0 26z" fill-opacity=".95"/></g>
+<text x="176" y="146" font-size="82" font-weight="800" fill="#fff" fill-opacity="1" xml:space="preserve">Roka</text>
+<text x="60" y="224" font-size="32" font-weight="650" fill="#fff" fill-opacity="1" xml:space="preserve">你只写业务。</text>
+<text x="60" y="264" font-size="32" font-weight="650" fill="#fff" fill-opacity="0.86" xml:space="preserve">后端其余的，已经在那里了。</text>
+<rect x="762" y="52" width="386" height="226" rx="18" fill="#0b1020" fill-opacity=".42" stroke="#fff" stroke-opacity=".25"/>
+<text x="792" y="112" font-size="50" font-weight="800" fill="#fff" fill-opacity="1" xml:space="preserve">61</text>
+<text x="792" y="140" font-size="18" font-weight="500" fill="#fff" fill-opacity="0.8" xml:space="preserve">行 Rust，你写的</text>
+<text x="792" y="212" font-size="50" font-weight="800" fill="#fff" fill-opacity="1" xml:space="preserve">140</text>
+<text x="792" y="240" font-size="18" font-weight="500" fill="#fff" fill-opacity="0.8" xml:space="preserve">个接口</text>
+<text x="978" y="101" font-size="16.5" font-weight="550" fill="#fff" fill-opacity="0.95" xml:space="preserve">登录、通行密钥</text>
+<path transform="translate(950 86) scale(.75)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#a7f3d0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="978" y="137" font-size="16.5" font-weight="550" fill="#fff" fill-opacity="0.95" xml:space="preserve">角色与授权</text>
+<path transform="translate(950 122) scale(.75)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#a7f3d0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="978" y="173" font-size="16.5" font-weight="550" fill="#fff" fill-opacity="0.95" xml:space="preserve">改动的历史</text>
+<path transform="translate(950 158) scale(.75)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#a7f3d0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="978" y="209" font-size="16.5" font-weight="550" fill="#fff" fill-opacity="0.95" xml:space="preserve">文件、Webhook</text>
+<path transform="translate(950 194) scale(.75)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#a7f3d0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="978" y="245" font-size="16.5" font-weight="550" fill="#fff" fill-opacity="0.95" xml:space="preserve">后台任务、通知</text>
+<path transform="translate(950 230) scale(.75)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#a7f3d0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>

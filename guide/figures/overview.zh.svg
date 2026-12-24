@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="758.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">一个程序，一个数据库</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">只要有 PostgreSQL 就能跑。虚线的，要用时才加。</text>
+<rect x="48" y="126" width="352" height="78" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="143" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(73.68 152.68) scale(1.0266666666666666)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="160.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">你的网页与应用</text>
+<text x="122" y="183.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">HTTP + JSON, SSE</text>
+<polyline points="224,206 224,232" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M224.0 240.0L218.0 228.0L230.0 228.0z" fill="var(--soft)"/>
+<rect x="424" y="126" width="352" height="78" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="440" y="143" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(449.68 152.68) scale(1.0266666666666666)" d="M10 5H5v14h14v-5M13 4h7v7M20 4l-9 9" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="498" y="160.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">别的系统</text>
+<text x="498" y="183.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">Webhooks, OpenAPI</text>
+<polyline points="600,206 600,232" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M600.0 240.0L594.0 228.0L606.0 228.0z" fill="var(--soft)"/>
+<rect x="800" y="126" width="352" height="78" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="816" y="143" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(825.68 152.68) scale(1.0266666666666666)" d="M5 9h14v10H5zM12 9V5M12 5h.01M9 13v2M15 13v2M2 13v3M22 13v3" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="874" y="160.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">AI 助手</text>
+<text x="874" y="183.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">MCP</text>
+<polyline points="976,206 976,232" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M976.0 240.0L970.0 228.0L982.0 228.0z" fill="var(--soft)"/>
+<rect x="48" y="242" width="1104" height="352" rx="20" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/>
+<text x="72" y="278" font-size="18" font-weight="700" fill="var(--warm)" xml:space="preserve">你写的模块</text>
+<rect x="72" y="292" width="250" height="54" rx="12" fill="var(--warm-bg)"/>
+<text x="197" y="326" font-size="20" font-weight="680" fill="var(--warm)" text-anchor="middle" xml:space="preserve">门店</text>
+<rect x="338" y="292" width="250" height="54" rx="12" fill="var(--warm-bg)"/>
+<text x="463" y="326" font-size="20" font-weight="680" fill="var(--warm)" text-anchor="middle" xml:space="preserve">订单</text>
+<rect x="604" y="292" width="250" height="54" rx="12" fill="var(--warm-bg)"/>
+<text x="729" y="326" font-size="20" font-weight="680" fill="var(--warm)" text-anchor="middle" xml:space="preserve">客户</text>
+<rect x="870" y="292" width="250" height="54" rx="12" fill="var(--warm-bg)"/>
+<text x="995" y="326" font-size="20" font-weight="680" fill="var(--warm)" text-anchor="middle" xml:space="preserve">随便什么</text>
+<text x="72" y="384" font-size="18" font-weight="700" fill="var(--accent)" xml:space="preserve">Roka 做好的</text>
+<rect x="72" y="398" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(86 412) scale(1)" d="M8 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h10M18 12v4M22 12v3" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="120" y="431" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">登录与账号</text>
+<rect x="338" y="398" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(352 412) scale(1)" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="386" y="431" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">权限</text>
+<rect x="604" y="398" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(618 412) scale(1)" d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="652" y="431" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">数据</text>
+<rect x="870" y="398" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(884 412) scale(1)" d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM9 8h6M9 12h6" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="918" y="431" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">操作记录</text>
+<rect x="72" y="460" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(86 474) scale(1)" d="M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM8 16a5.6 5.6 0 0 1 0-8M16 8a5.6 5.6 0 0 1 0 8M5 19a10 10 0 0 1 0-14M19 5a10 10 0 0 1 0 14" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="120" y="493" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">实时更新</text>
+<rect x="338" y="460" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(352 474) scale(1)" d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="386" y="493" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">重复只做一次</text>
+<rect x="604" y="460" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(618 474) scale(1)" d="M13 2L5 14h6l-1 8 8-12h-6z" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="652" y="493" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">后台任务</text>
+<rect x="870" y="460" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(884 474) scale(1)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3.5 2" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="918" y="493" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">定时</text>
+<rect x="72" y="522" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(86 536) scale(1)" d="M6 3h8l4 4v14H6zM14 3v4h4" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="120" y="555" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">文件</text>
+<rect x="338" y="522" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(352 536) scale(1)" d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="386" y="555" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">通知与邮件</text>
+<rect x="604" y="522" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(618 536) scale(1)" d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2L19 19M19 5l-2.8 2.8M7.8 16.2L5 19" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="652" y="555" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">运行中改设置</text>
+<rect x="870" y="522" width="250" height="52" rx="12" fill="var(--accent-bg)"/>
+<path transform="translate(884 536) scale(1)" d="M4 4v16h16M8 16v-4M12 16V8M16 16v-6" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="918" y="555" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">追踪与指标</text>
+<polyline points="200,596 200,622" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M200.0 630.0L194.0 618.0L206.0 618.0z" fill="var(--soft)"/>
+<rect x="48" y="632" width="304" height="86" rx="14" fill="var(--card)" stroke="var(--ok)" stroke-width="1.5"/>
+<rect x="64" y="653" width="44" height="44" rx="12.32" fill="var(--ok-bg)"/>
+<path transform="translate(73.68 662.68) scale(1.0266666666666666)" d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" fill="none" stroke="var(--ok)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="670.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">PostgreSQL</text>
+<text x="122" y="693.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">只有它是必需的</text>
+<rect x="372" y="632" width="189" height="86" rx="14" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="390" y="669.8" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">S3 桶</text>
+<text x="390" y="692.8" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">放文件</text>
+<rect x="569" y="632" width="189" height="86" rx="14" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="587" y="669.8" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">Redis</text>
+<text x="587" y="692.8" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">共用缓存</text>
+<rect x="766" y="632" width="189" height="86" rx="14" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="784" y="669.8" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">Kafka、RabbitMQ</text>
+<text x="784" y="692.8" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">消息</text>
+<rect x="963" y="632" width="189" height="86" rx="14" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="981" y="669.8" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">SMTP, OTLP</text>
+<text x="981" y="692.8" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">寄信、监控</text></svg>

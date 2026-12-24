@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="438.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">Too much at once</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">On by default. It answers what it can, and turns the rest away early.</text>
+<path d="M300 140L560 196V296L300 352z" fill="var(--accent-bg)" stroke="var(--accent)" stroke-width="2"/>
+<circle cx="62" cy="152" r="7" fill="var(--bad)"/>
+<circle cx="129" cy="195" r="7" fill="var(--sky)"/>
+<circle cx="196" cy="238" r="7" fill="var(--sky)"/>
+<circle cx="263" cy="281" r="7" fill="var(--sky)"/>
+<circle cx="118" cy="324" r="7" fill="var(--bad)"/>
+<circle cx="185" cy="177" r="7" fill="var(--sky)"/>
+<circle cx="252" cy="220" r="7" fill="var(--sky)"/>
+<circle cx="107" cy="263" r="7" fill="var(--sky)"/>
+<circle cx="174" cy="306" r="7" fill="var(--bad)"/>
+<circle cx="241" cy="159" r="7" fill="var(--sky)"/>
+<circle cx="96" cy="202" r="7" fill="var(--sky)"/>
+<circle cx="163" cy="245" r="7" fill="var(--sky)"/>
+<circle cx="230" cy="288" r="7" fill="var(--bad)"/>
+<circle cx="85" cy="331" r="7" fill="var(--sky)"/>
+<circle cx="152" cy="184" r="7" fill="var(--sky)"/>
+<circle cx="219" cy="227" r="7" fill="var(--sky)"/>
+<circle cx="74" cy="270" r="7" fill="var(--bad)"/>
+<circle cx="141" cy="313" r="7" fill="var(--sky)"/>
+<circle cx="208" cy="166" r="7" fill="var(--sky)"/>
+<circle cx="63" cy="209" r="7" fill="var(--sky)"/>
+<circle cx="130" cy="252" r="7" fill="var(--bad)"/>
+<circle cx="197" cy="295" r="7" fill="var(--sky)"/>
+<text x="430" y="238" font-size="17.5" font-weight="700" fill="var(--accent)" text-anchor="middle" xml:space="preserve">20 a second each</text>
+<text x="430" y="264" font-size="16.5" font-weight="550" fill="var(--accent)" text-anchor="middle" xml:space="preserve">100 at once</text>
+<polyline points="562,246 622,246" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M630.0 246.0L618.0 252.0L618.0 240.0z" fill="var(--soft)"/>
+<rect x="632" y="176" width="236" height="140" rx="16" fill="var(--card)" stroke="var(--ok)" stroke-width="2"/>
+<rect x="654" y="196" width="40" height="26" rx="6" fill="var(--ok-bg)" stroke="var(--ok)"/>
+<rect x="704" y="196" width="40" height="26" rx="6" fill="var(--ok-bg)" stroke="var(--ok)"/>
+<rect x="754" y="196" width="40" height="26" rx="6" fill="var(--ok-bg)" stroke="var(--ok)"/>
+<rect x="804" y="196" width="40" height="26" rx="6" fill="var(--ok-bg)" stroke="var(--ok)"/>
+<rect x="654" y="232" width="40" height="26" rx="6" fill="var(--ok-bg)" stroke="var(--ok)"/>
+<rect x="704" y="232" width="40" height="26" rx="6" fill="var(--ok-bg)" stroke="var(--ok)"/>
+<rect x="754" y="232" width="40" height="26" rx="6" fill="var(--ok-bg)" stroke="var(--ok)"/>
+<rect x="804" y="232" width="40" height="26" rx="6" fill="var(--ok-bg)" stroke="var(--ok)"/>
+<text x="750" y="296" font-size="16.5" font-weight="600" fill="var(--ok)" text-anchor="middle" xml:space="preserve">places to work in</text>
+<polyline points="870,246 924,246" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M932.0 246.0L920.0 252.0L920.0 240.0z" fill="var(--ok)"/>
+<rect x="936" y="230" width="216" height="32" rx="16" fill="var(--ok-bg)"/>
+<text x="1044" y="250.5" font-size="16" font-weight="650" fill="var(--ok)" text-anchor="middle" xml:space="preserve">answered</text>
+<polyline points="430,328 430,364" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path d="M430.0 372.0L424.0 360.0L436.0 360.0z" fill="var(--bad)"/>
+<rect x="330" y="374" width="200" height="32" rx="16" fill="var(--bad-bg)"/>
+<text x="430" y="394.5" font-size="16" font-weight="650" fill="var(--bad)" text-anchor="middle" xml:space="preserve">429 + Retry-After</text>
+<polyline points="750,318 750,364" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path d="M750.0 372.0L744.0 360.0L756.0 360.0z" fill="var(--bad)"/>
+<rect x="650" y="374" width="200" height="32" rx="16" fill="var(--bad-bg)"/>
+<text x="750" y="394.5" font-size="16" font-weight="650" fill="var(--bad)" text-anchor="middle" xml:space="preserve">503 + Retry-After</text>
+<path transform="translate(900 292) scale(0.8333333333333334)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="928" y="308" font-size="16" font-weight="550" fill="var(--ink)" xml:space="preserve">If busy, writes go first</text>
+<path transform="translate(900 328) scale(0.8333333333333334)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="928" y="344" font-size="16" font-weight="550" fill="var(--ink)" xml:space="preserve">Slow ones hold no place</text>
+<path transform="translate(900 364) scale(0.8333333333333334)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="928" y="380" font-size="16" font-weight="550" fill="var(--ink)" xml:space="preserve">60 s at most for each</text></svg>

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="498.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">登录这件事，做完了</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">账号就在你自己的库里，不用另装一套身份产品。</text>
+<rect x="48" y="130" width="300" height="54" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(64 145) scale(1)" d="M8 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h10M18 12v4M22 12v3" fill="none" stroke="var(--sky)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="100" y="164" font-size="18" font-weight="650" fill="var(--ink)" xml:space="preserve">密码</text>
+<path d="M350 157C400 157 400 289 446 289" fill="none" stroke="var(--line)" stroke-width="2.2"/>
+<rect x="48" y="196" width="300" height="54" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(64 211) scale(1)" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4" fill="none" stroke="var(--sky)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="100" y="230" font-size="18" font-weight="650" fill="var(--ink)" xml:space="preserve">通行密钥</text>
+<path d="M350 223C400 223 400 289 446 289" fill="none" stroke="var(--line)" stroke-width="2.2"/>
+<rect x="48" y="262" width="300" height="54" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(64 277) scale(1)" d="M3 6h18v13H3zM3 7l9 7 9-7" fill="none" stroke="var(--sky)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="100" y="296" font-size="18" font-weight="650" fill="var(--ink)" xml:space="preserve">邮件链接</text>
+<path d="M350 289C400 289 400 289 446 289" fill="none" stroke="var(--line)" stroke-width="2.2"/>
+<rect x="48" y="328" width="300" height="54" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(64 343) scale(1)" d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4" fill="none" stroke="var(--sky)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="100" y="362" font-size="18" font-weight="650" fill="var(--ink)" xml:space="preserve">短信验证码</text>
+<path d="M350 355C400 355 400 289 446 289" fill="none" stroke="var(--line)" stroke-width="2.2"/>
+<rect x="48" y="394" width="300" height="54" rx="12" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(64 409) scale(1)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="var(--sky)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="100" y="428" font-size="18" font-weight="650" fill="var(--ink)" xml:space="preserve">Google、公司登录（OIDC）</text>
+<path d="M350 421C400 421 400 289 446 289" fill="none" stroke="var(--line)" stroke-width="2.2"/>
+<polyline points="430,289 454,289" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M462.0 289.0L450.0 295.0L450.0 283.0z" fill="var(--accent)"/>
+<rect x="464" y="214" width="270" height="150" rx="18" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/>
+<rect x="577" y="230" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(586.68 239.68) scale(1.0266666666666666)" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="599" y="304" font-size="20" font-weight="700" fill="var(--ink)" text-anchor="middle" xml:space="preserve">第二因素</text>
+<text x="599" y="334" font-size="16.5" font-weight="500" fill="var(--soft)" text-anchor="middle" xml:space="preserve">通行密钥或动态码</text>
+<polyline points="736,289 788,289" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M796.0 289.0L784.0 295.0L784.0 283.0z" fill="var(--accent)"/>
+<rect x="798" y="130" width="354" height="318" rx="18" fill="var(--card)" stroke="var(--ok)" stroke-width="2"/>
+<text x="824" y="168" font-size="19" font-weight="700" fill="var(--ok)" xml:space="preserve">登进来以后</text>
+<path transform="translate(822 188) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="852" y="205" font-size="16" font-weight="550" fill="var(--ink)" xml:space="preserve">自己看得到、踢得掉每一处登录</text>
+<path transform="translate(822 230) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="852" y="247" font-size="16" font-weight="550" fill="var(--ink)" xml:space="preserve">要紧的事，再确认一次是本人</text>
+<path transform="translate(822 272) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="852" y="289" font-size="16" font-weight="550" fill="var(--ink)" xml:space="preserve">猜错太多次，就得等</text>
+<path transform="translate(822 314) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="852" y="331" font-size="16" font-weight="550" fill="var(--ink)" xml:space="preserve">找回密码、换邮箱</text>
+<path transform="translate(822 356) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="852" y="373" font-size="16" font-weight="550" fill="var(--ink)" xml:space="preserve">给程序的凭证</text>
+<path transform="translate(822 398) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="852" y="415" font-size="16" font-weight="550" fill="var(--ink)" xml:space="preserve">注销账号，清掉个人信息</text></svg>

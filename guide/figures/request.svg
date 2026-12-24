@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="558.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">The way of a request</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">What fails is told by a code a program can read, and no data is changed.</text>
+<rect x="48" y="132" width="164" height="112" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="108" y="146" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(117.68 155.68) scale(1.0266666666666666)" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-7 8-7s8 3 8 7" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="130" y="224" font-size="18.5" font-weight="680" fill="var(--ink)" text-anchor="middle" xml:space="preserve">Who is it</text>
+<polyline points="214,188 226,188" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M234.0 188.0L222.0 194.0L222.0 182.0z" fill="var(--soft)"/>
+<polyline points="130,246 130,266" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path d="M130.0 274.0L124.0 262.0L136.0 262.0z" fill="var(--bad)"/>
+<rect x="80" y="276" width="100" height="32.5" rx="16.25" fill="var(--bad-bg)"/>
+<text x="130" y="297" font-size="16.5" font-weight="650" fill="var(--bad)" text-anchor="middle" xml:space="preserve">401</text>
+<rect x="236" y="132" width="164" height="112" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="296" y="146" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(305.68 155.68) scale(1.0266666666666666)" d="M13 2L5 14h6l-1 8 8-12h-6z" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="318" y="224" font-size="18.5" font-weight="680" fill="var(--ink)" text-anchor="middle" xml:space="preserve">Too fast</text>
+<polyline points="402,188 414,188" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M422.0 188.0L410.0 194.0L410.0 182.0z" fill="var(--soft)"/>
+<polyline points="318,246 318,266" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path d="M318.0 274.0L312.0 262.0L324.0 262.0z" fill="var(--bad)"/>
+<rect x="268" y="276" width="100" height="32.5" rx="16.25" fill="var(--bad-bg)"/>
+<text x="318" y="297" font-size="16.5" font-weight="650" fill="var(--bad)" text-anchor="middle" xml:space="preserve">429</text>
+<rect x="424" y="132" width="164" height="112" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="484" y="146" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(493.68 155.68) scale(1.0266666666666666)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="506" y="224" font-size="18.5" font-weight="680" fill="var(--ink)" text-anchor="middle" xml:space="preserve">Other site</text>
+<polyline points="590,188 602,188" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M610.0 188.0L598.0 194.0L598.0 182.0z" fill="var(--soft)"/>
+<polyline points="506,246 506,266" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path d="M506.0 274.0L500.0 262.0L512.0 262.0z" fill="var(--bad)"/>
+<rect x="456" y="276" width="100" height="32.5" rx="16.25" fill="var(--bad-bg)"/>
+<text x="506" y="297" font-size="16.5" font-weight="650" fill="var(--bad)" text-anchor="middle" xml:space="preserve">403</text>
+<rect x="612" y="132" width="164" height="112" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="672" y="146" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(681.68 155.68) scale(1.0266666666666666)" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="694" y="224" font-size="18.5" font-weight="680" fill="var(--ink)" text-anchor="middle" xml:space="preserve">Allowed</text>
+<polyline points="778,188 790,188" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M798.0 188.0L786.0 194.0L786.0 182.0z" fill="var(--soft)"/>
+<polyline points="694,246 694,266" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path d="M694.0 274.0L688.0 262.0L700.0 262.0z" fill="var(--bad)"/>
+<rect x="644" y="276" width="100" height="32.5" rx="16.25" fill="var(--bad-bg)"/>
+<text x="694" y="297" font-size="16.5" font-weight="650" fill="var(--bad)" text-anchor="middle" xml:space="preserve">403</text>
+<rect x="800" y="132" width="164" height="112" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="860" y="146" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(869.68 155.68) scale(1.0266666666666666)" d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="882" y="224" font-size="18.5" font-weight="680" fill="var(--ink)" text-anchor="middle" xml:space="preserve">Seen before</text>
+<polyline points="966,188 978,188" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M986.0 188.0L974.0 194.0L974.0 182.0z" fill="var(--soft)"/>
+<polyline points="882,246 882,266" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path d="M882.0 274.0L876.0 262.0L888.0 262.0z" fill="var(--ok)"/>
+<rect x="832" y="276" width="100" height="32.5" rx="16.25" fill="var(--ok-bg)"/>
+<text x="882" y="297" font-size="16.5" font-weight="650" fill="var(--ok)" text-anchor="middle" xml:space="preserve">replayed</text>
+<rect x="988" y="132" width="164" height="112" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="1048" y="146" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(1057.68 155.68) scale(1.0266666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1070" y="224" font-size="18.5" font-weight="680" fill="var(--ink)" text-anchor="middle" xml:space="preserve">Input</text>
+<polyline points="1070,246 1070,266" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path d="M1070.0 274.0L1064.0 262.0L1076.0 262.0z" fill="var(--bad)"/>
+<rect x="1020" y="276" width="100" height="32.5" rx="16.25" fill="var(--bad-bg)"/>
+<text x="1070" y="297" font-size="16.5" font-weight="650" fill="var(--bad)" text-anchor="middle" xml:space="preserve">422</text>
+<path d="M1154 188 H1172 V340 H600 V356" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<polyline points="600,340 600,356" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M600.0 364.0L594.0 352.0L606.0 352.0z" fill="var(--soft)"/>
+<rect x="48" y="366" width="1104" height="160" rx="18" fill="var(--card)" stroke="var(--ok)" stroke-width="2"/>
+<text x="72" y="400" font-size="19" font-weight="700" fill="var(--ok)" xml:space="preserve">One transaction: all of it, or nothing</text>
+<rect x="72" y="420" width="200" height="80" rx="12" fill="var(--warm-bg)"/>
+<path transform="translate(160 430) scale(1)" d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" fill="none" stroke="var(--warm)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="172" y="482" font-size="17" font-weight="650" fill="var(--ink)" text-anchor="middle" xml:space="preserve">Your code</text>
+<rect x="285" y="420" width="200" height="80" rx="12" fill="var(--ok-bg)"/>
+<path transform="translate(373 430) scale(1)" d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="385" y="482" font-size="17" font-weight="650" fill="var(--ink)" text-anchor="middle" xml:space="preserve">The change</text>
+<rect x="498" y="420" width="200" height="80" rx="12" fill="var(--ok-bg)"/>
+<path transform="translate(586 430) scale(1)" d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM9 8h6M9 12h6" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="598" y="482" font-size="17" font-weight="650" fill="var(--ink)" text-anchor="middle" xml:space="preserve">History</text>
+<rect x="711" y="420" width="200" height="80" rx="12" fill="var(--ok-bg)"/>
+<path transform="translate(799 430) scale(1)" d="M13 2L5 14h6l-1 8 8-12h-6z" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="811" y="482" font-size="17" font-weight="650" fill="var(--ink)" text-anchor="middle" xml:space="preserve">Tasks, notices</text>
+<rect x="924" y="420" width="200" height="80" rx="12" fill="var(--ok-bg)"/>
+<path transform="translate(1012 430) scale(1)" d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1024" y="482" font-size="17" font-weight="650" fill="var(--ink)" text-anchor="middle" xml:space="preserve">The answer kept</text></svg>
