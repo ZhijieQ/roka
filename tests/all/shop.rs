@@ -724,11 +724,11 @@ async fn an_order_and_a_list_cost_few_trips_to_the_database_however_much_there_i
     }
     // Counted for the whole process: nextest runs each test in one of its own.
     // Who is calling (1); the beginning, the key and what the form lets be chosen (1); the goods, locked (1); their stock, each in its history (1); the order and
-    // its lines, sent together (1, or 2 where the first is answered before the second goes out);
-    // the audit, the answer and the commit (1). A list: who is calling, and count and page together.
+    // its lines, sent together (1, or 2 where the first is answered before the second goes out: on a busy machine);
+    // what the goods are called (1); the audit, the answer and the commit (1). A list: who is calling, and count and page together.
     for (placed, listed) in costs {
         assert!(
-            (6..=7).contains(&placed) && listed == 2,
+            (7..=8).contains(&placed) && listed == 2,
             "{placed} {listed}"
         );
     }
