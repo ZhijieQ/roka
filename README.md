@@ -24,6 +24,92 @@ first day.
 
 ![One program on one database](guide/figures/overview.svg)
 
+## What it does
+
+### Routes
+
+An address, who it is for, and the function that answers. The rest comes with it. [How it is written](guide/interface.md#a-route)
+
+![Routes](guide/figures/route.svg)
+
+### The way of a request
+
+What was changed, its history, the tasks it leads to and the answer are committed together. [How it is written](guide/calling.md)
+
+![The way of a request](guide/figures/request.svg)
+
+### Who sees what
+
+Written once at the kind of record, in Rust, and turned into SQL for every way of reading it. [How it is written](guide/data.md#rules)
+
+![Who sees what](guide/figures/rule.svg)
+
+### Permissions
+
+Roles are data, not code: an administrator changes them while the system runs. [How it is written](guide/people.md)
+
+![Permissions](guide/figures/grants.svg)
+
+### Accounts and signing in
+
+Passwords are always there, each other way when it is set up; codes by text need a sender of your own. The sign-in page itself is yours to draw. [How it is written](guide/people.md)
+
+![Accounts and signing in](guide/figures/signin.svg)
+
+### A request sent twice
+
+`POST` and `PATCH` carry an `Idempotency-Key`. The answer is kept for a day, in the same transaction as the change. [How it is written](guide/calling.md)
+
+![A request sent twice](guide/figures/twice.svg)
+
+### Live answers
+
+The page gets the whole answer again over server-sent events, and only while it is still allowed to see it. [How it is written](guide/interface.md#live-answers)
+
+![Live answers](guide/figures/live.svg)
+
+### History
+
+Who, by what way, by which grant, each field before and after. A field marked secret is only said to have changed; of a sealed one, only that it was filled or emptied. [How it is written](guide/traces.md)
+
+![History](guide/figures/history.svg)
+
+### Background work
+
+Tasks, batches and what is done by the clock live in PostgreSQL, with the data they are about. [How it is written](guide/background.md)
+
+![Background work](guide/figures/tasks.svg)
+
+### Calling other systems
+
+Deadlines and breakers are there for each system you name. Each call says whether it may be sent twice; one that may not is never sent again by itself. [How it is written](guide/background.md#other-systems)
+
+![Calling other systems](guide/figures/partner.svg)
+
+### Overload
+
+How many requests, and how fast, are settings, counted by each instance; a single costly route can have a limit of its own. [How it is written](guide/settings.md#of-the-deployment)
+
+![Overload](guide/figures/busy.svg)
+
+### Webhooks, messages, assistants
+
+A tool for assistants is a route you marked for them. Kafka, RabbitMQ, a shared Redis and these tools are Cargo features, off until you ask for them. [How it is written](guide/interface.md#what-other-systems-send)
+
+![Webhooks, messages, assistants](guide/figures/outside.svg)
+
+### More instances
+
+What all of them must know lies in the database; what each keeps in memory is dropped when it changes. Files go to a bucket then. [How it is written](guide/background.md)
+
+![More instances](guide/figures/instances.svg)
+
+### Mistakes
+
+Run `check`: it tells what does not fit in the settings, the routes and the tables, all of a kind at once. [How it is written](guide/README.md#what-says-that-something-is-written-wrongly)
+
+![Mistakes](guide/figures/early.svg)
+
 ## Quick start
 
 A system for notes, where everybody sees their own. You need Rust 1.100 or newer, and Docker for the database.
@@ -170,92 +256,6 @@ Three routes are yours. `cargo run -- openapi` describes the 140 operations of t
 TypeScript. Some wait for a setting: a mail server, a bucket for uploads that go straight to it.
 
 Next: [how a system is written](guide/README.md), and two whole ones: [a shop](examples/shop), and [sites with their sensors](examples/readings).
-
-## What it does
-
-### Routes
-
-An address, who it is for, and the function that answers. The rest comes with it. [How it is written](guide/interface.md#a-route)
-
-![Routes](guide/figures/route.svg)
-
-### The way of a request
-
-What was changed, its history, the tasks it leads to and the answer are committed together. [How it is written](guide/calling.md)
-
-![The way of a request](guide/figures/request.svg)
-
-### Who sees what
-
-Written once at the kind of record, in Rust, and turned into SQL for every way of reading it. [How it is written](guide/data.md#rules)
-
-![Who sees what](guide/figures/rule.svg)
-
-### Permissions
-
-Roles are data, not code: an administrator changes them while the system runs. [How it is written](guide/people.md)
-
-![Permissions](guide/figures/grants.svg)
-
-### Accounts and signing in
-
-Passwords are always there, each other way when it is set up; codes by text need a sender of your own. The sign-in page itself is yours to draw. [How it is written](guide/people.md)
-
-![Accounts and signing in](guide/figures/signin.svg)
-
-### A request sent twice
-
-`POST` and `PATCH` carry an `Idempotency-Key`. The answer is kept for a day, in the same transaction as the change. [How it is written](guide/calling.md)
-
-![A request sent twice](guide/figures/twice.svg)
-
-### Live answers
-
-The page gets the whole answer again over server-sent events, and only while it is still allowed to see it. [How it is written](guide/interface.md#live-answers)
-
-![Live answers](guide/figures/live.svg)
-
-### History
-
-Who, by what way, by which grant, each field before and after. A field marked secret is only said to have changed; of a sealed one, only that it was filled or emptied. [How it is written](guide/traces.md)
-
-![History](guide/figures/history.svg)
-
-### Background work
-
-Tasks, batches and what is done by the clock live in PostgreSQL, with the data they are about. [How it is written](guide/background.md)
-
-![Background work](guide/figures/tasks.svg)
-
-### Calling other systems
-
-Deadlines and breakers are there for each system you name. Each call says whether it may be sent twice; one that may not is never sent again by itself. [How it is written](guide/background.md#other-systems)
-
-![Calling other systems](guide/figures/partner.svg)
-
-### Overload
-
-How many requests, and how fast, are settings, counted by each instance; a single costly route can have a limit of its own. [How it is written](guide/settings.md#of-the-deployment)
-
-![Overload](guide/figures/busy.svg)
-
-### Webhooks, messages, assistants
-
-A tool for assistants is a route you marked for them. Kafka, RabbitMQ, a shared Redis and these tools are Cargo features, off until you ask for them. [How it is written](guide/interface.md#what-other-systems-send)
-
-![Webhooks, messages, assistants](guide/figures/outside.svg)
-
-### More instances
-
-What all of them must know lies in the database; what each keeps in memory is dropped when it changes. Files go to a bucket then. [How it is written](guide/background.md)
-
-![More instances](guide/figures/instances.svg)
-
-### Mistakes
-
-Run `check`: it tells what does not fit in the settings, the routes and the tables, all of a kind at once. [How it is written](guide/README.md#what-says-that-something-is-written-wrongly)
-
-![Mistakes](guide/figures/early.svg)
 
 ## One program, a few commands
 

@@ -12,8 +12,7 @@
 
 ## Roka 是什么
 
-Roka 是用 Rust 写的后端框架，站在 PostgreSQL 上，什么系统都能用它写。你只要说清：有哪些数据、能对数据做什么、谁能做。登录、权限、操作记录、实时更新、
-后台任务、Webhook 这些，框架做一次，所有系统都有，而且从第一天起就是配在一起的。
+Roka 是用 Rust 写的后端框架，站在 PostgreSQL 上，什么系统都能用它写。你只要说清：有哪些数据、能对数据做什么、谁能做。登录、权限、操作记录、实时更新、后台任务、Webhook 这些，框架做一次，所有系统都有，而且从第一天起就是配在一起的。
 
 - **默认就安全**：接口没写谁能用，编译不过；一条数据谁看得到，不管从哪里读都由同一条规则决定。
 - **没有做一半的事**：改动、操作记录、任务、回答是一个事务。同一个请求带同一个键发两次，只做一次。
@@ -22,6 +21,92 @@ Roka 是用 Rust 写的后端框架，站在 PostgreSQL 上，什么系统都能
 - **写错了早知道**：编译时、启动时或测试时就说，说清在哪、缺什么。
 
 ![一个程序，一个数据库](guide/figures/overview.zh.svg)
+
+## 它能做什么
+
+### 接口
+
+地址、给谁用、谁来做，写这三样，其余的都跟着有。 [怎样写](guide/interface.md#a-route)
+
+![接口](guide/figures/route.zh.svg)
+
+### 一个请求怎样走
+
+改动、操作记录、引出的任务和回答，在同一个事务里提交。 [怎样写](guide/calling.md)
+
+![一个请求怎样走](guide/figures/request.zh.svg)
+
+### 谁看得到什么
+
+在数据那里用 Rust 写一次，怎么读都照它变成 SQL。 [怎样写](guide/data.md#rules)
+
+![谁看得到什么](guide/figures/rule.zh.svg)
+
+### 权限
+
+角色是数据，不是代码：管理员在系统跑着时就能改。 [怎样写](guide/people.md)
+
+![权限](guide/figures/grants.zh.svg)
+
+### 账号与登录
+
+密码总有，别的设好了才有；短信要自己接一家能发的。登录页面由你自己画。 [怎样写](guide/people.md)
+
+![账号与登录](guide/figures/signin.zh.svg)
+
+### 同一个请求发了两次
+
+`POST` 与 `PATCH` 带一个 `Idempotency-Key`。回答和改动存在同一个事务里，留一天。 [怎样写](guide/calling.md)
+
+![同一个请求发了两次](guide/figures/twice.zh.svg)
+
+### 实时更新
+
+页面经 SSE 再拿到一份完整的新回答；不再有权看时就停。 [怎样写](guide/interface.md#live-answers)
+
+![实时更新](guide/figures/live.zh.svg)
+
+### 操作记录
+
+谁、怎样来的、凭哪条授权、每个字段改前改后。标成秘密的只说改过了；加密存的只看得出填上或清空。 [怎样写](guide/traces.md)
+
+![操作记录](guide/figures/history.zh.svg)
+
+### 后台任务
+
+任务、成批的活、到点的事，都和它们的数据一起放在 PostgreSQL 里。 [怎样写](guide/background.md)
+
+![后台任务](guide/figures/tasks.zh.svg)
+
+### 调别的系统
+
+登记一个对方，时限与熔断就都有了。每次调用写明能不能重发；不能的，绝不自己再发。 [怎样写](guide/background.md#other-systems)
+
+![调别的系统](guide/figures/partner.zh.svg)
+
+### 过载
+
+多快、同时几个，部署时能设，每个实例各数各的；某一条贵的接口可以另外定。 [怎样写](guide/settings.md#of-the-deployment)
+
+![过载](guide/figures/busy.zh.svg)
+
+### Webhook、消息、AI 助手
+
+给助手的工具，就是你标出来的那几条接口。Kafka、RabbitMQ、共用的 Redis 和这些工具都是 Cargo 特性，要用时才编进去。 [怎样写](guide/interface.md#what-other-systems-send)
+
+![Webhook、消息、AI 助手](guide/figures/outside.zh.svg)
+
+### 多开几个实例
+
+大家都要知道的放在库里；各自留在内存里的，一变就作废重读。文件这时要放进桶里。 [怎样写](guide/background.md)
+
+![多开几个实例](guide/figures/instances.zh.svg)
+
+### 写错了
+
+跑一下 `check`：设置、接口、表，哪里对不上，一类一类说全。 [怎样写](guide/README.md#what-says-that-something-is-written-wrongly)
+
+![写错了](guide/figures/early.zh.svg)
 
 ## 几分钟跑起来
 
@@ -165,96 +250,9 @@ curl -b jar $api/audit
 {"data":[{"action":"notes.post_notes","account":"ann@example.com","op":"insert", …}, …], …}
 ```
 
-自己写的接口只有三条；`cargo run -- openapi` 会说明这个程序的 140 个接口，`cargo run -- client` 会写出它们的 TypeScript 客户端。有几个要先设好才用得上，
-例如邮件服务器、直接传到桶用的桶。
+自己写的接口只有三条；`cargo run -- openapi` 会说明这个程序的 140 个接口，`cargo run -- client` 会写出它们的 TypeScript 客户端。有几个要先设好才用得上，例如邮件服务器、直接传到桶用的桶。
 
 接着看：[怎样写一个系统](guide/README.md)（英文），以及两个完整的例子：[一家店](examples/shop)、[地点与传感器](examples/readings)。
-
-## 它能做什么
-
-### 接口
-
-地址、给谁用、谁来做，写这三样，其余的都跟着有。 [怎样写](guide/interface.md#a-route)
-
-![接口](guide/figures/route.zh.svg)
-
-### 一个请求怎样走
-
-改动、操作记录、引出的任务和回答，在同一个事务里提交。 [怎样写](guide/calling.md)
-
-![一个请求怎样走](guide/figures/request.zh.svg)
-
-### 谁看得到什么
-
-在数据那里用 Rust 写一次，怎么读都照它变成 SQL。 [怎样写](guide/data.md#rules)
-
-![谁看得到什么](guide/figures/rule.zh.svg)
-
-### 权限
-
-角色是数据，不是代码：管理员在系统跑着时就能改。 [怎样写](guide/people.md)
-
-![权限](guide/figures/grants.zh.svg)
-
-### 账号与登录
-
-密码总有，别的设好了才有；短信要自己接一家能发的。登录页面由你自己画。 [怎样写](guide/people.md)
-
-![账号与登录](guide/figures/signin.zh.svg)
-
-### 同一个请求发了两次
-
-`POST` 与 `PATCH` 带一个 `Idempotency-Key`。回答和改动存在同一个事务里，留一天。 [怎样写](guide/calling.md)
-
-![同一个请求发了两次](guide/figures/twice.zh.svg)
-
-### 实时更新
-
-页面经 SSE 再拿到一份完整的新回答；不再有权看时就停。 [怎样写](guide/interface.md#live-answers)
-
-![实时更新](guide/figures/live.zh.svg)
-
-### 操作记录
-
-谁、怎样来的、凭哪条授权、每个字段改前改后。标成秘密的只说改过了；加密存的只看得出填上或清空。 [怎样写](guide/traces.md)
-
-![操作记录](guide/figures/history.zh.svg)
-
-### 后台任务
-
-任务、成批的活、到点的事，都和它们的数据一起放在 PostgreSQL 里。 [怎样写](guide/background.md)
-
-![后台任务](guide/figures/tasks.zh.svg)
-
-### 调别的系统
-
-登记一个对方，时限与熔断就都有了。每次调用写明能不能重发；不能的，绝不自己再发。 [怎样写](guide/background.md#other-systems)
-
-![调别的系统](guide/figures/partner.zh.svg)
-
-### 过载
-
-多快、同时几个，部署时能设，每个实例各数各的；某一条贵的接口可以另外定。 [怎样写](guide/settings.md#of-the-deployment)
-
-![过载](guide/figures/busy.zh.svg)
-
-### Webhook、消息、AI 助手
-
-给助手的工具，就是你标出来的那几条接口。Kafka、RabbitMQ、共用的 Redis 和这些工具都是 Cargo 特性，要用时才编进去。 [怎样写](guide/interface.md#what-other-systems-send)
-
-![Webhook、消息、AI 助手](guide/figures/outside.zh.svg)
-
-### 多开几个实例
-
-大家都要知道的放在库里；各自留在内存里的，一变就作废重读。文件这时要放进桶里。 [怎样写](guide/background.md)
-
-![多开几个实例](guide/figures/instances.zh.svg)
-
-### 写错了
-
-跑一下 `check`：设置、接口、表，哪里对不上，一类一类说全。 [怎样写](guide/README.md#what-says-that-something-is-written-wrongly)
-
-![写错了](guide/figures/early.zh.svg)
 
 ## 一个程序，几条命令
 
