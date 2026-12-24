@@ -20,9 +20,9 @@ pub fn signature(secrets: &[&str], id: &str, at: i64, body: &[u8]) -> String {
     sign::signature(secrets, id, at, body)
 }
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use roka_core::{Permission, Round};
+use roka_core::{Passes, Permission, Round, Tx, Vouched};
 use roka_web::{Module, PUBLIC, SIGNED_IN, delete, get, post, put};
 
 /// To say which other systems are told of changes, and as whom what others send here is done.
@@ -51,6 +51,18 @@ pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations
 pub fn module() -> Module {
     Module::new("hooks")
         .permissions(&[MANAGE])
+        .hears(|tx: Tx, asked: Arc<Passes>| async move {
+            out::there(&tx, &asked).await?;
+            inbound::there(&tx, &asked).await
+        })
+        .hears(|tx: Tx, it: Arc<Vouched>| async move {
+            for table in ["hook", "source"] {
+                let sql =
+                    format!("UPDATE roka_hooks.{table} SET vouched_by = $2 WHERE id = ANY ($1)");
+                tx.execute(&sql, &[&it.ids, &it.by]).await?;
+            }
+            Ok(())
+        })
         .notices(&["roka.hooks.stopped"])
         .task::<send::Send>()
         .task::<inbound::Taking>()

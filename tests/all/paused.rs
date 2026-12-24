@@ -87,7 +87,7 @@ fn app() -> App {
     ]))
 }
 
-async fn grant_of(app: &TestApp, account: &str, role: &str) -> String {
+pub(crate) async fn grant_of(app: &TestApp, account: &str, role: &str) -> String {
     let at = format!("/api/grants?account={account}");
     let all = app.admin().await.get(&at).await.ok();
     let mut all = all["data"].as_array().unwrap().iter();
@@ -111,7 +111,7 @@ async fn held(who: &Client, account: &str, at: Timestamp) -> Vec<String> {
     })
     .collect()
 }
-async fn begins(who: &Client, body: Value) -> String {
+pub(crate) async fn begins(who: &Client, body: Value) -> String {
     let made = who.post("/api/pauses", body).await.ok();
     made["id"].as_str().unwrap().to_owned()
 }
@@ -540,7 +540,7 @@ async fn what_he_holds_among_a_hundred_thousand() {
     took("she with thirty more,").await;
 }
 
-async fn role(boss: &Client, name: &str, permissions: &[&str]) {
+pub(crate) async fn role(boss: &Client, name: &str, permissions: &[&str]) {
     let new = json!({"name": name, "title": name, "permissions": permissions});
     boss.post("/api/roles", new).await.ok();
 }

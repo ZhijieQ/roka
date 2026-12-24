@@ -219,6 +219,8 @@ pub fn module() -> Module {
         .tells::<Returns>()
         .tells::<Verified>()
         .tells::<Looks>()
+        .hears(keys::given)
+        .hears(keys::vouched)
         .permissions(&[MANAGE_ACCOUNTS, INVITE, LOOK_AS])
         .task::<manage::Forget>()
         .task::<texts::SendCode>()

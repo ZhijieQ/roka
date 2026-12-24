@@ -24,6 +24,12 @@ pub(crate) struct InUse {
     placed: BTreeMap<&'static str, Arc<RoleNow>>,
 }
 
+impl InUse {
+    pub(crate) fn permissions(&self) -> impl Iterator<Item = &String> {
+        self.role.permissions.iter()
+    }
+}
+
 /// What this system has of permissions, roles and places, and the roles as they are now.
 pub struct Permissions {
     pub(crate) known: BTreeMap<&'static str, Permission>,
@@ -146,6 +152,15 @@ impl Permissions {
         )
     }
 
+    /// Whoever gives him a role, or changes what is in one of his, waits until this is done.
+    pub async fn holds_no_more_meanwhile(tx: &roka_core::Tx, account: Id<Account>) -> Result<()> {
+        let sql = "SELECT FROM roka_accounts.account WHERE id = $1 FOR NO KEY UPDATE";
+        tx.execute(sql, &[&account]).await?;
+        let sql = "SELECT FROM roka_permissions.role WHERE name IN (SELECT role FROM roka_permissions.grant WHERE account_id = $1 AND ended_at IS NULL) ORDER BY name FOR KEY SHARE";
+        tx.execute(sql, &[&account]).await?;
+        Ok(())
+    }
+
     /// What he holds and will hold unless somebody takes it from him: whatever of it is paused, to begin, or in a role out of use.
     /// Without what he has by the roles named in `but`.
     pub async fn sooner_or_later(
@@ -179,12 +194,7 @@ impl Permissions {
         let (in_use, all) = (self.roles_in(db).await?, self.all_roles_in(db, true).await?);
         let parts = Self::parts_to_come(db, one, but).await?;
         Ok(parts.into_iter().all(|part| {
-            let lasts = |own: &&Part| match (own.until, part.until) {
-                (None, _) => true,
-                (Some(_), None) => false,
-                (Some(own), Some(his)) => own >= his,
-            };
-            let own = own.iter().filter(lasts);
+            let own = own.iter().filter(|own| own.lasts(part.until));
             let own = own.flat_map(|part| part.grants.0.iter().cloned()).collect();
             let own = held_with(&in_use, places.clone(), own, Vec::new());
             own.outranks(&held_with(&all, places.clone(), part.grants.0, Vec::new()))
@@ -215,7 +225,7 @@ impl Permissions {
     }
 
     /// What he holds and will, by when it ends: what he has by standing in for another with that, or with the other's own.
-    async fn parts_to_come(
+    pub(crate) async fn parts_to_come(
         db: &roka_core::Reader,
         account: Id<Account>,
         but: &[String],
@@ -263,7 +273,11 @@ impl Permissions {
     pub(crate) async fn roles_in(&self, db: &roka_core::Reader) -> Result<Roles> {
         self.all_roles_in(db, false).await
     }
-    async fn all_roles_in(&self, db: &roka_core::Reader, out_of_use: bool) -> Result<Roles> {
+    pub(crate) async fn all_roles_in(
+        &self,
+        db: &roka_core::Reader,
+        out_of_use: bool,
+    ) -> Result<Roles> {
         let all: Vec<RoleRow> = db
             .all(
                 "SELECT name, everything, permissions FROM roka_permissions.role WHERE $1 OR disabled_at IS NULL",
@@ -293,9 +307,20 @@ struct RoleRow {
 
 /// Those grants of somebody that end at one moment, or never.
 #[derive(Record)]
-struct Part {
-    until: Option<Timestamp>,
-    grants: Json<Vec<Row>>,
+pub(crate) struct Part {
+    pub(crate) until: Option<Timestamp>,
+    pub(crate) grants: Json<Vec<Row>>,
+}
+
+impl Part {
+    /// Whether it ends no earlier than what ends then (none: never).
+    pub(crate) fn lasts(&self, until: Option<Timestamp>) -> bool {
+        match (self.until, until) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(own), Some(until)) => own >= until,
+        }
+    }
 }
 
 /// The grants and shares of somebody, out of the [`Permissions::columns`].

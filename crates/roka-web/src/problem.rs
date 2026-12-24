@@ -45,6 +45,8 @@ struct Said<'a> {
     permission: &'a str,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     faults: &'a [roka_core::Fault],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    about: &'a [serde_json::Value],
 }
 
 fn said(no: &Refusal) -> Said<'_> {
@@ -53,6 +55,7 @@ fn said(no: &Refusal) -> Said<'_> {
         reason: &no.reason,
         permission: &no.permission,
         faults: &no.faults,
+        about: &no.about,
     }
 }
 

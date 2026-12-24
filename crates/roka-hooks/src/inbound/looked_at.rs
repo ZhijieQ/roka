@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, CallersOf, Choice, Context, Id, Reader, Record, Refusal, Result, Schema, Tx, changed,
-    check,
+    Account, CallersOf, Choice, Context, Id, Pass, PassKind, Passes, Reader, Record, Refusal,
+    Result, Schema, Tx, changed, check,
 };
 use roka_tasks::Enqueue as _;
 use roka_web::{Json, Path, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 use super::{SECRET, Sources, doing::Taking, name_id, opened};
 use crate::MANAGE;
@@ -32,6 +33,10 @@ pub(crate) struct SourceSeen {
     account_id: Option<Id<Account>>,
     /// Why nothing, or not all of it, can be done in the name of that account.
     unfit: Option<Unfit>,
+    /// Who gave the secret, and so has it. None: the system, or nothing is set.
+    set_by: Option<Id<Account>>,
+    /// Who said later, as the account got more than he held who gave the secret, that it stays.
+    vouched_by: Option<Id<Account>>,
     /// The permissions that account has to hold.
     needs: Vec<String>,
     /// Those of them it does not hold.
@@ -46,6 +51,8 @@ pub(crate) struct SourceSeen {
 struct SourceRow {
     name: String,
     account_id: Option<Id<Account>>,
+    set_by: Option<Id<Account>>,
+    vouched_by: Option<Id<Account>>,
     stuck: i64,
     stuck_since: Option<Timestamp>,
 }
@@ -58,7 +65,7 @@ pub(crate) async fn sources(db: Reader) -> Result<Json<Vec<SourceSeen>>> {
     names.sort_unstable();
     let rows: Vec<SourceRow> = db
         .all(
-            "SELECT n.name, s.account_id, r.stuck, r.stuck_since FROM unnest($1::text[]) WITH ORDINALITY AS n (name, nth) LEFT JOIN roka_hooks.source s ON s.name = n.name, LATERAL (SELECT count(*) AS stuck, min(at) AS stuck_since FROM roka_hooks.received WHERE source = n.name AND state = 'stuck') r ORDER BY n.nth",
+            "SELECT n.name, s.account_id, s.set_by, s.vouched_by, r.stuck, r.stuck_since FROM unnest($1::text[]) WITH ORDINALITY AS n (name, nth) LEFT JOIN roka_hooks.source s ON s.name = n.name, LATERAL (SELECT count(*) AS stuck, min(at) AS stuck_since FROM roka_hooks.received WHERE source = n.name AND state = 'stuck') r ORDER BY n.nth",
             &[&names],
         )
         .await?;
@@ -91,6 +98,8 @@ pub(crate) async fn sources(db: Reader) -> Result<Json<Vec<SourceSeen>>> {
             lacks,
             name: row.name,
             account_id: row.account_id,
+            set_by: row.set_by,
+            vouched_by: row.vouched_by,
             unfit,
             stuck: row.stuck,
             stuck_since: row.stuck_since,
@@ -121,7 +130,7 @@ pub(crate) async fn set_source(
         return Err(Refusal::invalid(vec![roka_core::Fault::new("secret", "invalid")]).into());
     }
     tx.shared::<CallersOf>()?
-        .no_more_than_caller(&tx, input.account_id, MANAGE)
+        .may_make_pass(&tx, input.account_id, MANAGE)
         .await?;
     let sealed = tx
         .context()
@@ -134,8 +143,8 @@ pub(crate) async fn set_source(
         )
         .await?;
     tx.execute(
-        "INSERT INTO roka_hooks.source (id, name, account_id, secret) VALUES ($4, $1, $2, $3) ON CONFLICT (name) DO UPDATE SET account_id = $2, secret = $3",
-        &[&name, &input.account_id, &sealed, &name_id(&name)],
+        "INSERT INTO roka_hooks.source (id, name, account_id, secret, set_by) VALUES ($4, $1, $2, $3, $5) ON CONFLICT (name) DO UPDATE SET account_id = $2, secret = $3, set_by = $5, vouched_by = NULL",
+        &[&name, &input.account_id, &sealed, &name_id(&name), &tx.caller().account],
     )
     .await?;
     let named = |id: Id<Account>| Value::from(id.to_string());
@@ -148,6 +157,29 @@ pub(crate) async fn set_source(
     changes["secret"] = Value::Array(vec![Value::Null, Value::Null]);
     tx.note("source", name.as_str());
     tx.note("changes", changes);
+    Ok(())
+}
+
+#[derive(Record)]
+struct There {
+    id: Uuid,
+    name: String,
+    account_id: Id<Account>,
+    by: Option<Id<Account>>,
+}
+
+/// The sources that are set, for whoever asks in whose hands they are.
+pub(crate) async fn there(tx: &Tx, asked: &Passes) -> Result<()> {
+    let sql = "SELECT id, name, account_id, coalesce(vouched_by, set_by) AS by FROM roka_hooks.source WHERE $1::uuid IS NULL OR account_id = $1 ORDER BY name";
+    let all: Vec<There> = tx.all(sql, &[&asked.of]).await?;
+    asked.found(all.into_iter().map(|source| Pass {
+        kind: PassKind::Source,
+        id: source.id,
+        account_id: source.account_id,
+        name: source.name,
+        by: source.by,
+        only: None,
+    }));
     Ok(())
 }
 

@@ -58,6 +58,7 @@ CREATE TABLE roka_accounts.session (
   second        boolean NOT NULL DEFAULT false, -- he showed a second factor, or somebody else vouched for him
   until         timestamptz,              -- of a key or an assistant: when it ends; the others end when unused or old
   created_by    uuid,
+  vouched_by    uuid, -- of a key: who said later, as the account got more than he held who made it, that it stays
   looks_as      uuid REFERENCES roka_accounts.account, -- until then he sees what this one sees, and changes nothing
   looks_until   timestamptz,
   tools         text[],                   -- of an assistant: it reaches these alone

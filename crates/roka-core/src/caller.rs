@@ -200,6 +200,14 @@ pub trait Callers: Send + Sync {
         but: &'a [String],
     ) -> futures_util::future::BoxFuture<'a, crate::Result<bool>>;
 
+    /// Nobody gives the account anything, nor puts anything into a role it has, until this transaction is done: whoever does so then
+    /// finds what was made here for it.
+    fn holds_no_more_meanwhile<'a>(
+        &'a self,
+        db: &'a crate::Tx,
+        account: Id<Account>,
+    ) -> futures_util::future::BoxFuture<'a, crate::Result<()>>;
+
     /// Every person whose account is active who holds this role now, or stands in for one who does by it: each with what he holds by
     /// this role alone, as this transaction sees it.
     fn holders<'a>(
@@ -244,6 +252,17 @@ impl CallersOf {
             None => Ok(()),
             Some(reason) => Err(Refusal::not_allowed(reason, permission.name).into()),
         }
+    }
+
+    /// The same before something is made that lets whoever has it be the account later on ([`crate::Pass`]).
+    pub async fn may_make_pass(
+        &self,
+        tx: &crate::Tx,
+        account: Id<Account>,
+        permission: crate::Permission,
+    ) -> Result<()> {
+        self.0.holds_no_more_meanwhile(tx, account).await?;
+        self.no_more_than_caller(tx, account, permission).await
     }
 
     /// The same of somebody who does not call, at the moment what he gave for the account is used (a link to come in by): false too where

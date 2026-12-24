@@ -8,8 +8,8 @@ use std::sync::Arc;
 use jiff::{SignedDuration, Timestamp};
 use roka_calls::{Outgoing, Refused};
 use roka_core::{
-    Account, Action, Caller, CallersOf, Choice, Context, Due, Fault, Id, Reader, Record, Refusal,
-    Result, Schema, Tx, changed, clear_out, refuse,
+    Account, Action, Caller, CallersOf, Choice, Context, Due, Fault, Id, Pass, PassKind, Passes,
+    Reader, Record, Refusal, Result, Schema, Tx, changed, clear_out, refuse,
 };
 use roka_guard::{Place, Purpose};
 use roka_tasks::Enqueue as _;
@@ -61,9 +61,12 @@ pub(crate) struct HookSeen {
     /// It has failed since then.
     failing_since: Option<Timestamp>,
     created_at: Timestamp,
+    created_by: Id<Account>,
+    /// Who stands for it since: he changed it, or said that it stays as the account got more than he held who made it.
+    vouched_by: Option<Id<Account>>,
 }
 
-const SEEN: &str = "SELECT id, url, kinds, account_id, on_since IS NOT NULL AS active, failing_since, created_at FROM roka_hooks.hook";
+const SEEN: &str = "SELECT id, url, kinds, account_id, on_since IS NOT NULL AS active, failing_since, created_at, created_by, vouched_by FROM roka_hooks.hook";
 
 pub(crate) async fn hooks(db: Reader) -> Result<Json<Vec<HookSeen>>> {
     db.require_everywhere(MANAGE)?;
@@ -124,7 +127,7 @@ async fn fits(tx: &Tx, url: &str, kinds: &[String], account: Id<Account>) -> Res
         return Err(Refusal::invalid(vec![Fault::new(format!("kinds.{nth}"), "unknown")]).into());
     }
     tx.shared::<CallersOf>()?
-        .no_more_than_caller(tx, account, MANAGE)
+        .may_make_pass(tx, account, MANAGE)
         .await
 }
 
@@ -177,8 +180,8 @@ pub(crate) async fn change(
         .await?;
     // It may be right now what kept it from going through: what waits is not made to wait longer.
     tx.execute(
-        "UPDATE roka_hooks.hook SET rests_until = NULL, url = $2, kinds = $3, account_id = $4, on_since = CASE WHEN $5 THEN coalesce(on_since, $6) END, failing_since = CASE WHEN $5 AND on_since IS NOT NULL THEN failing_since END, failures = CASE WHEN $5 AND on_since IS NOT NULL THEN failures ELSE 0 END WHERE id = $1",
-        &[&id, &input.url, &input.kinds, &input.account_id, &input.active, &tx.now()],
+        "UPDATE roka_hooks.hook SET rests_until = NULL, url = $2, kinds = $3, account_id = $4, vouched_by = $7, on_since = CASE WHEN $5 THEN coalesce(on_since, $6) END, failing_since = CASE WHEN $5 AND on_since IS NOT NULL THEN failing_since END, failures = CASE WHEN $5 AND on_since IS NOT NULL THEN failures ELSE 0 END WHERE id = $1",
+        &[&id, &input.url, &input.kinds, &input.account_id, &input.active, &tx.now(), &tx.account()?],
     )
     .await?;
     if input.active && !was.active {
@@ -196,6 +199,29 @@ pub(crate) async fn change(
     tx.about("hook", id);
     noted(&tx, &was.url, Some(&was), Some(&now));
     Ok(Json(now))
+}
+
+#[derive(Record)]
+struct There {
+    id: Uuid,
+    url: String,
+    account_id: Id<Account>,
+    by: Id<Account>,
+}
+
+/// Those that are told now, for whoever asks in whose hands they are: one that is stopped goes on when somebody changes it.
+pub(crate) async fn there(tx: &Tx, asked: &Passes) -> Result<()> {
+    let sql = "SELECT id, url, account_id, coalesce(vouched_by, created_by) AS by FROM roka_hooks.hook WHERE on_since IS NOT NULL AND ($1::uuid IS NULL OR account_id = $1) ORDER BY id";
+    let all: Vec<There> = tx.all(sql, &[&asked.of]).await?;
+    asked.found(all.into_iter().map(|hook| Pass {
+        kind: PassKind::Hook,
+        id: hook.id,
+        account_id: hook.account_id,
+        name: hook.url,
+        by: Some(hook.by),
+        only: None,
+    }));
+    Ok(())
 }
 
 /// Says in the audit which hook it was, and what of it is otherwise than before: it has no history of its own.

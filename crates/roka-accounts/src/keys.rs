@@ -2,13 +2,16 @@
 //! And those a person gives out himself for a script of his own: it does what he may, or a part of it, and nothing that asks that it is
 //! he. Setting a password, or being shut out, ends them with his sessions.
 
+use std::sync::Arc;
+
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{
-    Account, CallersOf, Choice, Fault, Id, Reader, Record, Refusal, Result, Schema, Tx, check,
-    refuse,
+    Account, CallersOf, Choice, Fault, Id, Pass, PassKind, Passes, Reader, Record, Refusal, Result,
+    Schema, Tx, Vouched, check, refuse,
 };
 use roka_web::{Created, Json, Path};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     Accounts, MANAGE_ACCOUNTS,
@@ -29,9 +32,13 @@ pub(crate) struct Key {
     until: Timestamp,
     created_at: Timestamp,
     used_at: Option<Timestamp>,
+    /// Who gave it out. None: the system.
+    created_by: Option<Id<Account>>,
+    /// Who said later, as the account got more than he held who gave it out, that it stays.
+    vouched_by: Option<Id<Account>>,
 }
 
-const COLUMNS: &str = "id, account_id, name, permissions, until, begun_at AS created_at, CASE WHEN seen_at > begun_at THEN seen_at END AS used_at";
+const COLUMNS: &str = "id, account_id, name, permissions, until, begun_at AS created_at, CASE WHEN seen_at > begun_at THEN seen_at END AS used_at, created_by, vouched_by";
 
 pub(crate) async fn keys(db: Reader, Path(account): Path<Id<Account>>) -> Result<Json<Vec<Key>>> {
     db.require_everywhere(MANAGE_ACCOUNTS)?;
@@ -83,10 +90,40 @@ pub(crate) async fn add_key(
     }
     // Whoever has the key holds what the program holds, or a part of it: not more than who gives it. A part is judged by the whole,
     // for what is in it is looked up each time it comes, and may be more tomorrow.
-    callers
-        .no_more_than_caller(&tx, account, MANAGE_ACCOUNTS)
-        .await?;
+    callers.may_make_pass(&tx, account, MANAGE_ACCOUNTS).await?;
     insert(&tx, "program", account, &input).await
+}
+
+#[derive(Record)]
+struct There {
+    id: Uuid,
+    account_id: Id<Account>,
+    name: String,
+    by: Option<Id<Account>>,
+    permissions: Option<Vec<String>>,
+}
+
+/// The keys of programs that let somebody in now, for whoever asks in whose hands they are.
+pub(crate) async fn given(tx: Tx, asked: Arc<Passes>) -> Result<()> {
+    let sql = "SELECT id, account_id, coalesce(name, '') AS name, coalesce(vouched_by, created_by) AS by, permissions FROM roka_accounts.session WHERE kind = 'program' AND until > $1 AND ($2::uuid IS NULL OR account_id = $2) ORDER BY id";
+    let all: Vec<There> = tx.all(sql, &[&tx.now(), &asked.of]).await?;
+    asked.found(all.into_iter().map(|key| Pass {
+        kind: PassKind::Key,
+        id: key.id,
+        account_id: key.account_id,
+        name: key.name,
+        by: key.by,
+        only: key.permissions,
+    }));
+    Ok(())
+}
+
+/// Somebody else stands for these now.
+pub(crate) async fn vouched(tx: Tx, it: Arc<Vouched>) -> Result<()> {
+    let sql =
+        "UPDATE roka_accounts.session SET vouched_by = $2 WHERE id = ANY ($1) AND kind = 'program'";
+    tx.execute(sql, &[&it.ids, &it.by]).await?;
+    Ok(())
 }
 
 /// What is asked for is known, and ends in time.

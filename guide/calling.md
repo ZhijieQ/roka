@@ -86,6 +86,7 @@ At most 200 at once; more, or a field the list does not name, is a 400 `query_in
 | 408, 413, 415 | `body_too_slow`, `body_too_large`, `not_json` | |
 | 409 | `changed_meanwhile` | by somebody else since |
 | 409 | `due_first` | something that was due of the record by now came to nothing just now; it is tried again, so come again a little later (`Retry-After`) |
+| 409 | `passes_of_others` | an account was to get more, and somebody who does not hold that has a key of it, or a webhook or a source that acts as it: `about` lists them (`kind`, `id`, `account_id`, `name`, `by`: who stands for it) |
 | 409 | `already_exists` | a unique constraint, with the field where that is known |
 | 409 | `idempotency_conflict`, `shown_once` | the same key with something else; the secret was given before |
 | 422 | `input_invalid`, `reference_unknown` | see `faults`; it points to what is not there |

@@ -53,9 +53,12 @@ impl Task for Taking {
             return Err(roka_core::refuse("source_unknown"));
         };
         let callers: Arc<CallersOf> = cx.shared()?;
+        let caller = callers.0.caller(&cx, account).await?;
         let caller = Caller {
             way: Way::Program,
-            ..callers.0.caller(&cx, account).await?
+            // Not what it has by standing in for another, no more than a key does.
+            held: caller.held.clone().by_himself(),
+            ..caller
         };
         let received = Received {
             body: opened(&cx, id, kept.body, kept.sealed)?.into(),

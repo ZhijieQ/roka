@@ -55,6 +55,7 @@ mod through;
 mod tokens;
 mod told;
 mod tried;
+mod vouched;
 mod waiting;
 mod ways_in;
 mod weighed;

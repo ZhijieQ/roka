@@ -10,14 +10,17 @@ export class Refused<C extends string = string> extends Error {
   readonly reason: string | undefined;
   readonly permission: string | undefined;
   readonly faults: Fault[];
+  /** Which things it is about, where the code speaks of several: each as the code has it. */
+  readonly about: Record<string, unknown>[];
   readonly trace: string | undefined;
-  constructor(status: number, { code, reason, permission, faults = [], trace }: { code?: string; reason?: string; permission?: string; faults?: Fault[]; trace?: string } = {}) {
+  constructor(status: number, { code, reason, permission, faults = [], about = [], trace }: { code?: string; reason?: string; permission?: string; faults?: Fault[]; about?: Record<string, unknown>[]; trace?: string } = {}) {
     super(code ?? `status ${status}`);
     this.status = status;
     this.code = code as C | undefined;
     this.reason = reason;
     this.permission = permission;
     this.faults = faults;
+    this.about = about;
     this.trace = trace;
   }
 }

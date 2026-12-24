@@ -19,6 +19,9 @@ pub struct Refusal {
     pub permission: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub faults: Vec<Fault>,
+    /// What it is about, where the code speaks of several things: each as the code has it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub about: Vec<Json>,
     /// When it can be asked again.
     #[serde(skip)]
     pub after: Option<Duration>,
@@ -68,6 +71,14 @@ impl Refusal {
     }
     pub fn conflict(code: impl Into<String>) -> Self {
         Self::new(409, code)
+    }
+    /// Which things it is about: whoever is told can do something about each.
+    pub fn about(self, things: impl IntoIterator<Item = impl Serialize>) -> Result<Self> {
+        let each = things.into_iter().map(serde_json::to_value);
+        Ok(Self {
+            about: each.collect::<Result<_, _>>()?,
+            ..self
+        })
     }
     #[must_use]
     pub fn again_in(self, after: Duration) -> Self {
@@ -411,7 +422,8 @@ impl Schema for Refusal {
                 "field": {"type": "string"},
                 "code": {"type": "string"},
                 "given": {"type": "string"}
-            }}}
+            }}},
+            "about": {"type": "array", "description": "Which things it is about, where the code speaks of several.", "items": {"type": "object"}}
         }})
     }
 }

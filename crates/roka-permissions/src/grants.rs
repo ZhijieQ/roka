@@ -13,6 +13,8 @@ use crate::{
     ADMINISTRATOR, MANAGE_GRANTS, MANAGE_ROLES, Permissions,
     pauses::{Of, end_with},
     stand_ins::rights_changed,
+    store::Row,
+    vouching::InOtherHands,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
@@ -26,7 +28,7 @@ pub enum Over {
 #[derive(Clone, Debug, Serialize, Schema, Record)]
 pub(crate) struct GrantRow {
     id: Id<Grant>,
-    account_id: Id<Account>,
+    pub(crate) account_id: Id<Account>,
     role: String,
     scope: Over,
     place_kind: Option<String>,
@@ -51,6 +53,25 @@ pub(crate) struct GrantRow {
 pub(crate) const SEEN: &str = "g.*, EXISTS (SELECT FROM roka_permissions.pause p WHERE p.account_id = g.account_id AND p.ended_at IS NULL AND (p.until IS NULL OR p.until > now()) AND (p.role IS NULL OR (p.role, p.scope) = (g.role, g.scope) AND (p.place_kind, p.place_id) IS NOT DISTINCT FROM (g.place_kind, g.place_id))) AS paused";
 
 impl GrantRow {
+    /// As the database gives what somebody holds.
+    pub(crate) fn row(&self) -> Row {
+        let scope = match self.scope {
+            Over::Everything => "everything",
+            Over::Own => "own",
+            Over::Place => "place",
+        };
+        let place = (self.place_kind.clone(), self.place_id);
+        let role = self.role.clone();
+        (
+            self.id,
+            None,
+            role,
+            scope.to_owned(),
+            place.0,
+            place.1,
+            self.below,
+        )
+    }
     pub(crate) fn of(&self) -> Of {
         Of {
             role: self.role.clone(),
@@ -178,6 +199,10 @@ pub(crate) struct Give {
     begins_at: Option<Timestamp>,
     /// Till when it counts; for good where nothing is said.
     until: Option<Timestamp>,
+    /// Keys, webhooks and sources of the account, by their ids, which stay though who made them does not hold all this: the giver
+    /// has seen them (`passes_of_others`), and stands for them from now on.
+    #[check(items = ..=1000)]
+    vouches_for: Option<Vec<Uuid>>,
 }
 
 #[derive(Record)]
@@ -401,7 +426,13 @@ pub(crate) async fn give(tx: Tx, Json(input): Json<Give>) -> Result<Created<Gran
         begins_at: input.begins_at,
         until: input.until,
     };
-    let grant = given_to(&tx, input.account_id, &given).await?;
+    let grant = given_to(
+        &tx,
+        input.account_id,
+        &given,
+        &input.vouches_for.unwrap_or_default(),
+    )
+    .await?;
     tx.about("account", input.account_id);
     Ok(Created(grant))
 }
@@ -410,10 +441,15 @@ pub(crate) async fn give(tx: Tx, Json(input): Json<Give>) -> Result<Created<Gran
 /// where he may not give it, or has not shown lately that it is he.
 pub async fn give_as_caller(tx: &Tx, account: Id<Account>, given: &Given) -> Result<()> {
     tx.confirmed()?;
-    given_to(tx, account, given).await.map(drop)
+    given_to(tx, account, given, &[]).await.map(drop)
 }
 
-async fn given_to(tx: &Tx, account: Id<Account>, input: &Given) -> Result<GrantRow> {
+async fn given_to(
+    tx: &Tx,
+    account: Id<Account>,
+    input: &Given,
+    vouches_for: &[Uuid],
+) -> Result<GrantRow> {
     let place = input.place_kind.as_deref().zip(input.place_id);
     let below = input.below.unwrap_or(true);
     check(below || input.scope == Over::Place, "place_missing")?;
@@ -460,6 +496,7 @@ async fn given_to(tx: &Tx, account: Id<Account>, input: &Given) -> Result<GrantR
             .await?;
         check(!has, "held_already")?;
     }
+    let in_other_hands = InOtherHands::of(tx, account).await?;
     let grant = put(
         tx,
         account,
@@ -469,6 +506,7 @@ async fn given_to(tx: &Tx, account: Id<Account>, input: &Given) -> Result<GrantR
         },
     )
     .await?;
+    in_other_hands.weigh(tx, &grant, vouches_for).await?;
     tx.note("grant", serde_json::to_value(&grant)?);
     rights_changed(tx, account).await?;
     Ok(grant)

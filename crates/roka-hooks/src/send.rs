@@ -174,9 +174,12 @@ async fn some(job: &Job, hook: Id<Hook>) -> Result<bool> {
 /// What the account of the hook sees of it, and how the rest went: it is not told.
 async fn seen(cx: &Context, hook: &On, due: Vec<Due>) -> Result<(Vec<Due>, Vec<Went>)> {
     let callers: Arc<CallersOf> = cx.shared()?;
+    let caller = callers.0.caller(cx, hook.account_id).await?;
     let caller = Caller {
         way: roka_core::Way::Program,
-        ..callers.0.caller(cx, hook.account_id).await?
+        // Not what it has by standing in for another, no more than a key does.
+        held: caller.held.clone().by_himself(),
+        ..caller
     };
     // Nothing is told in the name of an account that is shut, whatever it holds.
     let shut = caller.shut;

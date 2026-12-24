@@ -11,6 +11,7 @@ mod shares;
 mod stand_ins;
 mod store;
 mod then;
+mod vouching;
 
 pub use grants::{Given, Over, give_as_caller};
 pub use pauses::Pause;
@@ -25,8 +26,8 @@ use std::{sync::Arc, time::Duration};
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, Caller, Context, Departure, Due, Id, Leaves, Permission, Reader, Record, Resource,
-    Result, Returns, Role, Round, Rule, Tx,
+    Account, Caller, Context, Departure, Due, Id, Leaves, Passes, Permission, Reader, Record,
+    Resource, Result, Returns, Role, Round, Rule, Tx, Vouched,
 };
 
 /// One whom a rule might let, with what he holds: [`Permissions::columns`] read in the caller's transaction.
@@ -201,6 +202,7 @@ pub const GIVING: &[&str] = &[
     "account_unknown",
     "held_already",
     "last_administrator",
+    "passes_of_others",
     "place_missing",
     "place_not_wanted",
     "place_unknown",
@@ -225,6 +227,8 @@ pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations
 /// The routes to manage roles, grants and shares.
 pub fn module() -> Module {
     Module::new("permissions")
+        .tells::<Passes>()
+        .tells::<Vouched>()
         .hears(|tx: Tx, left: Arc<Leaves>| async move {
             // The last who may do everything stays.
             Permissions::may_go(&tx, left.account).await?;
@@ -247,7 +251,11 @@ pub fn module() -> Module {
                 .refuses(&["permission_unknown", "role_exists", "role_name_invalid"])
                 .confirmed(),
             put("/api/roles/{name}", MANAGE_ROLES, roles::change_role)
-                .refuses(&["administrator_stays", "permission_unknown"])
+                .refuses(&[
+                    "administrator_stays",
+                    "passes_of_others",
+                    "permission_unknown",
+                ])
                 .confirmed(),
             get("/api/grants", MANAGE_GRANTS, grants::grants),
             post("/api/grants", MANAGE_GRANTS, grants::give)

@@ -14,6 +14,7 @@ CREATE TABLE roka_hooks.hook (
   failures      integer NOT NULL DEFAULT 0, -- tries that failed since then
   rests_until   timestamptz,    -- until when none is sent, for the other side is down
   created_by    uuid NOT NULL,
+  vouched_by    uuid, -- who stands for it since: he changed it, or knew of it as the account got more
   created_at    timestamptz NOT NULL,
   CHECK ((older IS NULL) = (older_until IS NULL))
 );
@@ -53,7 +54,9 @@ CREATE TABLE roka_hooks.source (
   id         uuid PRIMARY KEY, -- worked out of the name: what is sealed is bound to it
   name       text NOT NULL UNIQUE,
   account_id uuid NOT NULL,
-  secret     bytea NOT NULL -- sealed
+  secret     bytea NOT NULL, -- sealed
+  set_by     uuid,           -- who gave the secret, and so has it
+  vouched_by uuid            -- who stands for it since, as the account got more
 );
 
 -- What another system sent, as it came, once it was seen to be from it: done by a task, and left for a person where it cannot be.

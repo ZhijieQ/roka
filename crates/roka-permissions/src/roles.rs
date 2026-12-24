@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     ADMINISTRATOR, MANAGE_GRANTS, MANAGE_ROLES, Permissions, grants::held_for_good,
-    store::changed_roles,
+    store::changed_roles, vouching::weigh_role,
 };
 
 #[derive(Serialize, Schema)]
@@ -232,6 +232,10 @@ pub(crate) struct ChangedRole {
     permissions: Vec<String>,
     /// Nobody holds anything by it any more; who had it has it again when this is taken back.
     disabled: bool,
+    /// Keys, webhooks and sources, by their ids, of accounts that have the role, which stay though who made them does not hold what is
+    /// put in: whoever puts it in has seen them (`passes_of_others`), and stands for them from now on.
+    #[check(items = ..=1000)]
+    vouches_for: Option<Vec<Uuid>>,
 }
 
 pub(crate) async fn change_role(
@@ -252,6 +256,9 @@ pub(crate) async fn change_role(
     let had = had.filter(|name| !comes_back || all.find(name).is_none());
     let had: Vec<&String> = had.collect();
     may_put_in(&tx, &all, &had, &input.permissions).await?;
+    let put_in = input.permissions.iter();
+    let put_in = put_in.filter(|name| !before.permissions.contains(name));
+    let put_in = put_in.cloned().collect();
     // Whoever saves it has seen what the program has in it by now.
     let own = all.roles.iter().find(|r| r.name == name);
     let offered: Vec<&str> = own
@@ -286,6 +293,13 @@ pub(crate) async fn change_role(
             ),
         ]),
     );
+    weigh_role(
+        &tx,
+        &role.name,
+        put_in,
+        &input.vouches_for.unwrap_or_default(),
+    )
+    .await?;
     kept(&tx, &role.name).await?;
     tx.with_commit(changed_roles);
     tx.changed(Topic::new(RIGHTS_CHANGED));

@@ -1323,6 +1323,8 @@ async fn a_report_reads_the_database_itself_where_its_copy_does_not_answer() {
 async fn what_is_kept_of_a_store_is_another_as_soon_as_a_product_is() {
     let app = shop().await;
     let (manager, store, product) = open_store(&app, "manager@example.com", 1).await;
+    // That its product was added is heard a moment later, and has what is kept of the store forgotten: before it is kept.
+    app.hears(&app).await;
     let page = format!("/api/stores/{store}");
     assert_eq!(app.anyone().get(&page).await.ok()["products"], 1);
     // Kept: the database is not asked again.

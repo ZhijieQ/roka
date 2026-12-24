@@ -168,6 +168,14 @@ impl roka_core::Callers for Holders {
         Box::pin(self.0.lasts_as_long(db, other, one, but))
     }
 
+    fn holds_no_more_meanwhile<'a>(
+        &'a self,
+        tx: &'a roka_core::Tx,
+        account: roka_core::Id<roka_core::Account>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(Permissions::holds_no_more_meanwhile(tx, account))
+    }
+
     fn holders<'a>(
         &'a self,
         db: &'a roka_core::Reader,

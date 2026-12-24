@@ -28,7 +28,7 @@ pub use self::sources::Sources;
 pub(crate) use self::{
     arrive::{described, forget_old, router},
     doing::{Taking, Telling},
-    looked_at::{again, let_go, received, set_source, sources, stuck},
+    looked_at::{again, let_go, received, set_source, sources, stuck, there},
 };
 use crate::sign;
 

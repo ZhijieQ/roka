@@ -26,6 +26,7 @@ mod once;
 mod operation;
 mod owing;
 mod params;
+mod pass;
 mod permission;
 mod places;
 mod record;
@@ -64,6 +65,7 @@ pub use once::Once;
 pub use operation::{Can, Opened, Operation};
 pub use owing::{Owed, Owing};
 pub use params::Params;
+pub use pass::{Pass, PassKind, Passes, Vouched};
 pub use permission::{
     Access, ByRight, Grant, Held, HeldIn, PUBLIC, Permission, Place, PlaceAt, Reach, Role, RoleAt,
     RoleNow, SIGNED_IN, Scope, StandsFor,

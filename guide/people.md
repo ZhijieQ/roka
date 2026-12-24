@@ -38,6 +38,23 @@ As the caller would, and only as far as he may: `roka::permissions::give_as_call
 given again it takes the place of what was there. Given by somebody it may begin later (`begins_at`) and end (`until`): it counts from the moment and to
 the moment, and what is open is answered again then.
 
+## Keys of it that others have
+
+Whoever made a key for a program while it held little would have by it what the program is given later. So each key, webhook and source of an account
+has somebody who stands for it: who made it, or who said since that it stays. When the account is given more by hand (`POST /api/grants`, a permission
+put into a role it has), each of these people has to hold that himself, for as long; else it is a 409 `passes_of_others`. Two ways on:
+
+- Make it anew: take the key away and give another, change the webhook, set the source again.
+- Send the same with `vouches_for`, the `id` of each in `about`: it stays, and whoever sent this stands for it from then on. The audit has it (`vouched`).
+
+```json
+{"account_id": "…", "role": "manager", "scope": "everything", "vouches_for": ["…"]}
+```
+
+Nothing is weighed as they are used: a key goes on working when who made it holds less, or is shut out. What code gives (`tx.grant`) is not weighed either.
+`give_as_caller` is, and has no way to say that one stays: that is done at `/api/grants`.
+A module of yours that hands out something of the kind answers `Passes`, and hears `Vouched`.
+
 ## Holding back for a time
 
 ```rust
@@ -76,7 +93,7 @@ For that time the deputy may do beside his own what the other may by these roles
   `may(REFUND).and(not(owned()))` lets nobody pass his own by standing in, nor that of the other.
 - `tx.by_right(id).of` says after `lock` for whom this was done, none where by his own right. The audit and the history have it by themselves: `account_id` by whose right, `acting_id` who did it.
 - What must be his own right: `by_himself(rule)`, `db.caller().own_reach(REFUND)`.
-- Keys, assistants and who looks as another have nothing of it. It hands on nothing: no grant, no share, no standing in for him in turn.
+- Keys, webhooks, sources, assistants and who looks as another have nothing of it. It hands on nothing: no grant, no share, no standing in for him in turn.
 
 ## Accounts by code
 
