@@ -37,7 +37,7 @@ fn shelves() -> Module {
     Module::new("shelves")
         .tells::<Shelved>()
         .asks::<HowMany>()
-        .routes([post("/api/shelves", SIGNED_IN, shelve).refuses(&["not_beside_food"])])
+        .routes([post("/api/shelves", SIGNED_IN, shelve)])
 }
 
 fn counts() -> Module {
@@ -61,6 +61,7 @@ async fn how_many(db: Reader, asked: Arc<HowMany>) -> Result<i64> {
 fn guards() -> Module {
     Module::new("guards")
         .hears(|_: Tx, it: Arc<Shelved>| async move { check(it.name != "acid", "not_beside_food") })
+        .refuses(&["not_beside_food"])
 }
 
 fn system() -> App {

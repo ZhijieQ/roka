@@ -17,6 +17,7 @@ pub(crate) const GENERAL: &[&str] = &[
     "cross_site",
     "cursor_invalid",
     "database_away",
+    "due_first",
     "export_too_large",
     "idempotency_conflict",
     "idempotency_key_invalid",
@@ -55,6 +56,9 @@ impl Endpoint {
             && ids
                 .filter_map(|name| self.kind_at(kinds, name))
                 .any(|kind| kind.version.is_some());
+        if !self.reads() {
+            self.goes_on = kinds.refused_beside().collect();
+        }
         self.options.refuses.sort_unstable();
         self.options.refuses.dedup();
         let described = &mut self.described;
@@ -95,7 +99,10 @@ impl Endpoint {
             return error;
         };
         let code = no.code.as_ref();
-        if GENERAL.contains(&code) || self.options.refuses.contains(&code) {
+        if [GENERAL, &self.options.refuses, &self.goes_on]
+            .iter()
+            .any(|codes| codes.contains(&code))
+        {
             return error;
         }
         let why = format!(

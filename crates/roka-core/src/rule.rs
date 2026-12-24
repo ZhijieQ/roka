@@ -1,13 +1,13 @@
 //! What is to be seen of each kind of data, said once: the same rule opens one, finds many, and counts them.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    Account, Caller, Column, Field, Id, Params, Part, Permission, Place, Record, Which,
-    record::Ordered,
+    Account, Caller, Column, Field, Held, Id, Params, Part, Permission, Place, Reach, Record,
+    StandsFor, Which, record::Ordered,
 };
 
 /// A table of which each row is something by itself, with an `id`: it is opened, locked, listed and shared by its rule.
@@ -124,6 +124,8 @@ pub struct Rule<T> {
     /// The columns of other tables it looks rows up by (table, column): each needs an index that begins with it, which the
     /// program looks for when it starts.
     searched: Vec<(&'static str, &'static str)>,
+    /// What it asks of the rows of other tables (table, column): by an index of one of these those few are found it holds for.
+    found: Vec<(&'static str, &'static str)>,
     /// The columns of this kind it looks at: what has to be kept of one that goes for the rule to be asked of it afterwards.
     reads: Vec<&'static str>,
     /// A mistake in how it was made (it comes back to itself through [`through`]): it lets nobody, and the program does not
@@ -139,6 +141,62 @@ pub struct Asked<'a> {
     pub params: &'a mut Params,
     /// What stands before each column: `` or `orders.`.
     pub prefix: &'a str,
+    /// It is asked whether the caller may as this one, for whom he stands in; none: by what is his own.
+    pub(crate) turn: Option<&'a StandsFor>,
+    /// It stands within a [`not`]: what is so of either of the two is asked, for neither is it to be so.
+    pub(crate) denied: bool,
+}
+
+impl<'a> Asked<'a> {
+    /// The same asked further within, with other columns before it or other parameters.
+    fn within<'b>(&'b mut self, prefix: &'b str) -> Asked<'b>
+    where
+        'a: 'b,
+    {
+        Asked {
+            caller: self.caller,
+            now: self.now,
+            params: &mut *self.params,
+            prefix,
+            turn: self.turn,
+            denied: self.denied,
+        }
+    }
+    /// What is held by whoever's right this is about: the caller's own, or that of the one he does it as.
+    fn held(&self) -> &'a Held {
+        self.turn.map_or(&self.caller.held, |one| &one.held)
+    }
+    /// How far a permission goes for whoever's right this is about: a condition of one's own asks this, not the caller, for it is asked
+    /// again for each of those he stands in for.
+    pub fn reach(&self, permission: Permission) -> Arc<Reach> {
+        match self.turn {
+            Some(one) => one.held.reach(permission.name),
+            None => self.caller.own_reach(permission),
+        }
+    }
+    /// Whom he does it as, where it is not by what is his own.
+    pub fn as_whom(&self) -> Option<Id<Account>> {
+        self.turn.map(|one| one.account)
+    }
+    /// It is the caller, by this column. What he may do as another is not what is his own; but where it must not be himself, it
+    /// must not be the other either.
+    fn is_he(&mut self, column: &str) -> String {
+        let Some(me) = self.caller.account else {
+            return NO.to_owned();
+        };
+        let prefix = self.prefix;
+        match self.turn {
+            Some(_) if !self.denied => NO.to_owned(),
+            Some(one) => {
+                let both = self.params.add(vec![me, one.account]);
+                format!("{prefix}{column} = ANY ({both})")
+            }
+            None => {
+                let me = self.params.add(me);
+                format!("{prefix}{column} = {me}")
+            }
+        }
+    }
 }
 
 impl<T> Rule<T> {
@@ -163,6 +221,7 @@ impl<T> Rule<T> {
             needs,
             via: Vec::new(),
             searched: Vec::new(),
+            found: Vec::new(),
             reads: Vec::new(),
             broken: None,
             of: std::marker::PhantomData,
@@ -182,9 +241,60 @@ impl<T> Rule<T> {
         self.searched.extend(columns);
         self
     }
+    /// Of one written in SQL ([`Rule::new`]): it finds rows of this table by this column, which needs an index that begins with it.
+    #[must_use]
+    pub fn looks_up(mut self, table: &'static str, column: &'static str) -> Self {
+        self.found.push((table, column));
+        self.searching([(table, column)])
+    }
     /// The condition, to stand behind WHERE.
     pub fn sql(&self, asked: &mut Asked<'_>) -> String {
         (self.says)(asked)
+    }
+    /// It asks for no right.
+    pub(crate) fn is_open(&self) -> bool {
+        self.needs.is_empty() && self.via.is_empty()
+    }
+    /// Whose rights it is asked by, one after the other: the caller's own, and where it asks for any, those of each he stands in for.
+    pub(crate) fn turns<'a>(
+        &self,
+        caller: &'a Caller,
+    ) -> impl Iterator<Item = Option<&'a StandsFor>> + use<'a, T> {
+        let others = if self.is_open() {
+            &[]
+        } else {
+            caller.held.stands_for()
+        };
+        std::iter::once(None).chain(others.iter().map(Some))
+    }
+    /// The condition in SQL for whoever calls: by what is his own, or as one he stands in for.
+    pub(crate) fn said(
+        &self,
+        (caller, now): (&Caller, Timestamp),
+        prefix: &str,
+        params: &mut Params,
+    ) -> String {
+        let turns = self.turns(caller).map(|turn| {
+            move |params: &mut Params| self.said_in(turn, (caller, now), prefix, params)
+        });
+        either(turns, (" OR ", YES, NO), params)
+    }
+    /// The same by the rights of one of them.
+    pub(crate) fn said_in(
+        &self,
+        turn: Option<&StandsFor>,
+        (caller, now): (&Caller, Timestamp),
+        prefix: &str,
+        params: &mut Params,
+    ) -> String {
+        self.sql(&mut Asked {
+            caller,
+            now,
+            params,
+            prefix,
+            turn,
+            denied: false,
+        })
     }
     /// The permissions over this kind it asks: what a route weighs, what may be shared, what a module holds.
     pub fn permissions(&self) -> &[Permission] {
@@ -202,6 +312,10 @@ impl<T> Rule<T> {
     /// The columns of other tables it looks rows up by: (table, column).
     pub fn searched(&self) -> &[(&'static str, &'static str)] {
         &self.searched
+    }
+    /// What it asks of the rows of other tables: (table, column).
+    pub(crate) fn found(&self) -> &[(&'static str, &'static str)] {
+        &self.found
     }
     /// The columns of this kind it looks at, each once.
     pub(crate) fn reads(&self) -> &[&'static str] {
@@ -242,6 +356,33 @@ impl<T> Rule<T> {
 pub(crate) const YES: &str = "true";
 pub(crate) const NO: &str = "false";
 
+/// These conditions put together by a word. What decides it alone needs nothing of the others: their parameters are not given, or
+/// the statement would have more than it says.
+fn either(
+    all: impl Iterator<Item = impl FnOnce(&mut Params) -> String>,
+    (word, decides, nothing): (&str, &str, &str),
+    params: &mut Params,
+) -> String {
+    let (mut parts, mut kept) = (Vec::new(), params.behind_these());
+    for says in all {
+        let mut one = kept.behind_these();
+        let part = says(&mut one);
+        if part == decides {
+            return part;
+        }
+        if part != nothing {
+            parts.push(part);
+            kept.append(one);
+        }
+    }
+    params.append(kept);
+    match parts.len() {
+        0 => nothing.to_owned(),
+        1 => parts.remove(0),
+        _ => format!("({})", parts.join(word)),
+    }
+}
+
 fn joined<T: 'static>(
     rules: impl IntoIterator<Item = Rule<T>>,
     (word, decides, nothing): (&'static str, &'static str, &'static str),
@@ -256,6 +397,9 @@ fn joined<T: 'static>(
     // The same column looked up by two of them wants one index.
     searched.sort_unstable();
     searched.dedup();
+    let mut found: Vec<_> = rules.iter().flat_map(|r| r.found.iter().copied()).collect();
+    found.sort_unstable();
+    found.dedup();
     let mut reads: Vec<_> = rules.iter().flat_map(|r| r.reads.iter().copied()).collect();
     reads.sort_unstable();
     reads.dedup();
@@ -264,34 +408,25 @@ fn joined<T: 'static>(
         return broken(said);
     }
     let mut joined = Rule::made(needs, move |asked| {
-        // What decides it alone needs nothing of the others: their parameters are not given, or the statement would have more than it
-        // says.
-        let (mut parts, mut kept) = (Vec::new(), asked.params.behind_these());
-        for rule in &rules {
-            let mut one = kept.behind_these();
-            let part = rule.sql(&mut Asked {
-                caller: asked.caller,
-                now: asked.now,
-                params: &mut one,
-                prefix: asked.prefix,
-            });
-            if part == decides {
-                return part;
+        let (caller, now, prefix) = (asked.caller, asked.now, asked.prefix);
+        let (turn, denied) = (asked.turn, asked.denied);
+        let each = rules.iter().map(|rule| {
+            move |params: &mut Params| {
+                rule.sql(&mut Asked {
+                    caller,
+                    now,
+                    params,
+                    prefix,
+                    turn,
+                    denied,
+                })
             }
-            if part != nothing {
-                parts.push(part);
-                kept.append(one);
-            }
-        }
-        asked.params.append(kept);
-        match parts.len() {
-            0 => nothing.to_owned(),
-            1 => parts.remove(0),
-            _ => format!("({})", parts.join(word)),
-        }
+        });
+        either(each, (word, decides, nothing), asked.params)
     });
     joined.via = via;
     joined.searched = searched;
+    joined.found = found;
     joined.reads = reads;
     joined
 }
@@ -312,19 +447,25 @@ pub fn nobody<T>() -> Rule<T> {
 }
 
 /// It does not hold: also where it cannot be told, for a field that is empty is not what it was compared with. A permission in
-/// it is none over the record.
+/// it is none over the record. That it is not the caller's own means for one who stands in for another that it is the own of neither.
 pub fn not<T: 'static>(rule: Rule<T>) -> Rule<T> {
     if let Some(said) = rule.broken {
         return broken(said);
     }
-    let (searched, reads) = (rule.searched, rule.reads);
+    let (searched, found, reads) = (rule.searched, rule.found, rule.reads);
     let says = rule.says;
-    let mut other = Rule::plain(move |asked| match says(asked).as_str() {
-        YES => NO.to_owned(),
-        NO => YES.to_owned(),
-        said => format!("({said}) IS NOT TRUE"),
+    let mut other = Rule::plain(move |asked| {
+        asked.denied = !asked.denied;
+        let said = says(asked);
+        asked.denied = !asked.denied;
+        match said.as_str() {
+            YES => NO.to_owned(),
+            NO => YES.to_owned(),
+            said => format!("({said}) IS NOT TRUE"),
+        }
     });
     other.searched = searched;
+    other.found = found;
     other.reads = reads;
     other
 }
@@ -336,8 +477,20 @@ pub fn having<P: Part>(rule: Rule<P>) -> Rule<P::Of> {
     in_rows("id", rule, alias, P::OF, P::TABLE).searching([(P::TABLE, P::OF)])
 }
 
-/// What `mine` names is the `theirs` of one of the rows of another table that the rule lets: one condition, a subquery. What lets
-/// one see those rows is no permission over this kind.
+/// One of the `O` whose `column` names it is so (an order with a payment that came in), whoever may see that one: for a condition on
+/// how things stand ([`crate::Whenever`], [`crate::Operation`]). Who sees what by another kind is said by [`through`]. `column` needs an
+/// index that begins with it: the program will not start without one.
+pub fn named_by<T: Resource, O: Resource, V: Into<Option<Uuid>>>(
+    column: Column<O, V>,
+    rule: Rule<O>,
+) -> Rule<T> {
+    let alias = format!("named_by_{}", O::NAME);
+    in_rows("id", rule, alias, column.name, O::TABLE).searching([(O::TABLE, column.name)])
+}
+
+/// What `mine` names is the `theirs` of one of the rows of another table that the rule lets: one condition, a subquery. Asked as
+/// EXISTS: beside others by OR, the database then goes row by row or finds all of them first, whichever is less, and by itself it
+/// begins with the few it finds; of IN it does neither. What lets one see those rows is no permission over this kind.
 fn in_rows<T, O>(
     mine: &'static str,
     rule: Rule<O>,
@@ -350,52 +503,70 @@ fn in_rows<T, O>(
     }
     let says = rule.says;
     let mut seen = Rule::plain(move |asked| {
+        // One within one of the same name would mean itself by both.
+        let alias = if asked.prefix.strip_suffix('.') == Some(&alias) {
+            format!("{alias}_within")
+        } else {
+            alias.clone()
+        };
         let prefix = format!("{alias}.");
-        let inner = says(&mut Asked {
-            caller: asked.caller,
-            now: asked.now,
-            params: asked.params,
-            prefix: &prefix,
-        });
+        let of = asked.prefix;
+        let inner = says(&mut asked.within(&prefix));
         if inner == NO {
             return inner;
         }
-        let of = asked.prefix;
-        format!("{of}{mine} IN (SELECT {alias}.{theirs} FROM {table} AS {alias} WHERE {inner})")
+        format!(
+            "EXISTS (SELECT FROM {table} AS {alias} WHERE {alias}.{theirs} = {of}{mine} AND {inner})"
+        )
     });
     seen.via = [rule.needs, rule.via].concat();
     seen.searched = rule.searched;
+    seen.found = rule.found;
+    seen.found
+        .extend(rule.reads.iter().map(|column| (table, *column)));
     seen
 }
 
 /// It is the caller's own.
 pub fn owned<T: Resource>() -> Rule<T> {
-    Rule::plain(|asked| own(T::owner(), asked)).reading(T::owner().map(|owner| owner.name))
+    Rule::plain(|asked| match T::owner() {
+        Some(owner) => asked.is_he(owner.name),
+        None => NO.to_owned(),
+    })
+    .reading(T::owner().map(|owner| owner.name))
 }
-fn own<T>(owner: Option<OwnerColumn<T>>, asked: &mut Asked<'_>) -> String {
-    match (owner, asked.caller.account) {
-        (Some(owner), Some(me)) => {
-            let me = asked.params.add(me);
-            format!("{}{} = {me}", asked.prefix, owner.name)
-        }
-        (None, _) | (_, None) => NO.to_owned(),
+
+/// It holds by what is the caller's own, not by standing in for somebody: for what nobody is to do as another, such as giving a third
+/// a right.
+pub fn by_himself<T: 'static>(rule: Rule<T>) -> Rule<T> {
+    let says = rule.says;
+    Rule {
+        says: Box::new(move |asked| match asked.turn {
+            None => says(asked),
+            Some(_) => NO.to_owned(),
+        }),
+        ..rule
     }
 }
 
 /// The caller holds the permission over it: over everything, over what is his own, in one of its places, or over this one
-/// because it was shared with him. The system may do all.
+/// because it was shared with him; or somebody he stands in for does, by the roles that are for him. The system may do all.
 pub fn may<T: Resource>(permission: Permission) -> Rule<T> {
     Rule::made(vec![permission], move |asked| {
         if asked.caller.is_system() {
             return YES.to_owned();
         }
-        let reach = asked.caller.held.reach(permission.name);
+        let reach = asked.reach(permission);
         if reach.everything {
             return YES.to_owned();
         }
         let mut parts = Vec::new();
-        if reach.own && T::owner().is_some() {
-            parts.push(own(T::owner(), asked));
+        if reach.own
+            && let Some(owner) = T::owner()
+            && let Some(whose) = asked.as_whom().or(asked.caller.account)
+        {
+            let whose = asked.params.add(whose);
+            parts.push(format!("{}{} = {whose}", asked.prefix, owner.name));
         }
         for at in T::places() {
             if let Some(ids) = reach.places.get(at.place.name) {
@@ -405,7 +576,7 @@ pub fn may<T: Resource>(permission: Permission) -> Rule<T> {
         }
         // Most have nothing shared with them for this: nothing is asked of the shares then.
         if T::SHAREABLE
-            && asked.caller.held.shared(permission.name)
+            && asked.held().shared(permission.name)
             && let Some(me) = asked.caller.account
         {
             let (me, now) = (asked.params.add(me), asked.params.add(asked.now));
@@ -415,7 +586,6 @@ pub fn may<T: Resource>(permission: Permission) -> Rule<T> {
                 asked.prefix
             ));
         }
-        parts.retain(|part| part != NO);
         match parts.len() {
             0 => NO.to_owned(),
             1 => parts.remove(0),
@@ -431,7 +601,7 @@ pub fn may<T: Resource>(permission: Permission) -> Rule<T> {
 /// permission over it: nobody shares it by it. The system may do all.
 pub fn may_anywhere<T>(permission: Permission) -> Rule<T> {
     let mut rule = Rule::plain(move |asked| {
-        let may = asked.caller.is_system() || asked.caller.held.has(permission.name);
+        let may = asked.caller.is_system() || asked.held().has(permission.name);
         if may { YES } else { NO }.to_owned()
     });
     rule.via.push(permission);
@@ -540,14 +710,7 @@ impl<T, V> Column<T, V> {
         V: Into<Option<Id<Account>>>,
     {
         let name = self.name;
-        Rule::plain(move |asked| match asked.caller.account {
-            None => NO.to_owned(),
-            Some(me) => {
-                let me = asked.params.add(me);
-                format!("{}{name} = {me}", asked.prefix)
-            }
-        })
-        .reading([name])
+        Rule::plain(move |asked| asked.is_he(name)).reading([name])
     }
 }
 

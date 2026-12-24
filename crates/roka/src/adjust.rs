@@ -207,7 +207,9 @@ async fn expire_audit(due: roka_core::Due) -> Result<()> {
             .query_one("SELECT roka.expire_audit($1, 1000)", &[&before])
             .await?;
         if row.try_get::<_, i64>(0)? == 0 {
-            return Ok(());
+            break;
         }
     }
+    drop(pool);
+    roka_permissions::Permissions::forget_before(cx, before).await
 }

@@ -199,6 +199,45 @@ async fn numbered(tx: Tx, Json(input): Json<Numbered>) -> Result<Created<Owned>>
     Ok(Created(it))
 }
 
+/// Numbers one that was there before, and says at once by what; fails after it, or hangs, when asked to.
+async fn number_now(
+    tx: Tx,
+    Path(id): Path<Id<Owned>>,
+    Json(input): Json<NumberNow>,
+) -> Result<Json<i64>> {
+    let mut it: Owned = tx.lock(id, anyone()).await?;
+    let n = tx.gapless_number_now("owned.number", input.segment).await?;
+    it.number = Some(n);
+    tx.save(&mut it).await?;
+    if input.then == "hang" {
+        std::future::pending::<()>().await;
+    }
+    check(input.then != "fail", "asked_to_fail")?;
+    Ok(Json(n))
+}
+
+#[derive(Deserialize, Schema)]
+struct NumberNow {
+    segment: String,
+    then: String,
+}
+
+/// Makes one that is numbered with the commit, after one that was numbered at once.
+async fn both_ways(tx: Tx, Path(id): Path<Id<Owned>>) -> Result<Json<i64>> {
+    let mut it: Owned = tx.lock(id, anyone()).await?;
+    let made = Owned {
+        id: tx.new_id(),
+        account_id: tx.account()?,
+        number: None,
+    };
+    tx.insert(&made).await?;
+    tx.gapless_number(made.id, Owned::number, "owned.number", "both")?;
+    let n = tx.gapless_number_now("owned.number", "both").await?;
+    it.number = Some(n);
+    tx.save(&mut it).await?;
+    Ok(Json(n))
+}
+
 /// The same, of one this transaction did not make.
 async fn renumber(tx: Tx, Path(id): Path<Id<Owned>>) -> Result<()> {
     let it: Owned = tx.lock(id, anyone()).await?;
@@ -306,6 +345,9 @@ fn parcels() -> App {
                     post("/api/owned/few", SIGNED_IN, own_few).refuses(&["too_many"]),
                     post("/api/owned/numbered", SIGNED_IN, numbered).refuses(&["asked_to_fail"]),
                     post("/api/owned/{id}/renumber", SIGNED_IN, renumber),
+                    post("/api/owned/{id}/number-now", SIGNED_IN, number_now)
+                        .refuses(&["asked_to_fail"]),
+                    post("/api/owned/{id}/both-ways", SIGNED_IN, both_ways),
                     post("/api/owned/made-and-gone", SIGNED_IN, made_and_gone),
                     post("/api/owned/twice", SIGNED_IN, twice),
                     post("/api/owned/made-and-wiped", SIGNED_IN, made_and_wiped),
@@ -629,4 +671,122 @@ async fn parts_put_in_need_the_lock_and_stand_in_the_audit() {
         )
         .await;
     assert_eq!(said, [json!("more")]);
+}
+
+/// Numbers, at once, one of this somebody.
+async fn now(who: &roka_testing::Client, segment: &str, then: &str) -> roka_testing::Answer {
+    let it = who.post("/api/owned", json!({})).await.ok();
+    let at = format!("/api/owned/{}/number-now", it["id"].as_str().unwrap());
+    who.post(&at, json!({"segment": segment, "then": then}))
+        .await
+}
+
+#[tokio::test]
+async fn a_gapless_number_had_at_once_is_the_next_and_one_not_kept_comes_again() {
+    let app = TestApp::start(parcels(), &[]).await;
+    let ann = app.person("ann").await;
+    assert_eq!(now(&ann, "a", "").await.ok(), json!(1));
+    now(&ann, "a", "fail").await.refused(422, "asked_to_fail");
+    assert_eq!(now(&ann, "a", "").await.ok(), json!(2));
+    assert_eq!(now(&ann, "b", "").await.ok(), json!(1));
+    // With one that is numbered by the commit: this one is had first, the other goes on after it.
+    let it = ann.post("/api/owned", json!({})).await.ok();
+    let at = format!("/api/owned/{}/both-ways", it["id"].as_str().unwrap());
+    assert_eq!(ann.post(&at, json!({})).await.ok(), json!(1));
+    let used = "SELECT last FROM roka.numbering WHERE name = 'owned.number' AND segment = 'both'";
+    assert_eq!(app.sql::<i64>(used, &[]).await, [2]);
+}
+
+#[tokio::test]
+async fn gapless_numbers_had_at_once_by_many_are_each_one_and_none_is_skipped() {
+    let app = TestApp::start(parcels(), &[]).await;
+    let ann = app.person("ann").await;
+    let mut all = tokio::task::JoinSet::new();
+    for n in 0..30 {
+        let ann = ann.clone();
+        all.spawn(async move {
+            now(&ann, "busy", if n % 3 == 0 { "fail" } else { "" })
+                .await
+                .body
+        });
+    }
+    let said = all.join_all().await;
+    let mut said: Vec<i64> = said.iter().filter_map(serde_json::Value::as_i64).collect();
+    said.sort_unstable();
+    assert_eq!(said, (1..=20).collect::<Vec<i64>>());
+}
+
+#[tokio::test]
+async fn a_gapless_number_whose_transaction_is_cut_off_comes_again() {
+    let app = TestApp::start(parcels(), &[]).await;
+    let ann = app.person("ann").await;
+    let hangs = tokio::spawn({
+        let ann = ann.clone();
+        async move { now(&ann, "cut", "hang").await.status }
+    });
+    // Whoever numbers in the same segment waits for it, and in another does not.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(now(&ann, "other", "").await.ok(), json!(1));
+    let mut waits = tokio::spawn({
+        let ann = ann.clone();
+        async move { now(&ann, "cut", "").await.ok() }
+    });
+    let half = std::time::Duration::from_millis(500);
+    assert!(tokio::time::timeout(half, &mut waits).await.is_err());
+    let cut = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction' AND datname = current_database() AND pid <> pg_backend_pid()";
+    let db = app.context().write.get().await.unwrap();
+    db.batch_execute(cut).await.unwrap();
+    drop(db);
+    assert_eq!(waits.await.unwrap(), json!(1));
+    hangs.abort();
+}
+
+/// How many are numbered in a second by sixteen at once in one segment: with the commit, and at once.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement, run by hand"]
+#[allow(clippy::print_stdout, reason = "a measurement says what it measured")]
+async fn how_many_are_numbered_in_a_second() {
+    let app = TestApp::start(parcels(), &[]).await;
+    let who: Id<Account> = app.person("ann").await.account().await.parse().unwrap();
+    let (system, by) = (Caller::system("a test"), Action::new("owned.number"));
+    for way in ["skips", "with the commit", "at once"] {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut all = tokio::task::JoinSet::new();
+        for _ in 0..16 {
+            let (cx, system, by) = (app.context().clone(), system.clone(), by.clone());
+            all.spawn(async move {
+                let mut done = 0_u32;
+                while std::time::Instant::now() < until {
+                    let one = |tx: Tx| async move {
+                        let mut it = Owned {
+                            id: tx.new_id(),
+                            account_id: who,
+                            number: None,
+                        };
+                        match way {
+                            "skips" => {
+                                it.number =
+                                    Some(tx.sequence_number("through.parcel_number").await?);
+                                tx.insert(&it).await
+                            }
+                            "at once" => {
+                                it.number =
+                                    Some(tx.gapless_number_now("owned.number", "one").await?);
+                                tx.insert(&it).await
+                            }
+                            _ => {
+                                tx.insert(&it).await?;
+                                tx.gapless_number(it.id, Owned::number, "owned.number", "two")
+                            }
+                        }
+                    };
+                    cx.transaction(&system, &by, one).await.unwrap();
+                    done += 1;
+                }
+                done
+            });
+        }
+        let done: u32 = all.join_all().await.into_iter().sum();
+        println!("{way}: {} in a second", done / 5);
+    }
 }

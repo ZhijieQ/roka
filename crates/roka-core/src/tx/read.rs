@@ -4,10 +4,10 @@ use anyhow::anyhow;
 use serde_json::Value as Json;
 use uuid::Uuid;
 
-use super::Asking;
+use super::{Asking, its_own};
 use crate::{
     Caller, Params, Reader, Record, Refusal, Resource, Result, Rule, Topic, Which, field::select,
-    rule::Asked, which::Sight,
+    which::Sight,
 };
 
 impl Reader {
@@ -106,7 +106,7 @@ impl Reader {
                 anyhow!("{{visible:{of}}} is of no kind of record a module has: {sql}")
             })?;
             let prefix = match alias.trim() {
-                "" => String::new(),
+                "" => format!("{}.", kind.table),
                 alias => format!("{alias}."),
             };
             let visible = (kind.visible)(self, &prefix, &mut params);
@@ -132,7 +132,7 @@ impl Reader {
         self.known::<T>()?;
         let mut params = Params::default();
         let at = params.add(ids);
-        let visible = self.rule(&T::visible(), "", &mut params);
+        let visible = self.rule(&T::visible(), &mut params);
         let sql = format!(
             "SELECT id FROM {} WHERE id = ANY ({at}) AND {visible}",
             T::TABLE
@@ -159,7 +159,7 @@ impl Reader {
         }
         let mut params = Params::default();
         let at = params.add(Json::Array(were));
-        let visible = self.rule(&T::visible(), "", &mut params);
+        let visible = self.rule_at(&T::visible(), "gone.", &mut params);
         let sql = format!(
             "SELECT id FROM jsonb_populate_recordset(NULL::{}, {at}::jsonb) AS gone WHERE {visible}",
             T::TABLE
@@ -176,7 +176,7 @@ impl Reader {
         self.known::<T>()?;
         let mut params = Params::default();
         let at = params.add(id);
-        let lets = self.rule(rule, "", &mut params);
+        let lets = self.rule(rule, &mut params);
         let sql = format!(
             "SELECT EXISTS (SELECT FROM {} WHERE id = {at} AND {lets})",
             T::TABLE
@@ -199,6 +199,7 @@ impl Reader {
         }
         // A rule says itself again for each, with what he holds: a statement of so many stays far below the parameters one may have.
         const AT_ONCE: usize = 64;
+        let prefix = its_own::<T>();
         let mut batch = roka_database::Batch::default();
         for some in callers.chunks(AT_ONCE) {
             let mut params = Params::default();
@@ -206,12 +207,7 @@ impl Reader {
             let each: Vec<String> = some
                 .iter()
                 .map(|caller| {
-                    let lets = rule.sql(&mut Asked {
-                        caller,
-                        now: self.now(),
-                        params: &mut params,
-                        prefix: "",
-                    });
+                    let lets = rule.said((caller, self.now()), &prefix, &mut params);
                     format!(
                         "EXISTS (SELECT FROM {} WHERE id = {at} AND {lets})",
                         T::TABLE

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::ensure;
 use roka_core::{HeldIn, Permission, Places, Role, Round};
 use roka_permissions::ADMINISTRATOR;
-use roka_tasks::Queue;
+use roka_tasks::{Deadlines, Queue};
 use roka_web::{Brought, Shareable};
 use serde_json::Value as Json;
 
@@ -23,7 +23,9 @@ pub(crate) struct Gathered {
     pub meetings: roka_core::Meetings,
     /// SQL that gives the zone of the place an account belongs to.
     pub zone_by: Option<&'static str>,
+    pub clocks: roka_core::Clocks,
     pub queue: Queue,
+    pub deadlines: Deadlines,
     pub permissions: Vec<Permission>,
     pub roles: Vec<Role>,
     pub shareable: Vec<Shareable>,
@@ -79,6 +81,7 @@ impl Gathered {
         let mut all = Self::default();
         let mut wrong = Vec::new();
         all.kinds.add_along(roka_permissions::GO_ALONG);
+        all.kinds.add_along(roka_tasks::GO_ALONG);
         #[cfg(feature = "files")]
         {
             all.kinds.add_along(roka_files::GO_ALONG);
@@ -105,7 +108,23 @@ impl Gathered {
                 ));
             }
         }
+        for kind in all.clocks.0.keys().filter(|kind| !all.places.knows(kind)) {
+            wrong.push(format!(
+                "it is said by which clock a {kind} goes, which is no kind of place here"
+            ));
+        }
         wrong.extend(all.meetings.wrong());
+        for one in all.kinds.whenever() {
+            let said = one.wrong(&all.kinds);
+            wrong.extend(said.map(|said| format!("whenever {}: {said}", one.name())));
+        }
+        for (name, kind) in all.deadlines.kinds() {
+            if all.kinds.get(kind).is_none() {
+                wrong.push(format!(
+                    "the deadline {name} is over a {kind}, which is no kind of record known here (Module::resource)"
+                ));
+            }
+        }
         for field in all.kinds.no_files() {
             wrong.push(format!(
                 "{field}: `types` and `elsewhere` are said of the id of a file, which this is not"
@@ -192,6 +211,26 @@ impl Gathered {
         for add in module.tasks.drain(..) {
             wrong.extend(add(&mut self.queue).err());
         }
+        for add in module.deadlines.drain(..) {
+            wrong.extend(add(&mut self.deadlines, &mut self.queue).err());
+        }
+        for one in module.whenever.drain(..) {
+            if self
+                .kinds
+                .whenever()
+                .iter()
+                .any(|it| it.name() == one.name())
+            {
+                wrong.push(format!("whenever {} is there twice", one.name()));
+            }
+            let searched = one.searched().iter().map(|(table, column)| Wanted {
+                table,
+                needs: roka_core::Needs::Column((*column).to_owned()),
+                whose: format!("whenever {}", one.name()),
+            });
+            self.indexes.extend(searched);
+            self.kinds.add_whenever(one);
+        }
         for setting in module.settings.drain(..) {
             if self.settings.iter().any(|s| s.name() == setting.name()) {
                 wrong.push(format!("the setting {} is there twice", setting.name()));
@@ -202,6 +241,17 @@ impl Gathered {
             && self.zone_by.replace(sql).is_some()
         {
             wrong.push("two modules say by which clock people are told moments".to_owned());
+        }
+        for (place, sql) in module.place_zones.drain(..) {
+            if self.clocks.0.insert(place.name, sql).is_some() {
+                wrong.push(format!(
+                    "it is said twice by which clock a {} goes",
+                    place.name
+                ));
+            }
+        }
+        for codes in module.heard_refuses.drain(..) {
+            self.kinds.add_heard(codes);
         }
         let meets = std::mem::take(&mut module.meets);
         self.meetings.add(module.name, meets);

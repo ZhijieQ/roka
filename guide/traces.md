@@ -21,6 +21,9 @@ tx.notify(order.customer_id, Notice::words("shop.order_paid", json!({"order": id
 ```
 
 - The key is its sort too: the module says `.notices(&["shop.order_paid"])`. The same to many: `tx.notify_all(&accounts, notice)`.
+- To whoever holds a role: `tx.notify_role(&MANAGER, notice).await?`, or in one place `MANAGER.at(STORE.at(store))`: those who hold it there or around it, and who
+  stands in for them; of a notice `.about(id)` those who see that record by this role. It says how many were told: with none, nobody will hear of
+  it, so refuse or tell somebody else.
 - `.about(id)`: who does not see that record when it goes out is not told.
 - A way out beside the inbox and mail: implement `roka::notices::Channel` (`name`; `reaches`, whether he has an address there; `send`; `texts` and `text` where it
   reaches a telephone number, whose words are a `Secret` that `tx.context().reveal(words)?` opens) and give it by `App::channel(Arc::new(…))`. It sends by a task, and writes the words in no log.

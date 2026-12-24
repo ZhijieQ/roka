@@ -199,13 +199,13 @@ impl Program {
             return Ok(None);
         }
         let all = roka_permissions::ADMINISTRATOR.name;
-        let sql = "SELECT count(*) FROM roka_accounts.account a WHERE NOT EXISTS (SELECT FROM roka.seed) AND NOT EXISTS (SELECT FROM roka_permissions.grant g WHERE g.account_id = a.id AND g.role = $1 AND g.scope = 'everything')";
+        let sql = "SELECT count(*) FROM roka_accounts.account a WHERE NOT EXISTS (SELECT FROM roka.seed) AND NOT EXISTS (SELECT FROM roka_permissions.grant g WHERE g.account_id = a.id AND g.ended_at IS NULL AND g.role = $1 AND g.scope = 'everything')";
         let others: i64 = db.query_one(sql, &[&all]).await?.try_get(0)?;
         ensure!(
             others == 0,
             "{others} accounts are there that no seed made: a seed is for a new database"
         );
-        let sql = "SELECT account_id FROM roka_permissions.grant WHERE role = $1 AND scope = 'everything' ORDER BY id LIMIT 1";
+        let sql = "SELECT account_id FROM roka_permissions.grant WHERE role = $1 AND scope = 'everything' AND ended_at IS NULL ORDER BY id LIMIT 1";
         let there = db.query_opt(sql, &[&all]).await?;
         db.execute(
             "INSERT INTO roka.seed (name, begun_at) VALUES ($1, now())",

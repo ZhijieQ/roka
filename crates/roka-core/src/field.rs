@@ -70,7 +70,7 @@ pub(crate) fn select<T: Resource>(
             all.push(match rule {
                 None => column.clone(),
                 Some(rule) => {
-                    let says = db.rule(&rule.who, "", params);
+                    let says = db.rule(&rule.who, params);
                     match rule.how {
                         How::Hidden => format!("CASE WHEN {says} THEN {column} END AS {column}"),
                         How::Covered => format!("CASE WHEN {says} THEN {column} ELSE roka.cover({column}) END AS {column}"),
@@ -79,7 +79,7 @@ pub(crate) fn select<T: Resource>(
             });
         }
         if let (Some(rule), true) = (rule, may) {
-            let says = db.rule(&rule.who, "", params);
+            let says = db.rule(&rule.who, params);
             lets.push(format!("({says}) IS TRUE AS \"may {field}\""));
         }
     }
@@ -255,8 +255,8 @@ impl Reader {
         self.known::<T>()?;
         let mut params = Params::default();
         let at = params.add(id);
-        let lets = self.rule(&who, "", &mut params);
-        let visible = self.rule(&T::visible(), "", &mut params);
+        let lets = self.rule(&who, &mut params);
+        let visible = self.rule(&T::visible(), &mut params);
         let sql = format!(
             "SELECT {}, ({lets}) IS TRUE FROM {} WHERE id = {at} AND {visible}",
             column.name,
@@ -298,8 +298,8 @@ impl Reader {
         let mut params = Params::default();
         // Sealed by an older key until all are sealed anew: it is there by any.
         let marks = params.add(self.context().keys.marks(&place, plain));
-        let lets = self.rule(&who, "", &mut params);
-        let visible = self.rule(&T::visible(), "", &mut params);
+        let lets = self.rule(&who, &mut params);
+        let visible = self.rule(&T::visible(), &mut params);
         let columns = select::<T>(self, &mut params, false, false);
         let sql = format!(
             "SELECT {columns} FROM {} WHERE {}{} = ANY ({marks}) AND {visible} AND {lets} LIMIT 1",

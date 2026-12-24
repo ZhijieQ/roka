@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use roka_core::{Account, Due, Id, Permission, Reader, Record, Result, Schema, Tx, check, refuse};
+use roka_core::{
+    Account, Id, Permission, Reader, Record, Result, Schema, Tx, check, refuse, rights_of,
+};
 use roka_web::{Created, Json, Query, Shareable};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -64,7 +66,15 @@ pub(crate) async fn share(tx: Tx, Json(input): Json<NewShare>) -> Result<Created
         input.until.is_none_or(|until| until > tx.now()),
         "until_has_passed",
     )?;
-    (kind.may_share)(tx.clone(), input.record_id, named).await?;
+    // The system gives what the code has decided.
+    let till_then = match tx.caller().account {
+        Some(me) => {
+            let record = (kind.kind, input.record_id);
+            Some(all.till_then(&tx, me, record, input.until).await?)
+        }
+        None => None,
+    };
+    (kind.may_share)(tx.clone(), input.record_id, named, till_then).await?;
     let share: Share = tx
         .one(
             "INSERT INTO roka.share (account_id, kind, record_id, permissions, until, given_by, given_at) SELECT id, $2, $3, $4, $5, $6, $7 FROM roka_accounts.account WHERE id = $1 ON CONFLICT (account_id, kind, record_id, source) DO UPDATE SET permissions = excluded.permissions, until = excluded.until, given_by = excluded.given_by, given_at = excluded.given_at RETURNING *",
@@ -77,6 +87,7 @@ pub(crate) async fn share(tx: Tx, Json(input): Json<NewShare>) -> Result<Created
         })?;
     tx.about("account", input.account_id);
     tx.changed(roka_core::Topic::of(kind.kind, input.record_id));
+    tx.changed(rights_of(input.account_id));
     tx.note("share", serde_json::to_value(&share)?);
     Ok(Created(share))
 }
@@ -101,7 +112,7 @@ pub(crate) async fn unshare(tx: Tx, Query(which): Query<WhichShare>) -> Result<(
         )
         .await?;
     if share.given_by != Some(me) && share.account_id != me {
-        (kind.may_share)(tx.clone(), which.record_id, Vec::new()).await?;
+        (kind.may_share)(tx.clone(), which.record_id, Vec::new(), None).await?;
     }
     tx.execute(
         "DELETE FROM roka.share WHERE account_id = $1 AND kind = $2 AND record_id = $3 AND source = 'person'",
@@ -109,6 +120,7 @@ pub(crate) async fn unshare(tx: Tx, Query(which): Query<WhichShare>) -> Result<(
     )
     .await?;
     tx.changed(roka_core::Topic::of(kind.kind, which.record_id));
+    tx.changed(rights_of(which.account_id));
     let detail = json!({"kind": which.kind, "record_id": which.record_id});
     tx.about("account", which.account_id);
     tx.note("share", detail);
@@ -120,12 +132,3 @@ pub const GO_ALONG: roka_core::Along = roka_core::Along {
     name: "shares",
     sql: "DELETE FROM roka.share WHERE kind = $1 AND record_id = ANY ($2)",
 };
-
-/// Those whose time is over let nobody in any more: they go, some at a time.
-pub(crate) async fn let_over_go(due: Due) -> Result<()> {
-    let cx = due.context();
-    let db = cx.write.get().await?;
-    let sql = "DELETE FROM roka.share WHERE (account_id, kind, record_id, source) IN (SELECT account_id, kind, record_id, source FROM roka.share WHERE until <= $1 LIMIT 1000)";
-    while db.execute(sql, &[&cx.now()]).await? > 0 {}
-    Ok(())
-}

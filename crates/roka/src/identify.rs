@@ -45,6 +45,10 @@ impl Identify for Identifier {
             }
             let (is_key, program) = (session.key.is_some(), session.program);
             let assistant = session.tools.is_some();
+            // What is done for him in turn is not done for another as well: of three nobody could say who let it be done.
+            if program || is_key || assistant || session.looker.is_some() {
+                held = held.by_himself();
+            }
             Ok(Caller {
                 account: Some(session.account),
                 way: match (program, assistant) {
@@ -145,12 +149,39 @@ impl roka_core::Callers for Holders {
         Box::pin(self.0.callers(db, accounts))
     }
 
-    fn held<'a>(
+    fn sooner_or_later<'a>(
         &'a self,
         db: &'a roka_core::Reader,
         account: roka_core::Id<roka_core::Account>,
+        but: &'a [String],
     ) -> BoxFuture<'a, Result<roka_core::Held>> {
-        Box::pin(self.0.held(db, account))
+        Box::pin(self.0.sooner_or_later(db, account, but))
+    }
+
+    fn lasts_as_long<'a>(
+        &'a self,
+        db: &'a roka_core::Reader,
+        other: roka_core::Id<roka_core::Account>,
+        one: roka_core::Id<roka_core::Account>,
+        but: &'a [String],
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(self.0.lasts_as_long(db, other, one, but))
+    }
+
+    fn holders<'a>(
+        &'a self,
+        db: &'a roka_core::Reader,
+        role: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Caller>>> {
+        Box::pin(self.0.holders(db, role))
+    }
+
+    fn changes_at<'a>(
+        &'a self,
+        cx: &'a Context,
+        account: roka_core::Id<roka_core::Account>,
+    ) -> BoxFuture<'a, Result<Option<jiff::Timestamp>>> {
+        Box::pin(Permissions::changes_at(cx, account))
     }
 
     fn knows(&self, permission: &str) -> bool {

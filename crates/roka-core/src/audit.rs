@@ -6,7 +6,7 @@ use roka_database::Batch;
 use serde_json::{Map, Value as Json, json};
 use uuid::Uuid;
 
-use crate::{Caller, Context, Error, Result, many::MANY, tx::Touched};
+use crate::{Caller, Context, Error, Grant, Id, Result, many::MANY, tx::Touched};
 
 const LONGEST_AGENT: usize = 300;
 
@@ -45,6 +45,8 @@ pub struct Event<'a> {
     pub personal: Option<(Uuid, Vec<String>)>,
     /// What became of the record: `insert`, `update`, `delete`.
     pub op: Option<&'static str>,
+    /// The grants that let it be ([`crate::ByRight`]).
+    pub grants: Vec<Id<Grant>>,
 }
 
 impl<'a> Event<'a> {
@@ -58,6 +60,7 @@ impl<'a> Event<'a> {
             detail: None,
             personal: None,
             op: None,
+            grants: Vec::new(),
         }
     }
 
@@ -115,9 +118,9 @@ impl<'a> Event<'a> {
         into.change(
             "audit",
             Some(rows as u64),
-            "INSERT INTO roka.audit (id, at, action, outcome, codes, account_id, way, key_id, cause, address, agent, trace, acting_id, credential, kind, record_id, op, changes, detail, personal_of, personal)
-             SELECT id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, kind, record_id, op, changes, detail, personal_of, CASE WHEN personal IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(personal)) END
-             FROM unnest($14::uuid[], $15::text[], $16::uuid[], $17::text[], $18::jsonb[], $19::jsonb[], $20::uuid[], $21::jsonb[]) AS x (id, kind, record_id, op, changes, detail, personal_of, personal)",
+            "INSERT INTO roka.audit (id, at, action, outcome, codes, account_id, way, key_id, cause, address, agent, trace, acting_id, credential, grants, kind, record_id, op, changes, detail, personal_of, personal)
+             SELECT id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, kind, record_id, op, changes, detail, personal_of, CASE WHEN personal IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(personal)) END
+             FROM unnest($15::uuid[], $16::text[], $17::uuid[], $18::text[], $19::jsonb[], $20::jsonb[], $21::uuid[], $22::jsonb[]) AS x (id, kind, record_id, op, changes, detail, personal_of, personal)",
             vec![
                 Box::new(at),
                 Box::new(self.action.to_owned()),
@@ -132,6 +135,7 @@ impl<'a> Event<'a> {
                 Box::new(caller.origin.trace),
                 Box::new(caller.acting),
                 Box::new(credential(caller)),
+                Box::new(self.grants),
                 Box::new(ids),
                 Box::new(kinds),
                 Box::new(records),
@@ -148,7 +152,7 @@ impl<'a> Event<'a> {
         into.change(
             "audit",
             Some(1),
-            "INSERT INTO roka.audit (id, at, action, outcome, codes, account_id, way, key_id, cause, kind, record_id, changes, detail, address, agent, trace, acting_id, credential, personal_of, personal, op) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)",
+            "INSERT INTO roka.audit (id, at, action, outcome, codes, account_id, way, key_id, cause, kind, record_id, changes, detail, address, agent, trace, acting_id, credential, personal_of, personal, op, grants) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)",
             vec![
                 Box::new(roka_values::made(at)),
                 Box::new(at),
@@ -171,6 +175,7 @@ impl<'a> Event<'a> {
                 Box::new(self.personal.as_ref().map(|(of, _)| *of)),
                 Box::new(self.personal.map(|(_, fields)| fields)),
                 Box::new(self.op),
+                Box::new(self.grants),
             ],
         );
     }

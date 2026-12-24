@@ -1,6 +1,6 @@
 //! Changing records: locked, made, saved and taken away, one or many in the same number of trips, each with its line in the audit.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 
 use anyhow::anyhow;
 use jiff::Timestamp;
@@ -12,10 +12,10 @@ use tokio_postgres::{
 };
 use uuid::Uuid;
 
-use super::{Before, Touched, locked, read::only_one};
+use super::{Before, Touched, its_own, locked, read::only_one};
 use crate::{
-    Column, Fault, Field, Moves, Operation, Params, Reader, Record, Refusal, Resource, Result,
-    Rule, Topic, Tx, Which,
+    ByRight, Caller, Column, Fault, Field, Grant, Moves, Operation, Params, Reader, Record,
+    Refusal, Resource, Result, Rule, StandsFor, Topic, Tx, Which,
     audit::difference,
     field::select,
     many::{MANY, Many},
@@ -89,6 +89,7 @@ impl Tx {
             |params: &mut Params| Ok(select::<T>(self, params, false, sight == Sight::Whole));
         let rows = self.kept(&which, sight, "FOR SHARE", columns).await?;
         all_there(rows.len(), which.named())?;
+        self.nothing_first(T::NAME, ids_of(&rows)?).await?;
         Ok(rows.iter().map(T::read).collect::<Result<_, _>>()?)
     }
 
@@ -130,7 +131,7 @@ impl Tx {
         found.pop().ok_or_else(|| Refusal::not_found().into())
     }
 
-    pub(super) async fn lock_them<T: Resource>(
+    pub(crate) async fn lock_them<T: Resource>(
         &self,
         which: Which<T>,
         operation: &Operation<T>,
@@ -143,6 +144,7 @@ impl Tx {
             .kept(&which, sight, "FOR NO KEY UPDATE", columns)
             .await?;
         all_there(rows.len(), which.named())?;
+        self.nothing_first(T::NAME, ids_of(&rows)?).await?;
         rows.iter()
             .map(|row| self.locked(row, operation, sight, why))
             .collect()
@@ -237,24 +239,77 @@ impl Tx {
             let each = T::columns().iter();
             each.map(|column| format!("{column} AS \"whole {column}\""))
         });
-        all.push(format!(
-            "({}) IS TRUE AS allowed",
-            self.rule(&operation.who, "", params)
-        ));
-        for (nth, when) in operation.when.iter().enumerate() {
-            let holds = self.rule(&when.holds, "", params);
-            all.push(format!("({holds}) IS TRUE AS \"when {nth}\""));
-        }
-        for field in &operation.given {
-            // One it does not name as only for some is a mistake of the code: refused, not let through.
-            let only = operation.only.iter().find(|(name, _)| name == field);
-            let (_, who) =
-                only.ok_or_else(|| anyhow!("{} asks nobody apart for {field}", operation.name))?;
-            let who = self.rule(who, "", params);
-            all.push(format!("({who}) IS TRUE AS \"only {field}\""));
+        for (by, turn) in operation.turns(self.caller()).enumerate() {
+            let giving = self.giving(turn, &operation.who);
+            // By which of his grants: by none of them, where he may without; else, of several, by each that lets him alone.
+            if !giving.is_empty() {
+                let free = self.by_one(turn, None, &operation.who, params);
+                all.push(format!("({free}) IS TRUE AS \"free {by}\""));
+            }
+            if giving.len() > 1 {
+                for (nth, grant) in giving.into_iter().enumerate() {
+                    let alone = self.by_one(turn, Some(grant), &operation.who, params);
+                    all.push(format!("({alone}) IS TRUE AS \"grant {by} {nth}\""));
+                }
+            }
+            let mut says = |rule: &Rule<T>| self.rule_in(turn, rule, params);
+            all.push(format!(
+                "({}) IS TRUE AS \"allowed {by}\"",
+                says(&operation.who)
+            ));
+            for (nth, when) in operation.when.iter().enumerate() {
+                let holds = says(&when.holds);
+                all.push(format!("({holds}) IS TRUE AS \"when {by} {nth}\""));
+            }
+            for field in &operation.given {
+                // One it does not name as only for some is a mistake of the code: refused, not let through.
+                let only = operation.only.iter().find(|(name, _)| name == field);
+                let (_, who) = only
+                    .ok_or_else(|| anyhow!("{} asks nobody apart for {field}", operation.name))?;
+                let who = says(who);
+                all.push(format!("({who}) IS TRUE AS \"only {by} {field}\""));
+            }
         }
         all.extend(whole.into_iter().flatten());
         Ok(all.join(", "))
+    }
+
+    /// The grants of his, or of whom he stands in for, by which a rule may let him.
+    fn giving<'a, T>(&'a self, turn: Option<&'a StandsFor>, rule: &Rule<T>) -> Vec<&'a Grant> {
+        let held = turn.map_or(&self.caller().held, |one| &one.held);
+        let asks: Vec<_> = rule
+            .permissions()
+            .iter()
+            .chain(rule.via())
+            .copied()
+            .collect();
+        held.giving(&asks)
+    }
+    /// The rule by one of them alone, or by none.
+    fn by_one<T: Resource>(
+        &self,
+        turn: Option<&StandsFor>,
+        grant: Option<&Grant>,
+        rule: &Rule<T>,
+        params: &mut Params,
+    ) -> String {
+        let (caller, now) = (self.caller(), self.now());
+        match turn {
+            Some(one) => {
+                let one = StandsFor {
+                    account: one.account,
+                    held: one.held.by(grant),
+                };
+                rule.said_in(Some(&one), (caller, now), &its_own::<T>(), params)
+            }
+            None => {
+                let he = Caller {
+                    held: caller.held.by(grant),
+                    ..caller.clone()
+                };
+                rule.said_in(None, (&he, now), &its_own::<T>(), params)
+            }
+        }
     }
 
     /// A row read by [`Tx::asked_of`] is this transaction's to change, if the operation lets him.
@@ -266,17 +321,57 @@ impl Tx {
         why: Option<&'static str>,
     ) -> Result<T> {
         let holds = |name: String| row.try_get::<_, bool>(name.as_str());
-        if !holds("allowed".to_owned())? {
-            return Err(self.lacking(&operation.who).into());
-        }
-        let mut not_for_him = Vec::new();
-        for field in &operation.given {
-            if !holds(format!("only {field}"))? {
-                not_for_him.push(*field);
+        // By his own right, or as the first he stands in for who may; where nobody may, it is told what the one who comes furthest
+        // lacks.
+        let mut furthest: Option<Weighed> = None;
+        for (by, turn) in operation.turns(self.caller()).enumerate() {
+            let mut one = Weighed {
+                by_right: ByRight {
+                    of: turn.map(|other| other.account),
+                    grants: Vec::new(),
+                },
+                ..Weighed::default()
+            };
+            if holds(format!("allowed {by}"))? {
+                one.may = true;
+                let mut giving = self.giving(turn, &operation.who);
+                if !giving.is_empty() && holds(format!("free {by}"))? {
+                    giving.clear();
+                }
+                if giving.len() > 1 {
+                    for nth in 0..giving.len() {
+                        if holds(format!("grant {by} {nth}"))? {
+                            giving = vec![giving.swap_remove(nth)];
+                            break;
+                        }
+                    }
+                }
+                one.by_right.grants = giving.into_iter().map(|grant| grant.id).collect();
+                for field in &operation.given {
+                    if !holds(format!("only {by} {field}"))? {
+                        one.not_for_him.push(*field);
+                    }
+                }
+                for (nth, when) in operation.when.iter().enumerate() {
+                    if !holds(format!("when {by} {nth}"))? {
+                        one.fails = Some((nth, when.code));
+                        break;
+                    }
+                }
+            }
+            if furthest
+                .as_ref()
+                .is_none_or(|before| one.far() > before.far())
+            {
+                furthest = Some(one);
             }
         }
-        if !not_for_him.is_empty() {
-            return Err(not_his_fields(not_for_him));
+        let weighed = furthest.unwrap_or_default();
+        if !weighed.may {
+            return Err(self.lacking(&operation.who).into());
+        }
+        if !weighed.not_for_him.is_empty() {
+            return Err(not_his_fields(weighed.not_for_him));
         }
         let it = T::read(row)?;
         let id = identified(&it)?;
@@ -300,10 +395,8 @@ impl Tx {
             whole,
             sealed: sealed.collect::<Result<_, _>>()?,
         };
-        for (nth, when) in operation.when.iter().enumerate() {
-            if !holds(format!("when {nth}"))? {
-                return Err(crate::refuse(when.code));
-            }
+        if let Some((_, code)) = weighed.fails {
+            return Err(crate::refuse(code));
         }
         let mut not_his = Vec::new();
         for rule in T::fields_seen().into_iter().filter(|_| sight == Sight::His) {
@@ -315,6 +408,19 @@ impl Tx {
         let mut changes = self.changes();
         changes.before.insert((T::TABLE, id), before);
         changes.not_his.insert((T::TABLE, id), not_his);
+        // One that asks for no right says of nobody by whose it is done.
+        if !operation.who.is_open() {
+            let right = weighed.by_right;
+            self.first_by(|| right.clone());
+            // Locked twice for two things: it stays with the first, but for one that he could do only for somebody else.
+            match changes.by_right.entry((T::TABLE, id)) {
+                Entry::Vacant(none) => drop(none.insert(right)),
+                Entry::Occupied(mut first) if first.get().of.is_none() && right.of.is_some() => {
+                    first.insert(right);
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
         if let Some(why) = why {
             changes.unchecked.insert((T::TABLE, id), why);
         }
@@ -330,12 +436,15 @@ impl Tx {
         const { is_written::<T>() };
         self.known::<T>()?;
         let ids = all.iter().map(identified).collect::<Result<Vec<_>>>()?;
+        self.before_naming::<T>(|column| all.iter().filter_map(|it| it.uuid_in(column)).collect())
+            .await?;
         // Made in this transaction, they are this transaction's to change: nobody else sees them before the commit. Known before
         // they are sent, for their parts may go with them; where they come to nothing, so does the whole transaction.
         for id in &ids {
             self.changes().created.insert((T::TABLE, *id));
             self.mine(T::TABLE, *id);
         }
+        self.before_moving::<T>(&ids).await?;
         self.send_changes(rows_into(T::TABLE, all, "")).await?;
         let mut moves = Moves::of::<T>();
         for (id, it) in ids.into_iter().zip(all) {
@@ -394,6 +503,8 @@ impl Tx {
                 .collect::<Result<Vec<_>>>()?
                 .into_iter(),
         );
+        self.before_naming::<T>(|column| all.iter().filter_map(|it| it.uuid_in(column)).collect())
+            .await?;
         let types = self.types::<T>(T::TABLE).await?;
         let at: Vec<usize> = (0..types.len())
             .filter(|nth| key.contains(&T::columns()[*nth]))
@@ -439,7 +550,13 @@ impl Tx {
                 made.insert(id, it);
             }
             self.have_moved(moves).await?;
-            for row in answers.flat_map(Got::rows) {
+            self.before_moving::<T>(&made.keys().copied().collect::<Vec<_>>())
+                .await?;
+            let there: Vec<Row> = answers.flat_map(Got::rows).collect();
+            let mut others = ids_of(&there)?;
+            others.retain(|id| !made.contains_key(id));
+            self.nothing_first(T::NAME, others).await?;
+            for row in there {
                 // Which of them it is says the database: it alone knows which two keys are the same (1.5 and 1.50).
                 let nth: i64 = row.try_get("roka nth")?;
                 let nth = usize::try_from(nth - 1).ok().and_then(|n| wanted.get(n));
@@ -493,7 +610,7 @@ impl Tx {
         let mut params = Params::default();
         let columns = self.asked_of(operation, sight, &mut params)?;
         let seen = match sight {
-            Sight::His => self.rule(&T::visible(), "", &mut params),
+            Sight::His => self.rule(&T::visible(), &mut params),
             Sight::Whole => "true".to_owned(),
         };
         // Beside them, and before the columns that are read from behind.
@@ -562,6 +679,17 @@ impl Tx {
                 alike.entry(writes).or_default().push(it);
             }
         }
+        let written = || alike.values().flatten();
+        let ids: Vec<Uuid> = written().filter_map(|it| it.id()).collect();
+        self.before_moving::<T>(&ids).await?;
+        self.before_naming::<T>(|column| {
+            let first = |changed: &Map<String, Json>| changed.get(column)?.get(0).cloned();
+            let was = touched.iter().filter_map(|(_, changed, _)| first(changed));
+            let was = was.filter_map(|id| id.as_str()?.parse().ok());
+            was.chain(written().filter_map(|it| it.uuid_in(column)))
+                .collect()
+        })
+        .await?;
         let mut batch = Batch::default();
         for (writes, rows) in alike {
             let types = if rows.len() < MANY {
@@ -670,6 +798,16 @@ impl Tx {
         if all.is_empty() {
             return Ok(());
         }
+        self.before_naming::<T>(|column| {
+            let changes = self.changes();
+            let was = |it: &T| {
+                let before = changes.before.get(&(T::TABLE, it.id()?))?;
+                before.seen.get(column)?.as_str()?.parse().ok()
+            };
+            let each = all.iter().flat_map(|it| [was(it), it.uuid_in(column)]);
+            each.flatten().collect()
+        })
+        .await?;
         let (mut ids, mut touched) = (Vec::with_capacity(all.len()), Vec::new());
         for it in all {
             let id = identified(it)?;
@@ -724,9 +862,10 @@ impl Tx {
             id: Uuid,
             was: Json,
         }
+        self.before_going::<T>(ids).await?;
         let mut params = Params::default();
         let (these, at) = (params.add(ids.to_vec()), params.add(before));
-        let rule = self.rule(may_go, "", &mut params);
+        let rule = self.rule(may_go, &mut params);
         let visible = T::visible();
         let kept: Vec<String> = visible
             .reads()
@@ -793,6 +932,7 @@ impl Tx {
     ) {
         let mut all = self.changes();
         let unchecked = all.unchecked.get(&(T::TABLE, id)).copied();
+        let by_right = all.by_right.get(&(T::TABLE, id)).cloned();
         all.touched.push(Touched {
             kind: T::NAME,
             id,
@@ -800,6 +940,7 @@ impl Tx {
             personal,
             op: Some(op),
             unchecked,
+            by_right,
         });
         drop(all);
         self.changed(Topic::new(T::NAME));
@@ -820,6 +961,28 @@ impl Tx {
     fn mine(&self, table: &'static str, id: Uuid) {
         locked(&self.reader.0.held).insert((table, id));
     }
+}
+
+/// How an operation comes out for a record by the rights of one.
+#[derive(Default)]
+struct Weighed {
+    by_right: ByRight,
+    may: bool,
+    not_for_him: Vec<&'static str>,
+    /// The first that does not hold, and its code.
+    fails: Option<(usize, &'static str)>,
+}
+impl Weighed {
+    /// The furthest is where nothing is in the way.
+    fn far(&self) -> (bool, bool, usize) {
+        let held = self.fails.map_or(usize::MAX, |(nth, _)| nth);
+        (self.may, self.may && self.not_for_him.is_empty(), held)
+    }
+}
+
+fn ids_of(rows: &[Row]) -> Result<Vec<Uuid>> {
+    let ids = rows.iter().map(|row| row.try_get("id"));
+    Ok(ids.collect::<Result<_, _>>()?)
 }
 
 /// How many rows a statement that changes something changed; of one that gives them back, those.

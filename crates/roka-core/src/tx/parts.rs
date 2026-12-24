@@ -76,7 +76,7 @@ impl Reader {
             Sight::His if held.len() == ids.len() => "true".to_owned(),
             Sight::His => {
                 let held = params.add(held);
-                let visible = self.rule(&<P::Of as Resource>::visible(), "", &mut params);
+                let visible = self.rule(&<P::Of as Resource>::visible(), &mut params);
                 format!("(id = ANY ({held}) OR {visible})")
             }
         };
@@ -129,6 +129,7 @@ impl Tx {
         rows: &[P],
     ) -> Result<()> {
         self.held::<P::Of>(of.uuid())?;
+        self.before_moving::<P::Of>(&[of.uuid()]).await?;
         if let Some(other) = rows.iter().find(|row| row.of() != Some(of.uuid())) {
             return Err(anyhow!(
                 "a part put in {} of {} {of} says it belongs to {:?}",
@@ -234,6 +235,8 @@ impl Tx {
                 .ok_or_else(|| anyhow!("a part put in {} belongs to nothing", P::TABLE))?;
             added.entry(of).or_default().push(row);
         }
+        let of: Vec<Uuid> = added.keys().copied().collect();
+        self.before_moving::<P::Of>(&of).await?;
         self.send_changes(rows_into(P::TABLE, rows, "")).await?;
         let mut moves = Moves::of::<P::Of>();
         for (of, added) in added {

@@ -30,11 +30,33 @@ async fn due(db: Reader, Query(from): Query<From>) -> Result<Json<Promised>> {
     Ok(Json(Promised { due, working }))
 }
 
+#[derive(Deserialize, Schema)]
+struct Hours {
+    from: Timestamp,
+    hours: i64,
+    site: Option<uuid::Uuid>,
+}
+
+/// So many hours of work after a moment.
+async fn worked(db: Reader, Query(ask): Query<Hours>) -> Result<Json<Timestamp>> {
+    let at = ask.site.map(|id| SITE.at(id));
+    let long = SignedDuration::from_hours(ask.hours);
+    Ok(Json(db.working_hours_after(ask.from, long, at).await?))
+}
+
 const SITE: Place = Place::new("site");
 
 fn app() -> App {
     let promises = Module::new("promises").place(SITE);
-    App::new("days", "0.1.0").module(promises.routes([get("/api/due", SIGNED_IN, due)]))
+    // Two sites are named after where they are; a third says nothing of its clock.
+    let promises = promises.place_zone(
+        SITE,
+        "SELECT CASE $1 WHEN '00000000-0000-0000-0000-000000000001' THEN 'Asia/Tokyo' WHEN '00000000-0000-0000-0000-000000000002' THEN 'Europe/Berlin' END",
+    );
+    App::new("days", "0.1.0").module(promises.routes([
+        get("/api/due", SIGNED_IN, due),
+        get("/api/worked", SIGNED_IN, worked),
+    ]))
 }
 
 /// The moments the reminder of the working days went out.
@@ -206,4 +228,89 @@ async fn a_place_has_its_own_week_and_its_own_days_beside_those_of_all() {
         )
         .await
         .refused(422, "place_unknown");
+}
+
+#[tokio::test]
+async fn hours_go_by_the_clock_and_the_calendar_of_each_place() {
+    let app = TestApp::start(app(), &[]).await;
+    let admin = app.admin().await;
+    let [tokyo, berlin, other] = [1, 2, 3].map(uuid::Uuid::from_u128);
+    let worked = async |hours: i64, site: Option<uuid::Uuid>| {
+        let at = site.map(|id| format!("&site={id}")).unwrap_or_default();
+        // Friday, one hour before six in Berlin, long after it in Tokyo.
+        let path = format!("/api/worked?from=2027-01-08T16:00:00Z&hours={hours}{at}");
+        admin.get(&path).await.ok()
+    };
+    assert_eq!(worked(3, None).await, "2027-01-11T10:00:00Z");
+    assert_eq!(worked(3, Some(other)).await, "2027-01-11T10:00:00Z");
+    assert_eq!(worked(3, Some(berlin)).await, "2027-01-11T10:00:00Z");
+    assert_eq!(worked(3, Some(tokyo)).await, "2027-01-11T03:00:00Z");
+    // Berlin rests at noon; nobody else does.
+    let there = format!("place_kind=site&place_id={berlin}");
+    let hours = json!([{"from": "09:00", "to": "12:00"}, {"from": "13:00", "to": "18:00"}]);
+    admin
+        .put(
+            &format!("/api/settings/work_days.hours?{there}"),
+            json!({"value": hours}),
+        )
+        .await
+        .ok();
+    assert_eq!(worked(5, Some(berlin)).await, "2027-01-11T13:00:00Z");
+    assert_eq!(worked(5, None).await, "2027-01-11T12:00:00Z");
+    // Half a Monday for all, and none of it in Tokyo, which has that very day off.
+    let monday = "/api/work-days/2027-01-11";
+    let half = json!({"working": true, "hours": [{"from": "09:00", "to": "11:00"}]});
+    admin.put(monday, half).await.ok();
+    let off = json!({"working": false});
+    let site = format!("{monday}?place_kind=site&place_id={tokyo}");
+    admin.put(&site, off).await.ok();
+    assert_eq!(worked(5, None).await, "2027-01-12T10:00:00Z");
+    assert_eq!(worked(3, Some(tokyo)).await, "2027-01-12T03:00:00Z");
+    let filled = admin
+        .get(&format!(
+            "/api/work-days?from=2027-01-11&to=2027-01-11&{there}"
+        ))
+        .await
+        .ok();
+    assert_eq!(filled["zone"], "Europe/Berlin");
+    assert_eq!(filled["hours"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        filled["days"],
+        json!([{"day": "2027-01-11", "working": true, "here": false, "hours": [{"from": "09:00:00", "to": "11:00:00"}]}])
+    );
+    // What is no stretch is refused: a day off with hours, and one that has no length.
+    for wrong in [
+        json!({"working": false, "hours": [{"from": "09:00", "to": "11:00"}]}),
+        json!({"working": true, "hours": []}),
+        json!({"working": true, "hours": [{"from": "09:00", "to": "09:00"}]}),
+    ] {
+        admin.put(monday, wrong).await.refused(422, "hours_invalid");
+    }
+    for wrong in [
+        json!([]),
+        json!([{"from": "09:00", "to": "11:00", "days": ["friday"]}]),
+    ] {
+        admin
+            .put("/api/settings/work_days.hours", json!({"value": wrong}))
+            .await
+            .refused(422, "setting_does_not_fit");
+    }
+}
+
+/// A night's work that ends within the hour the clocks have twice ends the second time: it is as long as was worked.
+#[tokio::test]
+async fn a_night_that_ends_in_the_hour_that_comes_twice_ends_the_second_time() {
+    let app = TestApp::start(app(), &[]).await;
+    let admin = app.admin().await;
+    let berlin = uuid::Uuid::from_u128(2);
+    let there = format!("place_kind=site&place_id={berlin}");
+    let hours = json!({"value": [{"from": "00:00", "to": "02:30"}]});
+    let set = format!("/api/settings/work_days.hours?{there}");
+    admin.put(&set, hours).await.ok();
+    let sunday = format!("/api/work-days/2027-10-31?{there}");
+    admin.put(&sunday, json!({"working": true})).await.ok();
+    // From midnight until the second half past two there are three hours and a half.
+    let three = format!("/api/worked?from=2027-10-30T22:00:00Z&hours=3&site={berlin}");
+    let at = admin.get(&three).await.ok();
+    assert_eq!(at, "2027-10-31T01:00:00Z");
 }

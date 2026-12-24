@@ -60,6 +60,7 @@ A type is called in it as in the code. Two that share a name and differ are refu
 | `placed_at=2027-01-01T00:00:00Z..2027-01-01T23:59:59.999999Z` | a moment is written whole: a day has no beginning without a time zone, so whoever asks works out both ends |
 | `total=EUR:1200..EUR:5000`, `weight=kg:1.5..` | an amount in the smallest unit behind its currency, a quantity behind its unit |
 | `id=…,…` | those of these ids, in every list |
+| `can=approve,pay` | those the caller can do one of these with now: what waits for him |
 | the header `Accept: text/csv`, without a page or a limit | where the description has it, all of them as a file (CSV); `columns=status:State,placed_at` says which columns and what they are called |
 
 At most 200 at once; more, or a field the list does not name, is a 400 `query_invalid` whose `faults` say which.
@@ -84,6 +85,7 @@ At most 200 at once; more, or a field the list does not name, is a 400 `query_in
 | 405 | `method_not_allowed` | |
 | 408, 413, 415 | `body_too_slow`, `body_too_large`, `not_json` | |
 | 409 | `changed_meanwhile` | by somebody else since |
+| 409 | `due_first` | something that was due of the record by now came to nothing just now; it is tried again, so come again a little later (`Retry-After`) |
 | 409 | `already_exists` | a unique constraint, with the field where that is known |
 | 409 | `idempotency_conflict`, `shown_once` | the same key with something else; the secret was given before |
 | 422 | `input_invalid`, `reference_unknown` | see `faults`; it points to what is not there |
@@ -98,14 +100,14 @@ Roka's own addresses refuse with these besides, 422 where nothing is said:
 | About | Codes |
 | --- | --- |
 | an account | `login_missing`, `username_invalid`, `email_invalid`, `address_taken`, `login_taken` (409; 422 where one who is gone had it), `account_unknown`, `account_shut`, `no_email`, `not_a_program`, `registration_closed` (403) |
-| a password, a code, a passkey | `password_too_short`, `password_too_long`, `password_too_easy`, `password_known` (one of the hundred thousand most used), `code_wrong` (401 at the login), `passkey_invalid`, `passkey_not_asked`, `passkey_there_already`, `too_many_passkeys`, `passkeys_unavailable` (503), `no_passkey`, `shows_nothing_anew`, `factor_not_begun` (409), `last_second_factor`, `last_way_in`, `link_void` |
+| a password, a code, a passkey | `password_too_short`, `password_too_long`, `password_too_easy`, `password_known` (one of the hundred thousand most used), `code_wrong` (401 at the login), `passkey_invalid`, `passkey_not_asked`, `passkey_there_already`, `too_many_passkeys`, `passkeys_unavailable` (503), `no_passkey`, `shows_nothing_anew`, `factor_not_begun` (409), `last_second_factor`, `last_way_in`, `link_void`, `link_outgrown` (whoever gave the link holds less by now than the account) |
 | looking as another | `is_himself`, `account_shut`, `not_a_person`, `not_looking` |
 | a key of one's own | `too_many_keys`, `own_keys_off` (403) |
 | a link to sign in by | `link_void`, `code_required` and `code_wrong` (401), `letter_just_sent` (429), `mail_sign_in_off` (403) |
 | a telephone number | `number_invalid`, `number_not_reached`, `no_number` (404), `text_sign_in_off` (403), `no_way_to_send` (501) |
 | signing in elsewhere | `login_over` (400), `not_known_here`, `sign_in_here_first`, `somebody_else` (403), `tied_already` |
-| roles, grants, shares | `role_unknown`, `role_exists` (409), `role_name_invalid`, `role_not_for_place`, `permission_unknown`, `permissions_missing`, `place_unknown`, `place_missing`, `place_not_wanted`, `administrator_stays`, `last_administrator`, `kind_not_shareable`, `until_has_passed`, `until_too_late` |
-| settings, notices, language | `setting_does_not_fit`, `range_invalid`, `kind_unknown`, `channel_unknown`, `quiet_empty`, `language_unknown`, `zone_unknown` |
+| roles, grants, shares, standing in | `held_already`, `role_not_held`, `role_not_to_stand_in`, `stands_in_for_himself`, `role_unknown`, `role_exists` (409), `role_name_invalid`, `role_not_for_place`, `permission_unknown`, `permissions_missing`, `place_unknown`, `place_missing`, `place_not_wanted`, `administrator_stays`, `last_administrator`, `kind_not_shareable`, `until_has_passed`, `until_too_late`, `at_is_to_come` |
+| settings, notices, language | `setting_does_not_fit`, `hours_invalid`, `range_invalid`, `kind_unknown`, `channel_unknown`, `quiet_empty`, `language_unknown`, `zone_unknown` |
 | files | `file_unknown`, `file_too_large` (413), `file_type_not_allowed`, `file_not_sent`, `file_being_looked_at` (409), `picture_unreadable`, `upload_broken`, `too_many_unsent`, `too_many_loose`, `too_many_at_once` (429), `direct_upload_unavailable` (503) |
 | what a letter takes along, a file that is made | `mail_invalid`, `mail_too_large`, `mail_file_gone`, `file_type_not_kept` |
 | changes, webhooks, what others send | `kind_unknown`, `after_invalid`, `delivery_waiting`, `source_unknown`, `not_stuck`, `event_unknown`, `body_invalid`, `not_from_there` (401) |

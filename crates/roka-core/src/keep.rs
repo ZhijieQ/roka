@@ -118,7 +118,7 @@ impl<T: Resource> Old<'_, T> {
     async fn page(&self, db: &Reader, after: Option<(Timestamp, Uuid)>) -> Result<Vec<One>> {
         let mut params = Params::default();
         let (column, before) = (self.column, params.add(self.before));
-        let rule = db.rule(&(self.may_go)(), "", &mut params);
+        let rule = db.rule(&(self.may_go)(), &mut params);
         let after = after.map(|(at, id)| {
             let (at, id) = (params.add(at), params.add(id));
             format!(" AND ({column}, id) > ({at}, {id})")

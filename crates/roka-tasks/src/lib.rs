@@ -5,6 +5,7 @@
 extern crate roka_core as roka;
 
 mod batch;
+mod deadline;
 mod job;
 mod kinds;
 mod measured;
@@ -13,6 +14,9 @@ mod queue;
 mod scratch;
 
 pub use batch::{Batch, Batches, NewBatch, Progress, cancel, tidy};
+pub use deadline::{
+    Deadline, Deadlines, DueFirst, GO_ALONG, Length, ReadDeadlines, Remains, SetDeadline, Timed,
+};
 pub use job::{Job, away, not_called, outcome};
 pub use kinds::{Pace, Stands};
 pub use measured::Late;

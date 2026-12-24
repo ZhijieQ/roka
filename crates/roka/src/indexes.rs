@@ -49,6 +49,21 @@ pub(crate) async fn missing(db: &Connection, wanted: Vec<Wanted>) -> anyhow::Res
                 whose.push(one.whose);
             }
             Needs::Order(each) => orders.push((one.table, each, one.whose)),
+            Needs::OneOf(operation, any) => {
+                let (of, by): (Vec<_>, Vec<_>) = any.iter().copied().unzip();
+                let none = db.query(MISSING, &[&of, &by]).await?.len() == any.len();
+                if none {
+                    let any: Vec<_> = any
+                        .iter()
+                        .map(|(table, by)| format!("{table}.{by}"))
+                        .collect();
+                    missing.insert(format!(
+                        "one of {} ({}, for what can be done by {operation})",
+                        any.join(", "),
+                        one.whose
+                    ));
+                }
+            }
             Needs::Pairs(expression) => {
                 if !searched_by_index(db, one.table, &expression).await? {
                     missing.insert(format!(

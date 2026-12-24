@@ -15,6 +15,14 @@ CREATE TABLE roka_accounts.account (
   CHECK (kind = 'person' OR password IS NULL)
 );
 
+-- When it was shut: for who asks what somebody could do on some day.
+CREATE TABLE roka_accounts.shut (
+  account_id uuid NOT NULL REFERENCES roka_accounts.account,
+  begun_at   timestamptz NOT NULL,
+  ended_at   timestamptz, -- none: it still is
+  PRIMARY KEY (account_id, begun_at)
+);
+
 -- What somebody signs in by. An address is here only once he has shown that he reads what is sent there.
 CREATE TABLE roka_accounts.login (
   value       text PRIMARY KEY CHECK (value = lower(value) AND length(value) BETWEEN 1 AND 254),
@@ -88,6 +96,8 @@ CREATE TABLE roka_accounts.link (
   address    text, -- where it went; none for one that was given into somebody's hand
   account_id uuid REFERENCES roka_accounts.account,
   given      text NOT NULL CHECK (given IN ('system', 'person', 'himself', 'anyone')),
+  given_by   uuid,                         -- the person: he still has to hold what the account holds when it is used
+  opens_to   text[] NOT NULL DEFAULT '{}', -- roles the code gave along with it, whatever he holds: they are not weighed
   source     inet,
   at         timestamptz NOT NULL,
   until      timestamptz NOT NULL, -- set to when it was used, or another took its place

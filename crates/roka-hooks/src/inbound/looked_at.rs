@@ -298,4 +298,3 @@ pub(crate) async fn let_go(tx: Tx, Path(id): Path<Id<Seen>>, Json(input): Json<W
     tx.about("received", id);
     Ok(())
 }
-

@@ -234,7 +234,7 @@ async fn a_role_given_and_taken_back_in_the_transaction_counts_there_at_once() {
     // and what was taken back stays so once committed
     let held: Vec<i64> = app
         .sql(
-            "SELECT count(*) FROM roka_permissions.grant WHERE role = 'handler'",
+            "SELECT count(*) FROM roka_permissions.grant WHERE role = 'handler' AND ended_at IS NULL",
             &[],
         )
         .await;

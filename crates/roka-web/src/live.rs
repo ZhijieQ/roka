@@ -12,7 +12,10 @@ use axum::{
     },
 };
 use bytes::Bytes;
-use roka_core::{Caller, Error, Origin, Refusal, Result, Said, Topic};
+use jiff::Timestamp;
+use roka_core::{
+    Caller, CallersOf, Error, Origin, RIGHTS_CHANGED, Refusal, Result, Said, Topic, rights_of,
+};
 use roka_guard::What;
 use tokio::sync::{broadcast, mpsc};
 
@@ -24,7 +27,7 @@ const APART: Duration = Duration::from_secs(1);
 const BEATS: Duration = Duration::from_secs(15);
 /// Who takes nothing of what is sent for so long is gone, or as good as.
 const TAKES: Duration = Duration::from_secs(30);
-/// Asked again after so long though nothing was said, for what is told can be lost and a right can run out.
+/// Asked again after so long though nothing was said, for what is told can be lost.
 const ANYWAY: Duration = Duration::from_mins(5);
 
 pub(crate) fn wants(headers: &HeaderMap) -> bool {
@@ -41,7 +44,8 @@ struct Asks {
 }
 
 impl Asks {
-    async fn ask(&self) -> Result<(Bytes, BTreeSet<Topic>)> {
+    /// The answer, what it hangs on, and when next what he may do becomes another by the clock.
+    async fn ask(&self) -> Result<(Bytes, BTreeSet<Topic>, Option<Timestamp>)> {
         let Self {
             endpoint,
             server,
@@ -51,12 +55,22 @@ impl Asks {
         let caller = endpoint
             .let_in(server, &incoming.headers, origin.clone(), false)
             .await?;
+        // Looked up before the answer: what begins or ends meanwhile is not missed.
+        let account = caller.account;
+        let until = match (account, server.cx.shared::<CallersOf>()) {
+            (Some(account), Ok(callers)) => callers.0.changes_at(&server.cx, account).await?,
+            _ => None,
+        };
         let visit = Visit::new(None, server.cx.clone(), caller, endpoint.action.clone());
-        let answered = endpoint.look(visit, incoming.clone()).await?;
-        Ok((answered.reply.body, answered.watched))
+        let mut answered = endpoint.look(visit, incoming.clone()).await?;
+        if let Some(account) = account {
+            let watched = &mut answered.watched;
+            watched.extend([rights_of(account), Topic::new(RIGHTS_CHANGED)]);
+        }
+        Ok((answered.reply.body, answered.watched, until))
     }
 
-    async fn again(&self) -> Result<(Bytes, BTreeSet<Topic>)> {
+    async fn again(&self) -> Result<(Bytes, BTreeSet<Topic>, Option<Timestamp>)> {
         // As any other who looks: where too much is asked of the program it waits.
         let place = self.server.gate.enter(What::Look).await;
         let _place = place.map_err(|_| Refusal::new(503, "busy"))?;
@@ -119,8 +133,14 @@ async fn pass_on(asks: &Asks, mut heard: broadcast::Receiver<Said>, out: &mpsc::
     loop {
         let mut anyway = ANYWAY;
         match asks.again().await {
-            Ok((answer, hangs_on)) => {
+            Ok((answer, hangs_on, until)) => {
                 watched = hangs_on;
+                if let Some(until) = until {
+                    // At the moment itself, not a hair before it.
+                    let left = until.duration_since(asks.server.cx.now());
+                    let left = Duration::try_from(left).unwrap_or_default();
+                    anyway = anyway.min(left + Duration::from_millis(5));
+                }
                 let print = <sha2::Sha256 as sha2::Digest>::digest(&answer);
                 if last.as_ref() != Some(&print) {
                     last = Some(print);

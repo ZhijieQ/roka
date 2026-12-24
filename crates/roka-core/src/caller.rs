@@ -1,9 +1,9 @@
-use std::{net::IpAddr, sync::Arc};
+use std::{borrow::Cow, net::IpAddr, sync::Arc};
 
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
-use crate::{Account, Held, Id, Permission, Reach, Refusal, Result};
+use crate::{Account, Held, Id, Permission, Reach, Refusal, Result, Topic};
 
 /// How somebody does something.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,7 +72,8 @@ pub struct Caller {
     pub cause: String,
     /// He came by his password alone where a second factor is wanted: he may do nothing but set one up.
     pub second_factor_missing: bool,
-    /// Who it is in truth, where that is somebody else than `account`: one who looks as him, and changes nothing.
+    /// Who it is in truth, where that is somebody else than `account`: one who looks as him, and changes nothing. In the audit also
+    /// who did it as somebody he stands in for.
     pub acting: Option<Id<Account>>,
     /// He showed what he came with in `Authorization`, not in a cookie: a device or a program, which no other site can make send it.
     pub bearer: bool,
@@ -84,6 +85,13 @@ pub struct Caller {
     pub former: bool,
     /// The account is shut or closed, though what it holds is still known: nothing is done in its name.
     pub shut: bool,
+}
+
+fn over_everything() -> Arc<Reach> {
+    Arc::new(Reach {
+        everything: true,
+        ..Reach::default()
+    })
 }
 
 impl Caller {
@@ -119,15 +127,35 @@ impl Caller {
         self.way == Way::System
     }
 
-    /// How far a permission goes for him; the system may do all.
+    /// How far a permission goes for him, with that of those he stands in for; the system may do all.
     pub fn reach(&self, permission: Permission) -> Arc<Reach> {
         if self.is_system() {
-            return Arc::new(Reach {
-                everything: true,
-                ..Reach::default()
-            });
+            return over_everything();
+        }
+        self.held.reach_with_others(permission.name)
+    }
+    /// How far it goes by what is his own: for what nobody does by standing in for another, such as giving rights to a third.
+    pub fn own_reach(&self, permission: Permission) -> Arc<Reach> {
+        if self.is_system() {
+            return over_everything();
         }
         self.held.reach(permission.name)
+    }
+    /// Whether he, or somebody he stands in for, holds it over anything at all; the system does.
+    pub fn has(&self, permission: Permission) -> bool {
+        self.is_system() || self.held.has_with_others(permission.name)
+    }
+
+    /// He as he did this for somebody he stands in for: by the right of that one, and he it was who did it.
+    pub(crate) fn as_one(&self, for_whom: Option<Id<Account>>) -> Cow<'_, Self> {
+        match for_whom {
+            None => Cow::Borrowed(self),
+            Some(other) => Cow::Owned(Self {
+                account: Some(other),
+                acting: self.account,
+                ..self.clone()
+            }),
+        }
     }
 
     pub fn account(&self) -> Result<Id<Account>> {
@@ -152,33 +180,109 @@ pub trait Callers: Send + Sync {
         accounts: &'a [Id<Account>],
     ) -> futures_util::future::BoxFuture<'a, crate::Result<Vec<Caller>>>;
 
-    /// What he holds as this transaction sees it, asked in it: whoever has a connection waits for no second one.
-    fn held<'a>(
+    /// What he holds now, and what he will hold without anybody giving it to him: what is paused, what is only to begin, in a role that
+    /// is out of use for now; and so of those he stands in for, or is to. As this transaction sees it, asked in it: whoever has a
+    /// connection waits for no second one. Without what he has by the roles named in `but`.
+    fn sooner_or_later<'a>(
         &'a self,
         db: &'a crate::Reader,
         account: Id<Account>,
+        but: &'a [String],
     ) -> futures_util::future::BoxFuture<'a, crate::Result<crate::Held>>;
+
+    /// Whether all that the one holds, or will ([`Callers::sooner_or_later`]), the other holds now by grants of his own that end no
+    /// earlier.
+    fn lasts_as_long<'a>(
+        &'a self,
+        db: &'a crate::Reader,
+        other: Id<Account>,
+        one: Id<Account>,
+        but: &'a [String],
+    ) -> futures_util::future::BoxFuture<'a, crate::Result<bool>>;
+
+    /// Every person whose account is active who holds this role now, or stands in for one who does by it: each with what he holds by
+    /// this role alone, as this transaction sees it.
+    fn holders<'a>(
+        &'a self,
+        db: &'a crate::Reader,
+        role: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, crate::Result<Vec<Caller>>>;
+
+    /// When next, if at all, something begins or ends by the clock of what he holds: nobody tells of that.
+    fn changes_at<'a>(
+        &'a self,
+        cx: &'a crate::Context,
+        account: Id<Account>,
+    ) -> futures_util::future::BoxFuture<'a, crate::Result<Option<Timestamp>>>;
 
     /// Whether the system has a permission of this name.
     fn knows(&self, permission: &str) -> bool;
 }
+
+/// What is told where what somebody may do has changed: he was given something, or it was taken from him.
+pub fn rights_of(account: Id<Account>) -> Topic {
+    Topic::of(RIGHTS_CHANGED, account.uuid())
+}
+/// What is told where that of many may have: what is in a role has changed.
+pub const RIGHTS_CHANGED: &str = "rights";
+
 /// That one, as it is shared.
 pub struct CallersOf(pub Box<dyn Callers>);
 
 impl CallersOf {
-    /// Refuses where the account holds more than the caller, who does something for it by `permission`: whoever gets hold of the
-    /// account holds what it holds, and nobody is to get by it what he has not.
+    /// Refuses where the account holds more than the caller, or the same for longer, who does something for it by `permission`: whoever
+    /// gets hold of the account holds what it holds, and nobody is to get by it what he has not. Of the caller only what is his own now
+    /// counts, not what he has by standing in for another; of the account also what it will hold some day ([`Callers::sooner_or_later`]), for whoever has
+    /// got hold of it only has to wait. His own account gives him nothing he has not.
     pub async fn no_more_than_caller(
         &self,
         db: &crate::Reader,
         account: Id<Account>,
         permission: crate::Permission,
     ) -> Result<()> {
-        let his = self.0.held(db, account).await?;
-        if db.caller().held.outranks(&his) {
-            Ok(())
-        } else {
-            Err(Refusal::not_allowed("holds_more", permission.name).into())
+        match self.beyond(db, db.caller(), account, &[]).await? {
+            None => Ok(()),
+            Some(reason) => Err(Refusal::not_allowed(reason, permission.name).into()),
         }
+    }
+
+    /// The same of somebody who does not call, at the moment what he gave for the account is used (a link to come in by): false too where
+    /// his own account is shut. What the account has by the roles named in `but` is not weighed.
+    pub async fn reaches_still(
+        &self,
+        db: &crate::Reader,
+        who: Id<Account>,
+        account: Id<Account>,
+        but: &[String],
+    ) -> Result<bool> {
+        let he = self.0.callers(db, &[who]).await?;
+        let Some(he) = he.first().filter(|he| !he.shut) else {
+            return Ok(false);
+        };
+        Ok(self.beyond(db, he, account, but).await?.is_none())
+    }
+
+    /// Why the account is not one he may get hold of, if so.
+    async fn beyond(
+        &self,
+        db: &crate::Reader,
+        he: &Caller,
+        account: Id<Account>,
+        but: &[String],
+    ) -> Result<Option<&'static str>> {
+        // But for one who came with a part of it only: a key for some of what he may do.
+        if he.account == Some(account) && he.held.is_whole() {
+            return Ok(None);
+        }
+        let his = self.0.sooner_or_later(db, account, but).await?;
+        if !he.held.outranks(&his) {
+            return Ok(Some("holds_more"));
+        }
+        if let Some(me) = he.account
+            && !self.0.lasts_as_long(db, me, account, but).await?
+        {
+            return Ok(Some("longer_than_his"));
+        }
+        Ok(None)
     }
 }

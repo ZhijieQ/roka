@@ -6,7 +6,8 @@ use std::{sync::Arc, time::Duration};
 
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{
-    Account, Choice, Id, Record, Refusal, Result, ResultExt, Schema, Tx, Verified, check, refuse,
+    Account, CallersOf, Choice, Id, Reader, Record, Refusal, Result, ResultExt, Schema, Tx,
+    Verified, check, refuse,
 };
 use roka_web::{Json, Output, Reply, Visit};
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,8 @@ struct Link {
     purpose: Purpose,
     address: Option<String>,
     account_id: Option<Id<Account>>,
+    given_by: Option<Id<Account>>,
+    opens_to: Vec<String>,
 }
 
 /// Who has a link made. The code takes back only what it made ([`uninvite`]).
@@ -195,7 +198,7 @@ impl Accounts {
         }
         let secret = random();
         tx.execute(
-            "INSERT INTO roka_accounts.link (id, purpose, digest, address, account_id, source, at, until, given) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            "INSERT INTO roka_accounts.link (id, purpose, digest, address, account_id, source, at, until, given, given_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             &[
                 &tx.new_id::<Link>(),
                 &purpose,
@@ -206,6 +209,7 @@ impl Accounts {
                 &now,
                 &(now + purpose.lasts()),
                 &given,
+                &tx.caller().account.filter(|_| given == Given::Person),
             ],
         )
         .await?;
@@ -226,13 +230,26 @@ struct Lately {
 
 pub(crate) const VOID: &str = "link_void";
 
+/// Refuses a link by which whoever gave it would get hold of what he has not: he gave it when the account held less, or he more. He
+/// may still have it in his hands. One somebody asked for himself is not his whom it would let in, and is not asked about.
+async fn reached_still(db: &Reader, link: &Link) -> Result<()> {
+    let (Some(by), Some(account)) = (link.given_by, link.account_id) else {
+        return Ok(());
+    };
+    let callers = db.shared::<CallersOf>()?;
+    let still = callers
+        .reaches_still(db, by, account, &link.opens_to)
+        .await?;
+    check(still, "link_outgrown")
+}
+
 /// Looks whether a link is good, without using it.
 async fn look(visit: &Visit, secret: &str, purposes: &[Purpose]) -> Result<Link> {
     let found: Option<Link> = visit
         .reader()
         .await?
         .maybe(
-            "SELECT id, purpose, address, account_id FROM roka_accounts.link WHERE digest = $1 AND until > $2",
+            "SELECT id, purpose, address, account_id, given_by, opens_to FROM roka_accounts.link WHERE digest = $1 AND until > $2",
             &[&digest(secret), &visit.context().now()],
         )
         .await?;
@@ -245,7 +262,7 @@ async fn look(visit: &Visit, secret: &str, purposes: &[Purpose]) -> Result<Link>
 async fn use_up(tx: &Tx, secret: &str, purposes: &[Purpose]) -> Result<Link> {
     let found: Option<Link> = tx
         .maybe(
-            "UPDATE roka_accounts.link SET until = $2 WHERE digest = $1 AND until > $2 RETURNING id, purpose, address, account_id",
+            "UPDATE roka_accounts.link SET until = $2 WHERE digest = $1 AND until > $2 RETURNING id, purpose, address, account_id, given_by, opens_to",
             &[&digest(secret), &tx.now()],
         )
         .await?;
@@ -523,6 +540,8 @@ pub(crate) async fn complete_recovery(visit: Visit, Json(input): Json<Completed>
                 let link = use_up(&tx, &secret, &[Purpose::Recover, Purpose::Welcome]).await?;
                 let first = !came_in_before(&tx, account).await?;
                 set_password(&tx, account, &hash, None).await?;
+                // Now that nobody gives the account anything until this is done.
+                reached_still(&tx, &link).await?;
                 if link.purpose == Purpose::Welcome {
                     forget_every_way(&tx, account).await?;
                 }
@@ -590,6 +609,16 @@ pub(crate) async fn set_password(
     check(set == 1, VOID)?;
     void(tx, account);
     tx.with_commit(|last| sessions::end(last, account, keep));
+    Ok(())
+}
+
+/// What the code gave the account beside the link a person gave out is not weighed against that person when it is used.
+pub(crate) async fn opens_to(tx: &Tx, account: Id<Account>, roles: &[&str]) -> Result<()> {
+    tx.execute(
+        "UPDATE roka_accounts.link SET opens_to = $3 WHERE account_id = $1 AND given = 'person' AND until > $2",
+        &[&account, &tx.now(), &roles],
+    )
+    .await?;
     Ok(())
 }
 
@@ -671,7 +700,9 @@ pub(crate) async fn whose(visit: Visit, Json(input): Json<Opened>) -> Result<Jso
     .await?;
     let logins = match (link.purpose, link.account_id) {
         (Purpose::Recover | Purpose::Welcome | Purpose::SignIn, Some(account)) => {
-            let his = logins(&visit.reader().await?, account).await?;
+            let db = visit.reader().await?;
+            reached_still(&db, &link).await?;
+            let his = logins(&db, account).await?;
             his.username.into_iter().chain(his.email).collect()
         }
         // One not made yet, and an address that is to be his.

@@ -62,3 +62,25 @@ CREATE TABLE roka_tasks.kind (
   paused_by  uuid,
   paused_why text
 );
+
+-- What is to happen to a record once a time is over. Changed only by who has the record locked.
+CREATE TABLE roka_tasks.deadline (
+  record_id  uuid NOT NULL,
+  name       text NOT NULL,
+  kind       text NOT NULL,        -- that of the record
+  counts     text NOT NULL,        -- what it is counted in: 'time', 'working_time', 'working_days'
+  amount     bigint NOT NULL,      -- so many milliseconds, or days, from `since` on
+  since      timestamptz NOT NULL,
+  place_kind text,                 -- by whose calendar
+  place_id   uuid,
+  at         timestamptz,          -- the moment it is reached; none while it stands still
+  remains    bigint,               -- so many milliseconds, or working days, remain while it does
+  clock      time,                 -- of one in working days that stood still: until which time of the last of them
+  over       uuid[] NOT NULL DEFAULT '{}', -- other records it changes: nobody changes them before it either
+  cause      text NOT NULL,        -- the action that set it
+  gave_up    boolean NOT NULL DEFAULT false, -- what is to happen came to nothing: a person looks at it, and nobody waits for it
+  PRIMARY KEY (record_id, name),
+  CHECK ((at IS NULL) <> (remains IS NULL)),
+  CHECK ((place_kind IS NULL) = (place_id IS NULL))
+);
+CREATE INDEX deadline_over ON roka_tasks.deadline USING gin (over) WHERE over <> '{}';

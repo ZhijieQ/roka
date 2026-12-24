@@ -195,13 +195,23 @@ impl Reader {
             By::Those(rule) => {
                 // Which they are may change with any of the kind.
                 self.watch(Topic::new(T::NAME));
-                self.rule(rule, "", params)
+                self.rule(rule, params)
             }
         };
         Ok(match sight {
             Sight::Whole => those,
-            Sight::His => format!("{those} AND {}", self.rule(&T::visible(), "", params)),
+            Sight::His => format!("{those} AND {}", self.rule(&T::visible(), params)),
         })
+    }
+
+    /// The kind whose records, or whose parts, are in this table.
+    pub(crate) fn watch_table(&self, table: &str) {
+        let kinds = &self.context().kinds;
+        let part = kinds.parts().find(|part| part.table == table);
+        let kind = kinds.all().find(|kind| kind.table == table);
+        if let Some(name) = part.map(|part| part.of).or(kind.map(|kind| kind.name)) {
+            self.watch(Topic::new(name));
+        }
     }
 
     /// Each of them, or where they are many the kind.

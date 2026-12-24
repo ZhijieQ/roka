@@ -3,10 +3,10 @@ use std::sync::Arc;
 use axum::Router;
 use futures_util::future::BoxFuture;
 use roka_core::{
-    Access, Context, Happening, Id, Permission, Place, Question, Reader, Resource, Result, Role,
-    Round, Tx, may, owned,
+    Access, Caller, Context, Happening, Id, Permission, Place, Question, Reader, Refusal, Resource,
+    Result, Role, Round, Rule, Tx, Watched, Whenever, by_himself, may, owned,
 };
-use roka_tasks::{Queue, Task};
+use roka_tasks::{Deadline, Deadlines, Queue, Task};
 use uuid::Uuid;
 
 use crate::Route;
@@ -28,7 +28,11 @@ pub struct Brought {
     pub places: Vec<(Place, Option<roka_core::Tree>)>,
     /// SQL that gives the zone of the place an account belongs to.
     pub zone_by: Option<&'static str>,
+    /// For a kind of place, SQL that gives the zone of one of it.
+    pub place_zones: Vec<(Place, &'static str)>,
     pub tasks: Vec<fn(&mut Queue) -> Result<(), String>>,
+    pub whenever: Vec<Watched>,
+    pub deadlines: Vec<fn(&mut Deadlines, &mut Queue) -> Result<(), String>>,
     pub rounds: Vec<Round>,
     /// Kinds of records that one can be shared of.
     pub shareable: Vec<Shareable>,
@@ -40,6 +44,8 @@ pub struct Brought {
     pub settings: Vec<&'static dyn roka_core::AnySetting>,
     /// What it tells other modules and hears of them, and what it asks and answers.
     pub meets: roka_core::Meets,
+    /// With what it refuses what it hears.
+    pub heard_refuses: Vec<&'static [&'static str]>,
     /// What it is told of somebody, beside the records that are his: shown to him before he goes, and given to him to take away.
     pub personal: Vec<Personal>,
     /// What it says of how it stands, for whoever looks after the system.
@@ -110,30 +116,49 @@ pub type Check = Arc<
 #[derive(Clone, Copy)]
 pub struct Shareable {
     pub kind: &'static str,
-    pub may_share: fn(Tx, Uuid, Vec<Permission>) -> BoxFuture<'static, Result<()>>,
+    pub may_share: MayShare,
 }
+
+/// Refuses where the caller may not give these over the record; and, where the last is given, where he as he is there may not: with
+/// no more than what is his for at least as long as what he gives.
+pub type MayShare = fn(Tx, Uuid, Vec<Permission>, Option<Caller>) -> BoxFuture<'static, Result<()>>;
 
 /// To share a record that is not one's own.
 pub const SHARE: Permission = Permission::new("records.share", "Share a record with somebody");
 
 /// Whoever it belongs to gives what lets somebody see it; anybody else needs the permission to share, and gives no more than he
-/// holds over it himself.
+/// holds over it himself, nor for longer.
 fn may_share<T: Resource>(
     tx: Tx,
     id: Uuid,
     permissions: Vec<Permission>,
+    till_then: Option<Caller>,
 ) -> BoxFuture<'static, Result<()>> {
     Box::pin(async move {
         let id: Id<T> = id.into();
-        tx.lock(id, owned().or(may(SHARE))).await?;
+        // What he has by standing in for another is not his to give to a third.
+        let lasts = async |rule: Rule<T>, permission: Permission| -> Result<()> {
+            let Some(he) = &till_then else { return Ok(()) };
+            let still = tx.lets_each(&rule, id, std::slice::from_ref(he)).await?;
+            if still == [true] {
+                return Ok(());
+            }
+            Err(Refusal::not_allowed("longer_than_his", permission.name).into())
+        };
+        let shares = || by_himself(owned().or(may(SHARE)));
+        tx.lock(id, shares()).await?;
+        lasts(shares(), SHARE).await?;
         let seen = T::visible();
         for permission in permissions {
-            let rule = if seen.permissions().contains(&permission) {
-                owned().or(may(permission))
-            } else {
-                may(permission)
+            let rule = || {
+                by_himself(if seen.permissions().contains(&permission) {
+                    owned().or(may(permission))
+                } else {
+                    may(permission)
+                })
             };
-            tx.lock(id, rule).await?;
+            tx.lock(id, rule()).await?;
+            lasts(rule(), permission).await?;
         }
         tx.changed(id);
         Ok(())
@@ -249,6 +274,14 @@ impl Module {
         self
     }
 
+    /// The codes with which it refuses what it hears ([`Module::hears`]). The routes of the module that tells cannot know them: they stand in
+    /// the description of the interface among those any route that writes may answer.
+    #[must_use]
+    pub fn refuses(mut self, codes: &'static [&'static str]) -> Self {
+        self.0.heard_refuses.push(codes);
+        self
+    }
+
     /// It asks this of whichever module knows: `db.ask(Ordered { product }).await?`. What no module answers does not start.
     #[must_use]
     pub fn asks<Q: Question>(mut self) -> Self {
@@ -357,6 +390,15 @@ impl Module {
         self
     }
 
+    /// By which clock the working hours and days of the places of a kind go (`db.calendar(SITE.at(id))`): `sql` gives the name of the
+    /// zone of the place `$1`, and nothing for one that has none, which goes by the nearest it is within that has, else by the
+    /// deployment's (`SELECT time_zone FROM site WHERE id = $1`).
+    #[must_use]
+    pub fn place_zone(mut self, place: Place, sql: &'static str) -> Self {
+        self.0.place_zones.push((place, sql));
+        self
+    }
+
     /// Lets other parts point to records of this kind by its name, and ask whether somebody sees one: files are attached to them.
     #[must_use]
     pub fn resource<T: Resource>(mut self) -> Self {
@@ -384,6 +426,8 @@ impl Module {
             kind: T::NAME,
             may_share: may_share::<T>,
         });
+        // Else there is none to put into a role.
+        self.0.permissions.push(SHARE);
         self.0.kinds.push(roka_core::Kind::of::<T>());
         self.0.permissions.extend(T::visible().permissions());
         self
@@ -423,6 +467,21 @@ impl Module {
     #[must_use]
     pub fn task<T: Task>(mut self) -> Self {
         self.0.tasks.push(Queue::add::<T>);
+        self
+    }
+
+    /// What goes on by itself the moment something holds of a record, in the transaction that made it so; done in the order the modules
+    /// say them.
+    #[must_use]
+    pub fn whenever<T: Resource>(mut self, one: Whenever<T>) -> Self {
+        self.0.whenever.push(one.into());
+        self
+    }
+    /// Something that happens to a record once a time is over: `tx.deadline::<Unpaid>(id).start(…)` sets it.
+    #[must_use]
+    pub fn deadline<D: Deadline>(mut self) -> Self {
+        self.0.deadlines.push(Deadlines::add::<D>);
+        self.0.kinds.push(roka_core::Kind::of::<D::Of>());
         self
     }
 }

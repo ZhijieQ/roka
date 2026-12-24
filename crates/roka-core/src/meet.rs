@@ -39,6 +39,16 @@ impl Happening for Leaves {
     const NAME: &'static str = "accounts.leaves";
 }
 
+/// Somebody who was shut out is let in again, with all he held.
+#[derive(Clone, Copy, Debug)]
+pub struct Returns {
+    pub account: Id<Account>,
+}
+
+impl Happening for Returns {
+    const NAME: &'static str = "accounts.returns";
+}
+
 /// Somebody has shown that he reads what is sent to this address: at sign-up, by a letter, or by a login elsewhere that is trusted
 /// with it. Whoever knew him by the address only knows now which account is his.
 #[derive(Clone, Debug)]

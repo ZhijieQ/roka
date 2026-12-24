@@ -143,6 +143,7 @@ A rule becomes SQL, the same for one, a list, a count and an export.
 | `.has_passed()`, `.is_to_come()` | a moment gone by, still to come |
 | `along(Order::store_id)` | he sees the record the field points to |
 | `through(Order::customer_id)` | he sees some record of the other kind that points here; the field needs an index that begins with it |
+| `named_by(Order::customer_id, rule)` | a record of another kind that points here fits the rule, whether he sees that or not; the field needs an index that begins with it |
 | `having(rule of a part)` | one of its rows fits |
 | `not(rule)`, `anyone()`, `nobody()` | |
 | `.or()`, `.and()`, `any([…])`, `all([…])` | put together |
@@ -159,6 +160,11 @@ Rule::new(vec![], move |asked| {
     format!("{}total > {least}", asked.prefix)
 })
 ```
+
+One that hangs on a permission asks `asked.reach(REFUND)` for it, and not the caller: he may be standing in for another, whose right is being asked.
+One that looks something up in another table says by what, `.looks_up("shop.deputy", "by_id")`: `check` then asks for the index.
+Write it as `{}account_id = ANY (ARRAY(SELECT for_id FROM shop.deputy WHERE …))`: a subquery behind `in` beside
+an `or` has the database go through all there are.
 
 ### Past who sees what
 
@@ -185,6 +191,8 @@ Lines of an order: `impl Part for Line` with `TABLE`, `OF` (the column that poin
 - A number that may skip: `CREATE SEQUENCE` in a migration, `tx.sequence_number("shop.order_number").await?`.
 - One without gaps: `tx.gapless_number(order.id, Order::number, "shop.invoice", "2026")?` fills the field when the transaction
   commits. The last part is the range it counts in, `""` for one range. Only for a record made here, once for a field.
+- One without gaps that is needed at once: `let n = tx.gapless_number_now("shop.invoice", "2026").await?`, then `invoice.number = Some(n)` and `save`. Whoever
+  numbers in the same range waits until this transaction ends: take it last, with nothing after it but writing. Never leave it unwritten.
 - In a migration: `SELECT roka.numbering_start('shop.invoice', '2026', last)` goes on after a number counted before;
   `roka.numbering_last('shop.invoice')` gives how far one without gaps is, to `setval` a sequence.
 

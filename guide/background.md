@@ -57,6 +57,46 @@ says what came of it; in the one that `then` puts in, `job.follows()` how it wen
 
 A refusal (`check`, `refuse`) is not tried again. `roka::tasks::not_called(&error)` tells that another system was not asked at all.
 
+## A time that is over for a record
+
+What happens to one record once a time is over: an order nobody paid is cancelled, a request nobody answered goes to somebody else.
+
+```rust
+struct Unpaid;
+
+impl Deadline for Unpaid {
+    type Of = Order;
+    const NAME: &'static str = "orders.unpaid";
+    async fn reached(tx: Tx, mut order: Order) -> Result<()> {
+        if order.status == Status::Placed {
+            order.status = Status::Cancelled;
+            tx.save(&mut order).await?;
+        }
+        Ok(())
+    }
+}
+```
+
+The module says `.deadline::<Unpaid>()`. In a transaction that has the record locked, or made it:
+
+| `tx.deadline::<Unpaid>(order.id)` | Does |
+| --- | --- |
+| `.start(length).await?` | from now, anew where it was there; gives the moment it is over |
+| `.pause()`, `.resume()` | stands still with what is left; goes on with that. Twice is as once |
+| `.reckon()` | the end anew by the calendar as it is now; it began when it began |
+| `.stop()` | nothing happens any more |
+
+`Length::Time(duration)`, `Length::Until(moment)`, `Length::WorkingTime(duration, place)`, `Length::WorkingDays(n, place)`. How they stand: `db.deadlines::<Unpaid>(&ids).await?` gives a
+`Remains::Until(moment)`, a `Remains::Still(left)` or, of one in working days, a `Remains::StillDays(days, time_of_day)` for each that has one.
+
+- Whoever locks the record after the time is over finds it done: before he has it, all that is due of it is done in its order, each in a transaction of its own as the system. So a
+  handler never sees an order that should have been cancelled a second ago, and needs no look at the clock.
+- It is done once, whatever ends in the middle, and goes with the record when that is deleted.
+- It changes other records too: `const OVER: &'static [&'static str] = &["room"];` and `.also(About::of(room_id))` before `.start(…)`. Nobody has those before it either.
+- Where it comes to nothing it is tried again after ten seconds, a minute and five; meanwhile whoever comes is refused with 409 `due_first`. Refused, or given up, it waits for a person like any
+  task, and keeps nobody from the record any more.
+- One that the program has no more does nothing and keeps nobody out. `check`, and the log at the start, say how many are left; a migration deletes them, or gives them their new name.
+
 ## By the clock
 
 | On the module | Does |
@@ -82,8 +122,17 @@ async fn close_old(due: Due) -> Result<()> {
 }
 ```
 
-Working days: `db.is_working(day, place)`, `db.working_days_after(day, n, place)`; for many days
-`db.calendar(place)` once, then `works` and `after`.
+## By the calendar of who works
+
+| Asked | By |
+| --- | --- |
+| whether a day is worked; the nth working day after one | `db.is_working(day, place)`, `db.working_days_after(day, n, place)` |
+| the moment so much work was done since another | `db.working_hours_after(moment, SignedDuration::from_hours(4), place)`: nights, days off and pauses at noon do not count |
+| more than one thing, or many | `db.calendar(place)` once, then `works`, `after`, `days_after` (the same time so many working days on), `hours_after`, `worked_between`, `is_open`, `there` (day and time by the clock there) |
+
+`place` is `Some(SITE.at(id))`, or `None` for what counts for all. The people who run the system set the week (`work_days.week`), the hours (`work_days.hours`) and
+single days (`PUT /api/work-days/{day}`, half a day by its own `hours`), for all or for a place; a place without its own has those of the nearest it is within. By which clock the places of a
+kind go is SQL on the module: `.place_zone(SITE, "SELECT time_zone FROM site WHERE id = $1")`; where that gives nothing, `APP_TIME_ZONE`.
 
 ## Between modules
 
@@ -97,7 +146,32 @@ impl Question for Ordered { type Answer = bool; const NAME: &'static str = "prod
 - To ask: `.asks::<Ordered>()` on its module and `db.ask(Ordered { product }).await?`; the other module `.answers(ordered)`, an
   `async fn(Reader, Arc<Ordered>) -> Result<bool>`.
 - To tell: a `Happening`, `.tells::<Received>()`, `tx.tell(Received { … }).await?`; the others `.hears(received)`, an `async fn(Tx, Arc<Received>) -> Result<()>`.
-  An error of theirs undoes all.
+  An error of theirs undoes all; the codes they refuse with they say on their module: `.hears(received).refuses(&["store_counting"])`.
+
+## The moment something holds
+
+What goes on by itself as soon as a condition holds of a record, whatever made it so: said once, and not behind each thing that may make it so.
+
+```rust
+Module::new("stock").whenever(
+    Whenever::new("stock.send_paid", Order::status.is(Status::Paid), |tx: Tx, order: Order| async move { send(&tx, order.id).await })
+        .or_else(|tx: Tx, mut order: Order, no: Refusal| async move {
+            order.stuck = Some(no.code);
+            tx.save(&mut order).await
+        }),
+)
+```
+
+- It is done in the transaction that made it hold, before that is committed, with the record locked: both or neither. It is done as whoever called, asks for no right of
+  his, and the audit names it.
+- The module of the record need not know: this is how one that knows nothing of others hands on what it has brought about.
+- Where it refuses, all is refused so and nothing has changed: `.refuses(&["nothing_there"])` says the codes, which then stand in the description of the interface. With `.or_else(…)` only what it did itself is undone, what made the condition hold stays, and this puts the refusal
+  where a person sees it.
+- It is done where the condition did not hold before the transaction and does at its end; one that holds already is left alone. What it does may make another condition hold, which goes on
+  in the same transaction.
+- The condition may ask for rows of the record (`having`). Where it asks for records of another kind that name this one, `.by(Order::customer_id)` says so: of two orders of a customer at once the
+  second sees the first. It asks nothing of who calls or of the clock: what comes with time is a deadline.
+- What a statement of your own writes (`execute`) is not noticed.
 
 ## Telling that something changed
 

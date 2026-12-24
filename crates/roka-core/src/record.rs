@@ -350,6 +350,7 @@ impl Single for std::net::IpAddr {}
 impl Single for Vec<u8> {}
 impl Single for Vec<String> {}
 impl Single for Vec<Uuid> {}
+impl<T: 'static> Single for Vec<crate::Id<T>> {}
 impl Single for Vec<i64> {}
 impl<T: Serialize + DeserializeOwned + std::fmt::Debug + Clone + Send + Sync + 'static> Single
     for tokio_postgres::types::Json<T>

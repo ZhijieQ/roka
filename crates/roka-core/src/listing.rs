@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use crate::{
-    Column, Error, Fault, Field, Id, Params, Part, Reader, Refusal, Resource, Result, Schema, Topic,
+    Column, Error, Fault, Field, Id, Params, Part, Reader, Refusal, Resource, Result, Schema,
+    Topic, rule::NO,
 };
 
 /// How many there are at most on a page.
@@ -26,6 +27,8 @@ pub struct Listing<T> {
     sorts: Vec<Sort>,
     search: Vec<&'static str>,
     also: fn(&str) -> Option<String>,
+    /// The operations it can be asked by: only what he can do that with now.
+    can: Vec<&'static str>,
     /// What the file of all of it is called, and how many rows it has at most.
     pub(crate) exported: Option<(&'static str, u32)>,
     of: std::marker::PhantomData<fn() -> T>,
@@ -166,6 +169,8 @@ pub enum Needs {
     Order(Vec<(String, bool)>),
     /// A GIN index of this expression: the pairs of letters of what is searched.
     Pairs(String),
+    /// For what can be done by this operation, an index that begins with one of these: (table, column).
+    OneOf(&'static str, Vec<(&'static str, &'static str)>),
 }
 
 /// What somebody asks of a list, as it stands in the address: `?status=paid&sort=-placed_at&page=2`.
@@ -217,6 +222,7 @@ impl<T: Resource> Listing<T> {
             sorts: Vec::new(),
             search: Vec::new(),
             also: |_| None,
+            can: Vec::new(),
             exported: None,
             of: std::marker::PhantomData,
         };
@@ -285,6 +291,25 @@ impl<T: Resource> Listing<T> {
         self
     }
 
+    /// `?can=approve` gives only what he can do that with now, by one of these operations of the kind ([`Resource::operations`]); of
+    /// several with commas between, by any of them. It is the operation's own rule, as [`Reader::open`] tells and [`crate::Tx::lock`]
+    /// holds him to: what is on the list he can do, and what he can do is on it, whoever's turn he takes by that rule. What still
+    /// needs something first ([`crate::Operation::needs`]) is not. One of the columns their rules ask, of the kind or of what names it,
+    /// needs an index that begins with it: they are few among very many.
+    #[must_use]
+    pub fn can(mut self, operations: impl IntoIterator<Item = &'static str>) -> Self {
+        let there = T::operations();
+        for name in operations {
+            assert!(
+                there.iter().any(|one| one.name() == name),
+                "the list of {} is asked for what can be done by {name}, which is none of its operations",
+                T::NAME
+            );
+            self.can.push(name);
+        }
+        self
+    }
+
     /// All of it can be taken as a file (CSV) by who asks for `text/csv`: called so and with the day behind it, of at most so many
     /// rows; more is refused (422 `export_too_large`) and is for a task to make. Each column is a column of the table; a moment is
     /// told by his clock, an amount in whole units. What is to be told in another way (the name of what an id points at) is a
@@ -321,6 +346,11 @@ impl<T: Resource> Listing<T> {
         let mut all: Vec<_> = filters.chain(sorts).collect();
         if !self.search.is_empty() {
             all.push((T::TABLE, Needs::Pairs(letter_pairs(&self.search))));
+        }
+        for one in T::operations() {
+            if self.can.contains(&one.name()) {
+                all.push((T::TABLE, Needs::OneOf(one.name(), one.found_by())));
+            }
         }
         all
     }
@@ -372,6 +402,13 @@ impl<T: Resource> Listing<T> {
                 "sort",
                 json!({"type": "string", "enum": names}),
                 "With a minus from the last on. The newest first where nothing is said.".to_owned(),
+            ));
+        }
+        if !self.can.is_empty() {
+            all.push(one(
+                "can",
+                json!({"type": "string"}),
+                format!("Only what the caller can do this with now: {}. Of several with commas between, any.", self.can.join(", ")),
             ));
         }
         if !self.search.is_empty() {
@@ -645,15 +682,48 @@ impl Reader {
         asked: &Wanted<'_>,
         params: &mut Params,
     ) -> Result<String> {
-        let mut wanted = vec![self.rule(&T::visible(), "", params)];
+        let mut wanted = vec![self.rule(&T::visible(), params)];
         for (filter, said) in &asked.filters {
             let sql = filter.sql(T::TABLE, said, params);
             wanted.push(sql.ok_or_else(|| wrong(filter.name))?);
+        }
+        if !asked.can.is_empty() {
+            wanted.push(self.can_be_done::<T>(&asked.can, params));
         }
         if let Some(words) = &asked.search {
             wanted.push(how.found_by(words, params));
         }
         Ok(wanted.join(" AND "))
+    }
+
+    /// What he can do one of these with now. Asked aside, as in [`Reader::open`]: it is by what he sees that the route's permission is
+    /// weighed.
+    fn can_be_done<T: Resource>(&self, names: &[&str], params: &mut Params) -> String {
+        let mut each = Vec::new();
+        for one in T::operations() {
+            if !names.contains(&one.name()) {
+                continue;
+            }
+            for (table, _) in one.found_by() {
+                self.watch_table(table);
+            }
+            for turn in one.turns(self.caller()) {
+                each.extend(one.can_be_done(&mut |rule| self.aside_in(turn, rule, params)));
+            }
+        }
+        match each.as_slice() {
+            [] => NO.to_owned(),
+            [one] => format!("({one})"),
+            // Each is found by its own index: of one OR the other, the database would look at every record there is.
+            several => {
+                let table = T::TABLE;
+                let several = several.iter();
+                let several =
+                    several.map(|one| format!("SELECT {table}.id FROM {table} WHERE {one}"));
+                let several = several.collect::<Vec<_>>().join(" UNION ALL ");
+                format!("{table}.id IN ({several})")
+            }
+        }
     }
 
     async fn listed<T: Resource>(
@@ -834,6 +904,7 @@ fn counted<T: Resource>(wanted: &str, most: i64) -> String {
 struct Wanted<'a> {
     filters: Vec<(&'a Filter, &'a str)>,
     search: Option<String>,
+    can: Vec<&'a str>,
     order: Order<'a>,
     /// None when it is read on and on.
     page: Option<i64>,
@@ -848,6 +919,7 @@ impl<'a> Wanted<'a> {
         let mut all = Self {
             filters: Vec::new(),
             search: None,
+            can: Vec::new(),
             order: Order::USUAL,
             page: Some(1),
             size: USUAL,
@@ -872,6 +944,12 @@ impl<'a> Wanted<'a> {
                         return Err(wrong(name));
                     }
                     all.search = Some(said.trim().to_owned()).filter(|s| !s.is_empty());
+                }
+                "can" if !how.can.is_empty() => {
+                    all.can = said.split(',').collect();
+                    if all.can.iter().any(|name| !how.can.contains(name)) {
+                        return Err(wrong(name));
+                    }
                 }
                 "sort" => {
                     let asked = how.sorts.iter().find_map(|sort| {

@@ -16,7 +16,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 
 use crate::{
-    Access, Caller, Context, Error, Event, Once, Outcome, Refusal, Result, Tx, once::Kept,
+    Access, Caller, Context, Error, Event, Once, Outcome, Refusal, Result, Tx, once::Kept, owing,
 };
 
 /// What is done, for the audit and the log, and who it is for.
@@ -37,6 +37,8 @@ pub struct Action {
     /// Of one request that is worked on in more than one transaction, or in none: whether it was asked in any of them over what
     /// its permission is held.
     pub weighed: Option<Weighed>,
+    /// It is itself what was to be done to the records it locks before anybody else ([`crate::Owing`]): it does not wait for that.
+    pub owed: bool,
 }
 
 /// Whether it was asked over what the permission of a route is held: said by whatever asks it, looked at before anything is
@@ -82,6 +84,7 @@ impl Action {
             if_match: None,
             tried: false,
             weighed: None,
+            owed: false,
         }
     }
 }
@@ -163,10 +166,23 @@ impl Context {
     {
         // Three times at most in all: the first, and twice again.
         let mut again = 2;
+        let mut rounds = 0;
         loop {
-            match self.attempt(caller, action, keep, &work).await {
-                Err(error) if error.collided() && again > 0 => again -= 1,
-                result => return result,
+            let error = match self.attempt(caller, action, keep, &work).await {
+                Err(error) => error,
+                done => return done,
+            };
+            // Something is to be done first of a record it came to lock; all it had locked is free again meanwhile.
+            if let Some(first) = error.first() {
+                if rounds == owing::ROUNDS {
+                    return Err(owing::come_again(caller, first));
+                }
+                rounds += 1;
+                self.settle(caller, first).await?;
+            } else if error.collided() && again > 0 {
+                again -= 1;
+            } else {
+                return Err(error);
             }
         }
     }
@@ -184,7 +200,12 @@ impl Context {
     {
         let once = keep.map(|k| k.once.clone());
         let tx = Tx::begin(self, caller.clone(), action.clone(), once).await?;
-        let mut result = safely(work(tx.clone())).await;
+        let mut result = safely(async {
+            let answer = work(tx.clone()).await?;
+            tx.go_on().await?;
+            Ok(answer)
+        })
+        .await;
         if keep.is_some() && !tx.is_broken() {
             // Work that asked the database nothing, or went wrong before it did: the same request may have been answered.
             if let Err(error) = tx.open().await {
@@ -193,6 +214,9 @@ impl Context {
         }
         if let (Some(kept), Some(keep)) = (tx.answered(), keep) {
             return keep.given(kept);
+        }
+        if let Some(first) = tx.first() {
+            return Err(anyhow::Error::new(first).into());
         }
         if result.is_ok() {
             if tx.is_broken() {
@@ -227,12 +251,30 @@ impl Context {
             let notes = (!notes.is_empty()).then(|| Json::Object(notes));
             let mut event = Event::new(&action.name, action.outcome);
             event.detail = notes;
+            let first = tx.by_first_right();
             if touched.is_empty() || action.outcome != Outcome::Done {
-                event.clone().write(&mut last, caller, tx.now());
+                let caller = caller.as_one(first.of);
+                event.grants.clone_from(&first.grants);
+                event.clone().write(&mut last, &caller, tx.now());
             }
             // What was changed was, whatever it is that failed.
             event.outcome = Outcome::Done;
-            event.write_each(touched, &mut last, caller, tx.now());
+            // Each by whose right it was done: what is of nobody's own goes with the first.
+            let mut by_whose: Vec<(_, Vec<_>)> = Vec::new();
+            for one in touched {
+                let whose = one.by_right.clone().unwrap_or_else(|| first.clone());
+                match by_whose.iter_mut().find(|(before, _)| *before == whose) {
+                    Some((_, these)) => these.push(one),
+                    None => by_whose.push((whose, vec![one])),
+                }
+            }
+            for (whose, these) in by_whose {
+                let caller = caller.as_one(whose.of);
+                event.grants = whose.grants;
+                event
+                    .clone()
+                    .write_each(these, &mut last, &caller, tx.now());
+            }
         }
         if !topics.is_empty() {
             let events = self.events.clone();

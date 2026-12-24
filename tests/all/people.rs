@@ -507,12 +507,13 @@ async fn nothing_that_lets_somebody_in_is_left_of_a_closed_account() {
     bob.post("/api/me/factor", json!({})).await.ok();
     bob.post("/api/me/close", json!({})).await.ok();
     app.work().await;
-    // Whatever table of the accounts points to one, now and in time to come.
+    // Whatever table of the accounts points to one, now and in time to come; but for when it was shut, which lets nobody in, and by
+    // which nobody is said to have held anything after.
     let tables: Vec<String> = app
         .sql(
             "SELECT DISTINCT format('SELECT count(*) FROM %s WHERE %I = $1::text::uuid', c.conrelid::regclass, a.attname) FROM pg_constraint c
              JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
-             WHERE c.contype = 'f' AND c.confrelid = 'roka_accounts.account'::regclass AND c.connamespace = 'roka_accounts'::regnamespace",
+             WHERE c.contype = 'f' AND c.confrelid = 'roka_accounts.account'::regclass AND c.connamespace = 'roka_accounts'::regnamespace AND c.conrelid <> 'roka_accounts.shut'::regclass",
             &[],
         )
         .await;

@@ -228,6 +228,14 @@ impl Error {
             Self::Failed(_) => None,
         }
     }
+    /// The refusal it is, also one the database says of what was sent; what is none stays what it is.
+    pub(crate) fn into_refusal(self) -> Result<Refusal> {
+        match (self.as_refusal(), self) {
+            (Some(no), _) => Ok(no),
+            (None, Self::Refused(no)) => Ok(*no),
+            (None, failed @ Self::Failed(_)) => Err(failed),
+        }
+    }
 
     /// Says what was being done, for whoever reads the log.
     #[must_use]
@@ -280,6 +288,14 @@ impl Error {
                 .is_some_and(roka_database::Error::is_well_again)
                 || e.downcast_ref::<Earlier>().is_some_and(|e| e.collided)
         })
+    }
+
+    /// What is to be done first of a record this came to lock.
+    pub(crate) fn first(&self) -> Option<&crate::owing::First> {
+        match self {
+            Self::Failed(error) => error.downcast_ref(),
+            Self::Refused(_) => None,
+        }
     }
 
     /// The database could not be reached or went away meanwhile: done again in a moment it may go well. Whether it was committed

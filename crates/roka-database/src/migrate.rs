@@ -250,7 +250,7 @@ async fn pending<'a>(db: &impl GenericClient, sets: &'a [Set]) -> Result<Vec<(&'
                 Some(hash) if *hash == hash_of(file) => {}
                 Some(_) => {
                     return Err(Error::Wrong(format!(
-                        "migrations: {}/{} has run and was changed since: write a new file",
+                        "migrations: {}/{} has run on this database and was changed since: write a new file for the change. Where it was rewritten on purpose, before anything was delivered, make the database anew",
                         set.name, file.name
                     )));
                 }

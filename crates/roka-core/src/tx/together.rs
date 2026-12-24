@@ -19,6 +19,9 @@ pub trait Together: Send + Sized + 'static {
 pub(super) trait Gathered: Send {
     fn into_batch(self: Box<Self>, last: &mut Batch);
     fn all(&mut self) -> &mut dyn Any;
+    fn len(&self) -> usize;
+    /// Only the first so many stay.
+    fn only(&mut self, first: usize);
 }
 
 impl<T: Together> Gathered for Vec<T> {
@@ -27,6 +30,12 @@ impl<T: Together> Gathered for Vec<T> {
     }
     fn all(&mut self) -> &mut dyn Any {
         self
+    }
+    fn len(&self) -> usize {
+        self.len()
+    }
+    fn only(&mut self, first: usize) {
+        self.truncate(first);
     }
 }
 

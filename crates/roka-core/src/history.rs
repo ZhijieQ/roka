@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{Map, Value as Json, json};
 use uuid::Uuid;
 
-use crate::{Account, Asked, Id, Params, Reader, Refusal, Resource, Result, Schema};
+use crate::{Account, Id, Params, Reader, Refusal, Resource, Result, Schema};
 
 /// How many there are at a time.
 const PAGE: usize = 50;
@@ -22,6 +22,9 @@ pub struct Happened {
     pub op: Option<String>,
     /// By whose right; none: the system by itself.
     pub account_id: Option<Id<Account>>,
+    /// Who did it, where that is somebody else: one who stood in for him.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acting_id: Option<Id<Account>>,
     /// person, program, assistant, system.
     pub way: String,
     /// Field: what it was and what it became. A field he does not see whole is left out.
@@ -48,6 +51,7 @@ impl Schema for History {
                 "action": {"type": "string"},
                 "op": {"type": "string", "enum": ["insert", "update", "delete"]},
                 "account_id": Option::<Uuid>::schema(),
+                "acting_id": {"type": "string", "format": "uuid", "description": "Who did it, where that is somebody else: one who stood in for the account; left out otherwise."},
                 "way": {"type": "string", "enum": ["person", "program", "assistant", "system"]},
                 "changes": {"type": "object", "description": "By field: what it was and what it became. A field the caller does not see whole is left out.", "additionalProperties": {"type": "array"}},
                 "notes": {"type": "object", "description": "What was said of it as it was done, by name: why.", "additionalProperties": true}
@@ -94,15 +98,8 @@ impl Reader {
         self.watch(id);
         let mut params = Params::default();
         let at = params.add(id);
-        let visible = self.rule(&T::visible(), "", &mut params);
-        let mut says = |rule: &crate::Rule<T>| {
-            rule.sql(&mut Asked {
-                caller: self.caller(),
-                now: self.now(),
-                params: &mut params,
-                prefix: "",
-            })
-        };
+        let visible = self.rule(&T::visible(), &mut params);
+        let mut says = |rule: &crate::Rule<T>| self.aside(rule, &mut params);
         let mut lets = vec![format!("({}) IS TRUE", says(&who))];
         let fields = T::fields_seen();
         lets.extend(
@@ -133,7 +130,7 @@ impl Reader {
         // Each part by its index, and no more of it than a page.
         let part = |these: &str| {
             format!(
-                "(SELECT id, at, action, op, account_id, way, CASE WHEN op = 'insert' THEN ({began}) ELSE changes END AS changes, detail FROM roka.audit
+                "(SELECT id, at, action, op, account_id, acting_id, way, CASE WHEN op = 'insert' THEN ({began}) ELSE changes END AS changes, detail FROM roka.audit
                  WHERE record_id = $1 AND {these} AND outcome = 'done' AND ($2::uuid IS NULL OR id < $2) ORDER BY id DESC LIMIT {})",
                 PAGE + 1
             )
@@ -174,6 +171,7 @@ impl Reader {
                     action: row.try_get("action")?,
                     op: row.try_get("op")?,
                     account_id: row.try_get("account_id")?,
+                    acting_id: row.try_get("acting_id")?,
                     way: row.try_get("way")?,
                     changes,
                     notes,

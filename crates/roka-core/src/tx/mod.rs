@@ -1,5 +1,6 @@
 //! What is asked of the database for a caller, and what is changed in it: a transaction with all that goes with it.
 
+mod apart;
 mod belongs;
 mod guard;
 mod numbers;
@@ -10,13 +11,14 @@ mod read;
 mod together;
 mod touched;
 mod unchecked;
+mod watching;
 mod write;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     ops::Deref,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -35,11 +37,11 @@ use uuid::Uuid;
 use tokio_postgres::error::SqlState;
 
 use crate::{
-    Access, Account, Action, Caller, Context, Error, Id, Once, Params, Permission, PlaceAt, Reach,
-    Record, Refusal, Result, Rule, Topic,
+    Access, Account, Action, ByRight, Caller, Context, Error, Held, Id, Once, Params, Permission,
+    PlaceAt, Reach, Record, Refusal, Resource, Result, Rule, StandsFor, Topic,
     error::Earlier,
     once::Kept,
-    rule::Asked,
+    owing::{First, Owing},
     run::{Answered, Weighed},
 };
 
@@ -54,6 +56,7 @@ use numbers::Numbered;
 use together::Gathered;
 use touched::AllTouched;
 pub(crate) use touched::Touched;
+use watching::Watching;
 
 /// Looks into the database for somebody: it sees one moment throughout, and what it opens or lists by a [`Resource`] is only
 /// what he may see.
@@ -94,6 +97,8 @@ pub(crate) struct Inner {
     first: Mutex<Option<Earlier>>,
     /// It was asked whether the permission of the route goes as far as what this is about.
     weighed: Weighed,
+    /// By what right the first thing was done that asked for one.
+    by_right: OnceLock<ByRight>,
     watched: Mutex<BTreeSet<Topic>>,
     /// What this transaction has changed: told once it is committed.
     changed: Mutex<BTreeSet<Topic>>,
@@ -116,6 +121,8 @@ pub(crate) struct Changes {
     named: HashMap<(&'static str, Uuid), Vec<Uuid>>,
     /// Why a record was locked past what the caller sees ([`Unchecked::lock`]): said in the audit of what becomes of it.
     unchecked: HashMap<(&'static str, Uuid), &'static str>,
+    /// By whose right a record was locked, where the operation asked for one: that of somebody he stands in for, or his own.
+    by_right: HashMap<(&'static str, Uuid), ByRight>,
     /// Their fields the caller does not see whole.
     not_his: HashMap<(&'static str, Uuid), Vec<&'static str>>,
     touched: AllTouched,
@@ -132,9 +139,15 @@ pub(crate) struct Changes {
     numbered: Vec<Numbered>,
     /// What goes with the commit in one statement for all of a sort ([`Tx::together`]), by the name of the sort.
     together: BTreeMap<&'static str, Box<dyn Gathered>>,
+    /// Something is to be done first of a record it came to lock ([`crate::Owing`]): nothing of this is kept, and it is done again
+    /// after that.
+    first: Option<First>,
+    /// What is known of the conditions over what is changed here ([`crate::Whenever`]).
+    watching: Watching,
 }
 
 /// A record as it was when it was locked.
+#[derive(Clone)]
 pub(crate) struct Before {
     /// As he sees it: what he gives back is compared with this.
     seen: Json,
@@ -230,6 +243,7 @@ impl Reader {
             cx: cx.clone(),
             caller,
             weighed: action.weighed.clone().unwrap_or_default(),
+            by_right: OnceLock::new(),
             action,
             now: cx.now(),
             from,
@@ -435,14 +449,27 @@ impl Reader {
         Ok(row.try_get(0)?)
     }
 
-    /// What a rule says for whoever this is for, in SQL.
-    pub(crate) fn rule<T>(&self, rule: &Rule<T>, prefix: &str, params: &mut Params) -> String {
-        let says = rule.sql(&mut Asked {
-            caller: &self.0.caller,
-            now: self.0.now,
-            params,
-            prefix,
-        });
+    /// What a rule says of a row of its kind's table for whoever this is for, in SQL.
+    pub(crate) fn rule<T: Resource>(&self, rule: &Rule<T>, params: &mut Params) -> String {
+        self.rule_at(rule, &its_own::<T>(), params)
+    }
+    /// The same, where the columns have something else before them.
+    pub(crate) fn rule_at<T>(&self, rule: &Rule<T>, prefix: &str, params: &mut Params) -> String {
+        let says = rule.said((self.caller(), self.now()), prefix, params);
+        self.weighed_by(rule);
+        says
+    }
+    /// What it says by the rights of one of those they are weighed by ([`crate::Operation::turns`]).
+    pub(crate) fn rule_in<T: Resource>(
+        &self,
+        turn: Option<&StandsFor>,
+        rule: &Rule<T>,
+        params: &mut Params,
+    ) -> String {
+        self.weighed_by(rule);
+        self.aside_in(turn, rule, params)
+    }
+    fn weighed_by<T>(&self, rule: &Rule<T>) {
         // Over what the route's permission is held is said by a rule that holds it: one about something else says nothing of it,
         // whether the route reads or writes.
         if let Access::Needs(needed) = self.0.action.access
@@ -450,19 +477,57 @@ impl Reader {
         {
             self.0.weighed.say();
         }
-        says
     }
 
-    /// How far a permission goes for him.
+    /// The same, and asked aside: it is not over this that the route's permission is weighed.
+    pub(crate) fn aside<T: Resource>(&self, rule: &Rule<T>, params: &mut Params) -> String {
+        rule.said((self.caller(), self.now()), &its_own::<T>(), params)
+    }
+    pub(crate) fn aside_in<T: Resource>(
+        &self,
+        turn: Option<&StandsFor>,
+        rule: &Rule<T>,
+        params: &mut Params,
+    ) -> String {
+        rule.said_in(turn, (self.caller(), self.now()), &its_own::<T>(), params)
+    }
+
+    /// How far a permission goes for him, with that of those he stands in for.
     pub fn reach(&self, permission: Permission) -> Arc<Reach> {
         self.0.caller.reach(permission)
     }
 
-    fn weigh(&self, permission: Permission) -> Arc<Reach> {
+    /// Refuses where the permission does not go as far as this for himself nor for anybody he stands in for: by whose it does, it is
+    /// done.
+    fn weigh(&self, permission: Permission, goes: impl Fn(&Held) -> bool) -> Result<()> {
         if self.0.action.access == Access::Needs(permission) {
             self.0.weighed.say();
         }
-        self.reach(permission)
+        let caller = self.caller();
+        // The nearest of his grants that is enough by itself; else it is all of them together.
+        let by = |of: Option<Id<Account>>, held: &Held| {
+            let mut giving = held.giving(&[permission]);
+            if let Some(nth) = giving.iter().position(|one| goes(&held.by(Some(one)))) {
+                giving = vec![giving.swap_remove(nth)];
+            }
+            let grants = giving.into_iter().map(|one| one.id).collect();
+            ByRight { of, grants }
+        };
+        if caller.is_system() || goes(&caller.held) {
+            self.first_by(|| by(None, &caller.held));
+            return Ok(());
+        }
+        let mut others = caller.held.stands_for().iter();
+        match others.find(|one| goes(&one.held)) {
+            Some(one) => {
+                self.first_by(|| by(Some(one.account), &one.held));
+                Ok(())
+            }
+            None => Err(missing(permission, &self.reach(permission)).into()),
+        }
+    }
+    fn first_by(&self, right: impl FnOnce() -> ByRight) {
+        self.0.by_right.get_or_init(right);
     }
 
     /// Refuses who does not hold the permission in this place.
@@ -475,12 +540,7 @@ impl Reader {
             )
             .into());
         }
-        let reach = self.weigh(permission);
-        if reach.covers(at) {
-            Ok(())
-        } else {
-            Err(missing(permission, &reach).into())
-        }
+        self.weigh(permission, |held| held.reach(permission.name).covers(at))
     }
     /// Refuses who has not shown lately that it is he: for an operation that wants it only for some of what it is given. One that
     /// always does says so where its route stands: `.confirmed()`.
@@ -490,21 +550,13 @@ impl Reader {
 
     /// Refuses who does not hold the permission over everything: for what is in no place.
     pub fn require_everywhere(&self, permission: Permission) -> Result<()> {
-        let reach = self.weigh(permission);
-        if reach.everything {
-            Ok(())
-        } else {
-            Err(missing(permission, &reach).into())
-        }
+        self.weigh(permission, |held| held.reach(permission.name).everything)
     }
 
     /// Refuses who does not hold the permission over anything: for what hangs on no data, such as which roles there are.
     pub fn require_anywhere(&self, permission: Permission) -> Result<()> {
-        let reach = self.weigh(permission);
-        if reach.is_none() && !self.0.caller.held.has(permission.name) {
-            return Err(missing(permission, &reach).into());
-        }
-        Ok(())
+        // Over which of it is asked by what he does with it: whatever gives it him let him.
+        self.weigh(permission, |held| held.has(permission.name))
     }
 
     /// Says what the answer hangs on: where it is sent live, it is sent again when that changes. What is opened or listed by a
@@ -521,6 +573,12 @@ impl Reader {
     pub fn check_weighed(&self) -> Result<()> {
         self.0.weighed.check(&self.0.caller, &self.0.action)
     }
+}
+
+/// What stands before the columns of a kind in a statement over its table: a rule that looks something up in another table which has a
+/// column of the same name would else mean that one.
+pub(crate) fn its_own<T: Resource>() -> String {
+    format!("{}.", T::TABLE)
 }
 
 fn missing(permission: Permission, reach: &Reach) -> Refusal {
@@ -616,6 +674,7 @@ impl Tx {
             personal: None,
             op: None,
             unchecked: None,
+            by_right: None,
         });
     }
 
@@ -674,6 +733,67 @@ impl Tx {
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.changes().last.after_waiting(does);
+    }
+
+    /// By what right the caller does this to a record it locked: by which grant, and of whom, where he stands in for somebody by whose
+    /// right alone the operation let him. For what the record itself says of who did it, beside [`Reader::account`].
+    pub fn by_right<T: Resource>(&self, id: Id<T>) -> ByRight {
+        let changes = self.changes();
+        let one = changes.by_right.get(&(T::TABLE, id.uuid())).cloned();
+        one.unwrap_or_else(|| self.by_first_right())
+    }
+    /// The same of what is about no record it locked: by the first right that was asked for here.
+    pub fn by_first_right(&self) -> ByRight {
+        if let Some(first) = self.reader.0.by_right.get() {
+            return first.clone();
+        }
+        // Nothing was asked but what let him in: held over something, whatever that is.
+        let Access::Needs(permission) = self.reader.0.action.access else {
+            return ByRight::default();
+        };
+        let by = |of, held: &Held| {
+            let giving = held.giving(&[permission]).into_iter();
+            let grants = giving.map(|one| one.id).collect();
+            ByRight { of, grants }
+        };
+        let held = &self.caller().held;
+        if held.has(permission.name) {
+            return by(None, held);
+        }
+        let mut others = held.stands_for().iter();
+        match others.find(|one| one.held.has(permission.name)) {
+            Some(one) => by(Some(one.account), &one.held),
+            None => ByRight::default(),
+        }
+    }
+    /// The caller as the audit is to have him, of what is about no record this transaction locked.
+    pub fn who_did_it(&self) -> Caller {
+        self.caller().as_one(self.by_first_right().of).into_owned()
+    }
+
+    /// Whether this transaction locked or made a record: it alone changes it, and what is kept beside it.
+    pub fn has_locked<T: Resource>(&self, id: Id<T>) -> bool {
+        locked(&self.reader.0.held).contains(&(T::TABLE, id.uuid()))
+    }
+
+    /// Goes no further where something is to be done first of one of these, which it has just locked. Seen at once: whatever the
+    /// record is like now, for who comes later than that it is not.
+    async fn nothing_first(&self, kind: &'static str, ids: Vec<Uuid>) -> Result<()> {
+        if self.reader.0.action.owed || ids.is_empty() {
+            return Ok(());
+        }
+        let Ok(owing) = self.shared::<Owing>() else {
+            return Ok(());
+        };
+        if !owing.0.is_kept_of(kind) || !owing.0.is_owed(self, kind, &ids).await? {
+            return Ok(());
+        }
+        let first = First { kind, ids };
+        self.changes().first.get_or_insert_with(|| first.clone());
+        Err(anyhow::Error::new(first).into())
+    }
+    pub(crate) fn first(&self) -> Option<First> {
+        self.changes().first.clone()
     }
 
     /// Makes sure that it has begun, and that the same request was not answered before.

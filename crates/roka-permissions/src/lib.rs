@@ -1,22 +1,32 @@
-//! Who holds which role over what. Roles are data: the system comes with some, and whoever may manage them changes them while it
+//! Who holds which role over what, and who stands in for whom. Roles are data: the system comes with some, and whoever may manage them changes them while it
 //! runs. What somebody holds is read at every request, so a change counts from the next one on.
 
 extern crate roka_core as roka;
 
 mod grants;
+mod pauses;
+mod permit;
 mod roles;
 mod shares;
+mod stand_ins;
 mod store;
+mod then;
 
-pub use grants::{Given, Over, Permit, give_as_caller};
+pub use grants::{Given, Over, give_as_caller};
+pub use pauses::Pause;
+pub use permit::{InPlaceOf, Permit};
 pub use shares::GO_ALONG;
+pub use stand_ins::StandIn;
 pub use store::Permissions;
+
+pub(crate) use grants::keep_one_administrator;
 
 use std::{sync::Arc, time::Duration};
 
+use jiff::Timestamp;
 use roka_core::{
-    Account, Caller, Id, Leaves, Permission, Reader, Record, Resource, Result, Role, Round, Rule,
-    Tx,
+    Account, Caller, Context, Departure, Due, Id, Leaves, Permission, Reader, Record, Resource,
+    Result, Returns, Role, Round, Rule, Tx,
 };
 
 /// One whom a rule might let, with what he holds: [`Permissions::columns`] read in the caller's transaction.
@@ -31,7 +41,7 @@ struct Holder {
 
 /// Who may do what `rule` guards to this record now (those who may approve a request that waits, to tell them so):
 /// every person whose account is active that holds one of the rule's permissions through a role in use, or has the record shared
-/// with him, each judged by the rule as he is, with his scopes, places and shares; no program, which reads nothing it is told. The
+/// with him, or stands in for one who holds it, each judged by the rule as he is, with his scopes, places and shares; no program, which reads nothing it is told. The
 /// rule has to name a permission: one without names nobody in particular. It says nothing to the caller of itself; what is shown
 /// of it, the code decides. Judged in the caller's own transaction (`&tx` for one that changes things), so a record it made or
 /// changed is judged as it is there: one statement for whom it might be and what each holds, and one for every 64 of them.
@@ -59,9 +69,8 @@ pub async fn who_may<T: Resource>(
             &format!(
                 "SELECT a.id AS account_id, a.language, false AS shut, {holds} FROM roka_accounts.account a
                  WHERE a.state = 'active' AND a.kind = 'person' AND (
-                   EXISTS (SELECT FROM roka_permissions.grant g JOIN roka_permissions.role r ON r.name = g.role
-                           WHERE g.account_id = a.id AND (r.everything OR r.permissions && $1) AND r.disabled_at IS NULL
-                           AND (g.until IS NULL OR g.until > $2))
+                   a.id IN (SELECT h.account_id FROM roka_permissions.held($2) h JOIN roka_permissions.role r ON r.name = h.role
+                            WHERE (r.everything OR r.permissions && $1) AND r.disabled_at IS NULL)
                    OR EXISTS (SELECT FROM roka.share s WHERE s.account_id = a.id AND s.kind = $3 AND s.record_id = $4
                               AND (s.until IS NULL OR s.until > $2)))
                  ORDER BY a.id"
@@ -90,6 +99,40 @@ impl Permissions {
         self.as_callers(db, all).await
     }
 
+    /// Every person who holds a role now, or stands in for one who does by it, each with what he holds by it alone
+    /// ([`roka_core::Callers::holders`]).
+    pub async fn holders(&self, db: &Reader, role: &str) -> Result<Vec<Caller>> {
+        let sql = format!(
+            "SELECT a.id AS account_id, a.language, false AS shut, {} FROM roka_accounts.account a
+             WHERE a.state = 'active' AND a.kind = 'person' AND a.id IN (
+               SELECT h.account_id FROM roka_permissions.held($2) h JOIN roka_permissions.role r ON r.name = h.role
+               WHERE h.role = $1 AND r.disabled_at IS NULL)
+             ORDER BY a.id",
+            Self::columns_of("$1", "a.id", "$2")
+        );
+        let all = db.all(&sql, &[&role, &db.now()]).await?;
+        self.as_callers(db, all).await
+    }
+
+    /// When next something begins or ends by the clock of what he holds ([`roka_core::Callers::changes_at`]).
+    pub async fn changes_at(cx: &Context, account: Id<Account>) -> Result<Option<Timestamp>> {
+        let sql = "SELECT min(at) FROM (
+               SELECT unnest(ARRAY[begins_at, until]) AS at FROM roka_permissions.grant WHERE account_id = $1 AND ended_at IS NULL
+               UNION ALL SELECT p.until FROM roka_permissions.pause p WHERE p.ended_at IS NULL AND (p.account_id = $1 OR p.account_id IN (SELECT for_id FROM roka_permissions.stand_in WHERE by_id = $1 AND ended_at IS NULL AND until > $2))
+               UNION ALL SELECT until FROM roka.share WHERE account_id = $1
+               UNION ALL SELECT unnest(ARRAY[s.begins_at, s.until, g.begins_at, g.until]) FROM roka_permissions.stand_in s LEFT JOIN roka_permissions.grant g ON g.account_id = s.for_id AND g.ended_at IS NULL AND g.role = ANY (s.roles) WHERE s.by_id = $1 AND s.ended_at IS NULL
+             ) its WHERE at > $2";
+        let rows = {
+            let db = cx.write.get().await?;
+            roka_database::rows(&db, sql, &[&account, &cx.now()]).await?
+        };
+        Ok(rows
+            .first()
+            .map(|row| row.try_get(0))
+            .transpose()?
+            .flatten())
+    }
+
     /// With the roles and the places as this transaction has them: what it gave, took or moved before counts.
     async fn as_callers(&self, db: &Reader, holders: Vec<Holder>) -> Result<Vec<Caller>> {
         let roles = self.roles_in(db).await?;
@@ -112,16 +155,15 @@ impl Permissions {
 }
 
 /// Who holds a permission over everything now, for what is about no record yet: something that came from another system and was not
-/// taken in. Every person whose account is active and who holds it through a role in use; no program, which reads nothing it is told.
+/// taken in. Every person whose account is active and who holds it through a role in use, or stands in for one who does; no program, which reads nothing it is told.
 /// Those it was given to in one place only, or over what is their own, are left out: without a record nobody can say whether it is
 /// theirs. Where there is a record, [`who_may`] judges it. Judged in the caller's own transaction, as that is.
 pub async fn who_holds(db: &Reader, permission: Permission) -> Result<Vec<Id<Account>>> {
     db.scalar(
         "SELECT ARRAY(SELECT a.id FROM roka_accounts.account a
-         WHERE a.state = 'active' AND a.kind = 'person' AND EXISTS (
-           SELECT FROM roka_permissions.grant g JOIN roka_permissions.role r ON r.name = g.role
-           WHERE g.account_id = a.id AND g.scope = 'everything' AND (r.everything OR $1 = ANY (r.permissions))
-             AND r.disabled_at IS NULL AND (g.until IS NULL OR g.until > $2))
+         WHERE a.state = 'active' AND a.kind = 'person' AND a.id IN (
+           SELECT h.account_id FROM roka_permissions.held($2) h JOIN roka_permissions.role r ON r.name = h.role
+           WHERE h.scope = 'everything' AND (r.everything OR $1 = ANY (r.permissions)) AND r.disabled_at IS NULL)
          ORDER BY a.id)",
         &[&permission.name, &db.now()],
     )
@@ -129,15 +171,35 @@ pub async fn who_holds(db: &Reader, permission: Permission) -> Result<Vec<Id<Acc
 }
 use roka_web::{Module, SIGNED_IN, delete, get, post, put};
 
+/// Shares whose time is over let nobody in any more: they go, some at a time.
+async fn let_over_go(due: Due) -> Result<()> {
+    let cx = due.context();
+    let db = cx.write.get().await?;
+    let sql = "DELETE FROM roka.share WHERE (account_id, kind, record_id, source) IN (SELECT account_id, kind, record_id, source FROM roka.share WHERE until <= $1 LIMIT 1000)";
+    while db.execute(sql, &[&cx.now()]).await? > 0 {}
+    Ok(())
+}
+
 /// What sharing a record refuses with ([`Permit::share`]), for a route that does.
 pub const SHARING: &[&str] = &[
     "account_unknown",
     "kind_not_shareable",
     "permissions_missing",
 ];
+/// What pausing refuses with ([`Permit::pause`]), for a route that does.
+pub const PAUSING: &[&str] = &["account_unknown", "last_administrator", "until_has_passed"];
+/// What having somebody stand in for another refuses with ([`Permit::stand_in`]), for a route that does.
+pub const STANDING: &[&str] = &[
+    "account_unknown",
+    "role_not_held",
+    "role_not_to_stand_in",
+    "stands_in_for_himself",
+    "until_has_passed",
+];
 /// What giving a role refuses with ([`give_as_caller`], [`Permit::grant`]), for a route that does.
 pub const GIVING: &[&str] = &[
     "account_unknown",
+    "held_already",
     "last_administrator",
     "place_missing",
     "place_not_wanted",
@@ -163,13 +225,22 @@ pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations
 /// The routes to manage roles, grants and shares.
 pub fn module() -> Module {
     Module::new("permissions")
-        // The last who may do everything stays.
-        .hears(
-            |tx: Tx, left: Arc<Leaves>| async move { Permissions::may_go(&tx, left.account).await },
-        )
+        .hears(|tx: Tx, left: Arc<Leaves>| async move {
+            // The last who may do everything stays.
+            Permissions::may_go(&tx, left.account).await?;
+            // Nobody stands in for who is gone. While he is only shut out nobody does either, and does again once he is let in.
+            if left.how == Departure::Closed {
+                stand_ins::all_over(&tx, left.account).await?;
+                pauses::end_with(&tx, left.account, None).await?;
+            }
+            stand_ins::rights_changed(&tx, left.account).await
+        })
+        .hears(|tx: Tx, back: Arc<Returns>| async move {
+            stand_ins::rights_changed(&tx, back.account).await
+        })
         .permissions(&[MANAGE_GRANTS, MANAGE_ROLES])
         .routes([
-            get("/api/me/permissions", SIGNED_IN, roles::mine),
+            get("/api/me/permissions", SIGNED_IN, roles::mine).live(),
             get("/api/permissions", SIGNED_IN, roles::permissions),
             get("/api/roles", SIGNED_IN, roles::roles),
             post("/api/roles", MANAGE_ROLES, roles::add_role)
@@ -182,9 +253,16 @@ pub fn module() -> Module {
             post("/api/grants", MANAGE_GRANTS, grants::give)
                 .refuses(GIVING)
                 .confirmed(),
+            get("/api/grants/{id}", MANAGE_GRANTS, grants::grant),
             delete("/api/grants/{id}", MANAGE_GRANTS, grants::take_back)
                 .refuses(&["last_administrator"])
                 .confirmed(),
+            get("/api/held", SIGNED_IN, then::then).refuses(&["at_is_to_come"]),
+            get("/api/pauses", MANAGE_GRANTS, pauses::pauses),
+            post("/api/pauses", MANAGE_GRANTS, pauses::pause)
+                .refuses(PAUSING)
+                .confirmed(),
+            delete("/api/pauses/{id}", MANAGE_GRANTS, pauses::go_on).confirmed(),
             get("/api/shares", SIGNED_IN, shares::shares),
             post("/api/shares", SIGNED_IN, shares::share).refuses(&[
                 "account_unknown",
@@ -193,10 +271,15 @@ pub fn module() -> Module {
                 "until_has_passed",
             ]),
             delete("/api/shares", SIGNED_IN, shares::unshare).refuses(&["kind_not_shareable"]),
+            get("/api/stand-ins", SIGNED_IN, stand_ins::stand_ins),
+            post("/api/stand-ins", SIGNED_IN, stand_ins::stand_in)
+                .refuses(STANDING)
+                .confirmed(),
+            delete("/api/stand-ins/{id}", SIGNED_IN, stand_ins::stand_in_over),
         ])
         .round(Round::every(
             Duration::from_hours(1),
             "permissions.shares_over",
-            shares::let_over_go,
+            let_over_go,
         ))
 }

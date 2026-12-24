@@ -98,7 +98,7 @@ pub mod prelude {
         SignedDuration, Timestamp,
         civil::{Date, Time, Weekday},
     };
-    pub use roka_accounts::{Departure, Leaves, Manage as _, Verified};
+    pub use roka_accounts::{Departure, Leaves, Manage as _, Returns, Verified};
     #[cfg(feature = "cache")]
     pub use roka_cache::{Cache as _, Cached, Forget as _};
     pub use roka_core::__private::ToSql;
@@ -107,9 +107,9 @@ pub mod prelude {
         FieldRule, Happening, Id, ListQuery, Listing, Marked, Money, Opened, Operation,
         OwnerColumn, Page, Part, Permission, Place, PlaceColumn, Quantity, Question, Rate, Reader,
         Record, Refusal, Resource, Result, ResultExt, Role, Round, Rounding, Rule, Same, Schema,
-        Scope, Sealed, Secret, Setting, Topic, Tx, Units, When, Which, all, along, along_only, any,
-        anyone, both, check, covered, day_in, having, hidden, may, may_anywhere, migrations,
-        nobody, not, owned, refuse, through, through_only,
+        Scope, Sealed, Secret, Setting, Topic, Tx, Units, When, Whenever, Which, all, along,
+        along_only, any, anyone, both, by_himself, check, covered, day_in, having, hidden, may,
+        may_anywhere, migrations, named_by, nobody, not, owned, refuse, through, through_only,
     };
     #[cfg(feature = "files")]
     pub use roka_files::{Attach as _, File, Kept as _};
@@ -119,7 +119,10 @@ pub mod prelude {
     pub use roka_permissions::Permit as _;
     #[cfg(feature = "streams")]
     pub use roka_streams::{Ear, Message, Say as _};
-    pub use roka_tasks::{About, Enqueue as _, Job, Lane, Task};
+    pub use roka_tasks::{
+        About, Deadline, Enqueue as _, Job, Lane, Length, ReadDeadlines as _, Remains,
+        SetDeadline as _, Task,
+    };
     pub use roka_web::{
         Created, Json, Module, PUBLIC, Path, Query, Report, Route, SIGNED_IN, Visit, delete, get,
         list, patch, post, put,

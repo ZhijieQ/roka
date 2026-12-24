@@ -5,10 +5,13 @@ use std::collections::HashMap;
 use serde_json::{Map, Value as Json};
 use uuid::Uuid;
 
+use crate::ByRight;
+
 /// What the rows that belong to a record are under in what changed of it: `parts.<table>`, `{"removed": […], "added": […]}`.
 /// Everything else there is a field, `[before, after]`.
 pub(super) const PARTS: &str = "parts.";
 
+#[derive(Clone)]
 pub(crate) struct Touched {
     pub kind: &'static str,
     pub id: Uuid,
@@ -18,10 +21,12 @@ pub(crate) struct Touched {
     pub op: Option<&'static str>,
     /// Why it was locked past what the caller sees.
     pub unchecked: Option<&'static str>,
+    /// By whose right it was locked, where the operation asked for one: that of somebody he stands in for, or his own.
+    pub by_right: Option<ByRight>,
 }
 
 /// In the order they were first touched.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct AllTouched {
     all: Vec<Touched>,
     at: HashMap<(&'static str, Uuid), usize>,
@@ -57,6 +62,7 @@ impl AllTouched {
 impl Touched {
     fn then(&mut self, now: Self) {
         self.unchecked = now.unchecked.or(self.unchecked);
+        self.by_right = now.by_right.or(self.by_right.take());
         // Only spoken of now: it says nothing more.
         if now.op.is_none() {
             return;
@@ -153,6 +159,7 @@ mod tests {
             personal: personal.map(|(of, field)| (of, vec![field.to_owned()])),
             op: Some(op),
             unchecked: None,
+            by_right: None,
         }
     }
     fn all(each: Vec<Touched>) -> Vec<(Option<&'static str>, Json)> {

@@ -24,6 +24,7 @@ mod memory;
 mod migrations;
 mod once;
 mod operation;
+mod owing;
 mod params;
 mod permission;
 mod places;
@@ -34,6 +35,7 @@ mod run;
 mod secret;
 mod tx;
 mod when;
+mod whenever;
 mod which;
 mod work_days;
 mod zone;
@@ -41,7 +43,7 @@ mod zone;
 pub use adjust::{AnySetting, SETTINGS_CHANGED, Setting, Usual, Values};
 pub use at_work::AtWork;
 pub use audit::{Event, Outcome};
-pub use caller::{Caller, Callers, CallersOf, Origin, Way};
+pub use caller::{Caller, Callers, CallersOf, Origin, RIGHTS_CHANGED, Way, rights_of};
 pub use context::{
     Along, Belonging, Comes, Context, Kind, Kinds, Moves, PartKind, Parts, Shared, WOKEN,
 };
@@ -55,15 +57,16 @@ pub use id::{Account, Id};
 pub use keep::{clear_out, let_old_go};
 pub use language::{asked as asked_languages, is_language};
 pub use listing::{ListQuery, Listing, Needs, Page, SortBy};
-pub use meet::{Departure, Happening, Leaves, Meetings, Meets, Question, Verified};
+pub use meet::{Departure, Happening, Leaves, Meetings, Meets, Question, Returns, Verified};
 pub use memory::OLDEST;
 pub use migrations::Migrations;
 pub use once::Once;
 pub use operation::{Can, Opened, Operation};
+pub use owing::{Owed, Owing};
 pub use params::Params;
 pub use permission::{
-    Access, Grant, Held, HeldIn, PUBLIC, Permission, Place, PlaceAt, Reach, Role, RoleNow,
-    SIGNED_IN, Scope,
+    Access, ByRight, Grant, Held, HeldIn, PUBLIC, Permission, Place, PlaceAt, Reach, Role, RoleAt,
+    RoleNow, SIGNED_IN, Scope, StandsFor,
 };
 pub use places::{PLACES_CHANGED, Places, Tree, places};
 pub use record::{Column, Field, Kept, NotOneOf, Ordered, Part, Pointer, Record, Single};
@@ -71,7 +74,8 @@ pub use roka_macros::{Choice, Record, Schema, migrations};
 pub use round::{Due, Round};
 pub use rule::{
     Asked, Moment, OwnerColumn, PlaceColumn, Points, Resource, Rule, all, along, along_only, any,
-    anyone, having, may, may_anywhere, nobody, not, owned, through, through_only,
+    anyone, by_himself, having, may, may_anywhere, named_by, nobody, not, owned, through,
+    through_only,
 };
 pub use run::{Action, Done, IfMatch, Weighed};
 #[doc(hidden)]
@@ -79,8 +83,12 @@ pub use secret::{HIDDEN, SEALED, secret_of};
 pub use secret::{Secret, hide};
 pub use tx::{Key, Reader, Together, Tx, Unchecked};
 pub use when::When;
+pub use whenever::{Watched, Whenever};
 pub use which::Which;
-pub use work_days::{Calendar, WORK_DAYS_CHANGED, WORK_WEEK, WeekDay, WorkDays};
+pub use work_days::{
+    Calendar, Clocks, FilledDay, Stretch, WORK_DAYS_CHANGED, WORK_HOURS, WORK_WEEK, WeekDay,
+    WorkDays, WorkHours,
+};
 pub use zone::{ByZone, Zone, Zones};
 
 pub use roka_schema::{Edit, Fault, Format, Schema, Shape};

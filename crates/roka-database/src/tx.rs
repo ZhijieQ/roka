@@ -114,6 +114,17 @@ impl Batch {
         self.all.is_empty() && self.after.is_empty()
     }
 
+    /// How much is in it by now, for [`Batch::back_to`].
+    pub fn mark(&self) -> (usize, usize) {
+        (self.all.len(), self.after.len())
+    }
+
+    /// Takes out what was added since.
+    pub fn back_to(&mut self, (all, after): (usize, usize)) {
+        self.all.truncate(all);
+        self.after.truncate(after);
+    }
+
     /// What each of them says to the database, in their order.
     pub fn statements(&self) -> impl Iterator<Item = &str> {
         self.all.iter().map(|s| &*s.sql)

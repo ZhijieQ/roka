@@ -2940,6 +2940,7 @@ dependencies = [
  "roka-words",
  "serde",
  "serde_json",
+ "tracing",
  "uuid",
 ]
 

@@ -173,3 +173,24 @@ async fn one_that_is_none_any_more_is_got_anew() {
     app.work().await;
     assert_eq!(*USED.lock().unwrap(), ["k 1", "k 2", "k 2"]);
 }
+
+#[tokio::test]
+async fn who_found_none_just_before_another_got_it_does_not_ask_again() {
+    let desk = Arc::new(Desk::default());
+    let settings = [("APP_TEST_DESK_KEY", "our-key")];
+    let app = TestApp::start(app(&desk), &settings).await;
+    let ann = app.person("ann").await;
+    // The other side answers at once: between looking for the one that is kept and asking, it was got by somebody else.
+    for round in 1..=10 {
+        let mut all = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let ann = ann.clone();
+            all.spawn(async move { ann.get("/api/token").await.ok()["token"].clone() });
+        }
+        while let Some(said) = all.join_next().await {
+            assert_eq!(said.unwrap(), format!("our-key {round}"));
+        }
+        assert_eq!(desk.gave.load(SeqCst), round);
+        app.later(SignedDuration::from_mins(121));
+    }
+}

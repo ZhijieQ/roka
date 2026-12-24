@@ -37,7 +37,7 @@ pub use message::{Deliver, Message, What};
 #[cfg(feature = "passkeys")]
 pub use passkeys::MOST as MOST_PASSKEYS;
 pub use password::{Cost, cost};
-pub use roka_core::{Departure, Leaves, Verified};
+pub use roka_core::{Departure, Leaves, Returns, Verified};
 #[cfg(feature = "oidc")]
 pub use roka_oidc::{Oidc, Settings as OidcSettings};
 #[doc(hidden)]
@@ -48,7 +48,7 @@ pub use texts::{Reach, Texts, number_of_account};
 use std::{collections::HashMap, sync::Arc};
 
 use jiff::SignedDuration;
-use roka_core::{Account, Choice, Id, Permission, Result, Tx};
+use roka_core::{Account, Choice, Id, Permission, Result, Role, Tx};
 use roka_web::{Module, PUBLIC, SIGNED_IN, delete, get, post, put};
 use tokio::sync::OwnedMutexGuard;
 
@@ -99,6 +99,13 @@ pub trait Manage {
         &self,
         new: &NewAccount,
     ) -> impl Future<Output = Result<(Id<Account>, Option<String>)>> + Send;
+    /// The link just given for this account opens though whoever is calling holds none of these roles, which the code has given it: else
+    /// he has to hold, when it is used, all that the account holds.
+    fn link_opens_to(
+        &self,
+        account: Id<Account>,
+        roles: &[&Role],
+    ) -> impl Future<Output = Result<()>> + Send;
     /// Nobody comes in by it any more, until it is let in again; whoever hears [`Leaves`] is asked first.
     fn shut_account(&self, account: Id<Account>) -> impl Future<Output = Result<()>> + Send;
     /// For good: what is known of him goes, by whoever hears [`Leaves`] and after the commit.
@@ -108,6 +115,10 @@ pub trait Manage {
 impl Manage for Tx {
     async fn add_account(&self, new: &NewAccount) -> Result<(Id<Account>, Option<String>)> {
         manage::adding(self, new).await
+    }
+    async fn link_opens_to(&self, account: Id<Account>, roles: &[&Role]) -> Result<()> {
+        let names: Vec<&str> = roles.iter().map(|role| role.name).collect();
+        links::opens_to(self, account, &names).await
     }
     async fn shut_account(&self, account: Id<Account>) -> Result<()> {
         manage::shutting(self, account).await
@@ -205,6 +216,7 @@ const PASSKEY_LIMIT: usize = 128 << 10;
 pub fn module() -> Module {
     let module = Module::new("accounts")
         .tells::<Leaves>()
+        .tells::<Returns>()
         .tells::<Verified>()
         .tells::<Looks>()
         .permissions(&[MANAGE_ACCOUNTS, INVITE, LOOK_AS])
@@ -341,7 +353,7 @@ pub fn module() -> Module {
         .before_second_factor()
         .repeatable("the link is good once"),
         post("/api/auth/link", PUBLIC, links::whose)
-            .refuses(&["link_void"])
+            .refuses(&["link_outgrown", "link_void"])
             .before_second_factor()
             .repeatable("it only looks"),
         post("/api/auth/recover", PUBLIC, links::recover)
@@ -354,6 +366,7 @@ pub fn module() -> Module {
             links::complete_recovery,
         )
         .refuses(&[
+            "link_outgrown",
             "link_void",
             "password_known",
             "password_too_easy",

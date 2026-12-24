@@ -1,6 +1,6 @@
 //! The interface as OpenAPI 3.1 says it, worked out from the routes themselves: it cannot say anything else than the program does.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use roka_core::{
     __private::{ABOUT, is_nullable},
@@ -19,7 +19,10 @@ pub fn openapi(
 ) -> Value {
     let mut schemas = Map::new();
     schemas.insert("Problem".to_owned(), problem());
-    schemas.insert("AnyCode".to_owned(), json!({"type": "string", "description": "What any address may be refused with.", "enum": GENERAL}));
+    // What goes on by itself may follow from any that changes something.
+    let any = endpoints.iter().flat_map(|one| &one.goes_on).chain(GENERAL);
+    let any: BTreeSet<_> = any.collect();
+    schemas.insert("AnyCode".to_owned(), json!({"type": "string", "description": "What any address may be refused with.", "enum": any}));
     let mut paths = Map::new();
     let mut put = |method: &str, path: &str, operation| {
         let path = paths.entry(path.to_owned()).or_insert_with(|| json!({}));

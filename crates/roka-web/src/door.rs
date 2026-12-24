@@ -98,7 +98,7 @@ impl Door<'_> {
             Access::SignedIn => caller.account().map(drop),
             Access::Needs(permission) => {
                 caller.account()?;
-                let held = caller.held.has(permission.name);
+                let held = caller.has(permission);
                 if held && (!self.everywhere || caller.reach(permission).everything) {
                     return Ok(());
                 }

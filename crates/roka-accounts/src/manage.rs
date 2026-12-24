@@ -13,7 +13,7 @@ use roka_web::{Created, Json, Path, Query, Visit};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Accounts, Departure, Leaves, MANAGE_ACCOUNTS, beside,
+    Accounts, Departure, Leaves, MANAGE_ACCOUNTS, Returns, beside,
     factors::forget_every_way,
     keys::Kind,
     links::{Purpose, names_of, set_password, void},
@@ -168,6 +168,8 @@ pub(crate) async fn closing(tx: &Tx, account: Id<Account>) -> Result<()> {
         how: Departure::Closed,
     })
     .await?;
+    // For good: whoever asks what he could do on some day after it is told nothing.
+    shut_from_now(tx, account).await?;
     tx.execute(
         "UPDATE roka_accounts.account SET state = 'closed', password = NULL WHERE id = $1",
         &[&account],
@@ -481,6 +483,13 @@ pub(crate) async fn give_link(
     Ok(Json(GivenLink { link }))
 }
 
+/// Written down before its state is another: one that is shut already stays shut since when it was.
+async fn shut_from_now(tx: &Tx, account: Id<Account>) -> Result<()> {
+    let sql = "INSERT INTO roka_accounts.shut (account_id, begun_at) SELECT id, $2 FROM roka_accounts.account WHERE id = $1 AND state = 'active' ON CONFLICT (account_id, begun_at) DO UPDATE SET ended_at = NULL";
+    tx.execute(sql, &[&account, &tx.now()]).await?;
+    Ok(())
+}
+
 /// Shuts somebody out at once, whatever he holds in his hands: whoever hears [`Leaves`] is asked first.
 pub(crate) async fn shutting(tx: &Tx, account: Id<Account>) -> Result<()> {
     alone(tx, account).await?;
@@ -494,6 +503,7 @@ pub(crate) async fn shutting(tx: &Tx, account: Id<Account>) -> Result<()> {
         sessions::end(last, account, None);
         sessions::unseen(last, account);
     });
+    shut_from_now(tx, account).await?;
     let changed = tx
         .execute(
             "UPDATE roka_accounts.account SET state = 'disabled' WHERE id = $1 AND state = 'active'",
@@ -537,11 +547,13 @@ pub(crate) async fn enable(tx: Tx, Path(account): Path<Id<Account>>) -> Result<J
     tx.require_everywhere(MANAGE_ACCOUNTS)?;
     not_above(&tx, account).await?;
     alone(&tx, account).await?;
-    tx.execute(
-        "UPDATE roka_accounts.account SET state = 'active' WHERE id = $1 AND state = 'disabled'",
-        &[&account],
-    )
-    .await?;
+    let let_in =
+        "UPDATE roka_accounts.account SET state = 'active' WHERE id = $1 AND state = 'disabled'";
+    if tx.execute(let_in, &[&account]).await? > 0 {
+        tx.tell(Returns { account }).await?;
+    }
+    let sql = "UPDATE roka_accounts.shut SET ended_at = $2 WHERE account_id = $1 AND ended_at IS NULL AND EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND state = 'active')";
+    tx.execute(sql, &[&account, &tx.now()]).await?;
     tx.about("account", account);
     standing(&tx, account).await
 }

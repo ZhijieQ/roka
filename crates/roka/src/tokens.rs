@@ -67,7 +67,7 @@ where
         {
             return Ok(token.clone());
         }
-        if mine(cx, name).await? {
+        if mine(cx, name, kept.as_ref()).await? {
             let got = get().await;
             let failed = match got {
                 Ok(given) => return keep(cx, name, given).await,
@@ -144,13 +144,15 @@ impl Kept {
     }
 }
 
-/// Whether it is for this instance to get it: for so long, or until it says how that went.
-async fn mine(cx: &Context, name: &str) -> Result<bool> {
+/// Whether it is for this instance to get another than the one it found, or than none: for so long, or until it says how that went.
+/// Where another was got since it looked, it is not.
+async fn mine(cx: &Context, name: &str, found: Option<&Kept>) -> Result<bool> {
     let now = cx.now();
     let sql = "INSERT INTO roka.token AS t (id, name, getting_until) VALUES ($1, $2, $3)
-        ON CONFLICT (id) DO UPDATE SET getting_until = excluded.getting_until WHERE t.getting_until IS NULL OR t.getting_until < $4";
+        ON CONFLICT (id) DO UPDATE SET getting_until = excluded.getting_until WHERE (t.getting_until IS NULL OR t.getting_until < $4) AND t.sealed IS NOT DISTINCT FROM $5";
     let until = now + GETS_WITHIN;
-    Ok(write(cx, sql, &[&id_of(name), &name, &until, &now]).await? == 1)
+    let found = found.map(|kept| &kept.sealed);
+    Ok(write(cx, sql, &[&id_of(name), &name, &until, &now, &found]).await? == 1)
 }
 
 async fn keep(cx: &Context, name: &str, given: Given) -> Result<String> {

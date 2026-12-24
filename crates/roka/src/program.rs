@@ -302,7 +302,9 @@ impl Program {
             personal,
             meetings,
             zone_by,
+            clocks,
             queue,
+            deadlines,
             permissions,
             roles,
             shareable,
@@ -314,12 +316,18 @@ impl Program {
         shared.add(Arc::new(notice_defaults));
         shared.add(Arc::new(notices));
         shared.add(queue.clone());
+        let deadlines = Arc::new(deadlines);
+        shared.add(deadlines.clone());
+        shared.add(Arc::new(roka_core::Owing(Box::new(roka_tasks::DueFirst(
+            deadlines,
+        )))));
         shared.add(Arc::new(crate::adjust::Known(settings_known)));
         shared.add(Arc::new(crate::known::Known(personal)));
         shared.add(Arc::new(roka_core::Zones {
             place: zone_by,
             browser: roka_accounts::ZONE_OF_BROWSER,
         }));
+        shared.add(Arc::new(clocks));
         let usual = usual.into_iter().map(|(name, value, _)| (name, value));
         shared.add(Arc::new(roka_core::Usual(usual.collect())));
         shared.add(Arc::new(roka_core::Values::default()));
@@ -480,7 +488,8 @@ impl Program {
     }
 
     /// The database has every migration this program has.
-    /// What fits only as long as no row is otherwise comes back: `check` tells it, and the log where it starts.
+    /// What fits only as long as no row is otherwise comes back, and what is left of deadlines this program does not have: `check`
+    /// tells it, and the log where it starts.
     pub async fn check_tables(&self) -> anyhow::Result<Vec<String>> {
         let db = self.cx.write.get().await?;
         let behind = roka_database::behind(&**db, &self.migrations).await?;
@@ -516,6 +525,14 @@ impl Program {
             "the tables are not as the code has them: write a migration (the command tables gives a draft)\n  {}",
             wrong.join("\n  ")
         );
+        let deadlines = self.cx.shared::<roka_tasks::Deadlines>();
+        let strays = deadlines.map_err(roka_core::Error::into_anyhow)?;
+        let strays = strays.of_no_program(&self.cx).await;
+        for (name, n) in strays.map_err(roka_core::Error::into_anyhow)? {
+            unlike.loose.push(format!(
+                "{n} records wait for a deadline {name} that this program does not have: nothing happens when it is over; one that is gone for good is deleted, or named anew, in a migration"
+            ));
+        }
         Ok(unlike.loose)
     }
 

@@ -17,8 +17,8 @@ use std::{
 use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, civil::Time};
 use roka_core::{
-    Account, Departure, Due, Id, Leaves, Reader, Resource, Result, Round, Secret, Setting, Tx,
-    clear_out,
+    Account, CallersOf, Departure, Due, Id, Leaves, Reader, Resource, Result, RoleAt, Round,
+    Secret, Setting, Tx, clear_out,
 };
 use roka_tasks::Enqueue as _;
 use roka_web::{Module, SIGNED_IN, delete, get, post, put};
@@ -162,6 +162,15 @@ pub trait Notify {
     }
     /// Tells all of them the same, each once: as many trips as for one.
     fn notify_all(&self, to: &[Id<Account>], notice: Notice) -> Result<()>;
+    /// Tells every person who holds a role now, and whoever stands in for one who does: `tx.notify_role(&CLERK, notice)`, or in one
+    /// place, `CLERK.at(STORE.at(store.id))`: those who hold it there, around it, or over everything. Of a notice about a record it
+    /// is those who see that one by this role, whatever else they hold. How many were told: where it is nobody, whoever says it
+    /// decides what then, for nobody will hear of it.
+    fn notify_role(
+        &self,
+        to: impl Into<RoleAt> + Send,
+        notice: Notice,
+    ) -> impl Future<Output = Result<usize>> + Send;
 }
 
 impl Notify for Tx {
@@ -214,6 +223,32 @@ impl Notify for Tx {
             self.enqueue(Out { notices: ids })?;
         }
         Ok(())
+    }
+
+    async fn notify_role(&self, to: impl Into<RoleAt> + Send, notice: Notice) -> Result<usize> {
+        let RoleAt { role, place } = to.into();
+        let callers: Arc<CallersOf> = self.shared()?;
+        let mut all = callers.0.holders(self, role).await?;
+        if let Some(place) = place {
+            all.retain(|one| one.held.counts_in(place));
+        }
+        if let Some((kind, id)) = notice.about
+            && let Some(kind) = self.context().kinds.get(kind)
+        {
+            let sees = (kind.seen_by_each)(Reader::clone(self), id, all.clone()).await?;
+            let mut sees = sees.into_iter();
+            all.retain(|_| sees.next() == Some(true));
+        }
+        let to: Vec<Id<Account>> = all.iter().filter_map(|one| one.account).collect();
+        if to.is_empty() {
+            tracing::warn!(
+                role,
+                notice = notice.kind,
+                "nobody holds the role a notice is for"
+            );
+        }
+        self.notify_all(&to, notice)?;
+        Ok(to.len())
     }
 }
 

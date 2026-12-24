@@ -152,7 +152,7 @@ impl Kind {
                     .map(crate::Operation::codes)
                     .collect()
             },
-            visible: |db, prefix, params| db.rule(&T::visible(), prefix, params),
+            visible: |db, prefix, params| db.rule_at(&T::visible(), prefix, params),
             searched: || T::visible().searched().to_vec(),
             seen_by: || T::visible().names(),
             history_by: || T::history().map(|who| who.names()),
@@ -265,11 +265,23 @@ pub struct Kinds {
     parts: Vec<PartKind>,
     along: Vec<Along>,
     belongs: Option<Belonging>,
+    /// What goes on by itself the moment something holds of a record, in the order it was said.
+    pub(crate) whenever: Vec<crate::Watched>,
+    /// With what a module refuses what another tells it, whatever is done there.
+    heard: Vec<&'static str>,
 }
 
 impl Kinds {
     pub fn add(&mut self, kind: Kind) {
         self.all.insert(kind.name, kind);
+    }
+    pub fn add_heard(&mut self, codes: &'static [&'static str]) {
+        self.heard.extend(codes);
+    }
+    /// What anything that writes may be refused with beside its own: by what goes on by itself, and by whoever hears of it.
+    pub fn refused_beside(&self) -> impl Iterator<Item = &'static str> {
+        let goes_on = self.whenever.iter().flat_map(|one| one.refuses().iter());
+        goes_on.chain(&self.heard).copied()
     }
     pub fn add_part(&mut self, part: PartKind) {
         self.parts.push(part);

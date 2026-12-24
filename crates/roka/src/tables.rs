@@ -350,6 +350,14 @@ fn write(out: &mut String, table: &Table, version: Option<&str>, wanted: &[Wante
                 fields.dedup();
                 indexes.insert(index(&fields.join("_"), &crate::indexes::in_order(each)));
             }
+            // Which of them leaves the fewest, only who knows the data can say.
+            Needs::OneOf(operation, any) => {
+                let any: Vec<_> = any.iter().map(|(of, by)| format!("{of} ({by})")).collect();
+                indexes.insert(format!(
+                    "-- For what can be done by {operation}, an index that begins with one of these: {}\n",
+                    any.join(", ")
+                ));
+            }
             Needs::Pairs(expression) => {
                 indexes.insert(format!(
                     "CREATE INDEX {short}_search ON {} USING gin ({expression});\n",

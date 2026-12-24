@@ -34,19 +34,65 @@ Whatever the caller holds, for the code has decided it:
 | share one record | `tx.share(account, id, &[VIEW], until)`; needs `.shareable::<T>()` and a `may` in its rule |
 | take that back | `tx.unshare(account, id)`, `tx.unshare_all(id)` |
 
-As the caller would, and only as far as he may: `roka::permissions::give_as_caller(tx, account, &given)`.
+As the caller would, and only as far as he may: `roka::permissions::give_as_caller(tx, account, &given)`. There is one grant of a role in a place:
+given again it takes the place of what was there. Given by somebody it may begin later (`begins_at`) and end (`until`): it counts from the moment and to
+the moment, and what is open is answered again then.
+
+## Holding back for a time
+
+```rust
+let held_back = tx.pause(account, None, "looked into").await?;
+let one = tx.pause_role(account, (&MANAGER, STORE.at(store).into()), Some(until), "a certificate ran out").await?;
+tx.go_on(one.id).await?;
+```
+
+- Nothing is taken back, so nothing has to be given again: of a role in a place, or of all he holds, it does not count until then or until `go_on`.
+  He still signs in and sees what is his own; to shut him out is `tx.shut_account`.
+- There may be several, each for its own reason: it counts when none is left. Given anew meanwhile, by whomever, it stays held back.
+- `/api/pauses` is the same by hand, for whoever may give those roles, and to have them count again, for as long.
+
+## By which grant, and on which day
+
+- `tx.by_right(id)` after `lock` gives a `ByRight`: `grants`, the one that let him, the nearest of several, or those that did only together; and `of`, whom
+  he stands in for. Keep it with the record in fields of type `Vec<Id<Grant>>` and `Option<Id<Account>>`; `tx.by_first_right()` where nothing was locked. None
+  where it took no grant: over his own, by a share, for the system. The audit has them by itself.
+- A grant that is over keeps its id and says what it was (`GET /api/grants/{id}`): one given anew is another.
+- What somebody held at a moment that has passed: `GET /api/held?account=…&at=…`, or in code `permissions.held_then(db, account, at).await?` of the
+  `Arc<Permissions>` that `db.shared()?` gives, and of that `.reach(REFUND.name).covers(STORE.at(store))`; what he had by standing in is in `.stands_for()`. Single shares are not in it. It is known for as long as the audit is kept.
+
+## Standing in for somebody
+
+```rust
+let who = InPlaceOf { by: deputy, whom: away };
+let one = tx.stand_in(who, &[&MANAGER], from, until).await?;
+```
+
+For that time the deputy may do beside his own what the other may by these roles; nothing is copied. People do it themselves at
+`/api/stand-ins`; the call is for a system that has its own rules for who stands in. `tx.stand_in_over(one.id)` ends it before.
+
+- Nothing is to be written for it: rules, operations, `can`, lists and `who_may` go by it. His own right is asked first; then, of each he stands in for, the
+  whole of the rule, with that one's rights alone.
+- `owned()` and `is_caller()` are the one he acts for only within what `may` gives over "his own"; within `not(…)` they are both of them, so
+  `may(REFUND).and(not(owned()))` lets nobody pass his own by standing in, nor that of the other.
+- `tx.by_right(id).of` says after `lock` for whom this was done, none where by his own right. The audit and the history have it by themselves: `account_id` by whose right, `acting_id` who did it.
+- What must be his own right: `by_himself(rule)`, `db.caller().own_reach(REFUND)`.
+- Keys, assistants and who looks as another have nothing of it. It hands on nothing: no grant, no share, no standing in for him in turn.
 
 ## Accounts by code
 
 - `tx.add_account(&new)`, a `roka::accounts::NewAccount`, gives the account, and a link to set a password by where no address takes one; `tx.shut_account(account)`,
   `tx.close_account(account)`.
+- A link somebody gives for another's account opens only while he holds all the account holds, for as long: when it is used he is weighed
+  again, and else it is refused (`link_outgrown`). Where your code gives the new account a role that he who calls has not,
+  `tx.link_opens_to(account, &[&MANAGER])` leaves that role out of it.
 - `roka::accounts::invite_to(tx, address, on_behalf_of)`, `roka::accounts::uninvite(tx, address)`. The route that calls it is guarded by you: its answer says
   whether the address has an account.
+- Who was shut out and is let in again: `Module::hears` with `Returns`.
 - What of a person goes with him: `Module::hears` with `Leaves`, `Departure` says how. What you keep of him beside his records:
   `Module::personal(name, about, export)`; what stays for a reason, `Module::personal_stays(name, about, why)`.
 - Somebody's address was shown to be his: hear `Verified`.
 - The account that calls: `db.account()?`.
-- Whoever holds `accounts.look_as` sees the system for an hour at most as somebody else does who holds no more than he, and changes nothing
+- Whoever holds `accounts.look_as` sees the system for an hour at most as somebody else does who holds no more than he, nor for longer, and changes nothing
   (`POST /api/accounts/{id}/look`). `db.account()?` is the other one then, `db.caller().acting` the one who looks. What a `get` shows only after
   `.confirmed()` stays shut to him.
 

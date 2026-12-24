@@ -37,6 +37,9 @@ pub struct Endpoint {
     pub(crate) maybe: bool,
     /// It changes a record that says which version of it is there.
     pub(crate) versioned: bool,
+    /// What the conditions refuse with that whatever it changes may make hold ([`roka_core::Whenever`]), and those who hear of what it
+    /// does ([`crate::Module::refuses`]).
+    pub(crate) goes_on: Vec<&'static str>,
     /// Only who holds its permission over everything comes in.
     everywhere: bool,
     pub(crate) call: Call,
@@ -132,6 +135,7 @@ impl Endpoint {
             answer: prepared.answer,
             maybe: prepared.maybe,
             versioned: false,
+            goes_on: Vec::new(),
             call: prepared.call,
         })
     }

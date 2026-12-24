@@ -66,6 +66,7 @@ CREATE TABLE roka.audit (
   trace      uuid,            -- the request, as in the log
   acting_id  uuid,            -- who it was in truth, where that is another than account_id: one who looked as him
   credential text,            -- what he showed: session, key; none for the system
+  grants     uuid[] NOT NULL DEFAULT '{}', -- by which of his grants, or of whom he did it for (account_id); none where by no grant
   personal_of uuid,           -- whose personal data is in changes
   personal   text[],          -- which of changes are his personal data: they go when his account does
   -- The transaction it was written in: what became of records is read in the order it can be known. A transaction older than every
@@ -267,10 +268,12 @@ $$;
 CREATE TABLE roka.work_day (
   day        date NOT NULL,
   working    boolean NOT NULL,
+  hours      jsonb,     -- its own hours, where it has not the usual ones: [{"from": "09:00:00", "to": "12:00:00"}]
   place_kind text,
   place_id   uuid,
   changed_by uuid,
   changed_at timestamptz NOT NULL,
+  CHECK (hours IS NULL OR working),
   CHECK ((place_kind IS NULL) = (place_id IS NULL)),
   UNIQUE NULLS NOT DISTINCT (day, place_kind, place_id)
 );

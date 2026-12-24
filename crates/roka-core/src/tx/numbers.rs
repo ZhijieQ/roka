@@ -1,10 +1,15 @@
-//! Numbers of a record, as people read them: with gaps from a sequence, or without any.
+//! Numbers of a record, as people read them: with gaps from a sequence, or without any. Without gaps, at once and without waiting
+//! for anybody cannot be had together: whoever comes while a number may still come to nothing gets the next, which leaves a gap where
+//! it does, or waits. So there are three, and each goes without one of these.
 
 use anyhow::anyhow;
 use roka_database::Batch;
 use uuid::Uuid;
 
 use crate::{Id, Resource, Result, Tx};
+
+/// The next number of a numbering ($1) in a segment ($2). Its row is locked until the transaction ends.
+const NEXT: &str = "INSERT INTO roka.numbering (name, segment, last) VALUES ($1, $2, 1) ON CONFLICT (name, segment) DO UPDATE SET last = roka.numbering.last + 1 RETURNING last";
 
 /// A gapless number to be written into a column of a record this transaction made.
 pub(super) struct Numbered {
@@ -25,7 +30,7 @@ impl Numbered {
     /// it there, before the commit, so no number is used for nothing.
     pub(super) fn into_batch(self, last: &mut Batch) {
         let sql = format!(
-            "WITH n AS (INSERT INTO roka.numbering (name, segment, last) VALUES ($1, $2, 1) ON CONFLICT (name, segment) DO UPDATE SET last = roka.numbering.last + 1 RETURNING last), written AS (UPDATE {} SET {} = n.last FROM n WHERE id = $3 RETURNING 1) SELECT 1 / (count(*) = 1)::int FROM written",
+            "WITH n AS ({NEXT}), written AS (UPDATE {} SET {} = n.last FROM n WHERE id = $3 RETURNING 1) SELECT 1 / (count(*) = 1)::int FROM written",
             self.table, self.column
         );
         last.change(
@@ -48,6 +53,19 @@ impl Tx {
     pub async fn sequence_number(&self, sequence: &'static str) -> Result<i64> {
         self.scalar_of("SELECT nextval($1::text::regclass)", &[&sequence])
             .await
+    }
+
+    /// A number without gaps, had at once: the next of `numbering` in `segment`, the same that [`gapless_number`](Self::gapless_number)
+    /// counts. Whoever numbers in the same segment waits from here until this transaction ends, and where it comes to nothing the
+    /// next has this number. So it is taken last, when all is judged and locked, and is written into a record before the
+    /// commit: one that is not is a gap.
+    #[must_use = "a number that is written nowhere is a gap"]
+    pub async fn gapless_number_now(
+        &self,
+        numbering: &'static str,
+        segment: impl Into<String>,
+    ) -> Result<i64> {
+        self.scalar_of(NEXT, &[&numbering, &segment.into()]).await
     }
 
     /// Numbers without gaps, for those that must run on unbroken (invoices, vouchers): the next number of `numbering` in

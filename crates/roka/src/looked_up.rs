@@ -123,6 +123,8 @@ struct Found {
     record_id: Option<Uuid>,
     /// What became of the record: `insert`, `update`, `delete`; none where it was only about it.
     op: Option<String>,
+    /// The grants by which he could, or whom he did it for (`GET /api/grants/{id}`, those that are over too); none where by no grant.
+    grants: Vec<Id<roka_core::Grant>>,
     /// What was said of it where it was done, and there is no record to open: which setting, from what to what.
     #[serde(skip_serializing_if = "Option::is_none")]
     said: Option<serde_json::Value>,
@@ -171,7 +173,7 @@ async fn search(db: Reader, Query(sought): Query<Sought>) -> Result<Json<FoundPa
     // What is done to one of these stands in its own history.
     let records: Vec<&str> = cx.kinds.all().map(|kind| kind.name).collect();
     let sql = format!(
-        "SELECT h.id, h.at, h.action, h.outcome, h.codes, h.account_id, (SELECT value FROM roka_accounts.login l WHERE l.account_id = h.account_id ORDER BY l.kind DESC LIMIT 1) AS account, h.acting_id, h.way, h.key_id, h.cause, h.kind, h.record_id, h.op, CASE WHEN h.outcome = 'done' AND (h.kind IS NULL OR h.kind <> ALL ($9)) THEN h.detail END AS said, h.trace
+        "SELECT h.id, h.at, h.action, h.outcome, h.codes, h.account_id, (SELECT value FROM roka_accounts.login l WHERE l.account_id = h.account_id ORDER BY l.kind DESC LIMIT 1) AS account, h.acting_id, h.way, h.key_id, h.cause, h.kind, h.record_id, h.op, CASE WHEN h.outcome = 'done' AND (h.kind IS NULL OR h.kind <> ALL ($9)) THEN h.detail END AS said, h.trace, h.grants
          FROM roka.audit h WHERE ($1::uuid IS NULL OR h.account_id = $1 OR h.acting_id = $1) AND ($2::text[] IS NULL OR h.action = ANY ($2) OR h.kind || ':' || substring(h.action FROM '[^.]*$') = ANY ($2)) AND ($3::text IS NULL OR h.outcome = $3) AND ($4::text IS NULL OR h.kind = $4) AND ($5::uuid IS NULL OR h.record_id = $5)
          AND ($6::uuid IS NULL OR h.id >= $6) AND ($7::uuid IS NULL OR h.id < $7) AND ($8::uuid IS NULL OR h.id < $8) ORDER BY h.id DESC LIMIT {}",
         PAGE + 1
