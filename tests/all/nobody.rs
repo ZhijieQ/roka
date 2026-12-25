@@ -211,6 +211,16 @@ async fn a_deputy_does_what_is_a_head_s_only_where_no_head_is() {
     let to: uuid::Uuid = bob_id.parse().unwrap();
     app.sql::<i32>(share, &[&to, &hers]).await;
     assert_eq!(can_pass(&dan).await, sorted([&other]));
+
+    // Two heads of one hall: whoever of them made it, the other is there.
+    app.revoke(&bob_id, "head").await;
+    let there = Some(("hall", halls.other.as_str()));
+    app.grant(&bob_id, "head", there).await;
+    app.grant(&ann_id, "head", there).await;
+    let of_ann = halls.wish(&ann_id, &halls.other).await;
+    assert_eq!(can_pass(&dan).await, Vec::<String>::new());
+    app.revoke(&bob_id, "head").await;
+    assert_eq!(can_pass(&dan).await, sorted([&of_ann]));
 }
 
 #[tokio::test]

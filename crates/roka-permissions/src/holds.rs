@@ -115,22 +115,19 @@ pub fn nobody_holds<T: Resource>(
             "held AS (SELECT h.* FROM roka_permissions.held({now}) h JOIN roka_permissions.role r ON r.name = h.role JOIN roka_accounts.account a ON a.id = h.account_id WHERE h.as_id IS NULL AND NOT r.everything AND r.disabled_at IS NULL AND {name} = ANY (r.permissions) AND a.state = 'active' AND a.kind = 'person')"
         )];
         let mut each = vec![
-            "SELECT account_id, scope AS over, account_id AS at FROM held WHERE scope <> 'place'"
+            "SELECT account_id, CASE scope WHEN 'own' THEN 'own:' || account_id ELSE scope END AS over FROM held WHERE scope <> 'place'"
                 .to_owned(),
-            "SELECT account_id, 'place:' || place_kind, place_id FROM held WHERE scope = 'place'"
+            "SELECT account_id, 'place:' || place_kind || ':' || place_id FROM held WHERE scope = 'place'"
                 .to_owned(),
         ];
-        let mut there = vec!["h.over = 'everything'".to_owned()];
+        let mut there = vec!["'everything'".to_owned()];
         if let Some(owner) = T::owner() {
-            there.push(format!("h.over = 'own' AND h.at = {prefix}{}", owner.name));
+            there.push(format!("'own:' || {prefix}{}", owner.name));
         }
         let mut kinds: Vec<&str> = Vec::new();
         for at in &places {
             let kind = at.place.name;
-            there.push(format!(
-                "h.over = 'place:{kind}' AND h.at = {prefix}{}",
-                at.name
-            ));
+            there.push(format!("'place:{kind}:' || {prefix}{}", at.name));
             if kinds.contains(&kind) {
                 continue;
             }
@@ -142,28 +139,32 @@ pub fn nobody_holds<T: Resource>(
                     "within{nth} (account_id, id) AS (SELECT account_id, place_id FROM held WHERE scope = 'place' AND place_kind = '{kind}' AND below UNION SELECT w.account_id, u.id FROM within{nth} w JOIN up{nth} u ON u.up = w.id)"
                 ));
                 each.push(format!(
-                    "SELECT account_id, 'place:{kind}', id FROM within{nth}"
+                    "SELECT account_id, 'place:{kind}:' || id FROM within{nth}"
                 ));
             }
         }
-        let not_he = |who: &str| -> String {
-            let each = but
-                .iter()
-                .map(|one| format!(" AND ({who} = {prefix}{one}) IS NOT TRUE"));
-            each.collect()
-        };
+        // Looked up for each record by where it is, and not gone through: a list of what only he may do asks it of every record there
+        // is. Of those who hold it over the same, one more than may be left out are enough to know whether anybody is left.
+        let left_out: Vec<_> = but
+            .iter()
+            .map(|one| format!("{prefix}{one}::text"))
+            .collect();
+        let left_out = format!("ARRAY[{}]::text[]", left_out.join(", "));
+        let somebody: Vec<_> = there
+            .iter()
+            .map(|over| format!("COALESCE((h.by -> ({over})) - {left_out}, '[]') <> '[]'"))
+            .collect();
         let mut none = format!(
-            "NOT EXISTS (SELECT FROM unnest(ARRAY(WITH RECURSIVE {} SELECT ROW(o.*)::roka_permissions.holding FROM ({}) o)) h WHERE ({}){})",
+            "NOT EXISTS (SELECT FROM (SELECT (WITH RECURSIVE {} SELECT jsonb_object_agg(over, who) FROM (SELECT over, to_jsonb((array_agg(DISTINCT account_id::text))[1:{}]) AS who FROM ({}) o GROUP BY over) o) AS by OFFSET 0) h WHERE {})",
             with.join(", "),
+            but.len() + 1,
             each.join(" UNION ALL "),
-            there.join(" OR "),
-            not_he("h.account_id"),
+            somebody.join(" OR "),
         );
         if T::SHAREABLE {
             let kind = asked.params.add(T::NAME);
             none.push_str(&format!(
-                " AND NOT EXISTS (SELECT FROM roka.share s JOIN roka_accounts.account a ON a.id = s.account_id WHERE s.kind = {kind} AND s.record_id = {prefix}id AND {name} = ANY (s.permissions) AND (s.until IS NULL OR s.until > {now}) AND a.state = 'active' AND a.kind = 'person' AND {all_of_it}{})",
-                not_he("s.account_id"),
+                " AND NOT EXISTS (SELECT FROM roka.share s JOIN roka_accounts.account a ON a.id = s.account_id WHERE s.kind = {kind} AND s.record_id = {prefix}id AND {name} = ANY (s.permissions) AND (s.until IS NULL OR s.until > {now}) AND a.state = 'active' AND a.kind = 'person' AND {all_of_it} AND s.account_id::text <> ALL (array_remove({left_out}, NULL)))"
             ));
         }
         none
