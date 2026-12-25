@@ -118,7 +118,7 @@ impl Tx {
         for (_, one) in &nths {
             let mut params = Params::default();
             let these = params.add(ids.to_vec());
-            let says = one.asked(self.caller(), self.now(), &mut params);
+            let says = one.asked(self.here(), &mut params);
             let sql = format!("SELECT id FROM {table} WHERE id = ANY ({these}) AND {says}");
             batch.read(one.name(), sql, params.into_vec());
         }

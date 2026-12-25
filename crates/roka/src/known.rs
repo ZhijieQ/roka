@@ -8,7 +8,7 @@ use std::sync::Arc;
 use jiff::{Timestamp, civil::Time};
 use roka_accounts::{Looks, MANAGE_ACCOUNTS};
 use roka_core::{
-    Account, CallersOf, Departure, Id, Leaves, Reader, Record, Refusal, Result, Schema, Tx,
+    Account, CallersOf, Departure, Id, Leaves, Reader, Record, Refusal, Result, Schema, Scope, Tx,
 };
 use roka_notices::{Notice, Notify as _};
 use roka_permissions::who_holds;
@@ -90,7 +90,7 @@ async fn told_of_looking(tx: &Tx, looks: &Looks) -> Result<()> {
     });
     let his = Notice::words("roka.accounts.looked_at", with.clone());
     tx.notify(looks.as_account, his)?;
-    for account in who_holds(tx, MANAGE_ACCOUNTS).await? {
+    for account in who_holds(tx, MANAGE_ACCOUNTS, Scope::Everything).await? {
         if account != looks.by && account != looks.as_account {
             tx.notify(account, Notice::words("roka.accounts.looks", with.clone()))?;
         }

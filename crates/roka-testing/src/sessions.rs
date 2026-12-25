@@ -29,7 +29,7 @@ impl Sessions {
         if by <= SignedDuration::ZERO {
             return;
         }
-        let sql = "UPDATE roka_accounts.session SET begun_at = begun_at + by, seen_at = seen_at + by, confirmed_at = confirmed_at + by FROM (SELECT make_interval(secs => $1) AS by) AS turned WHERE kind IN ('browser', 'device')";
+        let sql = "UPDATE roka_accounts.session SET begun_at = begun_at + by, seen_at = seen_at + by, confirmed_at = confirmed_at + by, shown_anew_at = shown_anew_at + by FROM (SELECT make_interval(secs => $1) AS by) AS turned WHERE kind IN ('browser', 'device')";
         let address = database_of::address(database_of::OWNS, &self.database);
         let db = roka_database::single(&address).await.unwrap();
         db.execute(sql, &[&by.as_secs_f64()]).await.unwrap();

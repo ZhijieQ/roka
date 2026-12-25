@@ -494,45 +494,74 @@ impl Deadline for Frees {
         tx.save(&mut it).await
     }
 }
+/// The same, which finds the others as it is reached.
+struct FreesFound;
+impl Deadline for FreesFound {
+    type Of = Gadget;
+    const NAME: &'static str = "gadgets.free_found";
+    const FINDS: &'static [&'static str] = &["gadget"];
+    async fn reached(tx: Tx, it: Gadget) -> Result<()> {
+        Frees::reached(tx, it).await
+    }
+}
 fn besides(id: Id<Gadget>) -> Rule<Gadget> {
     not(Gadget::id.is(id))
 }
 
-async fn starts(tx: Tx, Path(id): Path<Id<Gadget>>, Json(also): Json<bool>) -> Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
+enum Others {
+    Unsaid,
+    /// All but one of them.
+    Some,
+    Given,
+    Found,
+}
+
+async fn starts(tx: Tx, Path(id): Path<Id<Gadget>>, Json(others): Json<Others>) -> Result<()> {
     let it: Gadget = tx.lock(id, owned()).await?;
     tx.unchanged(&it)?;
+    let minute = Length::Time(SignedDuration::from_mins(1));
+    if others == Others::Found {
+        let found = tx.deadline::<FreesFound>(id);
+        return found.start(minute).await.map(drop);
+    }
     let mut frees = tx.deadline::<Frees>(id);
-    if also {
-        for one in tx.find_all(besides(id)).await? {
+    if others != Others::Unsaid {
+        let all = tx.find_all(besides(id)).await?;
+        for one in all.iter().skip(usize::from(others == Others::Some)) {
             frees = frees.also(About::of(one.id));
         }
     }
-    let minute = Length::Time(SignedDuration::from_mins(1));
     frees.start(minute).await.map(drop)
 }
 
 #[tokio::test]
 async fn a_deadline_says_what_it_changes_besides() {
     let unsaid = "changes a hall, which it does not say it is over";
-    let which = "was started without saying which";
-    for (name, also, wrong) in [
-        ("hall", true, Some(unsaid)),
-        ("one", false, Some(which)),
-        ("one", true, None),
+    let which = "and was started without saying so";
+    for (name, others, wrong) in [
+        ("hall", Others::Given, Some(unsaid)),
+        ("hall", Others::Found, Some(unsaid)),
+        ("one", Others::Unsaid, Some(which)),
+        ("one", Others::Some, Some(which)),
+        ("one", Others::Given, None),
+        ("one", Others::Found, None),
     ] {
-        let module = Module::new("frees").deadline::<Frees>().routes([post(
-            "/api/gadgets/{id}/frees",
-            SIGNED_IN,
-            starts,
-        )]);
+        let module = Module::new("frees")
+            .deadline::<Frees>()
+            .deadline::<FreesFound>()
+            .routes([post("/api/gadgets/{id}/frees", SIGNED_IN, starts)]);
         let app = TestApp::start(with(module), &[]).await;
         let ann = app.person("ann").await;
         let whose = ann.account().await;
-        let (one, _other) = (gadget(&app, &whose).await, gadget(&app, &whose).await);
+        let one = gadget(&app, &whose).await;
+        for _ in 0..2 {
+            gadget(&app, &whose).await;
+        }
         let named = "UPDATE through.gadget SET free = id <> $1::text::uuid, name = $2 RETURNING 1";
         app.sql::<i32>(named, &[&one, &name]).await;
         let starts = format!("/api/gadgets/{one}/frees");
-        ann.post(&starts, json!(also)).await.ok();
+        ann.post(&starts, json!(others)).await.ok();
         app.later(SignedDuration::from_mins(1));
         app.work().await;
         let free = "SELECT free FROM through.gadget WHERE id = $1::text::uuid";

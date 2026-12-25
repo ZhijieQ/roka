@@ -57,12 +57,12 @@ impl Quantity {
 
     pub fn add(&self, other: &Self) -> Result<Self, Unfit> {
         self.same(other)?;
-        self.of(self.amount.add(&other.amount))
+        self.of(self.amount.plus(other.amount))
     }
 
     pub fn sub(&self, other: &Self) -> Result<Self, Unfit> {
         self.same(other)?;
-        self.of(self.amount.sub(&other.amount))
+        self.of(self.amount.plus(-other.amount))
     }
 
     /// All of these together, in the unit they are to be in: of none of them it is nothing of that.
@@ -79,7 +79,7 @@ impl Quantity {
 
     /// This so many times, to as many decimals, the half away from zero.
     pub fn times(&self, many: &Decimal, places: u32) -> Result<Self, Unfit> {
-        self.of(self.amount.times(many, places))
+        self.of(self.amount.times(*many, places))
     }
 
     /// Whether it is of whole ones: what a thing that is not divided has to be.

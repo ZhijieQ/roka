@@ -26,8 +26,13 @@ pub trait Deadline: Send + Sync + 'static {
     type Of: Resource;
     /// `orders.unpaid`: one that waits in the database is found by it, and it stands in the audit by it.
     const NAME: &'static str;
-    /// The kinds of other records it changes too, by their names: which ones is said where it is set ([`Timed::also`]).
+    /// The kinds of other records it changes too, by their names: which ones is said where it is set ([`Timed::also`]), and nobody has
+    /// one of those either before it is done.
     const OVER: &'static [&'static str] = &[];
+    /// The kinds of which it finds only as it is reached which ones it changes: who is next in a queue, whatever follows by then from
+    /// what others did. Nobody is kept from those: until the task has come to it, mostly within a second, whoever has one sees it as it
+    /// was. So only where they cannot be said before; where they can, [`Deadline::OVER`].
+    const FINDS: &'static [&'static str] = &[];
 
     /// The time is over. In one transaction, as the system, with the record locked as it is by then: whether there is still
     /// anything to do is seen here. An error is tried again; a refusal is not, and waits for a person.
@@ -193,7 +198,10 @@ impl<D: Deadline> Timed<'_, D> {
         self.is_mine()?;
         if let Some(other) = self.also.iter().find(|one| !D::OVER.contains(&one.kind)) {
             let (name, kind) = (D::NAME, other.kind);
-            return Err(anyhow!("{name} does not say it is over a {kind}: Deadline::OVER").into());
+            return Err(anyhow!(
+                "{name} does not say it is over a {kind}: name it in Deadline::OVER"
+            )
+            .into());
         }
         let row = Row::of(length, self.tx.now())?;
         let at = if let Length::Until(at) = length {
@@ -448,6 +456,7 @@ pub struct Deadlines {
 struct Known {
     of: &'static str,
     over: &'static [&'static str],
+    finds: &'static [&'static str],
     reach: fn(Context, Uuid, String) -> BoxFuture<'static, Result<()>>,
 }
 
@@ -457,16 +466,20 @@ impl Deadlines {
         let known = Known {
             of: D::Of::NAME,
             over: D::OVER,
+            finds: D::FINDS,
             reach: |cx, id, cause| Box::pin(reach::<D>(cx, id, cause)),
         };
         self.all.insert(D::NAME, known);
         queue.add::<Reach<D>>()
     }
 
-    /// The kinds of records they say they are over, each with the deadline that says so.
+    /// The kinds of records they say they change besides, each with the deadline that says so.
     pub fn kinds(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
         let each = self.all.iter();
-        each.flat_map(|(name, known)| known.over.iter().map(|kind| (*name, *kind)))
+        each.flat_map(|(name, known)| {
+            let kinds = known.over.iter().chain(known.finds);
+            kinds.map(|kind| (*name, *kind))
+        })
     }
 
     fn names(&self) -> Vec<&'static str> {
@@ -503,27 +516,29 @@ impl Deadlines {
     }
 }
 
-/// How many others it was started over.
+/// The others it was started over.
 #[derive(Record)]
 struct Over {
-    cardinality: i32,
+    over: Vec<Uuid>,
 }
 
 /// While it is made: what it changes beside its record it says it is over, or whoever has that before the task comes sees it as it no
-/// longer is.
-fn says_all<D: Deadline>(tx: &Tx, id: Uuid, over: i32) -> Result<()> {
+/// longer is. What it makes nobody had before.
+fn says_all<D: Deadline>(tx: &Tx, id: Uuid, over: &[Uuid]) -> Result<()> {
     if !tx.context().strict {
         return Ok(());
     }
-    let own = (D::Of::NAME, id);
-    for (kind, _) in tx.changed_so_far().into_iter().filter(|one| *one != own) {
-        let name = D::NAME;
-        if !D::OVER.contains(&kind) {
-            return Err(anyhow!("the deadline {name} changes a {kind}, which it does not say it is over: Deadline::OVER, and .also(About::of(id)) before .start(…) for each that is known by then").into());
+    let (name, own) = (D::NAME, (D::Of::NAME, id));
+    for (kind, one) in tx.changed_so_far() {
+        if (kind, one) == own || over.contains(&one) || D::FINDS.contains(&kind) {
+            continue;
         }
-        if over == 0 {
-            return Err(anyhow!("the deadline {name} changes a {kind} and was started without saying which: .also(About::of(id)) before .start(…)").into());
-        }
+        let why = if D::OVER.contains(&kind) {
+            format!("changes the {kind} {one} and was started without saying so")
+        } else {
+            format!("changes a {kind}, which it does not say it is over")
+        };
+        return Err(anyhow!("the deadline {name} {why}. Where it is known which {kind} it will be: Deadline::OVER names the kind, and .also(About::of(id)) before .start(…) each of them. Where only what it is by then says which: Deadline::FINDS names the kind, and until it is done whoever has one sees it as it was").into());
     }
     Ok(())
 }
@@ -550,15 +565,15 @@ async fn reach<D: Deadline>(cx: Context, id: Uuid, cause: String) -> Result<()> 
             }
             locked => locked?,
         };
-        let sql = "DELETE FROM roka_tasks.deadline WHERE record_id = $1 AND name = $2 AND at <= $3 RETURNING cardinality(over)";
+        let sql = "DELETE FROM roka_tasks.deadline WHERE record_id = $1 AND name = $2 AND at <= $3 RETURNING over";
         // Another did it, or set it anew, while this waited for the record.
         tx.handed_on(&it);
         let over: Option<Over> = tx.maybe(sql, &[&id, &D::NAME, &tx.now()]).await?;
-        let Some(Over { cardinality }) = over else {
+        let Some(Over { over }) = over else {
             return Ok(());
         };
         D::reached(tx.clone(), it).await?;
-        says_all::<D>(&tx, id, cardinality)
+        says_all::<D>(&tx, id, &over)
     })
     .await
 }

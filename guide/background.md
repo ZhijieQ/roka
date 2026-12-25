@@ -97,7 +97,9 @@ The module says `.deadline::<Unpaid>()`. In a transaction that has the record lo
   has run, mostly within a second. Where that matters on a page, show what `db.deadlines::<Unpaid>(&ids)` says of it; what decides something takes a `Tx`.
 - It is done once, whatever ends in the middle, and goes with the record when that is deleted.
 - It changes other records too: `const OVER: &'static [&'static str] = &["room"];` and `.also(About::of(room_id))` before `.start(…)`. Nobody has those before it either.
-  `OVER` names every kind it changes; one of which nobody knows yet which it will be (who is next in the queue) is named there and not given.
+  Each one it changes is given, or it is told while you write, as it is reached; what it makes itself is not.
+- Which ones it changes shows only by then (who is next in the queue, what follows from what others did meanwhile): `const FINDS: &'static [&'static str] = &["room"];`, and nothing is
+  given. Nobody is kept from those: until the task has come to it, mostly within a second, whoever has one sees it as it was. Where they can be said before, say them by `OVER`.
 - Where it comes to nothing it is tried again after ten seconds, a minute and five; meanwhile whoever comes is refused with 409 `due_first`. Refused, or given up, it waits for a person like any
   task, and keeps nobody from the record any more.
 - One that the program has no more does nothing and keeps nobody out. `check`, and the log at the start, say how many are left; a migration deletes them, or gives them their new name.
@@ -134,7 +136,7 @@ async fn close_old(due: Due) -> Result<()> {
 | --- | --- |
 | whether a day is worked; the nth working day after one | `db.is_working(day, place)`, `db.working_days_after(day, n, place)` |
 | the moment so much work was done since another | `db.working_hours_after(moment, SignedDuration::from_hours(4), place)`: nights, days off and pauses at noon do not count |
-| more than one thing, or many | `db.calendar(place)` once, then `works`, `after`, `days_after` (the same time so many working days on), `hours_after`, `worked_between`, `is_open`, `there` (day and time by the clock there) |
+| more than one thing, or many | `db.calendar(place)` once, then `works`, `after`, `days_after` (the same time so many working days on), `hours_after`, and back from a moment `before`, `days_before` (when to remind of what ends then), `hours_before`; `worked_between`, `is_open`, `there` (day and time by the clock there) |
 
 `place` is `Some(SITE.at(id))`, or `None` for what counts for all. The people who run the system set the week (`work_days.week`), the hours (`work_days.hours`) and
 single days (`PUT /api/work-days/{day}`, half a day by its own `hours`), for all or for a place; a place without its own has those of the nearest it is within. By which clock the places of a
@@ -150,8 +152,12 @@ impl Question for Ordered { type Answer = bool; const NAME: &'static str = "prod
 ```
 
 - To ask: `.asks::<Ordered>()` on its module and `db.ask(Ordered { product }).await?`; the other module `.answers(ordered)`, an
-  `async fn(Reader, Arc<Ordered>) -> Result<bool>`.
+  `async fn(Reader, Arc<Ordered>) -> Result<bool>`. What no module answers does not start; what goes on without says `.asks_maybe::<Ordered>()`, and
+  `db.ask_maybe(…).await?` is none then.
 - To tell: a `Happening`, `.tells::<Received>()`, `tx.tell(Received { … }).await?`; the others `.hears(received)`, an `async fn(Tx, Arc<Received>) -> Result<()>`.
+- Whoever hears it may do what has the same told of another record, which holds back a third: then `fn about(&self) -> Option<Uuid> { Some(self.order.uuid()) }` of the `Happening`
+  says of which it is told. Told again of one it is still being told of, or without `about` told within itself at all, it is refused as a mistake that names the way, and so is
+  what goes on more than sixteen deep: that is a task for each.
   An error of theirs undoes all; the codes they refuse with they say on their module: `.hears(received).refuses(&["store_counting"])`.
 
 ## The moment something holds

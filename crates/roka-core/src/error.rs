@@ -63,6 +63,10 @@ impl Refusal {
     pub fn not_found() -> Self {
         Self::new(404, "not_found")
     }
+    /// He has to show anew that it is he: the pages ask him for it, and send the same again.
+    pub fn confirmation_required() -> Self {
+        Self::new(401, "confirmation_required").passing()
+    }
     pub fn not_allowed(reason: &str, permission: &str) -> Self {
         Self {
             reason: reason.to_owned(),
@@ -103,11 +107,11 @@ impl Refusal {
         }
     }
     /// Why it cannot be done, and why not by the rights of others.
-    pub(crate) fn because((why, others): (WhyNot, Vec<WhyNot>)) -> Self {
+    pub(crate) fn because(status: u16, (why, others): (WhyNot, Vec<WhyNot>)) -> Self {
         Self {
             values: why.values,
             others,
-            ..Self::new(422, why.code)
+            ..Self::new(status, why.code)
         }
     }
     #[must_use]

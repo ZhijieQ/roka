@@ -46,7 +46,9 @@ impl Resource for Ticket {
         owned().or(may(LOOK))
     }
     fn fields_seen() -> Vec<FieldRule<Self>> {
-        vec![hidden(Ticket::cost, may(COST))]
+        // Whoever may, and else when it is due, which some never are: of those nobody can say it.
+        let shown = Ticket::due_at.is(Timestamp::UNIX_EPOCH);
+        vec![hidden(Ticket::cost, may(COST).or(shown))]
     }
 }
 
@@ -90,8 +92,8 @@ fn holding(listing: Listing<Ticket>) -> App {
         .resource::<Ticket>()
         .resource::<Remark>()
         .place(DESK)
-        .permissions(&[COST])
         .role(Role::new("clerk", "Clerk", &[LOOK]))
+        .role(Role::new("auditor", "Auditor", &[COST]))
         .routes([list("/api/tickets", SIGNED_IN, listing).live()]);
     App::new("tickets", "0.1.0")
         .migrations(migrations!("through"))
@@ -269,14 +271,59 @@ async fn without_any_index_on_what_it_looks_at_it_does_not_start() {
 fn one_whose_sql_does_not_say_what_it_looks_at_is_none() {
     let _ = Listing::<Ticket>::new().view("odd", Rule::new(Vec::new(), |_| "1 = 1".to_owned()), []);
 }
-/// Whether it is in the view would tell what he does not see.
+/// A field that only some see is empty to all others, by whatever they ask for it: narrowed, in an order, leafed through or in a view.
 #[tokio::test]
-async fn one_by_a_field_not_everybody_sees_is_a_mistake() {
+async fn by_a_field_not_everybody_sees_each_finds_what_he_sees() {
     let dear = open().and(Ticket::cost.more_than(5));
-    let listing = Listing::new().view("dear", dear, [Ticket::opened_at.up()]);
+    let listing = listing().filter(Ticket::cost).sort(Ticket::cost).view(
+        "dear",
+        dear,
+        [Ticket::opened_at.up()],
+    );
     let app = TestApp::start(holding(listing), &[]).await;
-    let ann = app.person("ann").await;
-    assert_eq!(ann.get("/api/tickets?view=dear").await.status, 500);
+    let [ann, _, cid] = some(&app).await;
+    let cost = "UPDATE through.ticket SET cost = n FROM (VALUES ('a', 3), ('b', 8), ('c', 9), ('d', 4)) v (t, n) WHERE title = t RETURNING 1";
+    app.sql::<i32>(cost, &[]).await;
+    // `e` costs seven, as it was put in. Cid sees what those of the north cost, and one of his own in the south he sees without that.
+    app.grant(&cid.account().await, "auditor", Some(("desk", NORTH)))
+        .await;
+    ticket(&app, "f", (&cid, SOUTH, "open"), (1, None)).await;
+    // One of Ann's that is never due, and costs something as the others do.
+    ticket(&app, "g", (&ann, SOUTH, "open"), (1, None)).await;
+
+    assert_eq!(there(&cid, "cost=7").await, "e");
+    assert_eq!(there(&cid, "cost=7,8&sort=cost").await, "e b");
+    assert_eq!(there(&cid, "cost=4..7&sort=-cost").await, "e d");
+    assert_eq!(there(&cid, "cost=").await, "f");
+    assert_eq!(there(&cid, "cost=!&sort=cost").await, "a d e b");
+    assert_eq!(there(&cid, "cost=!7&sort=cost").await, "a d b f");
+    assert_eq!(there(&cid, "view=dear").await, "b e");
+    // Ann sees two and what neither costs: whatever she tries, she learns nothing of it.
+    assert_eq!(there(&ann, "cost=3").await, "");
+    assert_eq!(there(&ann, "cost=1..100").await, "");
+    assert_eq!(there(&ann, "cost=!").await, "");
+    assert_eq!(there(&ann, "view=dear").await, "");
+    let one_way = there(&ann, "sort=cost").await;
+    let by_id = there(&ann, "cost=").await;
+    assert_eq!(by_id.len(), "g c a".len(), "each looks as if it had none");
+    let back: String = by_id.chars().rev().collect();
+    assert_eq!(one_way, back, "without it they stand by their ids");
+
+    // One at a time from either end, over the place where he sees it no more.
+    for (asked, all) in [("sort=cost", "a d e b f"), ("sort=-cost", "f b e d a")] {
+        assert_eq!(there(&cid, asked).await, all);
+        let (mut found, mut next) = (Vec::new(), String::new());
+        loop {
+            let at = format!("/api/tickets?{asked}&limit=1{next}");
+            let page = cid.get(&at).await.ok();
+            found.extend(titles(&page).into_iter().map(str::to_owned));
+            let Some(cursor) = page["next_cursor"].as_str() else {
+                break;
+            };
+            next = format!("&cursor={cursor}");
+        }
+        assert_eq!(found.join(" "), all, "{asked}");
+    }
 }
 
 /// By hand, alone on the machine: `cargo nextest run --release -p roka-tests --run-ignored only --no-capture -E "test(views::)"`.

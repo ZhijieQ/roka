@@ -365,9 +365,27 @@ pub(crate) fn renew(
     into.change(
         "session",
         Some(1),
-        "UPDATE roka_accounts.session SET digest = $3, former = digest, former_until = $6, confirmed_at = $4, second = second OR $5 WHERE digest = $1 AND account_id = $2",
+        "UPDATE roka_accounts.session SET digest = $3, former = digest, former_until = $6, confirmed_at = $4, shown_anew_at = $4, second = second OR $5 WHERE digest = $1 AND account_id = $2",
         vec![Box::new(session.to_vec()), Box::new(account), Box::new(digest(secret)), Box::new(now), Box::new(second), Box::new(now + FORMER)],
     );
+}
+
+/// So long what somebody showed anew is good for one thing that asks for it alone.
+const FOR_THIS: SignedDuration = SignedDuration::from_mins(2);
+
+/// He showed for this that it is he, and for nothing else: whoever comes to the same session at once waits, and finds it used.
+pub(crate) async fn shown_for_this(tx: &Tx) -> Result<()> {
+    // Asked again within one transaction it is the same thing.
+    if tx.caller().is_system() || tx.is_confirmed_for_this() {
+        return Ok(());
+    }
+    // Who came by a key, or looks as another, has shown nothing.
+    tx.confirmed()?;
+    let sql = "WITH used AS (UPDATE roka_accounts.session SET shown_anew_at = NULL WHERE digest = $1 AND shown_anew_at > $2 RETURNING old.shown_anew_at) SELECT (SELECT shown_anew_at FROM used)";
+    let since = tx.now() - FOR_THIS;
+    let shown: Option<Timestamp> = tx.scalar(sql, &[&tx.caller().session, &since]).await?;
+    tx.confirmed_for(shown.ok_or_else(Refusal::confirmation_required)?);
+    Ok(())
 }
 
 /// Ends the sessions of a person, but for the one given: those of his browsers and his devices, and the keys he gave out himself.

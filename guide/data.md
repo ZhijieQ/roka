@@ -86,8 +86,31 @@ impl Resource for Order {
 
 - `#[record(secret)]`: the audit says only that it changed. `#[record(personal)]`: goes with the one `subject()` names; only on an
   `Option` or a `String`. It is emptied then: no CHECK that a text has a letter.
+- A field is called as its column is. One that would be a word of SQL (`limit`, `order`, `end`) does not compile: it would have to be quoted in every statement anybody writes.
 - No serde renaming of a field, and in a `Resource` no `skip` or `with`: neither compiles, for changes are told from the JSON.
-- A type of your own that one column holds can be a field: implement `roka::core::Single`.
+- A type of your own that one column holds can be a field. It says as what it is kept, one of the types above; what is read is made by `try_from`, so what may not
+  be in it cannot come out of the table either. `ordered` where more of one is more of the other: then rules say `at_least`, and a filter `from..to`.
+
+```rust
+/// A share of a whole: 0.25.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Single)]
+#[serde(try_from = "Decimal", into = "Decimal")]
+#[single(as = Decimal, ordered)]
+pub struct Share(Decimal);
+
+impl From<Share> for Decimal { fn from(share: Share) -> Self { share.0 } }
+impl TryFrom<Decimal> for Share {
+    type Error = &'static str;
+    fn try_from(n: Decimal) -> Result<Self, Self::Error> {
+        if n < Decimal::ZERO || n > Decimal::from(1) { return Err("a share is from 0 to 1"); }
+        Ok(Self(n))
+    }
+}
+impl Schema for Share { fn schema() -> Value { Decimal::schema() } }
+```
+
+- Of a `Decimal` `a + b`, `a - b`, `-a`, `+=`, `-=`, `.iter().sum()` and `max()` are exact; what would have more than 28 digits panics, as an integer does that grows too
+  large: a 500, and nothing is kept. A product and a quotient say how many decimals they keep, the half away from zero: `a.times(b, 2)`, `a.over(b, 4)`, none over zero.
 - `sum()` of a bigint is numeric in PostgreSQL: write `sum(x)::bigint` to read an `i64`.
 
 ### Records that name others

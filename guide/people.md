@@ -21,7 +21,26 @@ pub const MANAGER: Role = Role::new("store_manager", "Store manager", &[REFUND])
 | of a kind that is in no place | `tx.require_everywhere(MANAGE)` |
 | for what hangs on no data | `tx.require_anywhere(MANAGE)` |
 | who may do this to a record, to tell them | `roka::permissions::who_may(db, id, rule)` |
-| who holds it over everything, where there is no record yet | `roka::permissions::who_holds(db, REFUND)` |
+| who holds a permission or a role in a place, or over everything, where there is no record | `roka::permissions::who_holds(db, REFUND, STORE.at(store))`, `who_holds(db, &MANAGER, Scope::Everything)` |
+| what others hold | `callers(db, &accounts).await?` of the `Arc<Permissions>` that `db.shared()?` gives: a `Caller` each, `.reach(REFUND)`, `.held.has(MANAGER.name)` |
+| whether nobody is there who may do it | `nobody_holds(REFUND, [])` in a rule (below) |
+
+The tables and functions of the schemas `roka` and `roka_…` are no interface: another version has others. What is asked of them is asked by these.
+
+What only one may do, and another where that one is not there, is said in the rule itself, so `can`, lists and `who_may` go by it:
+
+```rust
+pub const APPROVE_INSTEAD: Permission = Permission::new("orders.approve_instead", "Approve orders where no manager is").in_places(&[STORE]);
+
+fn approving() -> Operation<Order> {
+    let nobody = nobody_holds(APPROVE, [Order::made_by.into()]);        // but who made it: he may not, so he counts for nobody
+    let his = may(APPROVE).and(not(Order::made_by.is_caller()));
+    Operation::new("approve", his.or(may(APPROVE_INSTEAD).and(nobody)))
+}
+```
+
+Counted is who is active and holds it over the record in any way, his pauses taken into account; not the administrator, who holds everything and is always there. A
+page that is open is not told anew because somebody was given it or lost it: what decides, the lock, asks again.
 
 ## Giving and taking by code
 
@@ -130,3 +149,8 @@ For that time the deputy may do beside his own what the other may by these roles
 
 `hidden` and `covered` stand in `fields_seen()`; an `Option<Sealed>` field is read by a `get` of its own that calls `db.reveal(Order::phone, id, rule)`, `.confirmed()`
 where it is worth that. Name the operation `see_phone` and the opened record says who may.
+
+A field that is `hidden` is an `Option` in the struct, for whoever reads one may not see it; its column may be `NOT NULL` all the same. A list may be narrowed, put in
+order and viewed by it (`.filter`, `.sort`, `.view`): it goes by what each sees, so where he does not see the field a filter and an order take it as empty and a view leaves the record out, and he finds nothing out by asking. Who
+sees it of some records only and orders by it has all he sees put in order at each page, for no index has that order; who sees it of all or of none does not pay. By a
+`covered` one no list goes, and `.search` takes neither.

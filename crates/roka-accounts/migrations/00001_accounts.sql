@@ -55,6 +55,7 @@ CREATE TABLE roka_accounts.session (
   begun_at      timestamptz NOT NULL,
   seen_at       timestamptz NOT NULL,
   confirmed_at  timestamptz,              -- when he last showed that it is he; a code by text alone does not show it
+  shown_anew_at timestamptz,              -- when he showed it anew since he came in, until that was used for one thing that asks for it alone
   second        boolean NOT NULL DEFAULT false, -- he showed a second factor, or somebody else vouched for him
   until         timestamptz,              -- of a key or an assistant: when it ends; the others end when unused or old
   created_by    uuid,
@@ -66,7 +67,7 @@ CREATE TABLE roka_accounts.session (
   refresh       bytea UNIQUE,             -- SHA-256 of the token it renews by
   refresh_until timestamptz,
   CONSTRAINT session_until CHECK ((kind IN ('program', 'own', 'assistant')) = (until IS NOT NULL)),
-  CONSTRAINT session_confirmed CHECK (kind IN ('browser', 'device') OR confirmed_at IS NULL),
+  CONSTRAINT session_confirmed CHECK (kind IN ('browser', 'device') OR (confirmed_at IS NULL AND shown_anew_at IS NULL)),
   CONSTRAINT session_assistant CHECK ((kind = 'assistant') = (tools IS NOT NULL AND client_id IS NOT NULL AND refresh IS NOT NULL AND refresh_until IS NOT NULL)),
   CONSTRAINT session_looks CHECK ((looks_as IS NULL) = (looks_until IS NULL) AND (looks_as IS NULL OR kind IN ('browser', 'device'))),
   CONSTRAINT session_name CHECK (kind = 'browser' OR name IS NOT NULL),

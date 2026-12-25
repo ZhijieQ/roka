@@ -329,6 +329,7 @@ Valkey at `APP_TEST_CACHE_URL` and an S3 at `APP_TEST_S3_URL` for the tests of t
 ## Status
 
 Roka is young. Nothing is released yet: name a commit (`rev = "…"`) in your `Cargo.toml`, and expect to change code when you take a newer one.
+What to change, and what is new: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

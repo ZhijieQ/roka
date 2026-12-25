@@ -12,6 +12,7 @@ use std::{
 use anyhow::anyhow;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::{Account, Id, Reader, Result, Tx};
 
@@ -19,6 +20,13 @@ use crate::{Account, Id, Reader, Result, Tx};
 pub trait Happening: Send + Sync + 'static {
     /// `purchasing.received`: whose it is, and what.
     const NAME: &'static str;
+
+    /// The record it is about, where whoever hears it may do what has the same told of another: an order that is held back holds back the
+    /// next one. Told of that one it goes on; told again of one it is still being told of it would go round for ever, and is refused as
+    /// a mistake. None: it is not told again within itself, whatever it is about.
+    fn about(&self) -> Option<Uuid> {
+        None
+    }
 }
 
 /// Something one module asks that another knows: `struct Ordered { product: Id<Product> }`, answered by a `bool`.
@@ -37,6 +45,9 @@ pub struct Leaves {
 
 impl Happening for Leaves {
     const NAME: &'static str = "accounts.leaves";
+    fn about(&self) -> Option<Uuid> {
+        Some(self.account.uuid())
+    }
 }
 
 /// Somebody who was shut out is let in again, with all he held.
@@ -47,6 +58,9 @@ pub struct Returns {
 
 impl Happening for Returns {
     const NAME: &'static str = "accounts.returns";
+    fn about(&self) -> Option<Uuid> {
+        Some(self.account.uuid())
+    }
 }
 
 /// Somebody has shown that he reads what is sent to this address: at sign-up, by a letter, or by a login elsewhere that is trusted
@@ -88,6 +102,7 @@ enum Part {
     Tells,
     Hears(Hears),
     Asks,
+    AsksMaybe,
     Answers(Answers),
 }
 
@@ -109,6 +124,9 @@ impl Meets {
     }
     pub fn asks<Q: Question>(&mut self) {
         self.0.push((TypeId::of::<Q>(), Q::NAME, Part::Asks));
+    }
+    pub fn asks_maybe<Q: Question>(&mut self) {
+        self.0.push((TypeId::of::<Q>(), Q::NAME, Part::AsksMaybe));
     }
     pub fn answers<Q: Question, F, Fut>(&mut self, answers: F)
     where
@@ -145,6 +163,8 @@ struct Told {
 struct Asked {
     name: &'static str,
     asks: Vec<&'static str>,
+    /// The first that does not go on without an answer.
+    needs: Option<&'static str>,
     answers: Vec<(&'static str, Answers)>,
 }
 
@@ -154,7 +174,12 @@ impl Meetings {
             match part {
                 Part::Tells => self.told_of(id, name).tells.push(module),
                 Part::Hears(hears) => self.told_of(id, name).hears.push((module, hears)),
-                Part::Asks => self.asked_of(id, name).asks.push(module),
+                Part::Asks => {
+                    let asked = self.asked_of(id, name);
+                    asked.asks.push(module);
+                    asked.needs.get_or_insert(module);
+                }
+                Part::AsksMaybe => self.asked_of(id, name).asks.push(module),
                 Part::Answers(answers) => self.asked_of(id, name).answers.push((module, answers)),
             }
         }
@@ -183,12 +208,13 @@ impl Meetings {
             ));
         }
         for asked in self.asked.values() {
-            let who = asked.asks.first().copied().unwrap_or_default();
             match asked.answers.as_slice() {
-                [] => wrong.push(format!(
-                    "the module {who} asks {}, and no module answers it: Module::answers",
-                    asked.name
-                )),
+                [] => wrong.extend(asked.needs.map(|who| {
+                    format!(
+                        "the module {who} asks {}, and no module answers it: Module::answers, or Module::asks_maybe where it goes on without",
+                        asked.name
+                    )
+                })),
                 [_] => {}
                 [(one, _), (other, _), ..] => wrong.push(format!(
                     "{} is answered twice: in the module {one} and in the module {other}",
@@ -219,8 +245,20 @@ impl Meetings {
 }
 
 tokio::task_local! {
-    /// What is being told, one within the other.
-    static TELLING: Vec<&'static str>;
+    /// What is being told, one within the other, and of which record.
+    static TELLING: Vec<(&'static str, Option<Uuid>)>;
+}
+
+/// Told so deep within each other, one record after the other, they are more than one transaction is to hold.
+const DEEPEST: usize = 16;
+
+/// The way there, for whoever has to find where it goes round: `orders.held 0195… → orders.held 0196…`.
+fn way(telling: &[(&'static str, Option<Uuid>)]) -> String {
+    let each = telling.iter().map(|(name, about)| match about {
+        Some(id) => format!("{name} {id}"),
+        None => (*name).to_owned(),
+    });
+    each.collect::<Vec<_>>().join(" → ")
 }
 
 /// Whether this is what a module does when it hears what another tells.
@@ -240,11 +278,29 @@ impl Tx {
             .filter(|told| !told.tells.is_empty())
             .ok_or_else(|| anyhow!("{} is told, and no module says so: Module::tells", H::NAME))?;
         let mut telling = TELLING.try_with(Clone::clone).unwrap_or_default();
-        // Told again while it is still being told, it would go round for ever.
-        if telling.contains(&H::NAME) {
-            return Err(anyhow!("{} is told within itself: {telling:?}", H::NAME).into());
+        let about = it.about();
+        // Told again while it is still being told, it would go round for ever; of another record it goes on.
+        let mut same = telling.iter().filter(|(name, _)| *name == H::NAME);
+        let again = same.any(|(_, one)| *one == about || one.is_none() || about.is_none());
+        let deep = telling.len() >= DEEPEST;
+        telling.push((H::NAME, about));
+        if again {
+            let how = match about {
+                Some(_) => "whoever hears it does not tell it of the same record again",
+                None => {
+                    "where it is of another record each time, Happening::about says of which; else whoever hears it does not tell it again"
+                }
+            };
+            return Err(anyhow!(
+                "{} is told within itself: {}. {how}",
+                H::NAME,
+                way(&telling)
+            )
+            .into());
         }
-        telling.push(H::NAME);
+        if deep {
+            return Err(anyhow!("{} is told more than {DEEPEST} deep: {}. What goes from one record to the next without an end is a task for each (tx.enqueue)", H::NAME, way(&telling)).into());
+        }
         let it: It = Arc::new(it);
         TELLING
             .scope(telling, async {
@@ -260,19 +316,30 @@ impl Tx {
 impl Reader {
     /// Asks what another module knows ([`Meets`]), here and now: it looks in the same transaction, as whoever is calling.
     pub async fn ask<Q: Question>(&self, question: Q) -> Result<Q::Answer> {
+        let answer = self.ask_maybe(question).await?;
+        answer.ok_or_else(|| {
+            anyhow!(
+                "nobody answers {}: where it goes on without, db.ask_maybe(…)",
+                Q::NAME
+            )
+            .into()
+        })
+    }
+    /// The same; none where no module of this system answers it, which its module says that it asks by `Module::asks_maybe`: for what is
+    /// better known, and does without where the module that knows it is not among them.
+    pub async fn ask_maybe<Q: Question>(&self, question: Q) -> Result<Option<Q::Answer>> {
         let meetings: Arc<Meetings> = self.shared()?;
         let asked = meetings.asked.get(&TypeId::of::<Q>());
         let asked = asked
             .filter(|asked| !asked.asks.is_empty())
             .ok_or_else(|| anyhow!("{} is asked, and no module says so: Module::asks", Q::NAME))?;
-        let (_, answers) = asked
-            .answers
-            .first()
-            .ok_or_else(|| anyhow!("nobody answers {}", Q::NAME))?;
+        let Some((_, answers)) = asked.answers.first() else {
+            return Ok(None);
+        };
         let answer = answers(self.clone(), Arc::new(question)).await?;
         let answer = answer
             .downcast::<Q::Answer>()
             .map_err(|_| anyhow!("{} is answered by something else", Q::NAME))?;
-        Ok(*answer)
+        Ok(Some(*answer))
     }
 }

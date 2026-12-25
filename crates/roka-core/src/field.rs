@@ -33,7 +33,8 @@ impl<T> FieldRule<T> {
     }
 }
 
-/// Only those the rule lets see the field; for all others it is empty. It has to be one that may be empty.
+/// Only those the rule lets see the field; for all others it is empty, and so it is where a list is narrowed, ordered or viewed by it. It
+/// has to be one that may be empty, for in what they are given it is; the column of the database may be `NOT NULL` all the same.
 pub fn hidden<T, V>(column: Column<T, Option<V>>, unless: Rule<T>) -> FieldRule<T> {
     FieldRule {
         name: column.name,
@@ -87,13 +88,26 @@ pub(crate) fn select<T: Resource>(
     all.join(", ")
 }
 
-/// Who asks for a list narrowed, ordered or searched by a field he may not see whole would learn what is in it.
+/// Who asks for something found or searched by a field he may not see whole would learn what is in it.
 pub(crate) fn not_by_ruled<T: Resource>(
     names: impl IntoIterator<Item = &'static str>,
 ) -> Result<()> {
+    not_by::<T>(names, |_| true)
+}
+/// The same of one that is covered: what he is given of it is neither what is there nor nothing. Of a hidden one a list goes by what he sees
+/// ([`sees`]).
+pub(crate) fn not_by_covered<T: Resource>(
+    names: impl IntoIterator<Item = &'static str>,
+) -> Result<()> {
+    not_by::<T>(names, |how| how == How::Covered)
+}
+fn not_by<T: Resource>(
+    names: impl IntoIterator<Item = &'static str>,
+    which: fn(How) -> bool,
+) -> Result<()> {
     let rules = T::fields_seen();
     for name in names {
-        if rules.iter().any(|r| r.name == name) {
+        if rules.iter().any(|r| r.name == name && which(r.how)) {
             return Err(anyhow::anyhow!(
                 "{}: {name} is not seen whole by everybody, and so is nothing to list by",
                 T::NAME
@@ -102,6 +116,15 @@ pub(crate) fn not_by_ruled<T: Resource>(
         }
     }
     Ok(())
+}
+
+/// The condition that he who asks sees this field of a record; none where he sees it of every one, so that an index serves him as it would
+/// without the rule.
+pub(crate) fn sees<T: Resource>(db: &Reader, name: &str, params: &mut Params) -> Option<String> {
+    let mut rules = T::fields_seen().into_iter();
+    let rule = rules.find(|rule| rule.name == name)?;
+    let says = db.aside(&rule.who, params);
+    (says != crate::rule::YES).then(|| format!("({says})"))
 }
 
 /// Something kept sealed in the database: whoever reads the table, or a copy of it, does not read it. Sent outside covered; who may

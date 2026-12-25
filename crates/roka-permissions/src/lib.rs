@@ -4,6 +4,7 @@
 extern crate roka_core as roka;
 
 mod grants;
+mod holds;
 mod pauses;
 mod permit;
 mod roles;
@@ -14,6 +15,7 @@ mod then;
 mod vouching;
 
 pub use grants::{Given, give_as_caller};
+pub use holds::{Holds, nobody_holds, who_holds};
 pub use pauses::Pause;
 pub use permit::{InPlaceOf, Permit};
 pub use shares::GO_ALONG;
@@ -159,21 +161,6 @@ impl Permissions {
     }
 }
 
-/// Who holds a permission over everything now, for what is about no record yet: something that came from another system and was not
-/// taken in. Every person whose account is active and who holds it through a role in use, or stands in for one who does; no program, which reads nothing it is told.
-/// Those it was given to in one place only, or over what is their own, are left out: without a record nobody can say whether it is
-/// theirs. Where there is a record, [`who_may`] judges it. Judged in the caller's own transaction, as that is.
-pub async fn who_holds(db: &Reader, permission: Permission) -> Result<Vec<Id<Account>>> {
-    db.scalar(
-        "SELECT ARRAY(SELECT a.id FROM roka_accounts.account a
-         WHERE a.state = 'active' AND a.kind = 'person' AND a.id IN (
-           SELECT h.account_id FROM roka_permissions.held($2) h JOIN roka_permissions.role r ON r.name = h.role
-           WHERE h.scope = 'everything' AND (r.everything OR $1 = ANY (r.permissions)) AND r.disabled_at IS NULL)
-         ORDER BY a.id)",
-        &[&permission.name, &db.now()],
-    )
-    .await
-}
 use roka_web::{Module, SIGNED_IN, delete, get, post, put};
 
 /// Shares whose time is over let nobody in any more: they go, some at a time.

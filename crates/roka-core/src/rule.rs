@@ -6,8 +6,8 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    Account, Caller, Column, Field, Held, Id, Params, Part, Permission, Place, Reach, Record,
-    StandsFor, Which, record::Ordered,
+    Account, Caller, Column, Field, Held, Id, Params, Part, Permission, Place, Places, Reach,
+    Record, StandsFor, Which, record::Ordered,
 };
 
 /// A table of which each row is something by itself, with an `id`: it is opened, locked, listed and shared by its rule.
@@ -70,7 +70,7 @@ pub trait Resource: Record + serde::Serialize {
 
 /// The column that says whose something is.
 pub struct OwnerColumn<T> {
-    pub(crate) name: &'static str,
+    pub name: &'static str,
     of: std::marker::PhantomData<fn() -> T>,
 }
 impl<T> From<Column<T, Id<Account>>> for OwnerColumn<T> {
@@ -92,8 +92,8 @@ impl<T> From<Column<T, Option<Id<Account>>>> for OwnerColumn<T> {
 
 /// The column that says in which place of a kind something is.
 pub struct PlaceColumn<T> {
-    pub(crate) place: Place,
-    pub(crate) name: &'static str,
+    pub place: Place,
+    pub name: &'static str,
     of: std::marker::PhantomData<fn() -> T>,
 }
 
@@ -145,6 +145,14 @@ pub struct Rule<T> {
     of: std::marker::PhantomData<fn() -> T>,
 }
 
+/// Who asks, when, and in which system: whatever a rule becomes SQL for.
+#[derive(Clone, Copy)]
+pub(crate) struct Here<'a> {
+    pub(crate) caller: &'a Caller,
+    pub(crate) now: Timestamp,
+    pub(crate) places: &'a Places,
+}
+
 /// What a rule is told when it becomes SQL.
 pub struct Asked<'a> {
     pub caller: &'a Caller,
@@ -152,6 +160,7 @@ pub struct Asked<'a> {
     pub params: &'a mut Params,
     /// What stands before each column: `` or `orders.`.
     pub prefix: &'a str,
+    pub(crate) places: &'a Places,
     /// It is asked whether the caller may as this one, for whom he stands in; none: by what is his own.
     pub(crate) turn: Option<&'a StandsFor>,
     /// It stands within a [`not`]: what is so of either of the two is asked, for neither is it to be so.
@@ -169,9 +178,15 @@ impl<'a> Asked<'a> {
             now: self.now,
             params: &mut *self.params,
             prefix,
+            places: self.places,
             turn: self.turn,
             denied: self.denied,
         }
+    }
+    /// The SQL that gives each place of a kind and the one it is directly within, where they are within each other: for a condition
+    /// of one's own over who holds something around a place.
+    pub fn parents(&self, place: Place) -> Option<&'static str> {
+        self.places.parents(place.name)
     }
     /// What is held by whoever's right this is about: the caller's own, or that of the one he does it as.
     fn held(&self) -> &'a Held {
@@ -271,6 +286,13 @@ impl<T> Rule<T> {
         self.found.push((table, column));
         self.searching([(table, column)])
     }
+    /// Of one written in SQL: it looks at these columns of the kind itself, and at nothing else that a program has to have an index for.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn looks_at(mut self, columns: impl IntoIterator<Item = &'static str>) -> Self {
+        self.untold = false;
+        self.reading(columns)
+    }
     /// The condition, to stand behind WHERE.
     pub fn sql(&self, asked: &mut Asked<'_>) -> String {
         (self.says)(asked)
@@ -296,30 +318,26 @@ impl<T> Rule<T> {
         std::iter::once(None).chain(others.iter().map(Some))
     }
     /// The condition in SQL for whoever calls: by what is his own, or as one he stands in for.
-    pub(crate) fn said(
-        &self,
-        (caller, now): (&Caller, Timestamp),
-        prefix: &str,
-        params: &mut Params,
-    ) -> String {
-        let turns = self.turns(caller).map(|turn| {
-            move |params: &mut Params| self.said_in(turn, (caller, now), prefix, params)
-        });
+    pub(crate) fn said(&self, here: Here<'_>, prefix: &str, params: &mut Params) -> String {
+        let turns = self
+            .turns(here.caller)
+            .map(|turn| move |params: &mut Params| self.said_in(turn, here, prefix, params));
         either(turns, (" OR ", YES, NO), params)
     }
     /// The same by the rights of one of them.
     pub(crate) fn said_in(
         &self,
         turn: Option<&StandsFor>,
-        (caller, now): (&Caller, Timestamp),
+        here: Here<'_>,
         prefix: &str,
         params: &mut Params,
     ) -> String {
         self.sql(&mut Asked {
-            caller,
-            now,
+            caller: here.caller,
+            now: here.now,
             params,
             prefix,
+            places: here.places,
             turn,
             denied: false,
         })
@@ -467,7 +485,7 @@ fn joined<T: 'static>(
     }
     let mut joined = Rule::made(needs, move |asked| {
         let (caller, now, prefix) = (asked.caller, asked.now, asked.prefix);
-        let (turn, denied) = (asked.turn, asked.denied);
+        let (places, turn, denied) = (asked.places, asked.turn, asked.denied);
         let each = rules.iter().map(|rule| {
             move |params: &mut Params| {
                 rule.sql(&mut Asked {
@@ -475,6 +493,7 @@ fn joined<T: 'static>(
                     now,
                     params,
                     prefix,
+                    places,
                     turn,
                     denied,
                 })

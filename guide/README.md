@@ -93,7 +93,7 @@ looked for in development and in tests only: production loses no time on it, and
 | a record of a kind with `places()` is made, and nobody asked whether the caller may in that place | it is made. A permission held in no place, asked by the route or by `require_…`, is asked for all. Not where he is its `owner()`, nor what follows by itself (`whenever`, `hears`), nor what is the place itself |
 | a `.live()` answer reads a kind by SQL of your own without watching it, or watches nothing | the page gets the error as `end` |
 | `watch` or `changed` of a name that is no kind, no place and in no `Module::topics` | the same; `changed` where it is said |
-| a deadline changes a kind that is not in its `OVER`, or that it was started without `.also(…)` | where it is reached |
+| a deadline changes a record it was not started over with `.also(…)`, of a kind that is not in its `FINDS` either | where it is reached |
 
 ## While you write
 
@@ -148,7 +148,7 @@ async fn an_order_is_refunded_once() {
 | --- | --- |
 | be somebody | `app.person(login)`, by a name or a mail address; `app.anyone()`, not signed in; `app.sign_up(email)`, where anyone may sign up; `app.program(name)` gives a client and its account; `app.admin()` lends one: `.clone()` keeps it |
 | ask | `get`, `post`, `put`, `patch`, `delete`, `upload`, `live`; `post_with_key(path, body, key)` for the same request again; of the answer `ok()` gives the JSON, `refused(status, code)` holds it to that, `code()` |
-| let time pass | `app.now()`; `app.later(SignedDuration::from_mins(45))`, which waits for nothing and leaves everybody signed in; `app.away(…)`, where nobody was there and sessions end; then `app.rounds().await` for what the clock does and `app.work().await` for the tasks |
+| let time pass | `app.now()`; `app.later(SignedDuration::from_mins(45))`, which waits for nothing and leaves everybody signed in, his password shown as lately as before; `app.away(…)`, where nobody was there: sessions end, and a password shown before is asked for again; then `app.rounds().await` for what the clock does and `app.work().await` for the tasks |
 | see what went out | `app.mails()`, `app.link_to(address)`; `Receiver` stands for another system, `Company` for a login elsewhere, `Device` for passkeys |
 | be another system that sends here (`Verify::StandardWebhooks`) | `let bank = app.source("payments", &["cashier"]).await`, whose account holds these roles; `bank.says("msg_1", json!({"order": id})).await`, then `app.work().await`. In one place only: `app.grant(&bank.account.to_string(), …)` |
 | look into the database | `app.sql(sql, &[])`; `app.trips()` counts the trips to it |

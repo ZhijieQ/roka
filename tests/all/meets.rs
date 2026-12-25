@@ -104,10 +104,34 @@ async fn what_happens_is_heard_in_its_transaction_and_what_one_refuses_never_was
 
 #[tokio::test]
 #[should_panic(
-    expected = "the module shelves asks shelves.how_many, and no module answers it: Module::answers"
+    expected = "the module shelves asks shelves.how_many, and no module answers it: Module::answers, or Module::asks_maybe where it goes on without"
 )]
 async fn what_nobody_answers_does_not_start() {
     TestApp::start(system().module(shelves()), &[]).await;
+}
+
+/// What is told beside the rest where the module that knows it is one of the system, and left out where it is not.
+#[tokio::test]
+async fn what_nobody_answers_is_none_where_it_goes_on_without() {
+    async fn how_many_maybe(db: Reader) -> Result<Json<Option<i64>>> {
+        let name = "tea".to_owned();
+        db.ask_maybe(HowMany { name }).await.map(Json)
+    }
+    let looks = || {
+        Module::new("looks").asks_maybe::<HowMany>().routes([get(
+            "/api/looks",
+            SIGNED_IN,
+            how_many_maybe,
+        )])
+    };
+    let alone = TestApp::start(system().module(looks()), &[]).await;
+    let seen = alone.person("ann").await.get("/api/looks").await.ok();
+    assert_eq!(seen, json!(null));
+    let knows = Module::new("knows").answers(how_many);
+    let both = system().module(looks()).module(knows);
+    let both = TestApp::start(both, &[]).await;
+    let seen = both.person("ann").await.get("/api/looks").await.ok();
+    assert_eq!(seen, 0);
 }
 
 #[tokio::test]
@@ -140,4 +164,67 @@ async fn what_is_told_within_itself_is_a_mistake_and_not_an_endless_round() {
     let ann = app.person("ann").await;
     let answer = ann.post("/api/shelves", json!("tea")).await;
     assert_eq!(answer.status, 500);
+}
+
+/// One that is held back holds back whoever waits for it.
+struct Held {
+    nth: u128,
+    /// Who waits for whom: each for the one before it, or the first again for the last.
+    of: u128,
+    round: bool,
+}
+impl Happening for Held {
+    const NAME: &'static str = "waits.held";
+    fn about(&self) -> Option<uuid::Uuid> {
+        Some(uuid::Uuid::from_u128(self.nth))
+    }
+}
+
+#[derive(Deserialize, Schema)]
+struct Hold {
+    of: i32,
+    round: bool,
+}
+
+async fn hold(tx: Tx, Json(Hold { of, round }): Json<Hold>) -> Result<()> {
+    let of = u128::try_from(of)?;
+    tx.tell(Held { nth: 1, of, round }).await
+}
+
+#[tokio::test]
+async fn what_is_told_of_one_record_may_be_told_of_the_next_within_it() {
+    let waits = Module::new("waits")
+        .tells::<Held>()
+        .routes([post("/api/holds", SIGNED_IN, hold)]);
+    let next = Module::new("next").hears(|tx: Tx, it: Arc<Held>| async move {
+        let sql = "INSERT INTO through.consignment (id, name) VALUES (gen_random_uuid(), 'held')";
+        tx.execute(sql, &[]).await?;
+        let (nth, of, round) = (it.nth + 1, it.of, it.round);
+        if nth <= of {
+            tx.tell(Held { nth, of, round }).await?;
+        } else if round {
+            tx.tell(Held { nth: 1, of, round }).await?;
+        }
+        Ok(())
+    });
+    let app = TestApp::start(system().module(waits).module(next), &[]).await;
+    let ann = app.person("ann").await;
+    let held = async || {
+        let sql = "SELECT count(*) FROM through.consignment WHERE name = 'held'";
+        app.sql::<i64>(sql, &[]).await
+    };
+    ann.post("/api/holds", json!({"of": 3, "round": false}))
+        .await
+        .ok();
+    assert_eq!(held().await, [3]);
+    // Round again to the first, it would never end; nor is a transaction for however many there are.
+    for (without_an_end, why) in [
+        (json!({"of": 3, "round": true}), "is told within itself"),
+        (json!({"of": 40, "round": false}), "more than 16 deep"),
+    ] {
+        let answer = ann.post("/api/holds", without_an_end).await;
+        assert_eq!(answer.status, 500);
+        assert!(answer.body.to_string().contains(why), "{}", answer.body);
+    }
+    assert_eq!(held().await, [3]);
 }

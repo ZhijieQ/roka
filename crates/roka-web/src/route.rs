@@ -226,7 +226,7 @@ impl Route {
     }
     /// The codes it is refused with, for whoever calls it: the description of the interface names them, and what is generated from it
     /// knows them. Those any route may answer (`not_allowed`, `input_invalid`) need not be said, nor those of the operation of a
-    /// record that this address does ([`roka_core::Operation::when`]). Outside of production one that is answered and was not said
+    /// record that this address does ([`roka_core::Operation::when`]), or that is said by [`Route::does`]. Outside of production one that is answered and was not said
     /// is a mistake of the program: 500, which says so. One that tells something is a [`Code`] that says what,
     /// `.refuses(&[Code::new("over_the_limit").tells::<Money>("left")])`: told without it, or with something else, is the same mistake.
     #[must_use]
@@ -234,6 +234,14 @@ impl Route {
         self.options
             .refuses
             .extend(codes.iter().cloned().map(Into::into));
+        self
+    }
+    /// It does this, though its address does not say so: `POST /api/orders/{id}/pay` that is done to a payment
+    /// (`.does(paying())`), or `POST /api/orders`, which makes one ([`roka_core::Tx::insert_by`]). Its codes are then those of this
+    /// route, and need not be said again. Of `/api/orders/{id}/refund` it is known by itself.
+    #[must_use]
+    pub fn does<T: Resource>(mut self, operation: roka_core::Operation<T>) -> Self {
+        self.options.refuses.extend(operation.codes().1);
         self
     }
     /// What has to be filled in for it is asked at its address with `/form` behind it: what there is to choose from, how much at most, what

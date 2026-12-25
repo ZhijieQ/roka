@@ -300,6 +300,13 @@ impl Module {
         self.0.meets.asks::<Q>();
         self
     }
+    /// The same of what it does without where no module of the system answers it: `db.ask_maybe(Ordered { product }).await?` gives none
+    /// then, and the program starts.
+    #[must_use]
+    pub fn asks_maybe<Q: Question>(mut self) -> Self {
+        self.0.meets.asks_maybe::<Q>();
+        self
+    }
 
     /// Answers what another module asks, in the transaction it asks in, as whoever is calling: it alone.
     #[must_use]

@@ -302,6 +302,7 @@ After writing, run `cargo run -- check` and the tests.
 ## 现在到哪了
 
 Roka 还很新，没有发布过版本：在 `Cargo.toml` 里钉住一个提交（`rev = "…"`），换新的时候准备好跟着改代码。
+要改什么、多了什么，写在 [CHANGELOG.md](CHANGELOG.md)（英文）。
 
 ## 许可证
 

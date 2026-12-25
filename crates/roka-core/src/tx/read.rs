@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{Asking, its_own};
 use crate::{
     Caller, Params, Reader, Record, Refusal, Resource, Result, Rule, Topic, Which, field::select,
-    which::Sight,
+    rule::Here, which::Sight,
 };
 
 impl Reader {
@@ -222,7 +222,14 @@ impl Reader {
             let each: Vec<String> = some
                 .iter()
                 .map(|caller| {
-                    let lets = rule.said((caller, self.now()), &prefix, &mut params);
+                    let lets = rule.said(
+                        Here {
+                            caller,
+                            ..self.here()
+                        },
+                        &prefix,
+                        &mut params,
+                    );
                     format!(
                         "EXISTS (SELECT FROM {} WHERE id = {at} AND {lets})",
                         T::TABLE

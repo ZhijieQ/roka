@@ -45,6 +45,7 @@ use crate::{
     error::Earlier,
     once::Kept,
     owing::{First, Owing},
+    rule::Here,
     run::{Answered, Weighed},
 };
 
@@ -173,6 +174,8 @@ pub(crate) struct Before {
 
 /// What the names of Roka's own in the detail of the audit begin with.
 pub(crate) const RESERVED: &str = "roka.";
+/// When he showed for what was done, and for nothing else, that it is he.
+const FOR_THIS: &str = "roka.confirmed_for_this";
 
 /// A transaction on the copy that sees all that was committed on the database when it was asked for: none where the copy does not
 /// have that within `most`. A copy that was cut off has played all it was sent, so the database is asked how far it is itself.
@@ -476,13 +479,21 @@ impl Reader {
         Ok(row.try_get(0)?)
     }
 
+    /// Who asks, when, and in which system.
+    pub(crate) fn here(&self) -> Here<'_> {
+        Here {
+            caller: self.caller(),
+            now: self.now(),
+            places: &self.context().places,
+        }
+    }
     /// What a rule says of a row of its kind's table for whoever this is for, in SQL.
     pub(crate) fn rule<T: Resource>(&self, rule: &Rule<T>, params: &mut Params) -> String {
         self.rule_at(rule, &its_own::<T>(), params)
     }
     /// The same, where the columns have something else before them.
     pub(crate) fn rule_at<T>(&self, rule: &Rule<T>, prefix: &str, params: &mut Params) -> String {
-        let says = rule.said((self.caller(), self.now()), prefix, params);
+        let says = rule.said(self.here(), prefix, params);
         self.weighed_by(rule);
         says
     }
@@ -493,8 +504,18 @@ impl Reader {
         rule: &Rule<T>,
         params: &mut Params,
     ) -> String {
+        self.rule_in_at(turn, rule, &its_own::<T>(), params)
+    }
+    /// The same, where the columns have something else before them.
+    pub(crate) fn rule_in_at<T>(
+        &self,
+        turn: Option<&StandsFor>,
+        rule: &Rule<T>,
+        prefix: &str,
+        params: &mut Params,
+    ) -> String {
         self.weighed_by(rule);
-        self.aside_in(turn, rule, params)
+        rule.said_in(turn, self.here(), prefix, params)
     }
     fn weighed_by<T>(&self, rule: &Rule<T>) {
         // Over what the route's permission is held is said by a rule that holds it: one about something else says nothing of it,
@@ -508,7 +529,7 @@ impl Reader {
 
     /// The same, and asked aside: it is not over this that the route's permission is weighed.
     pub(crate) fn aside<T: Resource>(&self, rule: &Rule<T>, params: &mut Params) -> String {
-        rule.said((self.caller(), self.now()), &its_own::<T>(), params)
+        rule.said(self.here(), &its_own::<T>(), params)
     }
     pub(crate) fn aside_in<T: Resource>(
         &self,
@@ -516,7 +537,7 @@ impl Reader {
         rule: &Rule<T>,
         params: &mut Params,
     ) -> String {
-        rule.said_in(turn, (self.caller(), self.now()), &its_own::<T>(), params)
+        rule.said_in(turn, self.here(), &its_own::<T>(), params)
     }
 
     /// How far a permission goes for him, with that of those he stands in for.
@@ -571,7 +592,7 @@ impl Reader {
         Ok(())
     }
     /// Refuses who has not shown lately that it is he: for an operation that wants it only for some of what it is given. One that
-    /// always does says so where its route stands: `.confirmed()`.
+    /// always does says so where its route stands: `.confirmed()`. What he has to mean each time asks `tx.confirmed_for_this()`.
     pub fn confirmed(&self) -> Result<()> {
         self.caller().confirmed_lately(self.now())
     }
@@ -736,6 +757,17 @@ impl Tx {
             return;
         }
         changes.notes.insert(name.to_owned(), value.into());
+    }
+
+    /// He showed at this moment, for this alone, that it is he.
+    #[doc(hidden)]
+    pub fn confirmed_for(&self, at: Timestamp) {
+        let at = Json::from(at.to_string());
+        self.changes().notes.insert(FOR_THIS.to_owned(), at);
+    }
+    #[doc(hidden)]
+    pub fn is_confirmed_for_this(&self) -> bool {
+        self.changes().notes.contains_key(FOR_THIS)
     }
 
     /// A mistake of the code that was told to nothing at once: the transaction is not committed.

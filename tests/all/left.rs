@@ -26,3 +26,20 @@ async fn others_go_on_from_where_one_was_left() {
     one.person("cy").await;
     two.person("cy").await;
 }
+
+/// What it had going goes with it: else each test would leave something that tries again for ever to hear a database that is gone.
+#[tokio::test]
+async fn one_that_is_dropped_leaves_nothing_running() {
+    let app = TestApp::start(shop::app(), &[]).await;
+    drop(app);
+    let running = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let ends = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while running() > 0 && tokio::time::Instant::now() < ends {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(running(), 0);
+}

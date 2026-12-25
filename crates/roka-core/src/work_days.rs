@@ -169,11 +169,19 @@ impl Calendar {
     /// The day that is the `n`th working day after `from`, counted from the next day; `from` itself where `n` is nought. None:
     /// there is none within ten years.
     pub fn after(&self, from: Date, n: u32) -> Option<Date> {
+        self.nth(from, n, Date::tomorrow)
+    }
+    /// The day that is the `n`th working day before `to`, counted from the day before it; `to` itself where `n` is nought. None, as for
+    /// [`Calendar::after`].
+    pub fn before(&self, to: Date, n: u32) -> Option<Date> {
+        self.nth(to, n, Date::yesterday)
+    }
+    fn nth(&self, from: Date, n: u32, next: fn(Date) -> Result<Date, jiff::Error>) -> Option<Date> {
         let mut day = from;
         let mut left = n;
         let mut looked = 0;
         while left > 0 {
-            day = day.tomorrow().ok()?;
+            day = next(day).ok()?;
             looked += 1;
             if looked > FURTHEST {
                 return None;
@@ -194,6 +202,13 @@ impl Calendar {
     pub fn days_after(&self, from: Timestamp, n: u32) -> Option<Timestamp> {
         let there = self.there(from);
         Some(self.moment(self.after(there.date(), n)?.to_datetime(there.time())))
+    }
+
+    /// The same time of the day on the `n`th working day before this moment's, by the clock there: when somebody is to be reminded of what
+    /// ends then. None, as for [`Calendar::after`].
+    pub fn days_before(&self, to: Timestamp, n: u32) -> Option<Timestamp> {
+        let there = self.there(to);
+        Some(self.moment(self.before(there.date(), n)?.to_datetime(there.time())))
     }
 
     /// This time of the day on the `n`th working day after this moment's; where `n` is nought, on this very day while that is a
@@ -233,12 +248,47 @@ impl Calendar {
         None
     }
 
+    /// The moment from which on so much time is worked until `to`: outside the hours that are worked none passes. Where the first of it
+    /// begins with a stretch, it is that moment, not the end of the one before. None: there was not so much within ten years.
+    pub fn hours_before(&self, to: Timestamp, long: SignedDuration) -> Option<Timestamp> {
+        if !long.is_positive() {
+            return Some(to);
+        }
+        // Mostly within days; what is looked for further back is looked for from there.
+        let mut days = 8;
+        loop {
+            let from = to.checked_sub(SignedDuration::from_hours(24 * i64::from(days)));
+            let worked: Vec<_> = self.worked(from.ok()?, to).collect();
+            let mut left = long;
+            for (begins, ends) in worked.into_iter().rev() {
+                let here = ends.duration_since(begins);
+                if left <= here {
+                    return Some(ends - left);
+                }
+                left -= here;
+            }
+            if days == FURTHEST {
+                return None;
+            }
+            days = (days * 8).min(FURTHEST);
+        }
+    }
+
     /// How much time was worked from one moment to a later one; none where it is not later.
     pub fn worked_between(&self, from: Timestamp, to: Timestamp) -> SignedDuration {
-        let all = self.stretches(from).into_iter().flatten();
-        all.take_while(|(begins, _)| *begins < to)
-            .map(|(begins, ends)| ends.min(to).duration_since(begins))
+        self.worked(from, to)
+            .map(|(begins, ends)| ends.duration_since(begins))
             .sum()
+    }
+    /// The stretches that are worked from one moment to a later one.
+    fn worked(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> impl Iterator<Item = (Timestamp, Timestamp)> + '_ {
+        let all = self.stretches(from).into_iter().flatten();
+        all.take_while(move |(begins, _)| *begins < to)
+            .map(move |(begins, ends)| (begins, ends.min(to)))
     }
 
     /// Whether this moment is one that is worked.
@@ -455,6 +505,37 @@ mod tests {
     }
 
     #[test]
+    fn it_is_counted_back_as_it_is_forward() {
+        let mut calendar = usual();
+        let back = |calendar: &Calendar, to: i8, n: u32| {
+            calendar.before(date(2026, 12, to), n).map(|d| d.day())
+        };
+        // Monday, Saturday, and none at all.
+        assert_eq!(back(&calendar, 21, 2), Some(17));
+        assert_eq!(back(&calendar, 26, 1), Some(25));
+        assert_eq!(back(&calendar, 21, 0), Some(21));
+        calendar.filled.insert(date(2026, 12, 18), all_day(false));
+        assert_eq!(back(&calendar, 21, 2), Some(16));
+        // Two working days before it ends, at the same time of the day.
+        let ends: Timestamp = "2026-12-21T15:30:00Z".parse().unwrap();
+        let reminded = calendar.days_before(ends, 2).unwrap();
+        assert_eq!(reminded.to_string(), "2026-12-16T15:30:00Z");
+        // Two hours of work before ten on Monday: the Thursday before, for Friday is off.
+        let ten: Timestamp = "2026-12-21T10:00:00Z".parse().unwrap();
+        let begins = calendar.hours_before(ten, SignedDuration::from_hours(2));
+        assert_eq!(begins.unwrap().to_string(), "2026-12-17T17:00:00Z");
+        assert_eq!(calendar.hours_before(ten, SignedDuration::ZERO), Some(ten));
+        // Longer than the days one looks at first.
+        let long = SignedDuration::from_hours(9 * 100);
+        let begins = calendar.hours_before(ten, long).unwrap();
+        assert_eq!(calendar.worked_between(begins, ten), long);
+        calendar.week.clear();
+        calendar.filled.clear();
+        assert_eq!(calendar.hours_before(ten, long), None);
+        assert_eq!(calendar.before(date(2026, 12, 21), 1), None);
+    }
+
+    #[test]
     fn a_day_off_is_skipped_and_a_weekend_worked_counts() {
         let mut calendar = usual();
         calendar.filled.insert(date(2026, 12, 23), all_day(false));
@@ -481,6 +562,11 @@ mod tests {
         let long = SignedDuration::from_hours(hours);
         let to = calendar.hours_after(from, long).unwrap();
         assert_eq!(calendar.worked_between(from, to), long, "{from} to {to}");
+        // Back again it is the same, but for what was not worked at its beginning.
+        let back = calendar.hours_before(to, long).unwrap();
+        assert!(back >= from, "{to} back to {back}");
+        assert_eq!(calendar.worked_between(from, back), SignedDuration::ZERO);
+        assert_eq!(calendar.worked_between(back, to), long);
         to.to_string()
     }
 

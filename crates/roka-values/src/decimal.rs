@@ -6,8 +6,53 @@ use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, private::BytesMut};
 
 /// A decimal of at most 28 digits, kept in a `numeric` column and sent as text (`"12.50"`): a number of JSON is a binary fraction
 /// to many who read it. With the zeros it was written with; 1.2 and 1.20 are equal.
+///
+/// `a + b`, `a - b`, `-a`, `+=`, `-=` and `sum()` are exact. More than 28 digits panic, as an integer that grows too large does: the
+/// request fails with a 500, and nothing of it is kept. A product and a quotient have to say how many decimals they keep, and so they are
+/// [`Decimal::times`] and [`Decimal::over`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Decimal(Inner);
+
+impl std::ops::Add for Decimal {
+    type Output = Self;
+    #[expect(clippy::panic, reason = "a sum nobody can keep, as with integers")]
+    fn add(self, other: Self) -> Self {
+        self.plus(other)
+            .unwrap_or_else(|| panic!("{self} + {other} has more than 28 digits"))
+    }
+}
+impl std::ops::Neg for Decimal {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self(-self.0)
+    }
+}
+impl std::ops::Sub for Decimal {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        self + -other
+    }
+}
+impl std::ops::AddAssign for Decimal {
+    fn add_assign(&mut self, other: Self) {
+        *self = *self + other;
+    }
+}
+impl std::ops::SubAssign for Decimal {
+    fn sub_assign(&mut self, other: Self) {
+        *self = *self - other;
+    }
+}
+impl std::iter::Sum for Decimal {
+    fn sum<I: Iterator<Item = Self>>(all: I) -> Self {
+        all.fold(Self::ZERO, std::ops::Add::add)
+    }
+}
+impl<'a> std::iter::Sum<&'a Self> for Decimal {
+    fn sum<I: Iterator<Item = &'a Self>>(all: I) -> Self {
+        all.copied().sum()
+    }
+}
 
 /// Not a decimal such as -12.50, or one of more than 28 digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -18,18 +63,19 @@ impl Decimal {
     pub const ZERO: Self = Self(Inner::ZERO);
 
     /// None where the sum has more digits than are kept.
-    pub fn add(&self, other: &Self) -> Option<Self> {
-        self.0.checked_add(other.0).map(Self)
+    pub(crate) fn plus(self, other: Self) -> Option<Self> {
+        // One that does not fit with all its decimals comes back with fewer.
+        let places = self.places().max(other.places());
+        let sum = self.0.checked_add(other.0)?;
+        (sum.scale() >= places).then_some(Self(sum))
     }
-    pub fn sub(&self, other: &Self) -> Option<Self> {
-        self.0.checked_sub(other.0).map(Self)
-    }
-    /// The product to as many decimals; every use of it says how many are kept.
-    pub fn times(&self, other: &Self, places: u32) -> Option<Self> {
+    /// The product to as many decimals, the half away from zero; every use of it says how many are kept. None where it has more digits
+    /// than are kept.
+    pub fn times(self, other: Self, places: u32) -> Option<Self> {
         Some(Self(self.0.checked_mul(other.0)?).rounded(places))
     }
-    /// The quotient to as many decimals; none over zero.
-    pub fn over(&self, other: &Self, places: u32) -> Option<Self> {
+    /// The quotient to as many decimals, the half away from zero; none over zero, nor where it has more digits than are kept.
+    pub fn over(self, other: Self, places: u32) -> Option<Self> {
         Some(Self(self.0.checked_div(other.0)?).rounded(places))
     }
     /// To as many decimals, the half away from zero, as [`crate::Money`] is.
@@ -151,11 +197,32 @@ mod tests {
 
     #[test]
     fn it_is_reckoned_with_exactly() {
-        assert_eq!(of("0.1").add(&of("0.2")), Some(of("0.3")));
-        assert_eq!(of("0.1").sub(&of("0.3")), Some(of("-0.2")));
-        assert_eq!(of("2.5").times(&of("0.333"), 2), Some(of("0.83")));
-        assert_eq!(of("-0.125").times(&of("1"), 2), Some(of("-0.13")));
-        assert_eq!(of("1").over(&of("3"), 4), Some(of("0.3333")));
-        assert_eq!(of("1").over(&Decimal::ZERO, 4), None);
+        assert_eq!(of("0.1") + of("0.2"), of("0.3"));
+        assert_eq!(of("0.1") - of("0.3"), of("-0.2"));
+        assert_eq!(-of("0.1"), of("-0.1"));
+        let some = [of("0.1"), of("0.25"), of("3")];
+        assert_eq!(some.iter().sum::<Decimal>(), of("3.35"));
+        let mut all: Decimal = some.into_iter().sum();
+        all += of("1");
+        all -= of("0.35");
+        assert_eq!(all, of("4"));
+        assert_eq!(some.into_iter().max(), Some(of("3")));
+        assert_eq!(of("2.5").times(of("0.333"), 2), Some(of("0.83")));
+        assert_eq!(of("-0.125").times(of("1"), 2), Some(of("-0.13")));
+        assert_eq!(of("1").over(of("3"), 4), Some(of("0.3333")));
+        assert_eq!(of("1").over(Decimal::ZERO, 4), None);
+    }
+
+    /// Not a digit is lost without a word.
+    #[test]
+    fn what_has_more_digits_than_are_kept_is_no_sum() {
+        let most = of("12345678901234567890123456788");
+        assert_eq!(most.plus(of("0.1")), None);
+        assert_eq!(
+            most.plus(of("1")),
+            Some(of("12345678901234567890123456789"))
+        );
+        let sum = std::panic::catch_unwind(|| most + of("0.1"));
+        assert!(sum.is_err());
     }
 }

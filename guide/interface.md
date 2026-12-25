@@ -36,12 +36,12 @@ async fn refund(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Order>> {
 | `.named("refund")` | its name in the audit and the description, `orders.refund`; without it made of the method and the address |
 | `.repeatable("why")` | done twice without harm: no `Idempotency-Key` needed. Without it no `post` or `patch` with a `Visit` starts, and nothing but a `get` with an `Upload` |
 | `.unaudited("why")` | what goes well is not in the audit |
-| `.confirmed()` | he has shown in the last ten minutes that it is he; for some of it only: `tx.confirmed()?` |
+| `.confirmed()` | he has shown in the last ten minutes that it is he; for some of it only: `tx.confirmed()?`. For what he has to mean each time, as money that goes out, not this but `tx.confirmed_for_this().await?` in the handler: what he showed anew in the last two minutes is good for that one transaction, and that he just signed in is not enough; what he showed for a `.confirmed()` route just before is good too, once. Both answer 401 `confirmation_required`, for which the generated client asks him and sends the same again |
 | `.before_second_factor()` | also for who has yet to set one up |
 | `.shown_once()` | a secret in the answer is not given again |
 | `.live()` | a `get` that is answered again when it changes |
 | `.asks::<PlaceOrder>()` | what has to be filled in for it is asked at its address with `/form` behind it (below) |
-| `.for_assistants("when to use it")` | a tool for AI assistants (feature `assistants`); not with `.confirmed()` nor an `Upload` |
+| `.for_assistants("when to use it")` | a tool for AI assistants (feature `assistants`); not with `.confirmed()` nor an `Upload`, nor where it asks `tx.confirmed_for_this()`: nobody shows an assistant that it is he |
 | `.refuses(&["nothing_ordered"])` | the codes of its own it is refused with: not those any address may answer (`not_allowed`, `input_invalid`, `not_found`, …), nor those of the operation it does to a record (below). Outside of production one that was not said is a 500 that names it |
 | `.deprecated("2027-06-01", "/api/orders/{id}")` | it goes on that day, for what is there instead: headers `Sunset` and `Link`, the description says it, and the metric `app.http.deprecated` counts who still asks |
 | `.scoped()` | what takes a `Visit` and needs a permission says itself over what (`visit.reader().await?.require(REFUND, place)?`), before it does anything: who holds it in one place is let in. Never asked, its answer is not given |
@@ -152,9 +152,27 @@ fn refunding() -> Operation<Order> {
 }
 ```
 
+- `.when(at_his_store, Code::forbidden("not_your_store"))` is refused with 403, for what is not his whatever its state; a code alone is a 422, not now.
 - The name is the last part of the address; `change` for a `put` of the record, `remove` for a `delete`.
 - `when`: elsewhere the page does not hear of it. `needs`: it does, with the code of why not yet.
 - Several may follow each other: the first that does not hold is told.
+- An address that does something to a record of another kind says so, and has its codes by it: `post("/api/orders/{id}/pay", SIGNED_IN, pay).does(paying())`.
+- To make one may be an operation too, asked of the record as it would stand there, before it does:
+
+  ```rust
+  pub const PLACE: Permission = Permission::new("orders.place", "Place orders").in_places(&[STORE]);
+
+  fn placing() -> Operation<Order> {
+      Operation::new("place", may(PLACE)).needs(along_only(Order::store_id, Store::open.is(true)), "store_closed")
+  }
+  post("/api/orders", SIGNED_IN, place).asks::<PlaceOrder>().does(placing())
+  tx.insert_by(&order, placing()).await?;               // in place of tx.require(…) and tx.insert(&order)
+  ```
+
+  Its lines are not there yet: a condition that looks at them (`having`) finds none. Who holds the permission over his own only may make what is to be his own, in any
+  place, as `may` says of one that is there.
+  It is not among `Resource::operations`, which are done with one that is there. Where he may place one a page has from
+  `GET /api/me/permissions`; what else is in the way, the `form` of what is sent says by its own `check`.
 - What is told with the code follows its condition, and is asked in the same statement: `.tells("total", Order::total)`, a field, `null` to whom does not
   see it whole; or worked out, `.tells("lines", Told::new::<i64, _>(|asked| [format!("(SELECT count(*) FROM shop.order_lines WHERE order_id = {}id)", asked.prefix)]))`,
   of the very type the value has (`5::bigint`). It is in `can` as it is in the refusal, and the route need not say it.
@@ -193,7 +211,8 @@ filter, the search, `can`, both ways of leafing and the file. One view at a time
 | looks at records that name it (`named_by(…)`, `having(…)`) | one of what it asks of those |
 | is SQL of your own (`Rule::new`) | what it says with `.looks_up(table, column)`; without that it is refused as the list is made |
 
-A view does not look at a field that is not seen whole by everybody. One that moves with the clock (`has_passed`) is asked anew at least every five minutes by who has it open live.
+A view may look at a `hidden` field of its kind: those of which one does not see it are not in it for him ([people](people.md#fields-only-some-see)). What it asks of records of another
+kind it asks as you wrote it, whether he sees those or not. One that moves with the clock (`has_passed`) is asked anew at least every five minutes by who has it open live.
 
 `.exported("orders", 10_000)` gives all of it as a file (CSV) to who asks for `text/csv`, up to so many rows: every column of the table the
 caller sees, moments by his clock, amounts in whole units, a `Ref` by its label; the audit keeps who took it. What has to be told in other words, or has more rows,

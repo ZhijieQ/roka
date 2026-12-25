@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::{
-    Asked, Caller, Code, Column, Kinds, Origin, Params, Refusal, Resource, Result, Rule, Tx,
-    anyone, which::Sight,
+    Asked, Caller, Code, Column, Kinds, Origin, Params, Places, Refusal, Resource, Result, Rule,
+    Tx, anyone, rule::Here, which::Sight,
 };
 
 type Does<T> = Arc<dyn Fn(Tx, T) -> BoxFuture<'static, Result<()>> + Send + Sync>;
@@ -187,12 +187,13 @@ impl Watched {
         &self.searched
     }
 
-    pub(crate) fn asked(&self, caller: &Caller, now: Timestamp, params: &mut Params) -> String {
+    pub(crate) fn asked(&self, here: Here<'_>, params: &mut Params) -> String {
         (self.says)(&mut Asked {
-            caller,
-            now,
+            caller: here.caller,
+            now: here.now,
             params,
             prefix: &format!("{}.", self.table),
+            places: here.places,
             turn: None,
             denied: false,
         })
@@ -215,9 +216,15 @@ impl Watched {
                 by.kind
             ));
         }
+        let places = Places::default();
         let said = |caller: &Caller, now| {
+            let here = Here {
+                caller,
+                now,
+                places: &places,
+            };
             let mut params = Params::default();
-            let sql = self.asked(caller, now, &mut params);
+            let sql = self.asked(here, &mut params);
             format!("{sql} {:?}", params.refs().collect::<Vec<_>>())
         };
         let (system, nobody) = (

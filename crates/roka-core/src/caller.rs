@@ -120,7 +120,7 @@ impl Caller {
         if self.is_system() || self.confirmed.is_some_and(lately) {
             return Ok(());
         }
-        Err(Refusal::new(401, "confirmation_required").passing().into())
+        Err(Refusal::confirmation_required().into())
     }
 
     pub fn is_system(&self) -> bool {

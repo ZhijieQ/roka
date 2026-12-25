@@ -118,6 +118,13 @@ pub struct Server {
     routers: Vec<(String, Plain)>,
 }
 
+/// Two answer at one address: which they are, for one of them may be Roka's own.
+fn twice(at: &str, first: &str, then: &str) -> String {
+    format!(
+        "{at}: the module {first} answers there, and the module {then} too; one of them needs another address"
+    )
+}
+
 /// A route ready to answer, and behind it its form, where it has one.
 fn with_its_form(module: &str, route: Route, kinds: &Kinds) -> Result<Vec<Endpoint>, String> {
     let mut endpoint = Endpoint::new(module, route)?;
@@ -140,7 +147,7 @@ impl Server {
         modules: Vec<Brought>,
     ) -> anyhow::Result<Arc<Self>> {
         let (mut endpoints, mut routers, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut names, mut addresses) = (BTreeSet::new(), BTreeSet::new());
+        let (mut names, mut addresses) = (BTreeSet::new(), BTreeMap::new());
         let mut described = Vec::new();
         for module in modules {
             for route in module.routes {
@@ -152,8 +159,8 @@ impl Server {
                             if !names.insert(endpoint.action.name.clone()) {
                                 wrong.push(format!("{at}: there is another {}; give it a name of its own with .named(…)", endpoint.action.name));
                             }
-                            if !addresses.insert(at.clone()) {
-                                wrong.push(format!("{at}: it is there twice"));
+                            if let Some(first) = addresses.insert(at.clone(), module.name) {
+                                wrong.push(twice(&at, first, module.name));
                             }
                             endpoints.push(Arc::new(endpoint));
                         }
@@ -162,8 +169,8 @@ impl Server {
                 }
             }
             for (at, operation) in module.described {
-                if !addresses.insert(at.to_owned()) {
-                    wrong.push(format!("{at}: it is there twice"));
+                if let Some(first) = addresses.insert(at.to_owned(), module.name) {
+                    wrong.push(twice(at, first, module.name));
                 }
                 described.push((at, operation));
             }

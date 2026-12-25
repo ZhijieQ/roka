@@ -87,7 +87,9 @@ async fn two_roles_of_one_name_do_not_start() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "GET /api/contacts: it is there twice")]
+#[should_panic(
+    expected = "GET /api/contacts: the module sales answers there, and the module buying too"
+)]
 async fn two_routes_at_one_address_do_not_start() {
     start(
         Module::new("sales").routes([get("/api/contacts", SIGNED_IN, nothing)]),

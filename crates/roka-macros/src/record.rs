@@ -2,6 +2,17 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Error, Fields, Result};
 
+/// What stands for something else in SQL than a column, in PostgreSQL 18 (`pg_get_keywords()`, those that are reserved and those of functions
+/// and types).
+const WORDS_OF_SQL: &str = "all analyse analyze and any array as asc asymmetric authorization binary both case cast check collate \
+    collation column concurrently constraint create cross current_catalog current_date current_role \
+    current_schema current_time current_timestamp current_user default deferrable desc distinct do else end \
+    except false fetch for foreign freeze from full grant group having ilike in initially inner intersect \
+    into is isnull join lateral leading left like limit localtime localtimestamp natural not notnull null \
+    offset on only or order outer overlaps placing primary references returning right select session_user \
+    similar some symmetric system_user table tablesample then to trailing true union unique user using \
+    variadic verbose when where window with";
+
 pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
     let Data::Struct(data) = &input.data else {
         return Err(Error::new_spanned(input, "a Record is a struct"));
@@ -27,6 +38,12 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
     for field in &fields.named {
         let Some(ident) = &field.ident else { continue };
         let column = ident.to_string().trim_start_matches("r#").to_owned();
+        if WORDS_OF_SQL.split(' ').any(|word| word == column) {
+            let said = format!(
+                "`{column}` is a word of SQL, where a column of that name has to be quoted in every statement: call the field and its column by what it says, as `most` or `sort_order`"
+            );
+            return Err(Error::new_spanned(ident, said));
+        }
         let (mut kinds, mut elsewhere) = (quote!(::std::option::Option::None), false);
         for attribute in field.attrs.iter().filter(|a| a.path().is_ident("record")) {
             attribute.parse_nested_meta(|meta| {
@@ -238,5 +255,24 @@ mod tests {
             whole(quote!(#[serde(rename_all = "camelCase")]), nothing()),
             None
         );
+    }
+
+    #[test]
+    fn a_field_called_as_a_word_of_sql_is_told_while_it_is_compiled() {
+        let made = |field: syn::Ident| {
+            let input = syn::parse_quote! { struct Rule { id: Id<Rule>, #field: i64 } };
+            derive(&input).map(|_| ()).map_err(|e| e.to_string())
+        };
+        for word in ["limit", "order", "end"] {
+            let no = made(quote::format_ident!("{word}")).unwrap_err();
+            assert!(
+                no.starts_with(&format!("`{word}` is a word of SQL")),
+                "{no}"
+            );
+        }
+        assert!(made(quote::format_ident!("r#where")).is_err());
+        for word in ["limits", "state", "r#type", "value"] {
+            assert_eq!(made(quote::format_ident!("{word}")), Ok(()));
+        }
     }
 }

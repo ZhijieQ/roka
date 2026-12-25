@@ -198,7 +198,8 @@ pub trait Field: Sized {
     }
 }
 
-/// A value kept in one column. A type of one's own with `ToSql` and `FromSql` is one by an empty `impl`.
+/// A value kept in one column. A type of one's own is one by `#[derive(Single)]`, which keeps it as another that is one:
+/// `#[single(as = Decimal)]`.
 pub trait Single: ToSql + for<'a> FromSql<'a> + Clone + Send + Sync + 'static {
     const RANGED: bool = false;
     const OPTIONAL: bool = false;

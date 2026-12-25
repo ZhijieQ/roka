@@ -112,6 +112,9 @@ LANGUAGE sql STABLE AS $$
       AND (p.role IS NULL OR p.account_id = s.for_id AND (p.role, p.scope) = (g.role, g.scope) AND (p.place_kind, p.place_id) IS NOT DISTINCT FROM (g.place_kind, g.place_id)))
 $$;
 
+-- That somebody holds something over this: everything, his own (at: himself), or a place of a kind (`place:store`, at: which).
+CREATE TYPE roka_permissions.holding AS (account_id uuid, over text, at uuid);
+
 -- What one held at a moment that has passed, with what was in each role then.
 CREATE FUNCTION roka_permissions.held_then(p_account uuid, p_at timestamptz)
 RETURNS TABLE (grant_id uuid, as_id uuid, role text, scope text, place_kind text, place_id uuid, below boolean, everything boolean, permissions text[])

@@ -4,6 +4,7 @@ mod choice;
 mod migrations;
 mod record;
 mod schema;
+mod single;
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
@@ -46,6 +47,18 @@ pub fn fields(input: TokenStream) -> TokenStream {
 pub fn choice(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     choice::derive(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// A type of one's own that is kept in one column, as another is that has one already: with `#[single(as = Decimal)]` a field can be of
+/// it, `Decimal::from(it)` is what is kept, and `Self::try_from(Decimal)` what is read. `#[single(as = Decimal, ordered)]` where more of
+/// one is more of the other: rules may say `at_least`, a filter from where to where. How it looks as JSON it says itself, by
+/// `Serialize`, `Deserialize` and `Schema`.
+#[proc_macro_derive(Single, attributes(single))]
+pub fn single(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    single::derive(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

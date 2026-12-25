@@ -573,7 +573,7 @@ async fn confirmed(visit: &Visit, one: &Elsewhere, who: &Who) -> Result<()> {
         async move {
             let n = tx
                 .execute(
-                    "UPDATE roka_accounts.session s SET confirmed_at = $5 FROM roka_accounts.identity i WHERE s.digest = $1 AND s.account_id = $2 AND i.account_id = $2 AND i.issuer = $3 AND i.subject = $4",
+                    "UPDATE roka_accounts.session s SET confirmed_at = $5, shown_anew_at = $5 FROM roka_accounts.identity i WHERE s.digest = $1 AND s.account_id = $2 AND i.account_id = $2 AND i.issuer = $3 AND i.subject = $4",
                     &[&session, &me, &issuer, &who.subject, &tx.now()],
                 )
                 .await?;

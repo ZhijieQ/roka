@@ -110,6 +110,11 @@ pub trait Manage {
     fn shut_account(&self, account: Id<Account>) -> impl Future<Output = Result<()>> + Send;
     /// For good: what is known of him goes, by whoever hears [`Leaves`] and after the commit.
     fn close_account(&self, account: Id<Account>) -> impl Future<Output = Result<()>> + Send;
+    /// Refuses who has not shown anew, for this alone, that it is he: for what is to be meant each time, as money that goes out. That he
+    /// signed in is not enough; what he showed is good for two minutes and for one thing, and used up by this once it is committed.
+    /// The pages ask him for it as for `.confirmed()` (401 `confirmation_required`), which lets him do for ten minutes whatever asks
+    /// for that. What he showed for one of those within the two minutes is good for this too, once. When he showed it stands in the audit beside what was done (`roka.confirmed_for_this`).
+    fn confirmed_for_this(&self) -> impl Future<Output = Result<()>> + Send;
 }
 
 impl Manage for Tx {
@@ -125,6 +130,9 @@ impl Manage for Tx {
     }
     async fn close_account(&self, account: Id<Account>) -> Result<()> {
         manage::closing(self, account).await
+    }
+    async fn confirmed_for_this(&self) -> Result<()> {
+        sessions::shown_for_this(self).await
     }
 }
 

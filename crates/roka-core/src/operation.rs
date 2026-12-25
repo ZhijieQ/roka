@@ -7,14 +7,14 @@ use tokio_postgres::Row;
 
 use crate::{
     By, Caller, Code, Id, Params, Reader, Refusal, Resource, Result, Rule, Schema, StandsFor, Told,
-    WhyNot, rule::NO, told::whys,
+    WhyNot, rule::NO, told::whys, tx::its_own,
 };
 
 /// Something that has to hold for it to be done.
 pub(crate) struct When<T> {
     pub(crate) holds: Rule<T>,
     /// What it is refused with.
-    code: &'static str,
+    code: Code,
     /// What is told with the code.
     tells: Vec<(&'static str, Told<T>)>,
     /// Whoever may do it is told beforehand that it does not hold.
@@ -22,16 +22,17 @@ pub(crate) struct When<T> {
 }
 
 impl<T: Resource> When<T> {
-    /// What is told with the code, as columns of the statement that asks whether it holds; `at` tells them from others.
+    /// What is told with the code, as columns of the statement that asks whether it holds; `at` tells them from others. `by`: by the
+    /// rights of whom, and what stands before the columns of the record.
     pub(crate) fn columns(
         &self,
         db: &Reader,
-        turn: Option<&StandsFor>,
+        by: (Option<&StandsFor>, &str),
         at: &str,
         params: &mut Params,
     ) -> Vec<String> {
         let each = self.tells.iter();
-        each.flat_map(|(name, value)| value.columns(db, turn, &format!("told {at} {name}"), params))
+        each.flat_map(|(name, value)| value.columns(db, by, &format!("told {at} {name}"), params))
             .collect()
     }
     /// Why it cannot be done where this does not hold, by those columns.
@@ -41,7 +42,7 @@ impl<T: Resource> When<T> {
             Ok(((*name).to_owned(), value))
         });
         Ok(WhyNot {
-            code: self.code.to_owned(),
+            code: self.code.name().to_owned(),
             values: each.collect::<Result<_>>()?,
         })
     }
@@ -75,17 +76,20 @@ impl<T> Operation<T> {
     /// "order_not_open")`. Elsewhere a page does not hear of it, and whoever does it all the same is refused with the code. The first
     /// that does not hold is told. What hangs on other tables, which others may change meanwhile, is asked again once the record is
     /// locked.
+    ///
+    /// Refused is a 422: not now. Where it is that it is not his, whatever its state, and he is to be told more of it than that he may not,
+    /// `.when(at_his_store, Code::forbidden("not_your_store"))` is a 403.
     #[must_use]
-    pub fn when(self, holds: Rule<T>, code: &'static str) -> Self {
-        self.and(holds, code, false)
+    pub fn when(self, holds: Rule<T>, code: impl Into<Code>) -> Self {
+        self.and(holds, code.into(), false)
     }
     /// As [`Operation::when`], but a page shows it where this does not hold, as something that cannot be done yet, and says why: what
     /// whoever may do it would look for, and can do something about.
     #[must_use]
-    pub fn needs(self, holds: Rule<T>, code: &'static str) -> Self {
-        self.and(holds, code, true)
+    pub fn needs(self, holds: Rule<T>, code: impl Into<Code>) -> Self {
+        self.and(holds, code.into(), true)
     }
-    fn and(mut self, holds: Rule<T>, code: &'static str, told: bool) -> Self {
+    fn and(mut self, holds: Rule<T>, code: Code, told: bool) -> Self {
         self.when.push(When {
             holds,
             code,
@@ -166,7 +170,13 @@ impl<T> Operation<T> {
                 asks(who, format!("only {at}{by} {field}"), params);
             }
             for (nth, when) in self.when.iter().enumerate() {
-                columns.extend(when.columns(db, turn, &format!("{at}{by} {nth}"), params));
+                let its_own = its_own::<T>();
+                columns.extend(when.columns(
+                    db,
+                    (turn, &its_own),
+                    &format!("{at}{by} {nth}"),
+                    params,
+                ));
             }
         }
         columns
@@ -233,7 +243,7 @@ impl<T> Operation<T> {
         .collect()
     }
     /// Its name, and what it is refused with where that does not hold.
-    pub(crate) fn codes(&self) -> (&'static str, Vec<Code>)
+    pub fn codes(&self) -> (&'static str, Vec<Code>)
     where
         T: Resource,
     {
@@ -242,9 +252,14 @@ impl<T> Operation<T> {
                 .tells
                 .iter()
                 .map(|(name, value)| (*name, value.schema()));
-            Code::telling(one.code, tells)
+            one.code.clone().telling(tells)
         });
         (self.name, each.collect())
+    }
+    /// How it is refused with this code, which is one of its own.
+    pub(crate) fn status_of(&self, code: &str) -> u16 {
+        let mut all = self.when.iter().map(|one| &one.code);
+        all.find(|one| one.name() == code).map_or(422, Code::status)
     }
     /// What is wrong with how its rules were made.
     fn broken(&self) -> Option<String> {

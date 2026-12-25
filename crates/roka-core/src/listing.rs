@@ -6,7 +6,9 @@ use serde_json::{Value as Json, json};
 
 use crate::{
     Column, Error, Fault, Field, Id, Params, Part, Reader, Refusal, Resource, Result, Rule, Schema,
-    Topic, rule::NO,
+    Topic,
+    field::{not_by_covered, not_by_ruled, sees},
+    rule::NO,
 };
 
 /// How many there are at most on a page.
@@ -89,15 +91,15 @@ impl Filter {
         }
     }
 
-    /// The condition on a record of this table for what was said; none where that is no such thing.
+    /// The condition on a record of this table for what was said; none where that is no such thing. `his`: that he sees the field.
     fn sql(
         &self,
         db: &Reader,
-        table: &str,
+        (table, his): (&str, Option<String>),
         said: &str,
         params: &mut Params,
     ) -> Result<Option<String>> {
-        let seen = match self.names {
+        let names_his = match self.names {
             None => None,
             Some(of) => {
                 let kind = db.kind_named(of)?;
@@ -105,6 +107,10 @@ impl Filter {
                 let of = self.part.map_or(table, |rows| rows.table);
                 Some((kind.seen_at)(db, &format!("{of}.{}", self.name), params))
             }
+        };
+        let seen = match (his, names_his) {
+            (Some(one), Some(other)) => Some(format!("({one} AND {other})")),
+            (one, other) => one.or(other),
         };
         let Some(Said { not, any }) = (self.says)(self.name, said, seen.as_deref(), params) else {
             return Ok(None);
@@ -631,7 +637,7 @@ pub(crate) fn wrong(name: &str) -> Error {
 }
 
 /// The condition for what was said of a field: `a,b`, `!a,!b`, `1..5`, `` for what is empty, `!` for what is not. `seen`: that he sees
-/// what it names; where he does not it is as if it were empty, for him to find nothing by it.
+/// the field, and what it names; where he does not it is as if it were empty, for him to find nothing by it.
 fn narrowed<V: Field>(
     name: &str,
     said: &str,
@@ -644,6 +650,10 @@ fn narrowed<V: Field>(
     let first = columns.first()?.clone();
     let not = said.starts_with('!');
     let (mut any, mut values) = (Vec::new(), Vec::new());
+    let and_seen = |one: String| match seen {
+        Some(seen) => format!("({one} AND {seen})"),
+        None => one,
+    };
     for one in said.split(',') {
         // All of them are meant, or none.
         let one = match (not, one.strip_prefix('!')) {
@@ -655,7 +665,8 @@ fn narrowed<V: Field>(
             if !V::OPTIONAL {
                 return None;
             }
-            let unseen = seen.map(|seen| format!(" OR NOT {seen}"));
+            // Where nobody can say whether he sees it, as of a place that is empty, he does not.
+            let unseen = seen.map(|seen| format!(" OR ({seen}) IS NOT TRUE"));
             any.push(format!("{first} IS NULL{}", unseen.unwrap_or_default()));
         } else if let Some((from, to)) = one.split_once("..").filter(|_| V::RANGED) {
             let mut both = Vec::new();
@@ -673,17 +684,13 @@ fn narrowed<V: Field>(
             if both.is_empty() {
                 return None;
             }
-            any.push(format!("({})", both.join(" AND ")));
+            any.push(and_seen(format!("({})", both.join(" AND "))));
         } else {
             values.push(V::parse(one)?);
         }
     }
     if !values.is_empty() {
-        let one = V::one_of(&values, &columns, params);
-        any.push(match seen {
-            Some(seen) => format!("({one} AND {seen})"),
-            None => one,
-        });
+        any.push(and_seen(V::one_of(&values, &columns, params)));
     }
     Some(Said {
         not,
@@ -729,9 +736,18 @@ impl Order<'_> {
     /// What comes after the last one he had, as conditions no two of which hold of the same: what has the first field the same and is
     /// after it by the next, and so on. Each is found where an index in this order goes on from there; joined by OR they would be
     /// looked for from its beginning. One that has nothing there is greater than all others, as the database has it.
-    fn after(&self, last: &Cursor, params: &mut Params) -> Option<Vec<String>> {
+    ///
+    /// `his`: that he sees each of them; where he does not, there is nothing for him. (`ORDER BY` goes by the columns as they are given,
+    /// where that is so by itself.)
+    fn after(
+        &self,
+        last: &Cursor,
+        his: &[Option<String>],
+        params: &mut Params,
+    ) -> Option<Vec<String>> {
         struct At<'a> {
             key: &'a Key,
+            first: String,
             columns: String,
             down: bool,
             /// None where it had nothing.
@@ -739,7 +755,7 @@ impl Order<'_> {
         }
         impl At<'_> {
             fn is_empty(&self) -> String {
-                format!("{} IS NULL", self.key.columns[0])
+                format!("{} IS NULL", self.first)
             }
             fn same(&self) -> String {
                 match &self.had {
@@ -759,10 +775,16 @@ impl Order<'_> {
         let how = |down: bool| if down { "<" } else { ">" };
         let (id, id_down) = (params.add(last.id), self.id_down());
         let mut all = Vec::new();
-        for (key, had) in self.by.iter().zip(&last.by) {
+        for ((key, had), his) in self.by.iter().zip(&last.by).zip(his) {
+            let columns = key.columns.iter().map(|column| match his {
+                Some(his) => format!("CASE WHEN {his} THEN {column} END"),
+                None => column.clone(),
+            });
+            let columns: Vec<_> = columns.collect();
             all.push(At {
                 key,
-                columns: key.columns.join(", "),
+                first: columns.first().cloned().unwrap_or_default(),
+                columns: columns.join(", "),
                 down: key.down != self.from_the_end,
                 had: if had.is_null() {
                     None
@@ -781,9 +803,7 @@ impl Order<'_> {
             if nth < alone {
                 after.extend(match &at.had {
                     Some(had) => Some(format!("({}) {} ({had})", at.columns, how(at.down))),
-                    None => at
-                        .down
-                        .then(|| format!("{} IS NOT NULL", at.key.columns[0])),
+                    None => at.down.then(|| format!("{} IS NOT NULL", at.first)),
                 });
             }
             ways.extend(after.into_iter().map(|after| (nth, after)));
@@ -879,9 +899,14 @@ impl Reader {
             }
             // Asked aside: it is by what he sees that the route's permission is weighed.
             wanted.push(self.aside(&view.rule, params));
+            // What is in it would tell what stands in a field he does not see: only those of which he sees all it looks at.
+            let reads = view.rule.reads().iter();
+            wanted.extend(reads.filter_map(|name| sees::<T>(self, name, params)));
         }
         for (filter, said) in &asked.filters {
-            let sql = filter.sql(self, T::TABLE, said, params)?;
+            let his = filter.part.is_none();
+            let his = his.then(|| sees::<T>(self, filter.name, params)).flatten();
+            let sql = filter.sql(self, (T::TABLE, his), said, params)?;
             wanted.push(sql.ok_or_else(|| wrong(filter.name))?);
         }
         if !asked.can.is_empty() {
@@ -932,8 +957,8 @@ impl Reader {
         let keys = sorts.chain(how.views.iter().map(|view| &view.by)).flatten();
         let looked_at = how.views.iter().flat_map(|view| view.rule.reads());
         let by = own.map(|f| f.name).chain(keys.map(|key| key.name));
-        let by = by.chain(how.search.iter().chain(looked_at).copied());
-        crate::field::not_by_ruled::<T>(by)
+        not_by_covered::<T>(by.chain(looked_at.copied()))?;
+        not_by_ruled::<T>(how.search.iter().copied())
     }
 
     async fn listed<T: Resource>(
@@ -964,7 +989,11 @@ impl Reader {
             let last = self.context().keys.back(CURSOR, &cursor);
             let last = last.and_then(|l| serde_json::from_slice::<Cursor>(&l).ok());
             let last = last.filter(|l| l.list == list && l.until >= self.now().as_second());
-            let after = last.and_then(|l| asked.order.after(&l, &mut params));
+            let by = asked.order.by.iter();
+            let his: Vec<_> = by
+                .map(|key| sees::<T>(self, key.name, &mut params))
+                .collect();
+            let after = last.and_then(|l| asked.order.after(&l, &his, &mut params));
             ways = after.ok_or_else(|| Refusal::new(400, "cursor_invalid"))?;
         }
         // One more tells whether there are any.

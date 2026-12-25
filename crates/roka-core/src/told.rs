@@ -18,6 +18,7 @@ pub type Tells = Map<String, Json>;
 #[derive(Clone, Debug)]
 pub struct Code {
     name: &'static str,
+    forbids: bool,
     tells: BTreeMap<&'static str, fn() -> Json>,
 }
 
@@ -25,8 +26,21 @@ impl Code {
     pub const fn new(name: &'static str) -> Self {
         Self {
             name,
+            forbids: false,
             tells: BTreeMap::new(),
         }
+    }
+    /// One that says that he may not, whatever the state of what he wants to do it to (403), and not that it cannot be done now (422).
+    pub const fn forbidden(name: &'static str) -> Self {
+        Self {
+            name,
+            forbids: true,
+            tells: BTreeMap::new(),
+        }
+    }
+    /// What something is refused with that is refused with it.
+    pub const fn status(&self) -> u16 {
+        if self.forbids { 403 } else { 422 }
     }
     /// A value that is told with it each time, under this name; one that may be missing is an `Option`.
     #[must_use]
@@ -35,13 +49,11 @@ impl Code {
         self
     }
     pub(crate) fn telling(
-        name: &'static str,
+        mut self,
         tells: impl IntoIterator<Item = (&'static str, fn() -> Json)>,
     ) -> Self {
-        Self {
-            name,
-            tells: tells.into_iter().collect(),
-        }
+        self.tells.extend(tells);
+        self
     }
     pub fn name(&self) -> &'static str {
         self.name
@@ -171,16 +183,16 @@ impl<T: Resource> Told<T> {
     pub(crate) fn columns(
         &self,
         db: &Reader,
-        turn: Option<&StandsFor>,
+        (turn, prefix): (Option<&StandsFor>, &str),
         name: &str,
         params: &mut crate::Params,
     ) -> Vec<String> {
-        let prefix = crate::tx::its_own::<T>();
         let says = (self.says)(&mut Asked {
             caller: db.caller(),
             now: db.now(),
             params,
-            prefix: &prefix,
+            prefix,
+            places: &db.context().places,
             turn,
             denied: false,
         });
@@ -189,7 +201,7 @@ impl<T: Resource> Told<T> {
             .map(|(says, suffix)| format!("({says}) AS \"{name}{suffix}\""))
             .collect();
         if let Some(rule) = self.ruled() {
-            let sees = db.aside(&rule, params);
+            let sees = rule.said(db.here(), prefix, params);
             all.push(format!("({sees}) IS TRUE AS \"sees {name}\""));
         }
         all

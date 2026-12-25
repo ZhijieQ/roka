@@ -20,6 +20,7 @@ use crate::{
     field::select,
     many::{MANY, Many},
     record::{BytesMut, IsNull},
+    rule::Here,
     told::whys,
     which::Sight,
 };
@@ -274,6 +275,16 @@ impl Tx {
         sight: Sight,
         params: &mut Params,
     ) -> Result<String> {
+        self.asked_at(operation, sight, &its_own::<T>(), params)
+    }
+    /// The same of a row that has something else before its columns.
+    fn asked_at<T: Resource>(
+        &self,
+        operation: &Operation<T>,
+        sight: Sight,
+        prefix: &str,
+        params: &mut Params,
+    ) -> Result<String> {
         let mut all = vec![select::<T>(self, params, true, sight == Sight::Whole)];
         let whole = sees_not_all::<T>(sight).then(|| {
             let each = T::columns().iter();
@@ -283,16 +294,16 @@ impl Tx {
             let giving = self.giving(turn, &operation.who);
             // By which of his grants: by none of them, where he may without; else, of several, by each that lets him alone.
             if !giving.is_empty() {
-                let free = self.by_one(turn, None, &operation.who, params);
+                let free = self.by_one(turn, None, &operation.who, (prefix, params));
                 all.push(format!("({free}) IS TRUE AS \"free {by}\""));
             }
             if giving.len() > 1 {
                 for (nth, grant) in giving.into_iter().enumerate() {
-                    let alone = self.by_one(turn, Some(grant), &operation.who, params);
+                    let alone = self.by_one(turn, Some(grant), &operation.who, (prefix, params));
                     all.push(format!("({alone}) IS TRUE AS \"grant {by} {nth}\""));
                 }
             }
-            let mut says = |rule: &Rule<T>| self.rule_in(turn, rule, params);
+            let mut says = |rule: &Rule<T>| self.rule_in_at(turn, rule, prefix, params);
             all.push(format!(
                 "({}) IS TRUE AS \"allowed {by}\"",
                 says(&operation.who)
@@ -302,9 +313,9 @@ impl Tx {
                 all.push(format!("({holds}) IS TRUE AS \"when {by} {nth}\""));
             }
             for (nth, when) in operation.when.iter().enumerate() {
-                all.extend(when.columns(self, turn, &format!("{by} {nth}"), params));
+                all.extend(when.columns(self, (turn, prefix), &format!("{by} {nth}"), params));
             }
-            let mut says = |rule: &Rule<T>| self.rule_in(turn, rule, params);
+            let mut says = |rule: &Rule<T>| self.rule_in_at(turn, rule, prefix, params);
             for field in &operation.given {
                 // One it does not name as only for some is a mistake of the code: refused, not let through.
                 let only = operation.only.iter().find(|(name, _)| name == field);
@@ -335,23 +346,31 @@ impl Tx {
         turn: Option<&StandsFor>,
         grant: Option<&Grant>,
         rule: &Rule<T>,
-        params: &mut Params,
+        (prefix, params): (&str, &mut Params),
     ) -> String {
-        let (caller, now) = (self.caller(), self.now());
+        let here = self.here();
         match turn {
             Some(one) => {
                 let one = StandsFor {
                     account: one.account,
                     held: one.held.by(grant),
                 };
-                rule.said_in(Some(&one), (caller, now), &its_own::<T>(), params)
+                rule.said_in(Some(&one), here, prefix, params)
             }
             None => {
                 let he = Caller {
-                    held: caller.held.by(grant),
-                    ..caller.clone()
+                    held: here.caller.held.by(grant),
+                    ..here.caller.clone()
                 };
-                rule.said_in(None, (&he, now), &its_own::<T>(), params)
+                rule.said_in(
+                    None,
+                    Here {
+                        caller: &he,
+                        ..here
+                    },
+                    prefix,
+                    params,
+                )
             }
         }
     }
@@ -445,7 +464,7 @@ impl Tx {
             let others = others.into_iter().filter(|one| one.not_for_him.is_empty());
             let fails = std::iter::once(weighed.fails).chain(others.map(|one| one.fails));
             if let Some(no) = whys(fails.flatten().map(|(_, why)| why)) {
-                return Err(Refusal::because(no).into());
+                return Err(Refusal::because(operation.status_of(&no.0.code), no).into());
             }
         }
         let mut not_his = Vec::new();
@@ -486,6 +505,51 @@ impl Tx {
     pub async fn insert_all<T: Resource>(&self, all: &[T]) -> Result<()> {
         self.may_be_made(all)?;
         self.put_in(all, None).await
+    }
+
+    /// Puts something new into its table, if the operation lets the caller: `tx.insert_by(&order, placing())`. Asked as [`Tx::lock`] asks
+    /// it, of what he wants to make as it would stand there, and before it does: 403 where it is not for him, with its codes where what
+    /// has to hold does not, and it is in the audit by which of his grants he did it.
+    ///
+    /// It is none of the [`Resource::operations`], which are what can be done with one that is there: the route says it, `.does(placing())`.
+    /// Rows that belong to it go in after it.
+    pub async fn insert_by<T: Resource>(
+        &self,
+        it: &T,
+        operation: impl Into<Operation<T>>,
+    ) -> Result<()> {
+        const { is_written::<T>() };
+        let operation = operation.into();
+        self.known::<T>()?;
+        let id = identified(it)?;
+        let types = self.types::<T>(T::TABLE).await?;
+        let mut params = Params::default();
+        let mut values = Vec::with_capacity(types.len());
+        it.write(&mut values);
+        let each = values.into_iter().zip(&types).zip(T::columns());
+        let each: Vec<_> = each
+            .map(|((value, ty), column)| {
+                format!("{}::{} AS {column}", params.push(value), named(ty))
+            })
+            .collect();
+        let asked = self.asked_at(&operation, Sight::Whole, "to_be_made.", &mut params)?;
+        let sql = format!(
+            "SELECT {asked} FROM (SELECT {}) AS to_be_made",
+            each.join(", ")
+        );
+        let with: Vec<_> = params.refs().collect();
+        let rows = self.rows_of(&sql, &with).await?;
+        let row = rows.first().ok_or_else(Refusal::not_found)?;
+        self.locked(row, &operation, Sight::Whole, None)?;
+        // It was not there before: there is nothing it was, and nothing to be done with it but to put it in.
+        {
+            let mut changes = self.changes();
+            let at = (T::TABLE, id);
+            changes.before.remove(&at);
+            changes.not_his.remove(&at);
+            changes.open.remove(&at);
+        }
+        self.insert(it).await
     }
 
     pub(super) async fn put_in<T: Resource>(
@@ -1206,7 +1270,11 @@ fn is_array(ty: &Type) -> bool {
 }
 /// The type of an array of these, as SQL has it.
 fn array_of(ty: &Type) -> String {
-    format!("\"{}\".\"{}\"[]", ty.schema(), ty.name())
+    format!("{}[]", named(ty))
+}
+/// A type, as SQL has it.
+fn named(ty: &Type) -> String {
+    format!("\"{}\".\"{}\"", ty.schema(), ty.name())
 }
 
 /// `INSERT INTO … VALUES …` of so many rows.

@@ -80,7 +80,7 @@ pub use permission::{
 };
 pub use places::{PLACES_CHANGED, Places, Tree, places};
 pub use record::{Column, Field, Kept, NotOneOf, Ordered, Part, Pointer, Record, Single};
-pub use roka_macros::{Choice, Fields, Record, Schema, migrations};
+pub use roka_macros::{Choice, Fields, Record, Schema, Single, migrations};
 pub use round::{Due, Round};
 pub use rule::{
     Asked, Moment, OwnerColumn, PlaceColumn, Points, Resource, Rule, all, along, along_only, any,
@@ -109,7 +109,7 @@ pub use roka_values::{Clock, Decimal, Each, Money, Quantity, Rate, Rounding, Sam
 #[doc(hidden)]
 pub mod __private {
     pub use crate::{
-        Column, Field, Kept, Migrations, NotOneOf, Pointer, Record, Schema, Single,
+        Column, Field, Kept, Migrations, NotOneOf, Ordered, Pointer, Record, Schema, Single,
         record::{BytesMut, IsNull, SqlError, Type},
     };
     pub use roka_database::{File, Param, Set};

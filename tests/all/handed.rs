@@ -99,7 +99,9 @@ async fn who(db: Reader, Path(id): Path<Id<Consignment>>) -> Result<Json<Vec<Id<
 
 /// Who may handle all there are, asked where there is none yet.
 async fn who_all(db: Reader) -> Result<Json<Vec<Id<Account>>>> {
-    Ok(Json(roka::permissions::who_holds(&db, HANDLE).await?))
+    Ok(Json(
+        roka::permissions::who_holds(&db, HANDLE, Scope::Everything).await?,
+    ))
 }
 
 /// Made, and who may handle it asked in the same transaction: the new one is there for the question.

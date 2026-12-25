@@ -56,6 +56,8 @@ pub struct TestApp {
     /// Whether he is there already: made in the system this one goes on from.
     has_admin: bool,
     settings_given: Vec<(String, String)>,
+    /// Goes with it: what listens to a database that is gone would try again each second, and fill the log of the tests after it.
+    listening: Listening,
 }
 
 /// A system as it stood when it was left ([`TestApp::leave`]): others begin there, each on a copy.
@@ -131,7 +133,7 @@ impl TestApp {
     ) -> Self {
         let program = program_of(app, &all, mails).await;
         let router = program.server.router().unwrap();
-        listening(&program).await;
+        let listening = listening(&program).await;
         // A daily one is due from now on, as in a running system: a test that turns the clock sees it done.
         program.know_rounds().await.unwrap();
         Self {
@@ -142,6 +144,7 @@ impl TestApp {
             admin: OnceLock::new(),
             has_admin,
             settings_given: all,
+            listening,
         }
     }
 
@@ -151,7 +154,7 @@ impl TestApp {
         let has_admin = self.has_admin || self.admin.get().is_some();
         let mut settings_given = self.settings_given;
         settings_given.push(("APP_CLOCK".to_owned(), now));
-        drop((self.program, self.router, self.admin));
+        drop((self.listening, self.program, self.router, self.admin));
         let made = Arc::into_inner(self.made).expect("another system is on this database");
         database_of::closed(&made.0).await;
         Left {
@@ -185,7 +188,8 @@ impl TestApp {
     }
     /// Turns the clock on by so long. Nothing is done by it: [`TestApp::rounds`] and [`TestApp::work`] do what has come due.
     ///
-    /// Whoever is signed in stays so, as one who is there all the while; [`TestApp::away`] is for what ends unused.
+    /// Whoever is signed in stays so, as one who is there all the while: what he showed lately, his password too, he has shown as lately as
+    /// before, and what asks for it goes on without asking. [`TestApp::away`] is for what ends unused, and for what runs out.
     pub fn later(&self, by: jiff::SignedDuration) {
         self.away(by);
         self.sessions.fall_behind(by);
@@ -392,7 +396,7 @@ impl TestApp {
         all.extend(given(settings));
         let program = program_of(app, &all, Vec::new()).await;
         let router = program.server.router().unwrap();
-        listening(&program).await;
+        let listening = listening(&program).await;
         Self {
             program,
             router,
@@ -401,6 +405,7 @@ impl TestApp {
             admin: OnceLock::new(),
             has_admin: self.has_admin || self.admin.get().is_some(),
             settings_given: all,
+            listening,
         }
     }
 
@@ -507,9 +512,9 @@ fn app_settings(app: &App) -> Vec<roka::EnvSetting> {
 }
 
 /// Hears what instances tell from when it is listening: before, what is said at the start would come in the middle of a test.
-async fn listening(program: &roka::Program) {
+async fn listening(program: &roka::Program) -> Listening {
     let mut heard = program.cx.events.listen();
-    program.spawn_events();
+    let listening = Listening(program.spawn_events());
     let begun = async {
         while heard
             .recv()
@@ -520,6 +525,16 @@ async fn listening(program: &roka::Program) {
     tokio::time::timeout(std::time::Duration::from_secs(10), begun)
         .await
         .expect("the database is not listened to");
+    listening
+}
+
+/// What hears what other instances tell, until it is dropped.
+struct Listening(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.0.iter().for_each(tokio::task::JoinHandle::abort);
+    }
 }
 
 /// A database of a test's own without tables: as the login that owns the tables and the one that runs the system reach it.

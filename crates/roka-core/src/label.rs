@@ -165,7 +165,7 @@ pub(crate) fn wrong<T: Resource>() -> Option<String> {
 /// has this id. Asked aside: naming one is not what the route's permission is weighed over.
 pub(crate) fn sees<T: Resource>(db: &Reader, alias: &str, params: &mut Params) -> String {
     let prefix = format!("{alias}.");
-    let said = T::visible().said((db.caller(), db.now()), &prefix, params);
+    let said = T::visible().said(db.here(), &prefix, params);
     match db.caller().account {
         Some(me) if said != crate::rule::YES => {
             format!("({said} OR {prefix}id = {})", params.add(me))
@@ -205,7 +205,7 @@ impl Called {
             let Some(rule) = rules.iter().find(|rule| rule.name() == field) else {
                 return column;
             };
-            let says = rule.who.said((db.caller(), db.now()), &prefix, params);
+            let says = rule.who.said(db.here(), &prefix, params);
             match rule.how {
                 How::Hidden => format!("CASE WHEN {says} THEN {column} END"),
                 How::Covered => {

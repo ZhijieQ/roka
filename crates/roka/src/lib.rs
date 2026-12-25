@@ -107,17 +107,17 @@ pub mod prelude {
         Error, FieldRule, Fields, Form, Happening, Id, Label, ListQuery, Listing, Marked, Money,
         New, Opened, Operation, OwnerColumn, Page, Part, Permission, Place, PlaceColumn, Quantity,
         Question, Rate, Reader, Record, Ref, Refusal, Resource, Result, ResultExt, Role, Round,
-        Rounding, Rule, Same, Schema, Scope, Sealed, Secret, Setting, Told, Topic, Tx, Units, When,
-        Whenever, Which, all, along, along_only, any, anyone, both, by_himself, check, covered,
-        day_in, having, hidden, may, may_anywhere, migrations, named_by, nobody, not, owned,
-        refuse, through, through_only,
+        Rounding, Rule, Same, Schema, Scope, Sealed, Secret, Setting, Single, Told, Topic, Tx,
+        Units, When, Whenever, Which, all, along, along_only, any, anyone, both, by_himself, check,
+        covered, day_in, having, hidden, may, may_anywhere, migrations, named_by, nobody, not,
+        owned, refuse, through, through_only,
     };
     #[cfg(feature = "files")]
     pub use roka_files::{Attach as _, File, Kept as _};
     #[cfg(feature = "mail")]
     pub use roka_mail::{Mail, SendMail as _};
     pub use roka_notices::{Notice, Notify as _};
-    pub use roka_permissions::Permit as _;
+    pub use roka_permissions::{Permit as _, nobody_holds};
     #[cfg(feature = "streams")]
     pub use roka_streams::{Ear, Message, Say as _};
     pub use roka_tasks::{

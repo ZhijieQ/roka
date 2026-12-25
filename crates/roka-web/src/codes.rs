@@ -42,7 +42,7 @@ pub(crate) const GENERAL: &[&str] = &[
 
 impl Endpoint {
     /// Told which kinds of records there are: what it does to one of them may be refused with what that operation needs, and the ids
-    /// it takes and gives are said to be of a kind.
+    /// it takes and gives are said to be of a kind. Of what it does to a record that is not at its address [`crate::Route::does`] says it.
     /// The program does not start with what cannot be said of it: an answer that names records nothing is known to be called by.
     pub(crate) fn hears_of(&mut self, kinds: &Kinds) -> Result<(), String> {
         let does = self.does(kinds);
@@ -140,6 +140,12 @@ fn each_once(codes: impl IntoIterator<Item = Code>) -> Result<Vec<Code>, String>
     let mut all: Vec<Code> = Vec::new();
     for code in codes {
         match all.iter().find(|one| one.name() == code.name()) {
+            Some(one) if one.status() != code.status() => {
+                return Err(format!(
+                    "it is said twice that it is refused with {}, once that he may not and once that it cannot be done now: Code::forbidden in both or in neither",
+                    code.name()
+                ));
+            }
             Some(one) if one.schema() != code.schema() => {
                 return Err(format!(
                     "it is said twice that it is refused with {}, and not with the same values: the operation of a record says its own codes",
