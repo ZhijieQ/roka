@@ -50,6 +50,18 @@ pub enum Length {
     WorkingDays(u32, Option<PlaceAt>),
 }
 
+impl Length {
+    /// The moment it is over, counted from this one, by the calendar as it is now.
+    pub async fn after(self, db: &Reader, since: Timestamp) -> Result<Timestamp> {
+        match self {
+            Self::Until(at) => Ok(at),
+            Self::Time(_) | Self::WorkingTime(..) | Self::WorkingDays(..) => {
+                Row::of(self, since)?.ends(db).await
+            }
+        }
+    }
+}
+
 /// How a deadline of a record stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Remains {
@@ -204,11 +216,7 @@ impl<D: Deadline> Timed<'_, D> {
             .into());
         }
         let row = Row::of(length, self.tx.now())?;
-        let at = if let Length::Until(at) = length {
-            at
-        } else {
-            row.ends(self.tx).await?
-        };
+        let at = length.after(self.tx, self.tx.now()).await?;
         let over: Vec<Uuid> = self.also.iter().map(|one| one.id).collect();
         let sql = "INSERT INTO roka_tasks.deadline (record_id, name, kind, counts, amount, since, place_kind, place_id, at, over, cause) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT (record_id, name) DO UPDATE SET counts = excluded.counts, amount = excluded.amount, since = excluded.since, place_kind = excluded.place_kind, place_id = excluded.place_id, at = excluded.at, remains = NULL, clock = NULL, over = excluded.over, cause = excluded.cause, gave_up = false";

@@ -7,7 +7,10 @@ use tokio_postgres::Row;
 
 use crate::{
     By, Caller, Code, Id, Params, Reader, Refusal, Resource, Result, Rule, Schema, StandsFor, Told,
-    WhyNot, rule::NO, told::whys, tx::its_own,
+    WhyNot,
+    rule::NO,
+    told::whys,
+    tx::{its_own, steps},
 };
 
 /// Something that has to hold for it to be done.
@@ -52,26 +55,35 @@ impl<T: Resource> When<T> {
 pub struct Operation<T> {
     pub(crate) name: &'static str,
     pub(crate) who: Rule<T>,
-    pub(crate) when: Vec<When<T>>,
+    when: Vec<When<T>>,
+    /// That he did none of the steps it is kept apart from ([`Resource::apart`]).
+    apart: Option<When<T>>,
     pub(crate) only: Vec<(&'static str, Rule<T>)>,
     pub(crate) given: Vec<&'static str>,
     /// What is wrong with how it was said.
     wrong: Option<&'static str>,
 }
 
-impl<T> Operation<T> {
+impl<T: Resource> Operation<T> {
     /// `Operation::new("cancel", owned())`. The name is the last part of its address (`POST /api/orders/{id}/cancel`); `change` for
     /// a PUT of the record, `remove` for a DELETE.
     pub fn new(name: &'static str, who: Rule<T>) -> Self {
+        let others = steps::others::<T>(name);
+        let apart = (!others.is_empty()).then(|| When {
+            holds: steps::not_by_him(others),
+            code: Code::forbidden(steps::SAME),
+            tells: Vec::new(),
+            told: true,
+        });
         Self {
             name,
-            who,
-            when: Vec::new(),
-            only: Vec::new(),
-            given: Vec::new(),
-            wrong: None,
+            apart,
+            ..Self::from(who)
         }
     }
+}
+
+impl<T> Operation<T> {
     /// It is there to be done only where this holds, which is mostly the state it is done in: `.when(Order::status.is(Placed),
     /// "order_not_open")`. Elsewhere a page does not hear of it, and whoever does it all the same is refused with the code. The first
     /// that does not hold is told. What hangs on other tables, which others may change meanwhile, is asked again once the record is
@@ -125,6 +137,18 @@ impl<T> Operation<T> {
     pub fn name(&self) -> &'static str {
         self.name
     }
+    /// What has to hold, in the order in which it is told. What he cannot change is told last.
+    pub(crate) fn whens(&self) -> impl Iterator<Item = &When<T>> {
+        self.when.iter().chain(&self.apart)
+    }
+    /// That it can be done now, as one rule: for whom it is, and all that has to hold.
+    pub fn can(self) -> Rule<T>
+    where
+        T: 'static,
+    {
+        let when = self.when.into_iter().chain(self.apart);
+        crate::all(std::iter::once(self.who).chain(when.map(|one| one.holds)))
+    }
     /// Whose rights it is weighed by, one after the other. By each as a whole: who may, what has to hold and which fields are his go
     /// together, and nobody does by the right of one what only another may.
     pub(crate) fn turns<'a>(
@@ -140,7 +164,7 @@ impl<T> Operation<T> {
             return None;
         }
         let mut all = vec![format!("({who})")];
-        let when = self.when.iter().map(|one| &one.holds);
+        let when = self.whens().map(|one| &one.holds);
         all.extend(when.map(|rule| format!("({})", says(rule))));
         Some(all.join(" AND "))
     }
@@ -163,13 +187,13 @@ impl<T> Operation<T> {
                 columns.push(format!("({says}) IS TRUE AS \"{called}\""));
             };
             asks(&self.who, format!("may {at}{by}"), params);
-            for (nth, when) in self.when.iter().enumerate() {
+            for (nth, when) in self.whens().enumerate() {
                 asks(&when.holds, format!("when {at}{by} {nth}"), params);
             }
             for (field, who) in &self.only {
                 asks(who, format!("only {at}{by} {field}"), params);
             }
-            for (nth, when) in self.when.iter().enumerate() {
+            for (nth, when) in self.whens().enumerate() {
                 let its_own = its_own::<T>();
                 columns.extend(when.columns(
                     db,
@@ -203,7 +227,7 @@ impl<T> Operation<T> {
             return Ok(None);
         }
         let mut fails = Vec::new();
-        for (nth, when) in self.when.iter().enumerate() {
+        for (nth, when) in self.whens().enumerate() {
             if !is(format!("when {at} {nth}"))? {
                 fails.push((nth, when));
             }
@@ -234,20 +258,16 @@ impl<T> Operation<T> {
     where
         T: Resource,
     {
-        let when = self.when.iter().map(|one| &one.holds);
+        let when = self.whens().map(|one| &one.holds);
         let all = std::iter::once(&self.who).chain(when);
-        all.flat_map(|rule| {
-            let own = rule.reads().iter().map(|column| (T::TABLE, *column));
-            own.chain(rule.found().iter().copied()).collect::<Vec<_>>()
-        })
-        .collect()
+        all.flat_map(Rule::finds).collect()
     }
     /// Its name, and what it is refused with where that does not hold.
     pub fn codes(&self) -> (&'static str, Vec<Code>)
     where
         T: Resource,
     {
-        let each = self.when.iter().map(|one| {
+        let each = self.whens().map(|one| {
             let tells = one
                 .tells
                 .iter()
@@ -258,7 +278,7 @@ impl<T> Operation<T> {
     }
     /// How it is refused with this code, which is one of its own.
     pub(crate) fn status_of(&self, code: &str) -> u16 {
-        let mut all = self.when.iter().map(|one| &one.code);
+        let mut all = self.whens().map(|one| &one.code);
         all.find(|one| one.name() == code).map_or(422, Code::status)
     }
     /// What is wrong with how its rules were made.
@@ -266,7 +286,7 @@ impl<T> Operation<T> {
         if let Some(wrong) = self.wrong {
             return Some(format!("the operation {} {wrong}", self.name));
         }
-        let when = self.when.iter().map(|one| &one.holds);
+        let when = self.whens().map(|one| &one.holds);
         let only = self.only.iter().map(|(_, rule)| rule);
         let mut all = std::iter::once(&self.who).chain(when).chain(only);
         all.find_map(Rule::broken).map(str::to_owned)
@@ -276,7 +296,15 @@ impl<T> Operation<T> {
 /// A rule by itself says who may, and nothing of when.
 impl<T> From<Rule<T>> for Operation<T> {
     fn from(who: Rule<T>) -> Self {
-        Self::new("", who)
+        Self {
+            name: "",
+            who,
+            when: Vec::new(),
+            apart: None,
+            only: Vec::new(),
+            given: Vec::new(),
+            wrong: None,
+        }
     }
 }
 
@@ -357,7 +385,7 @@ pub(crate) fn wrong<T: Resource>() -> Option<String> {
     if let Some(said) = all.iter().find_map(Operation::broken) {
         return Some(said);
     }
-    if let Some(said) = nowhere_held::<T>(&all) {
+    if let Some(said) = nowhere_held::<T>(&all).or_else(|| steps::wrong(&all)) {
         return Some(said);
     }
     let told = !all.is_empty() || T::history().is_some();

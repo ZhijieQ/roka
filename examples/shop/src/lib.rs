@@ -28,6 +28,10 @@ pub fn app() -> App {
 /// What the shop says to its customers, in each language it speaks.
 const ENGLISH: &[(&str, &str)] = &[
     ("shop.order_paid", "Your order {order} is paid."),
+    (
+        "shop.order_unpaid",
+        "Order {order}, placed {at}, is not paid yet.",
+    ),
     ("shop.receipt.subject", "Your receipt"),
     (
         "shop.receipt.text",
@@ -36,6 +40,7 @@ const ENGLISH: &[(&str, &str)] = &[
 ];
 const CHINESE: &[(&str, &str)] = &[
     ("shop.order_paid", "你的订单 {order} 已付款。"),
+    ("shop.order_unpaid", "{at} 下的订单 {order} 还没有付款。"),
     ("shop.receipt.subject", "你的收据"),
     (
         "shop.receipt.text",

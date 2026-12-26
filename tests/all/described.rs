@@ -48,7 +48,7 @@ async fn the_description_says_the_codes_and_the_record() {
     // Those of the operation come by themselves.
     assert_eq!(
         codes("/api/orders/{id}/refund", "post"),
-        json!(["order_not_paid"])
+        json!(["done_by_the_same", "order_not_paid"])
     );
     let change = codes("/api/products/{id}", "put");
     let has = |code: &str| change.as_array().unwrap().contains(&json!(code));
@@ -119,7 +119,7 @@ async fn a_page_gets_the_interface_with_its_types() {
     for has in [
         "id: Id<\"order\">;",
         "gives: OpenedOrder;",
-        "refuses: \"order_not_paid\";",
+        "refuses: \"done_by_the_same\" | \"order_not_paid\";",
     ] {
         assert!(refund.contains(has), "{has} is not in {refund}");
     }

@@ -179,6 +179,7 @@ fn refunding() -> Operation<Order> {
 - Who may do it by his own right and in place of somebody else is told why not by the one by which he comes furthest; `others` has why not by the rest,
   where that is something else.
 - `only("field", rule)`: a field that is only for some; the lock is asked with `refunding().given(…)`, the fields that were sent.
+- Two of them that one person does not both do with the same record are said by `Resource::apart` ([two steps by two people](people.md#two-steps-by-two-people)).
 - `Resource::operations` names them all, and a lock for one it does not name is an error while the system is made; `db.open(id)` gives an `Opened<Order>`: beside the fields of the record
   `"can": [{"name": "cancel"}, {"name": "refund", "code": "order_not_paid"}]`. With a code, and its `values`, it cannot be done yet; what is not named is not for him; `without` names fields that are not.
   An act answers with `tx.open(id)`: that has `by` as well ([by which grant](people.md#by-which-grant-and-on-which-day)).

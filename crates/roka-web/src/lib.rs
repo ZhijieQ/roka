@@ -20,6 +20,7 @@ mod often;
 mod old;
 mod openapi;
 mod problem;
+mod remind;
 mod reply;
 mod route;
 mod serve;
@@ -41,6 +42,7 @@ pub use module::{
 };
 pub use openapi::{openapi, refused};
 pub use problem::Problem;
+pub use remind::{Condition, Reminder, Reminding, ToSay};
 pub use reply::{Created, Output, Reply};
 pub use roka_core::{PUBLIC, SIGNED_IN};
 pub use route::{Route, delete, get, list, patch, post, put};

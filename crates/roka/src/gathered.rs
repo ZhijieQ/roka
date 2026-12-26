@@ -32,6 +32,7 @@ pub(crate) struct Gathered {
     pub shareable: Vec<Shareable>,
     pub rounds: Vec<Round>,
     pub notices: roka_notices::Kinds,
+    pub reminders: roka_notices::Reminders,
     pub topics: roka_core::Topics,
 }
 
@@ -131,6 +132,22 @@ impl Gathered {
             wrong.push(format!(
                 "{field}: `types` and `elsewhere` are said of the id of a file, which this is not"
             ));
+        }
+        for one in &all.reminders.0 {
+            let unknown = all.kinds.get(one.kind).is_none().then(|| {
+                format!(
+                    "it is about a {}, which is no kind of record known here (Module::resource)",
+                    one.kind
+                )
+            });
+            let said = one.wrong.clone().or(unknown);
+            wrong.extend(said.map(|said| format!("the reminder {}: {said}", one.name)));
+            if !all.notices.0.insert(one.name) {
+                wrong.push(format!(
+                    "{} is there twice, as a reminder and as a sort of notice or another reminder",
+                    one.name
+                ));
+            }
         }
         let told: BTreeSet<_> = defaults.ways.keys().chain(defaults.quiet.keys()).collect();
         for kind in told
@@ -249,6 +266,15 @@ impl Gathered {
             });
             self.indexes.extend(searched);
             self.kinds.add_whenever(one);
+        }
+        for one in module.reminders.drain(..) {
+            let needs = one.needs.iter().map(|(table, needs)| Wanted {
+                table,
+                needs: needs.clone(),
+                whose: format!("the reminder {}", one.name),
+            });
+            self.indexes.extend(needs);
+            self.reminders.0.push(one);
         }
         for setting in module.settings.drain(..) {
             if self.settings.iter().any(|s| s.name() == setting.name()) {

@@ -11,7 +11,7 @@
 | permissions, places, roles; accounts, grants and shares by code; other ways to sign in | [people](people.md) |
 | tasks, the clock, asking and telling between modules, calling other systems, Kafka and RabbitMQ, caches | [background](background.md) |
 | settings of the deployment and while it runs, commands, addresses people type | [settings](settings.md) |
-| the audit, notices, mail, words in several languages | [traces](traces.md) |
+| the audit, notices, reminders, mail, words in several languages | [traces](traces.md) |
 
 ## A system
 

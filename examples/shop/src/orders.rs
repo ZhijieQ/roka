@@ -83,6 +83,10 @@ impl Resource for Order {
     fn operations() -> Vec<Operation<Self>> {
         vec![cancelling(), readdressing(), paying(), refunding()]
     }
+    /// Who took the money of an order does not give it back.
+    fn apart() -> &'static [(&'static str, &'static str)] {
+        &[("payment", "refund")]
+    }
     /// Who works in the store sees who did what; the customer sees how his order stands, not who in the store did it.
     fn history() -> Option<Rule<Self>> {
         Some(may(VIEW))
@@ -143,6 +147,13 @@ pub fn module() -> Module {
         .part::<Line>()
         .answers(ordered)
         .notices(&["shop.order_paid"])
+        // Whoever takes payments in its store, until it is paid or cancelled.
+        .reminder(
+            Reminder::new("shop.order_unpaid", Order::status.is(Status::Placed), paying())
+                .with(|order| json!({"order": order.id, "at": Text::moment(order.placed_at)}))
+                .link(|order| format!("/orders/{}", order.id))
+                .again(Length::WorkingDays(1, None)),
+        )
         .routes([
             list(
                 "/api/orders",

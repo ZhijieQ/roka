@@ -10,6 +10,7 @@ mod parts;
 mod personal;
 mod places;
 mod read;
+pub(crate) mod steps;
 mod strict;
 mod together;
 mod touched;
@@ -52,6 +53,7 @@ use crate::{
 /// What a statement is given, in the order of its `$1`, `$2`.
 pub(crate) type Asking<'a> = &'a [&'a (dyn ToSql + Sync)];
 
+pub use steps::{MADE, SAME};
 pub use together::Together;
 pub use unchecked::Unchecked;
 pub use write::Key;
@@ -59,6 +61,7 @@ pub use write::Key;
 use due::Due;
 use grants::{Grants, tightest};
 use numbers::Numbered;
+use steps::Steps;
 pub use strict::Topics;
 use strict::{Looks, Open};
 use together::Gathered;
@@ -139,6 +142,8 @@ pub(crate) struct Changes {
     by_right: HashMap<(&'static str, Uuid), ByRight>,
     /// Their fields the caller does not see whole.
     not_his: HashMap<(&'static str, Uuid), Vec<&'static str>>,
+    /// The steps done here of records that keep some apart ([`Resource::apart`]).
+    steps: Steps,
     touched: AllTouched,
     /// A statement of one's own changed rows.
     changed: bool,
@@ -159,6 +164,17 @@ pub(crate) struct Changes {
     goes_on: bool,
     /// What was locked and has not been done with yet, while the system is made.
     open: Open,
+}
+
+impl Changes {
+    /// Something was changed, or is with the commit.
+    fn are_any(&self) -> bool {
+        self.changed
+            || !self.touched.is_empty()
+            || !self.numbered.is_empty()
+            || !self.together.is_empty()
+            || !self.last.is_empty()
+    }
 }
 
 /// A record as it was when it was locked.
@@ -531,6 +547,11 @@ impl Reader {
     pub(crate) fn aside<T: Resource>(&self, rule: &Rule<T>, params: &mut Params) -> String {
         rule.said(self.here(), &its_own::<T>(), params)
     }
+    /// The same for a statement of Roka's own over a table of a kind, each column with this before it.
+    #[doc(hidden)]
+    pub fn says<T: Resource>(&self, rule: &Rule<T>, prefix: &str, params: &mut Params) -> String {
+        rule.said(self.here(), prefix, params)
+    }
     pub(crate) fn aside_in<T: Resource>(
         &self,
         turn: Option<&StandsFor>,
@@ -831,13 +852,27 @@ impl Tx {
     /// Opens one by its id to answer with it, once something was done: as [`Reader::open`] does, and by which grant it was done
     /// ([`Opened::by`]).
     pub async fn open<T: Resource>(&self, id: Id<T>) -> Result<Opened<T>> {
+        self.steps_so_far(id).await?;
         let opened = self.reader.open(id).await?;
         Ok(opened.done_by(self.by(id)))
     }
     /// The same, and none where he does not see it any more: he is answered with nothing then.
     pub async fn open_maybe<T: Resource>(&self, id: Id<T>) -> Result<Option<Opened<T>>> {
+        self.steps_so_far(id).await?;
         let opened = self.reader.open_maybe(id).await?;
         Ok(opened.map(|one| one.done_by(self.by(id))))
+    }
+
+    /// What was done of it so far is written before it is asked what can be done with it.
+    async fn steps_so_far<T: Resource>(&self, id: Id<T>) -> Result<()> {
+        let mut batch = Batch::default();
+        if self.changes().are_any() {
+            self.write_steps(Some((T::TABLE, &[id.uuid()])), &mut batch);
+        }
+        if !batch.is_empty() {
+            self.send_batch(batch).await?;
+        }
+        Ok(())
     }
 
     /// By what right the caller does this to a record it locked: by which grant, and of whom, where he stands in for somebody by whose
@@ -921,13 +956,15 @@ impl Tx {
         Map<String, Json>,
         bool,
     ) {
+        // Of what was locked for a step and left as it was, while something else was done: that was the step.
+        let changed = self.changes().are_any();
+        if changed {
+            let mut last = Batch::default();
+            self.write_steps(None, &mut last);
+            self.changes().last.append(last);
+        }
         let mut all = std::mem::take(&mut *self.changes());
-        let any = all.changed
-            || !all.touched.is_empty()
-            || !all.notes.is_empty()
-            || !all.numbered.is_empty()
-            || !all.together.is_empty()
-            || !all.last.is_empty();
+        let any = changed || !all.notes.is_empty();
         // What others may wait for comes in the same order whoever sends it, so that no two wait for each other: the numbers by
         // their numbering, then each sort of what goes together, which orders its own.
         let mut numbered = std::mem::take(&mut all.numbered);
@@ -947,7 +984,13 @@ impl Tx {
         {
             all.last.after(does);
         }
-        let topics = std::mem::take(&mut *locked(&self.reader.0.changed));
+        let mut topics = std::mem::take(&mut *locked(&self.reader.0.changed));
+        // His pages show that he cannot do the other any more, also where the record itself was left as it was.
+        if changed {
+            for ((_, id), done) in all.steps {
+                topics.extend([Topic::new(done.kind), Topic::of(done.kind, id)]);
+            }
+        }
         (all.last, all.touched.into_vec(), topics, all.notes, any)
     }
     pub(crate) async fn finish(&self, last: Batch) -> Result<()> {

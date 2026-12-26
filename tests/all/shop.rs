@@ -352,6 +352,31 @@ async fn each_sees_and_does_only_what_is_his_to() {
     assert_eq!(listed(&clerk).await, std::slice::from_ref(&id));
     assert!(listed(&cid).await.is_empty());
     assert!(listed(&other_manager).await.is_empty());
+    // Of an order whose money he took himself he does not give it back, and his page says so.
+    let placed = bob.post("/api/orders", order(&store, &product, 1)).await;
+    let id = placed.ok()["order"]["id"].as_str().unwrap().to_owned();
+    let own = |what: &str| format!("/api/orders/{id}{what}");
+    // Until it is paid, whoever takes payments in its store is reminded of it.
+    let reminded = async |who: &Client| {
+        let all = who.get("/api/me/reminders").await.ok();
+        all["data"].as_array().unwrap().len()
+    };
+    assert_eq!(
+        (
+            reminded(&clerk).await,
+            reminded(&bob).await,
+            reminded(&other_manager).await
+        ),
+        (1, 0, 0)
+    );
+    let paid = manager.post(&own("/payment"), json!({})).await.ok();
+    assert_eq!(reminded(&clerk).await, 0);
+    let same = "done_by_the_same";
+    assert_eq!(paid["can"], json!([{"name": "refund", "code": same}]));
+    manager
+        .post(&own("/refund"), json!({}))
+        .await
+        .refused(403, same);
 }
 
 #[tokio::test]
@@ -2113,7 +2138,8 @@ async fn another_system_is_told_what_became_of_orders_it_sees_signed_and_nothing
     bob.post(&format!("/api/orders/{id}/cancel"), json!({}))
         .await
         .refused(422, "order_not_open");
-    manager
+    // Not by who took the payment.
+    admin
         .post(&format!("/api/orders/{id}/refund"), json!({}))
         .await
         .ok();

@@ -52,6 +52,13 @@ pub trait Resource: Record + serde::Serialize {
     fn operations() -> Vec<crate::Operation<Self>> {
         Vec::new()
     }
+    /// Steps that one person does not both do with the same record: `&[("payment", "refund"), (MADE, "approve")]`. Whoever did the one
+    /// is refused the other (403 `done_by_the_same`), whichever came first, and a page shows it him as what he cannot do. Each is the
+    /// name of one of its [`Resource::operations`], or [`crate::MADE`]. Who does it for somebody he stands in for did it as both; what the
+    /// system does nobody did.
+    fn apart() -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
     /// Who sees what was done to it, and by whom (`GET /api/history`), of those who see it. None: nobody.
     fn history() -> Option<Rule<Self>> {
         None
@@ -371,6 +378,41 @@ impl<T> Rule<T> {
     {
         let own = self.own.iter().map(|column| (T::TABLE, *column));
         self.searched.iter().copied().chain(own).collect()
+    }
+    /// The columns of this kind that say it is the caller's own.
+    #[doc(hidden)]
+    pub fn own(&self) -> &[&'static str] {
+        &self.own
+    }
+    /// By which columns those few it holds for are found: its own, and those of other tables.
+    #[doc(hidden)]
+    pub fn finds(&self) -> Vec<(&'static str, &'static str)>
+    where
+        T: Resource,
+    {
+        let own = self.reads.iter().map(|column| (T::TABLE, *column));
+        own.chain(self.found.iter().copied()).collect()
+    }
+    /// It is another by who is calling, or by what he may.
+    #[doc(hidden)]
+    pub fn asks_who(&self) -> bool {
+        let places = Places::default();
+        let said = |caller: &Caller| {
+            let mut params = Params::default();
+            let here = Here {
+                caller,
+                now: Timestamp::UNIX_EPOCH,
+                places: &places,
+            };
+            let sql = self.said_in(None, here, "", &mut params);
+            format!("{sql} {:?}", params.refs().collect::<Vec<_>>())
+        };
+        let nobody = said(&Caller::anonymous(crate::Origin::default()));
+        let somebody = Caller {
+            account: Some(Id::new(Uuid::nil())),
+            ..Caller::default()
+        };
+        self.asks() || said(&Caller::system("")) != nobody || said(&somebody) != nobody
     }
     /// The columns of this kind it looks at, each once.
     pub(crate) fn reads(&self) -> &[&'static str] {

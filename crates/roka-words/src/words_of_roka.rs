@@ -183,7 +183,12 @@ pub(crate) const ENGLISH: &[(&str, &str)] = &[
         "roka.notices.gathered",
         "{count} of the same kind came meanwhile:",
     ),
+    (
+        "roka.reminders.gathered",
+        "{count} of the same kind wait for you:",
+    ),
     ("roka.notices.more", "and {count} more, in your inbox"),
+    ("roka.reminders.more", "and {count} more, in your list"),
     (
         "roka.notices.address_bounced",
         "Mail to {address} comes back, so no more is sent there. Give your account another address.",
@@ -390,7 +395,9 @@ pub(crate) const CHINESE: &[(&str, &str)] = &[
         "这个手机号不能再登录 {system} 的账号了。不是你改的，请登录后立刻改密码。",
     ),
     ("roka.notices.gathered", "十分钟内同类的又来了 {count} 条："),
+    ("roka.reminders.gathered", "同类的有 {count} 件等着你："),
     ("roka.notices.more", "还有 {count} 条，在通知里看"),
+    ("roka.reminders.more", "还有 {count} 件，在通知里看"),
     (
         "roka.notices.address_bounced",
         "寄到 {address} 的信被退回，以后不再寄到这里。请给账号换一个邮箱。",

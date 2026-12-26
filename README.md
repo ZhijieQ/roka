@@ -315,7 +315,7 @@ A system depends on `roka` alone, and on `roka-testing` for its tests.
 | `roka-tasks`, `roka-calls`, `roka-streams`, `roka-hooks` | background work; calls to others; Kafka and RabbitMQ; webhooks |
 | `roka-mcp` | tools for AI assistants |
 | `roka-files`, `roka-cache` | files; what is kept for a while |
-| `roka-mail`, `roka-notices`, `roka-words` | letters; an inbox and its ways out; texts in several languages |
+| `roka-mail`, `roka-notices`, `roka-words` | letters; an inbox, reminders and their ways out; texts in several languages |
 | `roka-database`, `roka-guard`, `roka-values`, `roka-telemetry` | PostgreSQL; keys and sealing; money, units and the clock; traces and metrics |
 | `roka-macros`, `roka-testing` | the derives; a system on a database of its own for each test |
 

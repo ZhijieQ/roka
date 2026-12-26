@@ -28,9 +28,10 @@ use std::{sync::Arc, time::Duration};
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, Caller, Context, Departure, Due, Id, Leaves, Passes, Permission, Reader, Record,
-    Resource, Result, Returns, Role, Round, Rule, Tx, Vouched,
+    Account, Caller, Context, Departure, Due, Id, Leaves, Operation, Passes, Permission, Reader,
+    Record, Resource, Result, Returns, Role, Round, Tx, Vouched,
 };
+use uuid::Uuid;
 
 /// One whom a rule might let, with what he holds: [`Permissions::columns`] read in the caller's transaction.
 #[derive(Record)]
@@ -42,7 +43,8 @@ struct Holder {
     shared: tokio_postgres::types::Json<store::Shared>,
 }
 
-/// Who may do what `rule` guards to this record now (those who may approve a request that waits, to tell them so):
+/// Who may do this to the record now (those who may approve a request that waits, to tell them so), by a rule or by an operation, all of
+/// which has to hold then:
 /// every person whose account is active that holds one of the rule's permissions through a role in use, or has the record shared
 /// with him, or stands in for one who holds it, each judged by the rule as he is, with his scopes, places and shares; no program, which reads nothing it is told. The
 /// rule has to name a permission: one without names nobody in particular. It says nothing to the caller of itself; what is shown
@@ -51,8 +53,9 @@ struct Holder {
 pub async fn who_may<T: Resource>(
     db: &Reader,
     id: Id<T>,
-    rule: Rule<T>,
+    operation: impl Into<Operation<T>>,
 ) -> Result<Vec<Id<Account>>> {
+    let rule = operation.into().can();
     // whom it might let: who holds a permission over it, or over what lets him see it (through)
     let needs: Vec<&str> = rule
         .permissions()
@@ -66,23 +69,8 @@ pub async fn who_may<T: Resource>(
         )
         .into());
     }
-    let holds = Permissions::columns("a.id", "$2");
-    let might: Vec<Holder> = db
-        .all(
-            &format!(
-                "SELECT a.id AS account_id, a.language, false AS shut, {holds} FROM roka_accounts.account a
-                 WHERE a.state = 'active' AND a.kind = 'person' AND (
-                   a.id IN (SELECT h.account_id FROM roka_permissions.held($2) h JOIN roka_permissions.role r ON r.name = h.role
-                            WHERE (r.everything OR r.permissions && $1) AND r.disabled_at IS NULL)
-                   OR EXISTS (SELECT FROM roka.share s WHERE s.account_id = a.id AND s.kind = $3 AND s.record_id = $4
-                              AND (s.until IS NULL OR s.until > $2)))
-                 ORDER BY a.id"
-            ),
-            &[&needs, &db.now(), &T::NAME, &id],
-        )
-        .await?;
     let all: Arc<Permissions> = db.shared()?;
-    let callers = all.as_callers(db, might).await?;
+    let callers = all.who_might(db, &needs, T::NAME, &[id.uuid()]).await?;
     let lets = db.lets_each(&rule, id, &callers).await?;
     Ok(callers
         .into_iter()
@@ -99,6 +87,31 @@ impl Permissions {
             Self::columns("o.id", "$2")
         );
         let all = db.all(&sql, &[&accounts, &db.now()]).await?;
+        self.as_callers(db, all).await
+    }
+
+    /// Whom a rule that asks for these permissions might let over one of these records: who holds one over anything, or has one of them shared
+    /// with him ([`roka_core::Callers::who_might`]).
+    pub async fn who_might(
+        &self,
+        db: &Reader,
+        permissions: &[&str],
+        kind: &str,
+        records: &[Uuid],
+    ) -> Result<Vec<Caller>> {
+        let holds = Self::columns("a.id", "$2");
+        let sql = format!(
+            "SELECT a.id AS account_id, a.language, false AS shut, {holds} FROM roka_accounts.account a
+             WHERE a.state = 'active' AND a.kind = 'person' AND (
+               a.id IN (SELECT h.account_id FROM roka_permissions.held($2) h JOIN roka_permissions.role r ON r.name = h.role
+                        WHERE (r.everything OR r.permissions && $1) AND r.disabled_at IS NULL)
+               OR a.id IN (SELECT s.account_id FROM roka.share s WHERE s.kind = $3 AND s.record_id = ANY ($4)
+                           AND (s.until IS NULL OR s.until > $2)))
+             ORDER BY a.id"
+        );
+        let all = db
+            .all(&sql, &[&permissions, &db.now(), &kind, &records])
+            .await?;
         self.as_callers(db, all).await
     }
 

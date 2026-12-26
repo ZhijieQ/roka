@@ -53,6 +53,8 @@ pub struct Brought {
     pub checks: Vec<(&'static str, Check)>,
     /// The sorts of notices it sends (`orders.shipped`): people choose by them where else they are told.
     pub notices: Vec<&'static str>,
+    /// What people are reminded of for as long as it is so.
+    pub reminders: Vec<crate::Reminding>,
     /// The names of changes it tells of, beside those of its records.
     pub topics: Vec<&'static str>,
     /// The types of files it has a use for, besides those a system takes anyway.
@@ -371,6 +373,14 @@ impl Module {
     #[must_use]
     pub fn notices(mut self, kinds: &[&'static str]) -> Self {
         self.0.notices.extend_from_slice(kinds);
+        self
+    }
+
+    /// What people are reminded of for as long as it is so, and they may do something about it: `GET /api/me/reminders`. Its name is a sort of
+    /// notice as well, by which each chooses where else he is told.
+    #[must_use]
+    pub fn reminder<T: Resource>(mut self, one: crate::Reminder<T>) -> Self {
+        self.0.reminders.push(one.into());
         self
     }
 

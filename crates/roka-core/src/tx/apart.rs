@@ -6,7 +6,7 @@ use roka_database::Batch;
 use serde_json::{Map, Value as Json};
 use uuid::Uuid;
 
-use super::{Before, Open, locked, touched::AllTouched, watching::Watching};
+use super::{Before, Open, locked, steps::Steps, touched::AllTouched, watching::Watching};
 use crate::{ByRight, Refusal, Result, Topic, Tx, error::Earlier};
 
 /// How a transaction stood before the part.
@@ -18,6 +18,7 @@ struct Stood {
     unchecked: HashMap<(&'static str, Uuid), &'static str>,
     by_right: HashMap<(&'static str, Uuid), ByRight>,
     not_his: HashMap<(&'static str, Uuid), Vec<&'static str>>,
+    steps: Steps,
     touched: AllTouched,
     changed: bool,
     notes: Map<String, Json>,
@@ -72,6 +73,7 @@ impl Tx {
             unchecked: changes.unchecked.clone(),
             by_right: changes.by_right.clone(),
             not_his: changes.not_his.clone(),
+            steps: changes.steps.clone(),
             touched: changes.touched.clone(),
             changed: changes.changed,
             notes: changes.notes.clone(),
@@ -101,6 +103,7 @@ impl Tx {
         changes.unchecked = stood.unchecked;
         changes.by_right = stood.by_right;
         changes.not_his = stood.not_his;
+        changes.steps = stood.steps;
         changes.touched = stood.touched;
         changes.changed = stood.changed;
         changes.notes = stood.notes;

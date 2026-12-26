@@ -3,6 +3,14 @@
 What a system on Roka has to change in its code when it takes a newer commit, and what is new to it; the newest first. Nothing is released yet, so each part has a
 date and no version.
 
+## 2026-12-26
+
+### New
+
+- `Resource::apart`: two steps of a record that one person does not both do, such as `("payment", "refund")` or `(MADE, "approve")`; refused with 403 `done_by_the_same`.
+- `Module::reminder`: whoever may do something is reminded for as long as it is to be done, at `GET /api/me/reminders` and outside; again after so long, and others too when nobody did it.
+- `who_may(db, id, approving())` takes an operation too: all of it has to hold.
+
 ## 2026-12-25
 
 ### To change

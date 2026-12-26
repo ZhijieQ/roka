@@ -149,6 +149,16 @@ impl roka_core::Callers for Holders {
         Box::pin(self.0.callers(db, accounts))
     }
 
+    fn who_might<'a>(
+        &'a self,
+        db: &'a roka_core::Reader,
+        permissions: &'a [&'a str],
+        kind: &'a str,
+        records: &'a [uuid::Uuid],
+    ) -> BoxFuture<'a, Result<Vec<Caller>>> {
+        Box::pin(self.0.who_might(db, permissions, kind, records))
+    }
+
     fn sooner_or_later<'a>(
         &'a self,
         db: &'a roka_core::Reader,

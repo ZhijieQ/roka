@@ -137,6 +137,7 @@ the description says which, `x-values`. `others`: why not by the rights of those
 | 401 | `not_signed_in` | |
 | 401 | `login_failed`, `code_required`, `confirmation_required` | the login or the password is wrong; his second factor is asked; he has to show again that it is he |
 | 403 | `not_allowed` | he sees it and may not. `reason`: `no_permission`, `out_of_scope` (he has it, not here), `not_yours`, `field_not_yours`, `not_yours_to_give`, `longer_than_his`, `not_to_oneself`, `holds_more`, `assistants_use_tools`, `only_looking` (he sees the system as somebody else, and changes nothing); `permission` is the one that is missing |
+| 403 | `done_by_the_same` | he did another step of this record that is kept apart from this one: somebody else has to |
 | 403 | `second_factor_missing`, `cross_site` | he has to set one up first; sent by another site |
 | 404 | `not_found` | it is not there, or not for him: nobody is told which |
 | 405 | `method_not_allowed` | |

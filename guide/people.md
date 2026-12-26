@@ -20,12 +20,13 @@ pub const MANAGER: Role = Role::new("store_manager", "Store manager", &[REFUND])
 | over a place, before a record is made | `tx.require(REFUND, STORE.at(store))` |
 | of a kind that is in no place | `tx.require_everywhere(MANAGE)` |
 | for what hangs on no data | `tx.require_anywhere(MANAGE)` |
-| who may do this to a record, to tell them | `roka::permissions::who_may(db, id, rule)` |
+| who may do this to a record, to tell them | `roka::permissions::who_may(db, id, refunding())`: by an operation, all of which has to hold, or a rule |
 | who holds a permission or a role in a place, or over everything, where there is no record | `roka::permissions::who_holds(db, REFUND, STORE.at(store))`, `who_holds(db, &MANAGER, Scope::Everything)` |
 | what others hold | `callers(db, &accounts).await?` of the `Arc<Permissions>` that `db.shared()?` gives: a `Caller` each, `.reach(REFUND)`, `.held.has(MANAGER.name)` |
 | whether nobody is there who may do it | `nobody_holds(REFUND, [])` in a rule (below) |
 
-The tables and functions of the schemas `roka` and `roka_…` are no interface: another version has others. What is asked of them is asked by these.
+The tables and functions of the schemas `roka` and `roka_…` are no interface: another version has others. What is asked of them is asked by these;
+where this guide has a migration write into one, that one stays.
 
 What only one may do, and another where that one is not there, is said in the rule itself, so `can`, lists and `who_may` go by it:
 
@@ -117,6 +118,32 @@ For that time the deputy may do beside his own what the other may by these roles
 - `tx.by_right(id).of` says after `lock` for whom this was done, none where by his own right. The audit and the history have it by themselves: `account_id` by whose right, `acting_id` who did it.
 - What must be his own right: `by_himself(rule)`, `db.caller().own_reach(REFUND)`.
 - Keys, webhooks, sources, assistants and who looks as another have nothing of it. It hands on nothing: no grant, no share, no standing in for him in turn.
+
+## Two steps by two people
+
+Who took the payment of an order does not give the money back, and who made it does not approve it. Said once, of the kind:
+
+```rust
+fn apart() -> &'static [(&'static str, &'static str)] {
+    &[("payment", "refund"), (MADE, "approve")]
+}
+```
+
+Each is the name of one of its `operations`, or `MADE`: that he made the record, by whichever call. The rest follows: whoever did the one is refused the other,
+whichever came first (403 `done_by_the_same`); an opened record shows it with that code; `can=` of a list and `who_may(db, id, refunding())` leave him out.
+
+- Who does it in place of somebody else did it as both, and where he comes to do the other in his place, neither of the two may have done the one. His assistant is he.
+- What the system does by itself nobody did, and it is not asked of it. A lock by a rule alone (`tx.lock(id, may(REFUND))`) is no step and asks for none.
+- Done is what was locked for a step in a transaction that then changed something. It stays so: also where it was undone since, or done again by another.
+- Who did which is written in the same transaction, beside the audit, and stays as long as the record does: what `audit.keep_days` takes away takes nothing from it.
+- Of records that were there before this was said nobody knows who did what, and they are not held back. A migration says it, from their own fields or from the audit:
+
+  ```sql
+  INSERT INTO roka.step (kind, record_id, step, account_id)
+  SELECT 'order', id, 'made', made_by FROM shop.orders WHERE made_by IS NOT NULL ON CONFLICT DO NOTHING;
+  ```
+
+- That a record is about him, whoever wrote it, is another thing, and stays in the rule: `may(APPROVE).and(not(owned()))`.
 
 ## Accounts by code
 

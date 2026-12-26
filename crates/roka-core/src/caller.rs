@@ -216,6 +216,16 @@ pub trait Callers: Send + Sync {
         role: &'a str,
     ) -> futures_util::future::BoxFuture<'a, crate::Result<Vec<Caller>>>;
 
+    /// Every person whose account is active who holds any of these permissions over anything, or stands in for one who does, or has one of
+    /// these records shared with him: whom a rule that asks for them might let, each with what he holds, as this transaction sees it.
+    fn who_might<'a>(
+        &'a self,
+        db: &'a crate::Reader,
+        permissions: &'a [&'a str],
+        kind: &'a str,
+        records: &'a [Uuid],
+    ) -> futures_util::future::BoxFuture<'a, crate::Result<Vec<Caller>>>;
+
     /// When next after `since`, if at all, something begins or ends by the clock of what he holds: nobody tells of that.
     fn changes_at<'a>(
         &'a self,

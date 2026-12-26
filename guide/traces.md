@@ -32,6 +32,38 @@ tx.notify(order.customer_id, Notice::words("shop.order_paid", json!({"order": id
   reaches a telephone number, whose words are a `Secret` that `tx.context().reveal(words)?` opens) and give it by `App::channel(Arc::new(…))`. It sends by a task, and writes the words in no log.
 - `App::notices_by_default(kind, &["mail"])`, `App::quiet_by_default(kind, from, to)` for who has chosen nothing.
 
+## Reminders
+
+A notice says once that something happened. What is still to be done is said for as long as it is so, and is gone by itself:
+
+```rust
+Module::new("orders").reminder(
+    Reminder::new("shop.order_unpaid", Order::status.is(Status::Placed), paying())
+        .with(|order| json!({"order": order.id}))
+        .link(|order| format!("/orders/{}", order.id))
+        .again(Length::WorkingDays(1, None))
+        .after(Length::WorkingDays(3, None), may(REFUND)),
+)
+```
+
+| Say | What |
+| --- | --- |
+| the name | the key of its words, which are there in every language; also the sort by which each chooses where else he is told |
+| what holds | a rule over the record. It may ask the time (`Order::due.has_passed()`), and not who is calling |
+| for whom | an operation, that he could do it now, or a rule. It asks for a permission or for `owned()` |
+| `.with`, `.link` | what goes into the words, and where he does it, out of the record as he sees it |
+| `.again` | outside it is said again each time so long has passed since it was to be said last; without it once |
+| `.after` | where it has held for so long, these are reminded too; the first go on as before |
+
+- `GET /api/me/reminders` has all of his, what waited longest first, a hundred of a sort at most (`more`: there are others), sent live. It is worked out as he asks: who took over
+  has it at once, who stands in for somebody too, who may no more or did the other of two steps (`apart`) does not; of a record he does not see there is nothing.
+- Nobody marks it as read or closes it: it ends when the record is no more so.
+- Outside it goes as a notice does, by what each chose, his quiet hours and `App::notices_by_default`; several at once go in one message. What was done meanwhile is not told,
+  and who took over in between is told with the next `.again`.
+- A round (`notices.remind`) looks every minute since when each holds. `since` counts from there, also of what was so before the reminder was written. An `.after` that is changed, and an
+  `.again` that is added later, count for what begins to hold from then on.
+- The condition wants an index, as a list does. Where nobody can do it, nobody hears of it: `.after` names somebody who will.
+
 ## Mail
 
 - `tx.mail(Mail::to_account(account, subject, text))?`, or `Mail::to_address`. It goes once this is committed.

@@ -7,6 +7,7 @@ extern crate roka_core as roka;
 
 mod mine;
 mod out;
+mod standing;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,6 +29,7 @@ use uuid::Uuid;
 
 pub use mine::Shown;
 use out::{Gather, Out};
+pub use standing::Reminders;
 
 /// So many people are told by one task.
 const TOGETHER: usize = 200;
@@ -183,6 +185,13 @@ impl Notify for Tx {
             )
             .into());
         }
+        if self.shared::<Reminders>()?.of(notice.kind).is_some() {
+            return Err(anyhow::anyhow!(
+                "a notice of {}, of which people are reminded for as long as it is so: that is told by itself",
+                notice.kind
+            )
+            .into());
+        }
         if let Some((about, _)) = notice.about
             && self.context().kinds.get(about).is_none()
         {
@@ -283,8 +292,15 @@ pub fn module() -> Module {
             "notices.forget_old",
             forget_old,
         ))
+        .topics(&[standing::STANDING])
+        .round(Round::every(
+            Duration::from_mins(1),
+            standing::REMIND,
+            standing::remind,
+        ))
         .routes([
             get("/api/me/notices", SIGNED_IN, mine::inbox).live(),
+            get("/api/me/reminders", SIGNED_IN, standing::mine).live(),
             post("/api/me/notices/read", SIGNED_IN, mine::read)
                 .repeatable("what is read once is read"),
             get("/api/me/notices/choices", SIGNED_IN, mine::choices),
@@ -308,9 +324,14 @@ async fn forget_old(due: Due) -> Result<()> {
     };
     let cx = due.context();
     let before = |days: i64| cx.now() - SignedDuration::from_hours(24 * days);
+    let not_held = "at < $1 AND NOT EXISTS (SELECT FROM roka_notices.sent s WHERE s.notice_id = notice.id AND s.outcome = 'held')";
+    // What people were reminded of is in no inbox: once it went out, nobody asks for it.
+    let reminders = cx.shared::<Reminders>()?;
+    let reminders: Vec<&str> = reminders.0.iter().map(|one| one.name).collect();
+    let old = format!("{not_held} AND kind = ANY ($2)");
+    clear_out(cx, "roka_notices.notice", &old, &[&before(1), &reminders]).await?;
     if let Some(days) = keep {
-        let old = "at < $1 AND NOT EXISTS (SELECT FROM roka_notices.sent s WHERE s.notice_id = notice.id AND s.outcome = 'held')";
-        clear_out(cx, "roka_notices.notice", old, &[&before(days)]).await?;
+        clear_out(cx, "roka_notices.notice", not_held, &[&before(days)]).await?;
     }
     if let Some(days) = keep_sent {
         let old = "at < $1 AND outcome <> 'held'";

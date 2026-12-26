@@ -308,11 +308,11 @@ impl Tx {
                 "({}) IS TRUE AS \"allowed {by}\"",
                 says(&operation.who)
             ));
-            for (nth, when) in operation.when.iter().enumerate() {
+            for (nth, when) in operation.whens().enumerate() {
                 let holds = says(&when.holds);
                 all.push(format!("({holds}) IS TRUE AS \"when {by} {nth}\""));
             }
-            for (nth, when) in operation.when.iter().enumerate() {
+            for (nth, when) in operation.whens().enumerate() {
                 all.extend(when.columns(self, (turn, prefix), &format!("{by} {nth}"), params));
             }
             let mut says = |rule: &Rule<T>| self.rule_in_at(turn, rule, prefix, params);
@@ -414,7 +414,7 @@ impl Tx {
                         one.not_for_him.push(*field);
                     }
                 }
-                for (nth, when) in operation.when.iter().enumerate() {
+                for (nth, when) in operation.whens().enumerate() {
                     if !holds(format!("when {by} {nth}"))? {
                         one.fails = Some((nth, when.why(row, &format!("{by} {nth}"))?));
                         break;
@@ -467,6 +467,7 @@ impl Tx {
                 return Err(Refusal::because(operation.status_of(&no.0.code), no).into());
             }
         }
+        self.does_step::<T>(id, operation.name)?;
         let mut not_his = Vec::new();
         for rule in T::fields_seen().into_iter().filter(|_| sight == Sight::His) {
             if !holds(format!("may {}", rule.name()))? {
@@ -574,7 +575,10 @@ impl Tx {
             self.mine(T::TABLE, *id);
         }
         self.before_moving::<T>(&ids).await?;
-        self.send_changes(rows_into(T::TABLE, all, "")).await?;
+        self.has_made::<T>(&ids);
+        let mut batch = rows_into(T::TABLE, all, "");
+        self.write_steps(Some((T::TABLE, &ids)), &mut batch);
+        self.send_changes(batch).await?;
         let mut moves = Moves::of::<T>();
         for (id, it) in ids.into_iter().zip(all) {
             self.touched::<T>(id, None, None, "insert");
@@ -675,6 +679,7 @@ impl Tx {
                 let id = identified(&it)?;
                 self.changes().created.insert((T::TABLE, id));
                 self.mine(T::TABLE, id);
+                self.has_made::<T>(&[id]);
                 self.touched::<T>(id, None, None, "insert");
                 self.names_first(&mut moves, id, &it);
                 if why.is_none() {
@@ -841,6 +846,7 @@ impl Tx {
                     .for_each(|row| update(&mut batch, *row, &writes)),
             }
         }
+        self.write_steps(Some((T::TABLE, &ids)), &mut batch);
         self.send_changes(batch).await?;
         for (id, changed, owner) in touched {
             self.touched::<T>(id, Some(changed), owner, "update");
@@ -1029,8 +1035,16 @@ impl Tx {
         if ids.is_empty() {
             return;
         }
+        for id in &ids {
+            self.changes().steps.remove(&(T::TABLE, *id));
+        }
         let kinds = self.context().kinds.clone();
         self.with_commit(|last| {
+            if !T::apart().is_empty() {
+                let sql = "DELETE FROM roka.step WHERE kind = $1 AND record_id = ANY ($2)";
+                let with: Vec<Param> = vec![Box::new(T::NAME), Box::new(ids.clone())];
+                last.change("steps", None, sql, with);
+            }
             for along in kinds.along() {
                 let with: Vec<Param> = vec![Box::new(T::NAME), Box::new(ids.clone())];
                 last.change(along.name, None, along.sql, with);

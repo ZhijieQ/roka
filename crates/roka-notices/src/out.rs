@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{Channels, Defaults};
+use crate::{Channels, Defaults, Reminders, standing::over};
 
 /// Of one sort, on one way out, no more than one message in so long.
 const GATHERED: SignedDuration = SignedDuration::from_mins(10);
@@ -80,9 +80,11 @@ impl Task for Out {
                 let sql = "DELETE FROM roka_notices.notice WHERE id = ANY ($1)";
                 tx.execute(sql, &[unseen]).await?;
             }
-            let now = waiting
-                .iter()
-                .filter(|one| !one.shown && !unseen.contains(&one.id));
+            // What he is reminded of is in his list, not in his inbox.
+            let reminders: Arc<Reminders> = tx.shared()?;
+            let now = waiting.iter().filter(|one| {
+                !one.shown && !unseen.contains(&one.id) && reminders.of(&one.kind).is_none()
+            });
             let (ids, whose): (Vec<Uuid>, Vec<_>) = now.map(|one| (one.id, one.account_id)).unzip();
             if !ids.is_empty() {
                 let sql = "UPDATE roka_notices.notice SET shown = true WHERE id = ANY ($1)";
@@ -132,15 +134,20 @@ impl Out {
         let accounts: Vec<Id<Account>> = concerned.iter().map(|one| one.account_id).collect();
         let callers: Arc<CallersOf> = cx.shared()?;
         let callers = callers.0.callers(&db, &accounts).await?;
+        let mut unseen = Vec::new();
+        let reminders: Arc<Reminders> = cx.shared()?;
         // Mostly all of them are about the same.
         let mut by_record: BTreeMap<(&str, Uuid), Vec<usize>> = BTreeMap::new();
         for (at, one) in concerned.iter().enumerate() {
+            // Whether he is still reminded of it is asked below.
+            if reminders.of(&one.kind).is_some() {
+                continue;
+            }
             if let Some(about) = about.get(&one.id) {
                 let record = (about.about_kind.as_str(), about.about_id);
                 by_record.entry(record).or_default().push(at);
             }
         }
-        let mut unseen = Vec::new();
         for ((kind, record), whom) in by_record {
             let each = whom.iter().map(|&at| callers[at].clone()).collect();
             let sees = (known(cx, kind)?.seen_by_each)(db.clone(), record, each).await?;
@@ -171,7 +178,18 @@ impl Out {
                     ways: ways.clone(),
                 })
             });
-        let told = told.collect::<Result<_>>()?;
+        let mut told: Vec<Told> = told.collect::<Result<_>>()?;
+        // What he is reminded of is asked as he, over another connection: this one is given back before.
+        drop(db);
+        let reminder = waiting.first().and_then(|one| reminders.of(&one.kind));
+        // Each task of these is for one person.
+        if let (Some(one), Some(him)) = (reminder, callers.first()) {
+            let of: Vec<Uuid> = about.values().map(|about| about.about_id).collect();
+            let over = over(cx, him, one, &of).await?;
+            let over = about.values().filter(|it| over.contains(&it.about_id));
+            unseen.extend(over.map(|it| it.id));
+            told.retain(|one| !unseen.contains(&one.id));
+        }
         Ok(Found {
             waiting,
             unseen,
@@ -260,6 +278,7 @@ async fn outside(tx: &Tx, told: &[Told]) -> Result<()> {
         .map(|l| ((l.account_id.uuid(), l.channel.as_str()), l))
         .collect();
     let channels: Arc<Channels> = tx.shared()?;
+    let several = |one: &Told| accounts.iter().filter(|id| **id == one.account).count() > 1;
     let (mut ids, mut whose, mut ways, mut outcomes) = (vec![], vec![], vec![], vec![]);
     for (one, quiet) in told.iter().zip(quiet) {
         for name in &one.ways {
@@ -274,6 +293,8 @@ async fn outside(tx: &Tx, told: &[Told]) -> Result<()> {
                 let last = before.last.map(|last| last + GATHERED);
                 last.or_else(|| before.held.then(|| tx.now()))
             });
+            // Several at once for one go together.
+            let held = held.or_else(|| several(one).then(|| tx.now()));
             if let Some(at) = held {
                 let way = One {
                     account: one.account,
@@ -369,6 +390,25 @@ impl Task for Gather {
             )
             .await?;
         drop(db);
+        let mut unseen = Vec::new();
+        let reminders: Arc<Reminders> = cx.shared()?;
+        let reminder = reminders.of(&one.kind);
+        let mut about = about;
+        if let Some(one) = reminder {
+            let of: Vec<Uuid> = about.iter().map(|about| about.about_id).collect();
+            let over = over(cx, &caller, one, &of).await?;
+            // Of what was to be said again meanwhile only the last is said.
+            let mut last = BTreeMap::new();
+            for about in &about {
+                let of = last.entry(about.about_id).or_insert(about.id);
+                *of = (*of).max(about.id);
+            }
+            let not = about
+                .iter()
+                .filter(|it| over.contains(&it.about_id) || last.get(&it.about_id) != Some(&it.id));
+            unseen.extend(not.map(|it| it.id));
+            about.clear();
+        }
         let mut by_kind: BTreeMap<String, Vec<About>> = BTreeMap::new();
         for about in about {
             by_kind
@@ -376,7 +416,6 @@ impl Task for Gather {
                 .or_default()
                 .push(about);
         }
-        let mut unseen = Vec::new();
         for (kind, about) in by_kind {
             let as_him = Reader::begin(cx, caller.clone(), Action::new(Self::NAME)).await?;
             let records = about.iter().map(|a| a.about_id).collect();
@@ -414,13 +453,14 @@ impl Task for Gather {
                     (say(&first.said, words, to)?, first.link.clone())
                 } else {
                     let count = serde_json::json!({"count": held.len()});
-                    let mut lines = vec![Text::words("roka.notices.gathered", count).say(words, to.clone())];
+                    let (first, rest) = if reminder.is_some() { ("roka.reminders.gathered", "roka.reminders.more") } else { ("roka.notices.gathered", "roka.notices.more") };
+                    let mut lines = vec![Text::words(first, count).say(words, to.clone())];
                     for one in held.iter().take(TOLD) {
                         lines.push(format!("- {}", say(&one.said, words, to)?));
                     }
                     if held.len() > TOLD {
                         let count = serde_json::json!({"count": held.len() - TOLD});
-                        lines.push(Text::words("roka.notices.more", count).say(words, to.clone()));
+                        lines.push(Text::words(rest, count).say(words, to.clone()));
                     }
                     (lines.join("\n"), None)
                 };

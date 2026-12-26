@@ -1,0 +1,453 @@
+//! What people are reminded of for as long as it is so ([`roka::web::Reminder`]): who made a loan does not approve it, so whoever else
+//! may is reminded of it until somebody has.
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test stops where something is not as it should be"
+)]
+
+use std::{sync::Arc, sync::Mutex, time::Duration};
+
+use futures_util::future::BoxFuture;
+use roka::{notices::Channel, prelude::*};
+use roka_testing::{Client, TestApp};
+use uuid::Uuid;
+
+use crate::stand_in::{NORTH, OFFICE, SOUTH, day, stands_in};
+
+const LOOK: Permission = Permission::new("loans.look", "See loans").in_places(&[OFFICE]);
+const WORK: Permission = Permission::new("loans.work", "Make and approve").in_places(&[OFFICE]);
+const LEAD: Permission = Permission::new("loans.lead", "Lead").in_places(&[OFFICE]);
+const NOTES: Permission = Permission::new("loans.notes", "Read the notes").in_places(&[OFFICE]);
+const BANKER: Role = Role::new("banker", "Banker", &[LOOK, WORK]);
+const BOSS: Role = Role::new("boss", "Boss", &[LOOK, LEAD, NOTES]);
+/// He might approve what he does not see.
+const BLIND: Role = Role::new("blind", "Blind", &[WORK]);
+
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Loan {
+    id: Id<Loan>,
+    owner_id: Option<Id<Account>>,
+    office_id: Uuid,
+    state: String,
+    amount: i64,
+    note: String,
+    pay_by: Option<Timestamp>,
+}
+impl Resource for Loan {
+    const NAME: &'static str = "loan";
+    const TABLE: &'static str = "through.loan";
+    fn owner() -> Option<OwnerColumn<Self>> {
+        Some(Loan::owner_id.into())
+    }
+    fn places() -> Vec<PlaceColumn<Self>> {
+        vec![OFFICE.in_column(Loan::office_id)]
+    }
+    fn visible() -> Rule<Self> {
+        may(LOOK).or(owned())
+    }
+    fn fields_seen() -> Vec<FieldRule<Self>> {
+        vec![covered(Loan::note, may(NOTES))]
+    }
+    fn operations() -> Vec<Operation<Self>> {
+        vec![approving()]
+    }
+    fn apart() -> &'static [(&'static str, &'static str)] {
+        &[(MADE, "approve")]
+    }
+}
+
+fn approving() -> Operation<Loan> {
+    Operation::new("approve", may(WORK)).when(asked(), "loan_not_asked")
+}
+fn asked() -> Rule<Loan> {
+    Loan::state.is("asked".to_owned())
+}
+
+/// For whom one is made, and what becomes of it.
+#[derive(Default, Deserialize, Schema)]
+#[serde(default)]
+struct Make {
+    owner_id: Option<Id<Account>>,
+    south: bool,
+    note: String,
+    pay_by: Option<Timestamp>,
+    fails: bool,
+}
+
+async fn make(tx: Tx, Json(input): Json<Make>) -> Result<Created<Loan>> {
+    let office: Uuid = if input.south { SOUTH } else { NORTH }.parse().unwrap();
+    tx.require(WORK, OFFICE.at(office))?;
+    let it = Loan {
+        id: tx.new_id(),
+        owner_id: input.owner_id,
+        office_id: office,
+        state: "asked".to_owned(),
+        amount: 1,
+        note: input.note,
+        pay_by: input.pay_by,
+    };
+    tx.insert(&it).await?;
+    if input.fails {
+        return Err(refuse("no_loan"));
+    }
+    Ok(Created(it))
+}
+async fn approve(tx: Tx, Path(id): Path<Id<Loan>>) -> Result<()> {
+    let mut it = tx.lock(id, approving()).await?;
+    it.state = "approved".to_owned();
+    tx.save(&mut it).await
+}
+/// Tells by hand of what people are reminded of by itself.
+async fn tell(tx: Tx) -> Result<()> {
+    tx.notify(
+        tx.account()?,
+        Notice::words("loan.waits", json!({"note": ""})),
+    )
+}
+
+fn loans() -> Module {
+    Module::new("loans")
+        .place(OFFICE)
+        .resource::<Loan>()
+        .role(BANKER)
+        .role(BOSS)
+        .role(BLIND)
+        .routes([
+            post("/api/loans", SIGNED_IN, make).refuses(&["no_loan"]),
+            post("/api/loans/{id}/approve", SIGNED_IN, approve),
+            post("/api/tell", SIGNED_IN, tell),
+        ])
+}
+fn waits() -> Reminder<Loan> {
+    Reminder::new("loan.waits", asked(), approving())
+        .with(|loan| json!({"note": loan.note}))
+        .link(|loan| format!("/loans/{}", loan.id))
+}
+const WORDS: &[(&str, &str)] = &[
+    ("loan.waits", "A loan is to be approved: {note}"),
+    ("loan.late", "Your loan is to be paid back"),
+];
+
+type Said = Mutex<Vec<(Id<Account>, String)>>;
+/// A way out that only keeps what went by it, and to whom.
+#[derive(Default)]
+struct Paper(Said);
+impl Channel for Paper {
+    fn name(&self) -> &'static str {
+        "paper"
+    }
+    fn reaches<'a>(&'a self, _: &'a Reader, _: Id<Account>) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+    fn send(&self, _: &Tx, to: Id<Account>, text: &str, _: Option<&str>) -> Result<()> {
+        self.0.lock().unwrap().push((to, text.to_owned()));
+        Ok(())
+    }
+}
+
+struct Bank {
+    app: TestApp,
+    paper: Arc<Paper>,
+}
+impl Bank {
+    async fn with(loans: Module) -> Self {
+        let paper = Arc::new(Paper::default());
+        let app = App::new("loans", "0.1.0")
+            .migrations(migrations!("through"))
+            .module(loans)
+            .channel(paper.clone())
+            .words("en", WORDS);
+        let app = TestApp::start(app, &[]).await;
+        Self { app, paper }
+    }
+    async fn person(&self, name: &str, role: &str) -> Client {
+        let who = self.app.person(name).await;
+        let account = who.account().await;
+        self.app
+            .grant(&account, role, Some(("office", NORTH)))
+            .await;
+        who
+    }
+    /// One who has it on paper too.
+    async fn on_paper(&self, name: &str, role: &str) -> Client {
+        let who = self.person(name, role).await;
+        let chosen = json!({"chosen": [{"kind": "loan.waits", "channel": "paper"}]});
+        who.put("/api/me/notices/choices", chosen).await.ok();
+        who
+    }
+    /// The rounds after so long, what went out on paper by them, and to whom.
+    async fn after(&self, minutes: i64) -> Vec<(String, String)> {
+        self.app.later(SignedDuration::from_mins(minutes));
+        self.app.rounds().await;
+        self.app.work().await;
+        let all = std::mem::take(&mut *self.paper.0.lock().unwrap());
+        let mut all: Vec<_> = all
+            .into_iter()
+            .map(|(to, text)| (to.to_string(), text))
+            .collect();
+        all.sort_unstable();
+        all
+    }
+}
+
+async fn made(by: &Client, what: Value) -> String {
+    let made = by.post("/api/loans", what).await.ok();
+    made["id"].as_str().unwrap().to_owned()
+}
+async fn approves(who: &Client, id: &str) {
+    let at = format!("/api/loans/{id}/approve");
+    who.post(&at, json!({})).await.ok();
+}
+/// What he is reminded of: the words of each.
+async fn list(who: &Client) -> Vec<String> {
+    let all = who.get("/api/me/reminders").await.ok();
+    let all = all["data"].as_array().unwrap().iter();
+    all.map(|one| one["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+fn to_be_approved(note: &str) -> String {
+    format!("A loan is to be approved: {note}")
+}
+
+#[tokio::test]
+async fn whoever_may_is_reminded_for_as_long_as_it_is_so() {
+    let bank = Bank::with(loans().reminder(waits())).await;
+    let (ann, ben) = (
+        bank.person("ann", "banker").await,
+        bank.person("ben", "banker").await,
+    );
+    let one = made(&ann, json!({})).await;
+    let shown = ben.get("/api/me/reminders").await.ok();
+    assert_eq!(shown["data"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["more"], false);
+    let its = &shown["data"][0];
+    assert_eq!(
+        (&its["kind"], &its["record_id"]),
+        (&json!("loan.waits"), &json!(one))
+    );
+    assert_eq!(its["link"], json!(format!("/loans/{one}")));
+    // Who made it does not approve it: there is nothing she could do about it.
+    assert!(list(&ann).await.is_empty());
+    approves(&ben, &one).await;
+    assert!(list(&ben).await.is_empty());
+    // What came to nothing was never so.
+    ann.post("/api/loans", json!({"fails": true}))
+        .await
+        .refused(422, "no_loan");
+    assert!(list(&ben).await.is_empty());
+}
+
+#[tokio::test]
+async fn who_takes_over_has_it_and_who_did_has_it_no_more() {
+    let bank = Bank::with(loans().reminder(waits())).await;
+    let (ben, cid, dan) = (
+        bank.person("ben", "banker").await,
+        bank.app.person("cid").await,
+        bank.app.person("dan").await,
+    );
+    let admin = bank.app.admin().await;
+    made(admin, json!({})).await;
+    assert!(list(&cid).await.is_empty());
+    let until = json!({"until": day(&bank.app, 1)});
+    stands_in(&ben, &cid, &["banker"], until).await;
+    assert_eq!(list(&cid).await.len(), 1);
+    bank.app.revoke(&ben.account().await, "banker").await;
+    let north = Some(("office", NORTH));
+    bank.app.grant(&dan.account().await, "banker", north).await;
+    assert!(list(&ben).await.is_empty() && list(&cid).await.is_empty());
+    assert_eq!(list(&dan).await.len(), 1);
+}
+
+#[tokio::test]
+async fn nothing_shows_through_of_what_he_does_not_see() {
+    let bank = Bank::with(loans().reminder(waits())).await;
+    let (ben, blind) = (
+        bank.on_paper("ben", "banker").await,
+        bank.on_paper("blind", "blind").await,
+    );
+    let admin = bank.app.admin().await;
+    made(admin, json!({"south": true, "note": "of the south"})).await;
+    made(admin, json!({"note": "a secret"})).await;
+    let his = list(&ben).await;
+    assert!(his.len() == 1 && !his[0].contains("secret"), "{his:?}");
+    assert!(list(&blind).await.is_empty());
+    let out = bank.after(1).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0], (ben.account().await, his[0].clone()));
+}
+
+#[tokio::test]
+async fn time_alone_brings_it_and_his_own_is_his() {
+    let late = Reminder::new("loan.late", Loan::pay_by.has_passed(), owned());
+    let bank = Bank::with(loans().reminder(late)).await;
+    let (ann, ben) = (bank.app.person("ann").await, bank.app.person("ben").await);
+    let admin = bank.app.admin().await;
+    let due = json!({"owner_id": ann.account().await, "pay_by": day(&bank.app, 1)});
+    made(admin, due).await;
+    assert!(list(&ann).await.is_empty());
+    bank.app.later(SignedDuration::from_hours(25));
+    assert_eq!(list(&ann).await, ["Your loan is to be paid back"]);
+    assert!(list(&ben).await.is_empty());
+}
+
+#[tokio::test]
+async fn outside_it_is_said_once_and_again_only_after_so_long() {
+    let daily = waits().again(Length::Time(SignedDuration::from_hours(24)));
+    let bank = Bank::with(loans().reminder(daily)).await;
+    let (ann, ben, cid) = (
+        bank.on_paper("ann", "banker").await,
+        bank.on_paper("ben", "banker").await,
+        bank.person("cid", "banker").await,
+    );
+    let one = made(&ann, json!({})).await;
+    let out = bank.after(1).await;
+    assert_eq!(out.len(), 1, "ann made it, and cid wants no paper: {out:?}");
+    assert_eq!(out[0].0, ben.account().await);
+    assert!(bank.after(1).await.is_empty() && bank.after(60).await.is_empty());
+    // It stands in his list, and is no notice beside that.
+    assert_eq!(list(&ben).await.len(), 1);
+    assert_eq!(ben.get("/api/me/notices").await.ok()["unread"], 0);
+    // Several go together, and not more than twenty are told one by one.
+    for _ in 0..21 {
+        made(&ann, json!({})).await;
+    }
+    let out = bank.after(1).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    let said = &out[0].1;
+    assert!(
+        said.starts_with("21 of the same kind wait for you:")
+            && said.ends_with("and 1 more, in your list"),
+        "{said}"
+    );
+    // A day after it was said, the first again, unless it is done.
+    approves(&cid, &one).await;
+    assert!(bank.after(23 * 60).await.is_empty());
+    let out = bank.after(60).await;
+    assert!(out.len() == 1 && out[0].1.starts_with("21 of"), "{out:?}");
+}
+
+#[tokio::test]
+async fn what_nobody_did_for_long_others_are_reminded_of_too() {
+    let raised = waits().after(Length::Time(SignedDuration::from_hours(48)), may(LEAD));
+    let bank = Bank::with(loans().reminder(raised)).await;
+    let (ann, ben, eve) = (
+        bank.person("ann", "banker").await,
+        bank.on_paper("ben", "banker").await,
+        bank.on_paper("eve", "boss").await,
+    );
+    let one = made(&ann, json!({"note": "for a roof"})).await;
+    assert_eq!(bank.after(1).await.len(), 1);
+    assert!(bank.after(47 * 60).await.is_empty() && list(&eve).await.is_empty());
+    let out = bank.after(60).await;
+    assert_eq!(out, [(eve.account().await, to_be_approved("for a roof"))]);
+    assert_eq!((list(&eve).await.len(), list(&ben).await.len()), (1, 1));
+    assert!(bank.after(60).await.is_empty());
+    approves(&ben, &one).await;
+    assert!(list(&eve).await.is_empty());
+}
+
+#[tokio::test]
+async fn others_are_told_too_and_the_first_miss_nothing_by_it() {
+    let hours = |n| Length::Time(SignedDuration::from_hours(n));
+    let raised = waits().again(hours(24)).after(hours(48), may(LEAD));
+    let bank = Bank::with(loans().reminder(raised)).await;
+    let (ann, ben, eve) = (
+        bank.person("ann", "banker").await,
+        bank.on_paper("ben", "banker").await,
+        bank.on_paper("eve", "boss").await,
+    );
+    made(&ann, json!({})).await;
+    let mut both = [ben.account().await, eve.account().await];
+    both.sort_unstable();
+    let to = |out: Vec<(String, String)>| out.into_iter().map(|(to, _)| to).collect::<Vec<_>>();
+    assert_eq!(to(bank.after(1).await), [ben.account().await]);
+    // The round comes a little late.
+    assert_eq!(to(bank.after(24 * 60 + 1).await), [ben.account().await]);
+    assert_eq!(to(bank.after(24 * 60 - 1).await), both);
+    assert!(bank.after(23 * 60).await.is_empty());
+    assert_eq!(to(bank.after(60).await), both);
+}
+
+#[tokio::test]
+async fn what_was_done_at_night_is_not_told_in_the_morning_and_the_rest_once() {
+    let hourly = waits().again(Length::Time(SignedDuration::from_hours(1)));
+    let bank = Bank::with(loans().reminder(hourly)).await;
+    let (ann, ben, cid) = (
+        bank.person("ann", "banker").await,
+        bank.on_paper("ben", "banker").await,
+        bank.person("cid", "banker").await,
+    );
+    // The clock stands at 09:00 UTC.
+    let quiet = json!({"starts": "08:00", "ends": "14:00", "zone": "UTC"});
+    ben.put("/api/me/notices/quiet", quiet).await.ok();
+    let one = made(&ann, json!({})).await;
+    made(&ann, json!({})).await;
+    for _ in 0..4 {
+        assert!(bank.after(61).await.is_empty());
+    }
+    approves(&cid, &one).await;
+    let out = bank.after(60).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(out[0].1.starts_with("A loan is to be approved"), "{out:?}");
+}
+
+#[tokio::test]
+async fn the_list_follows_while_it_is_open() {
+    let bank = Bank::with(loans().reminder(waits())).await;
+    let (ann, ben) = (
+        bank.person("ann", "banker").await,
+        bank.person("ben", "banker").await,
+    );
+    let mut open = ben.live("/api/me/reminders").await;
+    let mut many = async |n: usize| {
+        let soon = Duration::from_secs(5);
+        while open.next(soon).await.unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .len()
+            != n
+        {}
+    };
+    many(0).await;
+    let one = made(&ann, json!({})).await;
+    many(1).await;
+    approves(&ben, &one).await;
+    many(0).await;
+}
+
+#[tokio::test]
+async fn it_is_told_by_itself_alone() {
+    let bank = Bank::with(loans().reminder(waits())).await;
+    let ann = bank.app.person("ann").await;
+    assert_eq!(ann.post("/api/tell", json!({})).await.status, 500);
+}
+
+#[tokio::test]
+#[should_panic(expected = "the reminder loan.waits: its condition asks who is calling")]
+async fn a_condition_that_asks_who_is_calling_does_not_start() {
+    let one = Reminder::new("loan.waits", asked().and(owned()), approving());
+    Bank::with(loans().reminder(one)).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the reminder loan.waits: its condition asks who is calling")]
+async fn nor_does_one_that_asks_that_it_is_not_his() {
+    let one = Reminder::new("loan.waits", asked().and(not(owned())), approving());
+    Bank::with(loans().reminder(one)).await;
+}
+
+#[tokio::test]
+#[should_panic(
+    expected = "the reminder loan.waits: it is for whom a rule lets that asks for no permission"
+)]
+async fn one_for_nobody_in_particular_does_not_start() {
+    let one = Reminder::new("loan.waits", asked(), anyone());
+    Bank::with(loans().reminder(one)).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "nothing is said of what these remind of: loan.unsaid")]
+async fn one_without_words_does_not_start() {
+    let one = Reminder::new("loan.unsaid", asked(), approving());
+    Bank::with(loans().reminder(one)).await;
+}

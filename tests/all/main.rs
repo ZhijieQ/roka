@@ -6,6 +6,7 @@
 use roka_hack as _;
 
 mod along;
+mod apart;
 mod batches;
 mod brokers;
 mod by_which;
@@ -51,6 +52,7 @@ mod pictured;
 mod programs;
 mod queue;
 mod readings;
+mod reminded;
 mod said;
 mod sealed;
 mod seeds;

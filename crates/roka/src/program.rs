@@ -327,6 +327,7 @@ impl Program {
             shareable,
             rounds,
             notices,
+            reminders,
             topics,
         } = Gathered::of(&mut modules, &notice_defaults, &usual)?;
         let glanced: Vec<_> = glances.iter().map(|g| (g.name(), g.access())).collect();
@@ -340,6 +341,8 @@ impl Program {
         let notices = Arc::new(notices);
         shared.add(Arc::new(topics));
         shared.add(notices.clone());
+        let reminders = Arc::new(reminders);
+        shared.add(reminders.clone());
         shared.add(queue.clone());
         let deadlines = Arc::new(deadlines);
         shared.add(deadlines.clone());
@@ -360,6 +363,13 @@ impl Program {
         shared.add(Arc::new(roka_core::WorkDays::default()));
 
         let words = words_of(name, &settings, language, texts)?;
+        let unsaid = reminders.0.iter().filter(|one| !words.knows_key(one.name));
+        let unsaid: Vec<_> = unsaid.map(|one| one.name).collect();
+        ensure!(
+            unsaid.is_empty(),
+            "nothing is said of what these remind of: {} (App::words)",
+            unsaid.join(", ")
+        );
         let wordless = wordless(&notices, &words);
         ensure!(wordless.is_empty(), "{}", wordless.join("\n"));
         let accounts = Arc::new(

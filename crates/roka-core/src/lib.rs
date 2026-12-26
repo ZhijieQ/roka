@@ -92,7 +92,7 @@ pub use run::{Action, Done, IfMatch, Weighed};
 pub use secret::{HIDDEN, SEALED, secret_of};
 pub use secret::{Secret, hide};
 pub use told::{Code, Tells, Told, WhyNot};
-pub use tx::{Key, Reader, Together, Topics, Tx, Unchecked};
+pub use tx::{Key, MADE, Reader, SAME, Together, Topics, Tx, Unchecked};
 pub use when::When;
 pub use whenever::{Watched, Whenever};
 pub use which::Which;
