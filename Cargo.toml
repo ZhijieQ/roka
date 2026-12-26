@@ -119,5 +119,7 @@ debug = false
 lto = "thin"
 # Each crate in one piece: a fifth smaller, and faster, for some more memory while it is built.
 codegen-units = 1
+# A number that grows too large stops the request, here as in the tests: otherwise it would go round to a wrong one without a word.
+overflow-checks = true
 # The names of its functions, to read profiles and crashes by; a bundle goes out without them (deploy/bundle).
 debug = "line-tables-only"
