@@ -374,7 +374,7 @@ async fn it_costs_no_trip_and_comes_with_every_answer() {
     // From long ago: where nothing was done since, there is nothing to look for.
     let long_ago = "/api/changes?kinds=claim&after=3:00000000-0000-0000-0000-000000000000";
     let (from_then, next) = costs(long_ago).await;
-    assert_eq!((from_now, from_then), (2, 4));
+    assert_eq!((from_now, from_then), (2, 3));
     assert_eq!(
         (&first["sight"], &next["sight"]),
         (&me["sight"], &me["sight"])

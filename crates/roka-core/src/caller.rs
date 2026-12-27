@@ -85,6 +85,11 @@ pub struct Caller {
     pub former: bool,
     /// The account is shut or closed, though what it holds is still known: nothing is done in its name.
     pub shut: bool,
+    /// It is the account of a guest: he reaches the addresses that are for guests, and is nobody everywhere else.
+    pub guest: bool,
+    /// The session is that of the person this guest is paired with, who went on as the guest: what is done to how one signs in is not
+    /// done here, where nobody showed that he is the guest.
+    pub switched: bool,
 }
 
 fn over_everything() -> Arc<Reach> {
@@ -121,6 +126,14 @@ impl Caller {
             return Ok(());
         }
         Err(Refusal::confirmation_required().into())
+    }
+
+    /// Refuses who went on as the guest he is paired with: what changes how the guest signs in is for who signed in as him.
+    pub fn is_here_himself(&self) -> Result<()> {
+        if self.switched {
+            return Err(Refusal::not_allowed("switched", "").into());
+        }
+        Ok(())
     }
 
     pub fn is_system(&self) -> bool {
@@ -225,6 +238,16 @@ pub trait Callers: Send + Sync {
         kind: &'a str,
         records: &'a [Uuid],
     ) -> futures_util::future::BoxFuture<'a, crate::Result<Vec<Caller>>>;
+
+    /// SQL that nobody holds this permission over the record that stands there ([`crate::ReachedBy`]; none: over anything at all), but those
+    /// who are left out, each with what stands before the columns of the record that says so: the administrator, who holds all, is as nobody.
+    fn nobody_holds(
+        &self,
+        permission: crate::Permission,
+        over: Option<&crate::ReachedBy>,
+        but: &[(String, crate::NotHe)],
+        asked: &mut crate::Asked<'_>,
+    ) -> String;
 
     /// When next after `since`, if at all, something begins or ends by the clock of what he holds: nobody tells of that.
     fn changes_at<'a>(

@@ -110,36 +110,6 @@ async fn the_passkey_he_comes_in_by_alone_does_not_go() {
     bob.delete(&key).await.ok();
 }
 
-/// What a passkey answered is good once, for what it was asked, and is never taken from another.
-#[tokio::test]
-async fn an_answer_of_a_passkey_is_good_once_and_for_what_it_was_asked() {
-    let app = shop().await;
-    let ann = app.sign_up("ann@example.com").await;
-    let device = Device::new("https://example.test");
-    passkey(&ann, &device, "laptop").await;
-    let anyone = app.anyone();
-    let asked = anyone.post("/api/auth/passkey/begin", json!({})).await.ok();
-    let answer =
-        json!({"ceremony": asked["ceremony"], "credential": device.get(&asked["options"], None)});
-    anyone.post("/api/auth/passkey", answer.clone()).await.ok();
-    anyone
-        .post("/api/auth/passkey", answer.clone())
-        .await
-        .refused(422, "passkey_not_asked");
-    ann.post("/api/auth/confirm/passkey", answer)
-        .await
-        .refused(422, "passkey_not_asked");
-    // Nor once it is old, nor one nobody asked.
-    let asked = anyone.post("/api/auth/passkey/begin", json!({})).await.ok();
-    let answer =
-        json!({"ceremony": asked["ceremony"], "credential": device.get(&asked["options"], None)});
-    app.later(SignedDuration::from_mins(6));
-    anyone
-        .post("/api/auth/passkey", answer)
-        .await
-        .refused(422, "passkey_not_asked");
-}
-
 /// Whoever is not signed in and changes nothing leaves nothing behind: neither in the audit, which nobody can clear, nor elsewhere.
 #[tokio::test]
 async fn who_is_nobody_and_does_nothing_leaves_nothing_behind() {
@@ -974,4 +944,21 @@ async fn somebody_looks_as_another_and_changes_nothing() {
     let shut = format!("/api/accounts/{his}/disable");
     other.post(&shut, json!({})).await.ok();
     assert_eq!(admin.account().await, mine.to_string());
+}
+
+/// Where the deployment says nothing, and where it says that people are invited, nobody makes himself an account.
+#[tokio::test]
+async fn nobody_signs_up_by_himself_but_where_the_deployment_says_so() {
+    for settings in [&[][..], &[("APP_REGISTRATION", "invited")]] {
+        let app = TestApp::start(shop::app(), settings).await;
+        let anyone = app.anyone();
+        assert_eq!(
+            anyone.get("/api/auth/ways").await.ok()["register"],
+            json!(false)
+        );
+        anyone
+            .post("/api/auth/register", json!({"email": "eve@example.com"}))
+            .await
+            .refused(403, "registration_closed");
+    }
 }

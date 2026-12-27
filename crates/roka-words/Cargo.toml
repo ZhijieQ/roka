@@ -16,3 +16,4 @@ roka-core.workspace = true
 roka-values.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true

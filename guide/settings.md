@@ -1,26 +1,4 @@
-# Settings: of the deployment, and while it runs
-
-## Of the deployment
-
-```rust
-pub const SUPPORT_MAIL: EnvSetting = EnvSetting::new("SHOP_SUPPORT_MAIL", "Where customers write to").optional();
-
-let mail = tx.env(&SUPPORT_MAIL)?;           // an Option<String>; a context and a Job have it too
-```
-
-`App::setting(SUPPORT_MAIL)` puts it in: it is read, checked and shown by `env` with Roka's. Without `.optional()` the system does not start where it is
-not set. `.secret()` is never shown.
-
-Each can come from a file: the same name with `_FILE` after it says which (`/run/secrets/mail`), and what stands in it is read. Set both ways, it does not start.
-
-Roka's own, with what each is when it is left out, are all told by `env`. Those one looks for first:
-
-| To | Set |
-| --- | --- |
-| let each ask faster, or work on more requests at once | `APP_RATE`, `APP_BURST`; `APP_MAX_REQUESTS`, `APP_BUSY_WAIT`. Each instance counts for itself |
-| say what an instance does | `APP_DOES`: `requests`, `rounds`, and how many tasks of each lane at once: `io=8`, `memory=1`, `cpu=4`, `heavy=2` |
-| sign in elsewhere, by a link, by a code | `APP_OIDC` and what it names; `APP_MAIL_SIGN_IN`; `APP_TEXT_SIGN_IN`, with a channel that `texts()` |
-| keep files in a bucket, share a cache, talk by Kafka or RabbitMQ | `APP_FILES`, `APP_CACHE_URL`, `APP_STREAMS_URL`: the last two with the feature `redis`, `kafka` or `rabbitmq` |
+# Settings that are changed while it runs, and the calendar of who works
 
 ## While it runs
 
@@ -30,17 +8,24 @@ pub const MOST_ITEMS: Setting<i32> = Setting::new("orders.most_items", "Most ite
 
 - The module says `.setting(&MOST_ITEMS)`, or reading it is an error; code reads `tx.setting(&MOST_ITEMS, Some(STORE.at(store))).await?`, with `None` for everything.
 - `.least`, `.most` are told to whoever sets it; `.fits(|value| …)` is not, so say in its text what fits.
+- `.for_all()`: one for the whole system; no place has its own, and who tries is told `setting_is_for_all`. Say it of each that you only read with `None`: what is set for a place would count for nothing.
 - One amount for each currency: `Setting<Each>`, read by `tx.setting_in(&setting, place, &money)`.
+- `Module::settings_by`, with a permission: whoever holds it changes all the settings of the module, where he holds it, and `settings.manage` no longer does. Without it they are for `settings.manage`.
+  Do not give it to a role that a setting is there to hold back.
+- `.in_group(SettingGroup::new("name", "Title"))`: under which head it is shown; settings of several modules may stand under one. `OLD_DATA` is that of when what is old is put aside.
+- `GET /api/settings` gives who asks those he may change somewhere, with what is set there and what counts there where nothing is; `GET /api/settings/{name}/changes` who changed it from what to what,
+  out of the audit. The written client has them all as `settings`, for a page to know without asking which module has any.
 - `App::usual(&setting, value)` gives a setting of somebody else another usual value in this system.
 
-## What the system itself has
+## By the calendar of who works
 
-- `App::share(it)` keeps one of a type; `tx.shared::<T>()` gets it. One made of settings, or that takes a while: `App::share_made(|with| async move { … })`, with
-  `with.setting(&KEY)` and `with.shared::<T>()`; where it fails the program does not start.
-- `App::command(roka::Command { usage, about, run })` adds a command.
-- `App::language("de")` is the language where nobody says one.
+| Asked | By |
+| --- | --- |
+| whether a day is worked; the nth working day after one | `db.is_working(day, place)`, `db.working_days_after(day, n, place)` |
+| how many days are worked from one to another, both counted | `db.calendar(place)` once, then `days(first, last)` |
+| the moment so much work was done since another | `db.working_hours_after(moment, SignedDuration::from_hours(4), place)`: nights, days off and pauses at noon do not count |
+| more than one thing, or many | `db.calendar(place)` once, then `works`, `after`, `days_after` (the same time so many working days on), `hours_after`, and back from a moment `before`, `days_before` (when to remind of what ends then), `hours_before`; `worked_between`, `is_open`, `there` (day and time by the clock there), `zone` |
 
-## Calls to addresses people type
-
-`cx.shared::<roka::calls::Outgoing>()?`: `.check(address)` when it is typed, `.send(Request::post(address, body))` to call it (`roka::calls::Request`), with
-`.header`, `.within`, `.most`. It reaches no inner network; tests let their own machine through by `APP_OUTGOING_ALLOW`.
+`place` is `Some(SITE.at(id))`, or `None` for what counts for all. The people who run the system set the week (`work_days.week`), the hours (`work_days.hours`) and
+single days (`PUT /api/work-days/{day}`, half a day by its own `hours`), for all or for a place; a place without its own has those of the nearest it is within. By which clock the places of a
+kind go is SQL on the module: `.place_zone(SITE, "SELECT time_zone FROM site WHERE id = $1")`; where that gives nothing, `APP_TIME_ZONE`.

@@ -58,6 +58,8 @@ pub struct Kind {
     pub table: &'static str,
     /// Another look at the rows of another kind ([`Resource::SHOWN_ONLY`]).
     pub shown_only: bool,
+    /// Guests have the files of those they see ([`Resource::FOR_GUESTS`]).
+    pub for_guests: bool,
     /// Its fields that hold the id of another record.
     pub points: fn() -> &'static [Pointer],
     /// Its fields, as the code names them.
@@ -69,9 +71,9 @@ pub struct Kind {
     pub which: fn(Reader, Vec<Uuid>) -> BoxFuture<'static, Result<Vec<Uuid>>>,
     /// Which of these others see one, in their order ([`Reader::lets_each`]).
     pub seen_by_each: fn(Reader, Uuid, Vec<crate::Caller>) -> BoxFuture<'static, Result<Vec<bool>>>,
-    /// Which of these that are gone he would have seen, by what the audit kept of them, in one statement: field by field as each was,
-    /// its id with them (`{"id": "…", "status": "paid"}`). What the audit does not keep is as if it were empty, so a rule that
-    /// needs it says no.
+    /// Which of these he would have seen as they were, by what the audit kept of them, in one statement: field by field as each was,
+    /// its id with them (`{"id": "…", "status": "paid"}`). What is not said is as it is now; of one that is gone it is as if it were
+    /// empty, so a rule that needs it says no.
     pub saw: fn(Reader, Vec<serde_json::Value>) -> BoxFuture<'static, Result<Vec<Uuid>>>,
     /// Where it keeps something sealed, for the keys.
     pub sealed: fn() -> Vec<roka_guard::Place>,
@@ -95,6 +97,8 @@ pub struct Kind {
     pub labelled: bool,
     /// SQL of what those of these are called that the caller sees: `(id, label)`.
     pub(crate) labels: fn(&Reader, Vec<Uuid>, &mut crate::Params) -> String,
+    /// SQL of what these are called, whoever asks: `(id, label)` ([`Reader::called`]).
+    pub(crate) called: fn(Vec<Uuid>, &mut crate::Params) -> String,
     /// SQL of whether he sees the one this column names.
     pub(crate) seen_at: fn(&Reader, &str, &mut crate::Params) -> String,
     /// The columns its rule finds rows by (table, column), of other tables and of its own: each wants an index ([`crate::through`],
@@ -105,7 +109,8 @@ pub struct Kind {
     pub seen_by: fn() -> (BTreeSet<&'static str>, BTreeSet<&'static str>),
     pub history_by: fn() -> Option<(BTreeSet<&'static str>, BTreeSet<&'static str>)>,
     /// What was done to one, for whom its kind lets see it ([`Resource::history`]).
-    pub history: fn(Reader, Uuid, Option<Uuid>) -> BoxFuture<'static, Result<crate::History>>,
+    pub history:
+        fn(Reader, Uuid, crate::PartOfHistory) -> BoxFuture<'static, Result<crate::History>>,
     /// What is wrong with how its rule was made ([`crate::Rule::broken`]), or with its operations: the program does not start with it.
     pub broken: fn() -> Option<String>,
 }
@@ -123,6 +128,7 @@ impl Kind {
             type_name: type_name::<T>(),
             table: T::TABLE,
             shown_only: T::SHOWN_ONLY,
+            for_guests: T::FOR_GUESTS,
             points: T::points,
             fields: || T::fields().iter().map(|(name, _)| *name).collect(),
             kept: || {
@@ -165,16 +171,25 @@ impl Kind {
             visible: |db, prefix, params| db.rule_at(&T::visible(), prefix, params),
             labelled: T::label().is_some(),
             labels: crate::label::asked::<T>,
+            called: crate::label::plainly::<T>,
             seen_at: crate::label::seen_at::<T>,
             searched: || T::visible().wants(),
             seen_by: || T::visible().names(),
             history_by: || T::history().map(|who| who.names()),
-            history: |db, id, after| {
-                Box::pin(async move { db.history_of::<T>(Id::new(id), after).await })
+            history: |db, id, asked| {
+                Box::pin(async move { db.history_of::<T>(Id::new(id), asked).await })
             },
             broken: || {
-                let rule = T::visible().broken().map(str::to_owned);
-                rule.or_else(crate::operation::wrong::<T>)
+                let visible = T::visible();
+                let rule = visible.broken().map(str::to_owned);
+                let apart = || {
+                    let (column, word) = T::AMONG?;
+                    (!visible.held().contains(&column)).then(|| {
+                        format!("its table has other kinds too: visible() has to say that its {column} is {word}")
+                    })
+                };
+                rule.or_else(apart)
+                    .or_else(crate::operation::wrong::<T>)
                     .or_else(crate::label::wrong::<T>)
             },
         }
@@ -236,13 +251,42 @@ impl PartKind {
 }
 
 /// What points to records of any kind by its name and their id, where no foreign key can: it goes when they do, whichever way
-/// that is ([`crate::Tx::delete`], [`crate::let_old_go`]).
+/// that is ([`crate::Tx::delete`]).
 #[derive(Clone, Copy)]
 pub struct Along {
     /// What the statement is called where it is measured.
     pub name: &'static str,
     /// Given the kind (`$1`) and the ids (`$2`, `uuid[]`), sent with the commit.
     pub sql: &'static str,
+}
+
+/// Records of a kind of their own that are nothing without the record of another kind which one of their fields names: the words written
+/// under an order. They go when it does, whichever way that is, and with them what goes with them; of each it is in the audit that it is
+/// gone, and not what it said. Which kinds go with one, and where they lie, is asked of [`Kinds::with`]: by whoever takes all there is of a record.
+#[derive(Clone, Copy)]
+pub struct GoesWith {
+    pub kind: &'static str,
+    pub table: &'static str,
+    /// The field that names the record it goes with.
+    pub by: &'static str,
+    /// The column that says which rows of the table are of this kind, and what it says of them ([`Resource::AMONG`]).
+    pub among: Option<(&'static str, &'static str)>,
+    /// The kind of that record.
+    pub of: &'static str,
+    pub(crate) go: fn(crate::Tx, &'static str, Vec<Uuid>) -> BoxFuture<'static, Result<()>>,
+}
+
+impl GoesWith {
+    pub fn by<T: Resource, V: crate::Points>(column: crate::Column<T, V>) -> Self {
+        Self {
+            kind: T::NAME,
+            table: T::TABLE,
+            by: column.name,
+            among: T::AMONG,
+            of: <V::To as Resource>::NAME,
+            go: |tx, by, ids| Box::pin(async move { tx.gone_with::<T>(by, ids).await }),
+        }
+    }
 }
 
 /// What belongs to the one record that names it in a field, and to no other: a file. It becomes that record's when the field is
@@ -278,6 +322,11 @@ pub struct Kinds {
     all: HashMap<&'static str, Kind>,
     parts: Vec<PartKind>,
     along: Vec<Along>,
+    with: Vec<GoesWith>,
+    warm: Vec<crate::GoesWarm>,
+    /// The tables of which some rows may be old.
+    warm_tables: std::sync::OnceLock<std::collections::HashSet<String>>,
+    keeps_hot: Vec<&'static str>,
     belongs: Option<Belonging>,
     /// What goes on by itself the moment something holds of a record, in the order it was said.
     pub(crate) whenever: Vec<crate::Watched>,
@@ -302,6 +351,69 @@ impl Kinds {
     }
     pub fn add_along(&mut self, along: Along) {
         self.along.push(along);
+    }
+    pub fn add_with(&mut self, it: GoesWith) {
+        self.with.push(it);
+    }
+    pub fn add_warm(&mut self, it: crate::GoesWarm) {
+        self.warm.push(it);
+    }
+    /// SQL of what waits for a record, whatever its kind: for as long as there is a row (`FROM … WHERE record_id = {id}`) it is not
+    /// put aside.
+    pub fn add_keeps_hot(&mut self, sql: &'static str) {
+        self.keeps_hot.push(sql);
+    }
+    pub(crate) fn keeping_hot(&self) -> impl Iterator<Item = &'static str> {
+        self.keeps_hot.iter().copied()
+    }
+    /// The kinds of which what is old is put aside.
+    pub fn warm(&self) -> impl Iterator<Item = &crate::GoesWarm> {
+        self.warm.iter()
+    }
+    pub(crate) fn may_be_old(&self, table: &str) -> bool {
+        !self.warm.is_empty()
+            && self
+                .warm_tables
+                .get_or_init(|| self.warm_links().into_iter().map(|one| one.table).collect())
+                .contains(table)
+    }
+    /// The kinds of records that go with one of this kind.
+    pub fn with(&self, kind: &str) -> impl Iterator<Item = &GoesWith> {
+        self.with.iter().filter(move |one| one.of == kind)
+    }
+    /// All that go with another.
+    pub fn all_with(&self) -> impl Iterator<Item = &GoesWith> {
+        self.with.iter()
+    }
+    /// What is wrong with what goes with what: of a kind there is not, or in a circle.
+    pub fn wrong_with(&self) -> Option<String> {
+        for one in &self.with {
+            if let Some(no) = [one.kind, one.of]
+                .into_iter()
+                .find(|name| self.get(name).is_none())
+            {
+                return Some(format!(
+                    "{} goes with {}, and {no} is no kind of record known here (Module::resource)",
+                    one.kind, one.of
+                ));
+            }
+            let mut way = vec![one.kind];
+            let mut next = vec![one.of];
+            while let Some(of) = next.pop() {
+                if of == one.kind {
+                    return Some(format!(
+                        "{} goes with itself: {of}, {}",
+                        one.kind,
+                        way.join(", ")
+                    ));
+                }
+                if !way.contains(&of) {
+                    way.push(of);
+                    next.extend(self.with.iter().filter(|w| w.kind == of).map(|w| w.of));
+                }
+            }
+        }
+        None
     }
     pub fn set_belonging(&mut self, it: Belonging) {
         self.belongs = Some(it);

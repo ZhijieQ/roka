@@ -33,8 +33,8 @@ async fn it_is_done_once_by_the_interface_and_each_signs_in_afterwards() {
         app.sql::<String>(sql, &[&his, &now]).await,
         [
             "accounts.login 1",
-            "orders.post_orders 24",
-            "orders.post_orders_id_cancel 4"
+            "orders.order.cancel 4",
+            "orders.post_orders 24"
         ]
     );
     // Nobody is signed in by it any more but he.

@@ -3,22 +3,45 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use roka_core::{
-    __private::{ABOUT, AMOUNT, is_nullable},
-    Access, Code, Schema as _, WhyNot,
+    __private::{ABOUT, AMOUNT, IN, is_nullable},
+    Access, By, Code, Did, Kinds, Money, Old, OldInList, Quantity, Schema as _, WhyNot,
 };
 use serde_json::{Map, Value, json};
 
-use crate::{codes::GENERAL, endpoint::Endpoint};
+use crate::{
+    codes::{GENERAL, of_kinds},
+    endpoint::Endpoint,
+};
 
-/// The description of these routes, and of the addresses plain axum routers describe themselves.
-pub fn openapi(
+/// Of what an answer holds: each field is a module's, whose name it begins with.
+pub const OF_MODULES: &str = "x-of-modules";
+/// What stands beside the fields of any record, or in them: described whether or not a route says it yet.
+pub const COMMON: [&str; 6] = ["ByWhich", "Did", "Money", "Old", "OldInList", "Quantity"];
+
+/// The description of these routes, and of the addresses plain axum routers describe themselves. The types of these modules go by the
+/// name of the module, whoever else has one of that name: `orders.Line`.
+pub(crate) fn openapi(
     title: &str,
     version: &str,
     endpoints: &[Arc<Endpoint>],
     described: &[(&str, Value)],
+    modules: &[&str],
+    kinds: &Kinds,
 ) -> Value {
     let mut schemas = Map::new();
     schemas.insert("Problem".to_owned(), problem());
+    for mut one in [
+        By::schema(),
+        Did::schema(),
+        Money::schema(),
+        Old::schema(),
+        OldInList::schema(),
+        Quantity::schema(),
+    ] {
+        if of_kinds(&mut one, kinds).is_ok() {
+            named(open(one), &mut schemas, "", modules);
+        }
+    }
     // What goes on by itself may follow from any that changes something.
     let goes_on: Vec<_> = endpoints.iter().flat_map(|one| &one.goes_on).collect();
     let any = goes_on
@@ -27,7 +50,7 @@ pub fn openapi(
         .chain(GENERAL.iter().copied());
     let any: BTreeSet<_> = any.collect();
     let mut any = json!({"type": "string", "description": "What any address may be refused with.", "enum": any});
-    if let Some(values) = values(goes_on, &mut schemas) {
+    if let Some(values) = values(goes_on, &mut schemas, modules) {
         any["x-values"] = values;
     }
     schemas.insert("AnyCode".to_owned(), any);
@@ -39,7 +62,7 @@ pub fn openapi(
         }
     };
     for endpoint in endpoints {
-        let operation = operation(endpoint, &mut schemas);
+        let operation = operation(endpoint, &mut schemas, modules);
         put(endpoint.method.as_str(), &endpoint.path, operation);
     }
     for (at, operation) in described {
@@ -60,14 +83,36 @@ pub fn openapi(
     })
 }
 
-fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>) -> Value {
+/// Which types of these routes have the name of another of the same module that is not the same: whoever reads the description would not know one from the
+/// other, and a client made of it does not have them both.
+pub(crate) fn called_the_same(endpoints: &[Arc<Endpoint>], modules: &[&str]) -> Vec<String> {
+    let (mut schemas, mut wrong) = (Map::new(), Vec::new());
+    for endpoint in endpoints {
+        let before: BTreeSet<String> = schemas.keys().cloned().collect();
+        operation(endpoint, &mut schemas, modules);
+        for (name, schema) in &schemas {
+            let title = schema.get("title").and_then(Value::as_str).unwrap_or(name);
+            let said = name.rsplit('.').next().unwrap_or(name);
+            let its_own = said == title || said.strip_suffix("Input") == Some(title);
+            if !its_own && !before.contains(name) {
+                wrong.push(format!(
+                    "{}: there is another type called {title}, which is not the same: #[schema(name = \"…\")] gives one of them a name of its own",
+                    endpoint.at()
+                ));
+            }
+        }
+    }
+    wrong
+}
+
+fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>, modules: &[&str]) -> Value {
     let name: &str = &endpoint.action.name;
     let module = name.split('.').next().unwrap_or_default();
     let mut problem = reference("Problem");
     if !endpoint.options.refuses.is_empty() {
         let codes: Vec<_> = endpoint.options.refuses.iter().map(Code::name).collect();
         let mut own = json!({"enum": codes});
-        if let Some(values) = values(&endpoint.options.refuses, schemas) {
+        if let Some(values) = values(&endpoint.options.refuses, schemas, modules) {
             own["x-values"] = values;
         }
         problem = json!({"allOf": [problem, {"properties": {"code": {"anyOf": [reference("AnyCode"), own]}}}]});
@@ -75,7 +120,7 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>) -> Value {
     let problem = json!({"description": "It came to nothing.", "content": {"application/problem+json": {"schema": problem}}});
     let mut answer = json!({"description": if endpoint.answer.is_some() { "Done." } else { "Done; nothing to say." }});
     if let Some(schema) = &endpoint.answer {
-        let schema = named(open(schema.clone()), schemas, "");
+        let schema = named(open(schema.clone()), schemas, "", modules);
         answer["content"] = json!({"application/json": {"schema": schema.clone()}});
         if endpoint.described.exported {
             answer["content"]["text/csv"] = json!({"schema": {"type": "string"}, "description": "All of them, as a file for a spreadsheet."});
@@ -123,13 +168,16 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>) -> Value {
         all["parameters"] = parameters.into();
     }
     if let Some(body) = &endpoint.described.body {
-        let schema = named(body.clone(), schemas, "Input");
+        let schema = named(body.clone(), schemas, "Input", modules);
         let kind = if body.get("format") == Some(&json!("binary")) {
             "application/octet-stream"
         } else {
             "application/json"
         };
         all["requestBody"] = json!({"required": true, "content": {kind: {"schema": schema}}});
+    }
+    if endpoint.options.for_guests {
+        all["x-for-guests"] = true.into();
     }
     let signed_in = json!([{"session": []}, {"key": []}]);
     match endpoint.action.access {
@@ -153,9 +201,10 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>) -> Value {
 fn values<'a>(
     codes: impl IntoIterator<Item = &'a Code>,
     schemas: &mut Map<String, Value>,
+    modules: &[&str],
 ) -> Option<Value> {
     let told = codes.into_iter().filter_map(|one| {
-        let schema = named(open(one.schema()?), schemas, "");
+        let schema = named(open(one.schema()?), schemas, "", modules);
         Some((one.name().to_owned(), schema))
     });
     let all: Map<_, _> = told.collect();
@@ -200,13 +249,19 @@ fn open(mut schema: Value) -> Value {
 
 /// Puts everything that has a name among the schemas, and a reference in its place. Two that have the same name and differ are told
 /// apart: what comes in by `Input` behind it, any other by a number.
-fn named(mut schema: Value, schemas: &mut Map<String, Value>, behind: &str) -> Value {
+fn named(
+    mut schema: Value,
+    schemas: &mut Map<String, Value>,
+    behind: &str,
+    modules: &[&str],
+) -> Value {
     match &mut schema {
         Value::Object(all) => {
             for inner in all.values_mut() {
-                *inner = named(inner.take(), schemas, behind);
+                *inner = named(inner.take(), schemas, behind, modules);
             }
             let (about, amount) = (all.remove(ABOUT), all.remove(AMOUNT));
+            let at = all.remove(IN);
             let there = |name: &str| {
                 let mut one = reference(name);
                 if let Some(about) = &about {
@@ -220,6 +275,9 @@ fn named(mut schema: Value, schemas: &mut Map<String, Value>, behind: &str) -> V
             let Some(title) = all.get("title").and_then(Value::as_str).map(str::to_owned) else {
                 return schema;
             };
+            let at = at.as_ref().and_then(Value::as_str).unwrap_or_default();
+            let of = at.split("::").find(|part| modules.contains(part));
+            let title = of.map_or_else(|| title.clone(), |of| format!("{of}.{title}"));
             let numbers = (2..).map(|n| format!("{title}{n}"));
             for name in [title.clone(), format!("{title}{behind}")]
                 .into_iter()
@@ -238,7 +296,7 @@ fn named(mut schema: Value, schemas: &mut Map<String, Value>, behind: &str) -> V
         }
         Value::Array(all) => {
             for inner in all {
-                *inner = named(inner.take(), schemas, behind);
+                *inner = named(inner.take(), schemas, behind, modules);
             }
             schema
         }

@@ -13,7 +13,7 @@ use jiff::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{PlaceAt, Reader, Result, Setting, memory::InMemory};
+use crate::{PlaceAt, Reader, Result, Setting, SettingGroup, memory::InMemory};
 
 /// Where it is told that a day was filled in or taken back.
 pub const WORK_DAYS_CHANGED: &str = "roka.work_days";
@@ -36,6 +36,8 @@ impl WeekDay {
     }
 }
 
+const WORKING_TIME: SettingGroup = SettingGroup::new("working_time", "Working time");
+
 /// Which days of the week are worked, for all or in one place.
 pub const WORK_WEEK: Setting<Vec<WeekDay>> = Setting::new(
     "work_days.week",
@@ -45,7 +47,8 @@ pub const WORK_WEEK: Setting<Vec<WeekDay>> = Setting::new(
         vec![Monday, Tuesday, Wednesday, Thursday, Friday]
     },
 )
-.fits(|week| !week.is_empty());
+.fits(|week| !week.is_empty())
+.in_group(WORKING_TIME);
 
 /// A stretch of a day that is worked. One that ends no later than it begins ends on the next day (a night): from midnight to
 /// midnight is all of the day.
@@ -85,7 +88,8 @@ pub const WORK_HOURS: Setting<Vec<WorkHours>> = Setting::new(
             (one.from != one.to || one.from == midnight)
                 && one.days.as_ref().is_none_or(|days| !days.is_empty())
         })
-});
+})
+.in_group(WORKING_TIME);
 
 /// A day that was filled in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,9 +228,14 @@ impl Calendar {
 
     /// How many working days there are after this moment's day up to that of a later one, that one with them.
     pub fn days_between(&self, from: Timestamp, to: Timestamp) -> u32 {
-        let last = self.there(to).date();
-        let days = self.there(from).date().series(1.day()).skip(1);
-        let days = days.take_while(|day| *day <= last);
+        let (first, last) = (self.there(from).date(), self.there(to).date());
+        first.tomorrow().map_or(0, |next| self.days(next, last))
+    }
+
+    /// How many working days there are from the first of these days to the last, both with them: how long somebody is away. None where the
+    /// last is before the first.
+    pub fn days(&self, first: Date, last: Date) -> u32 {
+        let days = first.series(1.day()).take_while(|day| *day <= last);
         let worked = days.filter(|day| self.works(*day)).count();
         u32::try_from(worked).unwrap_or(u32::MAX)
     }

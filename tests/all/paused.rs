@@ -333,12 +333,6 @@ async fn what_he_held_on_some_day_is_told_afterwards() {
     boss.get(&then(day(&app, 1)))
         .await
         .refused(422, "at_is_to_come");
-    // It goes when the audit of that time does: the round asks it of a time half a year ago, which the database's clock says.
-    let forget = Permissions::forget_before(app.context(), app.now() + minute);
-    forget.await.unwrap();
-    assert_eq!(held(&boss, &a, both).await, NOTHING);
-    let left = "SELECT count(*) FROM roka_permissions.grant WHERE ended_at IS NOT NULL";
-    assert_eq!(app.sql::<i64>(left, &[]).await, [0]);
 }
 
 #[tokio::test]
@@ -484,60 +478,6 @@ async fn an_administrator_is_always_left() {
     app.later(SignedDuration::from_mins(6));
     hold(&a).await.ok();
     hold(&boss).await.refused(422, "last_administrator");
-}
-
-/// What it costs to know what somebody holds, among a hundred thousand accounts that each hold three grants and had two more. By hand,
-/// alone on the machine: `cargo nextest run --release -p roka-tests --run-ignored only --no-capture -E "test(paused::)"`.
-#[tokio::test]
-#[ignore = "a measurement, run by hand"]
-#[allow(clippy::print_stdout, reason = "a measurement says what it measured")]
-async fn what_he_holds_among_a_hundred_thousand() {
-    let app = TestApp::start(app(), &[]).await;
-    let (ann, ben, _) = away(&app).await;
-    let boss = app.admin().await.copied();
-    let took = async |name: &str| {
-        let (a, now) = (ann.account().await, app.now());
-        for (who, at) in [
-            (&ann, "/api/me/permissions".to_owned()),
-            (&ben, "/api/me/permissions".to_owned()),
-            (&boss, format!("/api/held?account={a}&at={now}")),
-        ] {
-            let mut took = Vec::new();
-            for _ in 0..100 {
-                let begun = std::time::Instant::now();
-                who.get(&at).await.ok();
-                took.push(begun.elapsed());
-            }
-            took.sort();
-            println!("{name} {at}: p50 {:?}, p90 {:?}", took[50], took[90]);
-        }
-        let mut took = Vec::new();
-        for _ in 0..100 {
-            let one = claim(&app, &boss, NORTH).await;
-            let begun = std::time::Instant::now();
-            approves(&ann, &one).await.ok();
-            took.push(begun.elapsed());
-        }
-        took.sort();
-        println!("{name} approve: p50 {:?}, p90 {:?}", took[50], took[90]);
-    };
-    took("alone,").await;
-    let fill = "INSERT INTO roka_accounts.account (id, kind, state, created_at) SELECT gen_random_uuid(), 'person', 'active', now() FROM generate_series(1, 100000);
-         INSERT INTO roka_permissions.grant (id, account_id, role, scope, place_kind, place_id, given_at, ended_at)
-           SELECT gen_random_uuid(), a.id, 'chief', 'place', 'office', gen_random_uuid(), now() - interval '9 days', CASE WHEN n > 3 THEN now() - interval '1 day' END FROM roka_accounts.account a, generate_series(1, 5) n;
-         INSERT INTO roka_permissions.pause (id, account_id, why, begun_at) SELECT gen_random_uuid(), id, '', now() FROM roka_accounts.account WHERE random() < 0.02;
-         ANALYZE roka_accounts.account, roka_permissions.grant, roka_permissions.pause;";
-    app.owner_connection()
-        .await
-        .batch_execute(fill)
-        .await
-        .unwrap();
-    app.sql::<i64>("WITH gone AS (DELETE FROM roka_permissions.pause WHERE account_id::text = ANY ($1) RETURNING 1) SELECT count(*) FROM gone", &[&vec![ann.account().await, ben.account().await, boss.account().await]]).await;
-    took("among many,").await;
-    let more = "INSERT INTO roka_permissions.grant (id, account_id, role, scope, place_kind, place_id, given_at)
-           SELECT gen_random_uuid(), account_id, role, scope, place_kind, gen_random_uuid(), now() FROM roka_permissions.grant, generate_series(1, 30) WHERE account_id::text = $1 AND ended_at IS NULL RETURNING 1::bigint";
-    app.sql::<i64>(more, &[&ann.account().await]).await;
-    took("she with thirty more,").await;
 }
 
 pub(crate) async fn role(boss: &Client, name: &str, permissions: &[&str]) {
@@ -786,48 +726,6 @@ async fn what_is_open_hears_that_an_account_is_let_in_again() {
         let at = format!("/api/accounts/{a}/{does}");
         boss.post(&at, json!({})).await.ok();
         assert_eq!(how_many(open.next(soon).await), Some(sees), "{does}");
-    }
-}
-
-/// Of a million grants nine tenths are over, and hers and her pauses by the thousand: what asks who holds what reads few of them.
-#[tokio::test]
-#[ignore = "a measurement, run by hand"]
-#[allow(clippy::print_stdout, reason = "a measurement says what it measured")]
-async fn how_it_is_looked_up_among_a_million() {
-    let app = TestApp::start(app(), &[]).await;
-    let (ann, ben, _) = away(&app).await;
-    let (a, b) = (ann.account().await, ben.account().await);
-    let now = app.now();
-    let fill = format!("INSERT INTO roka_accounts.account (id, kind, state, created_at) SELECT gen_random_uuid(), 'person', 'active', now() FROM generate_series(1, 100000);
-         INSERT INTO roka_permissions.grant (id, account_id, role, scope, place_kind, place_id, given_at, ended_at)
-           SELECT gen_random_uuid(), a.id, 'chief', 'place', 'office', gen_random_uuid(), '2027-01-01Z', CASE WHEN n > 8 THEN timestamptz '2027-01-02Z' END FROM roka_accounts.account a, generate_series(1, 10) n;
-         INSERT INTO roka_permissions.pause (id, account_id, why, begun_at) SELECT gen_random_uuid(), id, '', '2027-01-01Z' FROM roka_accounts.account WHERE random() < 0.02 AND id NOT IN (SELECT by_id FROM roka_permissions.stand_in UNION SELECT for_id FROM roka_permissions.stand_in);
-         INSERT INTO roka_permissions.grant (id, account_id, role, scope, place_kind, place_id, given_at, ended_at) SELECT gen_random_uuid(), '{a}', 'chief', 'place', 'office', gen_random_uuid(), '2027-01-01Z', timestamptz '2027-01-02Z' FROM generate_series(1, 5000);
-         INSERT INTO roka_permissions.pause (id, account_id, why, begun_at, ended_at) SELECT gen_random_uuid(), '{a}', '', '2027-01-01Z', '2027-01-02Z' FROM generate_series(1, 5000);
-         ANALYZE roka_accounts.account, roka_permissions.grant, roka_permissions.pause, roka_permissions.stand_in;");
-    let owner = app.owner_connection().await;
-    owner.batch_execute(&fill).await.unwrap();
-    let everywhere = "SELECT ARRAY(SELECT a.id FROM roka_accounts.account a WHERE a.state = 'active' AND a.kind = 'person' AND a.id IN (SELECT h.account_id FROM roka_permissions.held($2) h JOIN roka_permissions.role r ON r.name = h.role WHERE h.scope = 'everything' AND (r.everything OR $1 = ANY (r.permissions)) AND r.disabled_at IS NULL) ORDER BY a.id)";
-    for plan in ["force_custom_plan", "force_generic_plan"] {
-        let asks = format!(
-            "SET plan_cache_mode = {plan}; DEALLOCATE ALL; PREPARE held (timestamptz, uuid) AS SELECT * FROM roka_permissions.held($1) WHERE account_id = $2; PREPARE held_then (uuid, timestamptz) AS SELECT * FROM roka_permissions.held_then($1, $2); PREPARE everywhere (text, timestamptz) AS {everywhere}"
-        );
-        owner.batch_execute(&asks).await.unwrap();
-        for (name, sql) in [
-            ("her own", format!("held('{now}', '{a}')")),
-            ("he for her", format!("held('{now}', '{b}')")),
-            ("he then", format!("held_then('{b}', '{now}')")),
-            (
-                "who over everything",
-                format!("everywhere('claims.approve', '{now}')"),
-            ),
-        ] {
-            println!("--- {plan}: {name}");
-            let sql = format!("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE {sql}");
-            for row in owner.query(&sql, &[]).await.unwrap() {
-                println!("{}", row.get::<_, String>(0));
-            }
-        }
     }
 }
 

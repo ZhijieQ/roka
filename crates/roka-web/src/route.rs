@@ -3,9 +3,10 @@ use std::sync::Arc;
 use axum::http::Method;
 use futures_util::future::BoxFuture;
 use roka_core::{
-    Access, Asks, Code, ListQuery, Listing, Needs, Once, Reader, Resource, Result, Schema,
+    Access, Asks, Code, Groups, InList, ListQuery, Listing, Needs, Once, Page, Reader, Resource,
+    Result, Schema,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     Act, Described, Handler, Incoming, Look, Output, Reply, Visit, argument::AsFile, form,
@@ -35,6 +36,7 @@ pub(crate) struct Options {
     pub confirmed: bool,
     pub before_second_factor: bool,
     pub while_looking: bool,
+    pub for_guests: bool,
     pub shown_once: bool,
     pub scoped: bool,
     pub tried: bool,
@@ -56,6 +58,7 @@ impl Default for Options {
             confirmed: false,
             before_second_factor: false,
             while_looking: false,
+            for_guests: false,
             shown_once: false,
             scoped: false,
             tried: false,
@@ -183,6 +186,13 @@ impl Route {
     #[must_use]
     pub fn while_looking(mut self) -> Self {
         self.options.while_looking = true;
+        self
+    }
+    /// Also for guests: accounts that reach the addresses which say this, and no other. Without it a guest is refused where one has to be
+    /// signed in, and is nobody where anybody may ask.
+    #[must_use]
+    pub fn for_guests(mut self) -> Self {
+        self.options.for_guests = true;
         self
     }
     /// There is something secret in the answer that is shown this once: the same request sent again is told so.
@@ -382,15 +392,20 @@ pub fn list<T: Resource + Schema>(
     let listing = Arc::new(listing);
     let parameters = listing.parameters();
     let needs = listing.needs();
-    let exported = listing.is_exported();
+    let (exported, tells_can) = (listing.is_exported(), listing.tells_can());
+    let has_groups = listing.has_groups();
     let handler = move |db: Reader, query: ListQuery, AsFile(as_file): AsFile| {
         let listing = listing.clone();
         async move {
-            if as_file {
-                Ok(Listed::File(db.export(&listing, &query).await?))
+            Ok(if as_file {
+                Listed::File(db.export(&listing, &query).await?)
+            } else if let Some(groups) = db.list_grouped(&listing, &query).await? {
+                Listed::InGroups(groups)
+            } else if let Some(page) = db.list_with_can(&listing, &query).await? {
+                Listed::WithCan(page)
             } else {
-                Ok(Listed::Page(db.list(&listing, &query).await?))
-            }
+                Listed::Page(db.list(&listing, &query).await?)
+            })
         }
     };
     let mut route = get(path, access, handler);
@@ -400,7 +415,15 @@ pub fn list<T: Resource + Schema>(
     route.prepare = Box::new(move |mut described| {
         described.parameters.extend(parameters);
         described.exported = exported;
-        prepare(described)
+        let mut prepared = prepare(described)?;
+        if tells_can {
+            prepared.answer = <Page<InList<T>> as Output>::schema();
+        }
+        if has_groups {
+            let page = prepared.answer.take();
+            prepared.answer = Some(json!({"anyOf": [page, <Groups<InList<T>>>::schema()]}));
+        }
+        Ok(prepared)
     });
     route
 }

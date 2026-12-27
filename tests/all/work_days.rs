@@ -44,6 +44,32 @@ async fn worked(db: Reader, Query(ask): Query<Hours>) -> Result<Json<Timestamp>>
     Ok(Json(db.working_hours_after(ask.from, long, at).await?))
 }
 
+/// How long somebody is given, for the whole firm.
+const GIVEN: Setting<i32> = Setting::new("promises.given_days", "Working days given", || 1)
+    .least(1)
+    .for_all();
+
+#[derive(Deserialize, Schema)]
+struct Stay {
+    first: Date,
+    last: Date,
+    from: Timestamp,
+}
+
+#[derive(Serialize, Schema)]
+struct Reckoned {
+    days: u32,
+    until: Timestamp,
+}
+
+async fn stay(db: Reader, Query(ask): Query<Stay>) -> Result<Json<Reckoned>> {
+    let given = Length::WorkingDaysSet(&GIVEN, None);
+    Ok(Json(Reckoned {
+        days: db.calendar(None).await?.days(ask.first, ask.last),
+        until: given.after(&db, ask.from).await?,
+    }))
+}
+
 const SITE: Place = Place::new("site");
 
 fn app() -> App {
@@ -53,7 +79,8 @@ fn app() -> App {
         SITE,
         "SELECT CASE $1 WHEN '00000000-0000-0000-0000-000000000001' THEN 'Asia/Tokyo' WHEN '00000000-0000-0000-0000-000000000002' THEN 'Europe/Berlin' END",
     );
-    App::new("days", "0.1.0").module(promises.routes([
+    App::new("days", "0.1.0").module(promises.setting(&GIVEN).routes([
+        get("/api/stay", SIGNED_IN, stay),
         get("/api/due", SIGNED_IN, due),
         get("/api/worked", SIGNED_IN, worked),
     ]))
@@ -228,6 +255,26 @@ async fn a_place_has_its_own_week_and_its_own_days_beside_those_of_all() {
         )
         .await
         .refused(422, "place_unknown");
+}
+
+#[tokio::test]
+async fn how_many_days_are_given_is_set_for_the_whole_firm_and_for_no_place() {
+    let app = TestApp::start(app(), &[]).await;
+    let admin = app.admin().await;
+    // From a Friday to the Tuesday after it, both with them; asked on that Friday.
+    let ask = "/api/stay?first=2027-01-08&last=2027-01-12&from=2027-01-08T09:00:00Z";
+    let monday = json!({"days": 3, "until": "2027-01-11T09:00:00Z"});
+    assert_eq!(admin.get(ask).await.ok(), monday);
+    let set = "/api/settings/promises.given_days";
+    admin.put(set, json!({"value": 2})).await.ok();
+    assert_eq!(admin.get(ask).await.ok()["until"], "2027-01-12T09:00:00Z");
+    let there = format!("{set}?place_kind=site&place_id={}", uuid::Uuid::new_v4());
+    let no = admin.put(&there, json!({"value": 3})).await;
+    no.refused(422, "setting_is_for_all");
+    let all = admin.get("/api/settings").await.ok();
+    let mut all = all.as_array().unwrap().iter();
+    let it = all.find(|one| one["name"] == GIVEN.name).unwrap();
+    assert_eq!(it["in_places"], false);
 }
 
 #[tokio::test]

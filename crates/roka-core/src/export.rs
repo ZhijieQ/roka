@@ -16,7 +16,16 @@ use crate::{
 /// So many rows are read at once.
 const PART: i64 = 1000;
 /// What of a list has no meaning in a file of all of it.
-const OF_PAGES: &[&str] = &["page", "page_size", "count", "limit", "cursor"];
+const OF_PAGES: &[&str] = &[
+    "page",
+    "page_size",
+    "count",
+    "limit",
+    "cursor",
+    "around",
+    "group",
+    "each",
+];
 
 /// A file as it is made: its name and its bytes.
 pub struct Exported {

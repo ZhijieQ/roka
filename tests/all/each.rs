@@ -8,6 +8,8 @@
 use roka::prelude::*;
 use roka_testing::{TestApp, json};
 
+use crate::none_begins;
+
 static LEAST: Setting<Each> = Setting::new("orders.least", "Least an order may be worth", || {
     Each(vec![Money::new(1000, "EUR")])
 });
@@ -80,22 +82,19 @@ async fn what_the_system_says_a_setting_is_counts_until_somebody_sets_it() {
 static FEW: Setting<i32> = Setting::new("orders.few", "Few", || 3).least(1);
 
 #[tokio::test]
-#[should_panic(
-    expected = "the system says orders.few is 0 where nobody set it, which it may not be"
-)]
-async fn what_the_system_says_a_setting_is_has_to_fit_it() {
-    let ours = App::new("each", "0.1.0")
-        .module(Module::new("orders").setting(&FEW))
-        .usual(&FEW, 0);
-    TestApp::start(ours, &[]).await;
-}
-
-#[tokio::test]
-#[should_panic(
-    expected = "the system says what orders.few is where nobody set it, and no module has such a setting"
-)]
-async fn what_the_system_says_of_a_setting_nobody_has_does_not_start() {
-    TestApp::start(app().usual(&FEW, 2), &[]).await;
+async fn what_the_system_says_of_a_setting_has_to_fit_one_there_is() {
+    let ours = App::new("each", "0.1.0").module(Module::new("orders").setting(&FEW));
+    none_begins([
+        (
+            ours.usual(&FEW, 0),
+            "the system says orders.few is 0 where nobody set it, which it may not be",
+        ),
+        (
+            app().usual(&FEW, 2),
+            "the system says what orders.few is where nobody set it, and no module has such a setting",
+        ),
+    ])
+    .await;
 }
 
 #[tokio::test]

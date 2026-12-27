@@ -50,7 +50,7 @@ Module::new("orders").reminder(
 | --- | --- |
 | the name | the key of its words, which are there in every language; also the sort by which each chooses where else he is told |
 | what holds | a rule over the record. It may ask the time (`Order::due.has_passed()`), and not who is calling |
-| for whom | an operation, that he could do it now, or a rule. It asks for a permission or for `owned()` |
+| for whom | an operation, that he could do it now, or a rule. It asks for a permission or for `owned()`. By a permission it is for those it was given to, there; not for who holds everything (below) |
 | `.with`, `.link` | what goes into the words, and where he does it, out of the record as he sees it |
 | `.again` | outside it is said again each time so long has passed since it was to be said last; without it once |
 | `.after` | where it has held for so long, these are reminded too; the first go on as before |
@@ -62,7 +62,10 @@ Module::new("orders").reminder(
   the rest as it is by then; and who took over in between is told with the next `.again`.
 - A round (`notices.remind`) looks every minute since when each holds. `since` counts from there, also of what was so before the reminder was written. An `.after` that is changed, and an
   `.again` that is added later, count for what begins to hold from then on.
-- The condition wants an index, as a list does. Where nobody can do it, nobody hears of it: `.after` names somebody who will.
+- Who may do everything, as the administrator, is not told of everything: only of what is left to him because nobody else may do it there, whoever did the other of two steps (`apart`) counted out.
+  It is the same as `nobody_holds` says ([rights](rights.md)). `can` of the record says all the same that he can do it.
+- `Length::WorkingDays(n, place)` in `.again` and `.after` is written in the code; `Length::WorkingDaysSet(&GIVEN, place)` is a setting, `.for_all()` and of `.least(1)`.
+- The condition wants an index, as a list does.
 
 ## Mail
 
@@ -76,10 +79,12 @@ Module::new("orders").reminder(
 
 ## Words
 
-- `App::words("de", texts)`, a list of keys and texts; `{name}` is filled in, `{system}` is the text of `roka.system`. A key of Roka's is replaced by yours.
+- `App::words(include_str!("told.json"))`: by key, the text in each language, `{"orders.paid": {"en": "Order {name} is paid.", "de": "…"}}`; `{name}` is filled in, `{system}` is the text of `roka.system`. A key of Roka's is replaced by yours.
 - `Text::words(key, json!({…}))` is said in the language of whoever gets it. What goes in as `Text::moment`, `Text::hour`, `Text::day`, `Text::money` is written as he reads it:
   `json!({"at": Text::moment(order.placed_at)})`. What is no text of a key, on a sheet, in a table, is written the same way by `Words` itself
   (`let words: Arc<roka::words::Words> = db.shared()?`): `words.moment(&to, order.placed_at)`.
+- `Text::called(order.customer_id)` in it is what that record is called (`label()`) when it is read, not when it was written; one that is gone or has no name any more is
+  “somebody” (`roka.nameless`). Whether the reader sees that record is not asked. `Text::within(&text)` is another text that stands in it, in the same language. Both in notices.
 - How many there are: `{n, plural, =0 {nothing} one {# day} other {# days}}`, by the rules of the language the text is in; `#` is the number. What is not written
   right is said when the system starts.
 - By which clock: `Module::zone_by(sql)` gives the zone of the place an account belongs to.

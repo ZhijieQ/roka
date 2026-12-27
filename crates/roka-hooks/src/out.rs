@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use roka_calls::{Outgoing, Refused};
 use roka_core::{
     Account, Action, Caller, CallersOf, Choice, Context, Due, Fault, Id, Pass, PassKind, Passes,
-    Reader, Record, Refusal, Result, Schema, Tx, changed, clear_out, refuse,
+    Reader, Record, Refusal, Result, Schema, Tx, changed, refuse,
 };
 use roka_guard::{Place, Purpose};
 use roka_tasks::Enqueue as _;
@@ -41,8 +41,6 @@ pub(crate) const OLDER: Place = Place {
 const OVERLAP: SignedDuration = SignedDuration::from_hours(24);
 /// Changes read in one go.
 const AT_ONCE: i64 = 500;
-/// How long it is kept how each change went.
-pub(crate) const KEPT: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 /// A hook, for its id.
 pub enum Hook {}
@@ -356,6 +354,8 @@ pub(crate) async fn deliveries(
 /// Sends one again, however it went: the other side lost it, or it failed and the fault is mended.
 pub(crate) async fn again(tx: Tx, Path(id): Path<Id<Delivery>>) -> Result<()> {
     tx.require_everywhere(MANAGE)?;
+    tx.bring_back(crate::DELIVERED, vec![id.into()], true)
+        .await?;
     let hook: Option<Of> = tx
         .maybe(
             "UPDATE roka_hooks.delivery d SET state = CASE WHEN h.on_since IS NULL THEN 'held' ELSE 'waiting' END, tries = 0, next_at = $2 FROM roka_hooks.hook h WHERE d.id = $1 AND h.id = d.hook_id AND d.state <> 'waiting' RETURNING d.hook_id",
@@ -559,11 +559,4 @@ pub(crate) fn version_of(column: Option<&str>, op: &str, changes: Option<&Value>
     let pair = changes?.get(column?)?;
     let at = usize::from(op != "delete");
     pair.get(at)?.as_i64()
-}
-
-/// Lets go of how changes went once they are old.
-pub(crate) async fn forget_old(due: Due) -> Result<()> {
-    let cx = due.context();
-    let before = cx.now() - KEPT;
-    clear_out(cx, "roka_hooks.delivery", "at < $1", &[&before]).await
 }

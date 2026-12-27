@@ -4,16 +4,21 @@
 
 extern crate roka_core as roka;
 
+mod address;
+mod answers;
 pub mod beside;
 mod cleaning;
+pub mod cold;
 mod giving;
 mod kind;
 mod made;
+pub mod moving;
 mod photo;
 mod place;
 mod room;
 mod scaling;
 mod sending;
+mod trying;
 
 pub use giving::{Kept, read};
 pub use kind::{DOCM, DOCX, PPTM, PPTX, XLSM, XLSX, macros, office};
@@ -21,16 +26,18 @@ pub use made::{keep, pages, whole};
 pub use photo::Photos;
 pub use place::{Coming, Place};
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use axum::{Json, Router, routing};
 use kind::{Kinds, Seen};
-use roka_core::{
-    Id, Moves, Reader, Record, Refusal, Resource, Result, Round, Schema, Topic, Tx, refuse,
-};
+use roka_core::{Id, Moves, Reader, Record, Refusal, Resource, Result, Round, Schema, Tx, refuse};
 pub use roka_web::{FileType, Told};
 use roka_web::{Module, PUBLIC, SIGNED_IN, delete, get, post};
 use serde::Serialize;
+use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -50,6 +57,11 @@ pub struct File {
 /// Where files are kept, and what is taken.
 pub struct Files {
     place: Place,
+    cold: Option<Place>,
+    was: Option<Place>,
+    cold_was: Option<Place>,
+    /// What is said of where files are was held against where they are, since the program began.
+    compared: AtomicBool,
     /// The most bytes one may have that is sent through the program.
     pub largest: usize,
     /// The most one may have that its sender puts straight into the bucket.
@@ -74,6 +86,10 @@ impl Files {
     pub fn open(at: &str) -> anyhow::Result<Self> {
         Ok(Self {
             place: Place::open(at)?,
+            cold: None,
+            was: None,
+            cold_was: None,
+            compared: AtomicBool::new(false),
             largest: 15 << 20,
             largest_direct: 1 << 30,
             types: vec!["image/jpeg", "image/png", "image/webp", "application/pdf"],
@@ -156,6 +172,7 @@ pub fn module() -> Module {
         .routes([
             post("/api/files", SIGNED_IN, sending::upload)
                 .refuses(&[
+                    "file_not_kept",
                     "file_too_large",
                     "file_type_not_allowed",
                     "picture_unreadable",
@@ -165,8 +182,10 @@ pub fn module() -> Module {
                 ])
                 .repeatable(
                     "a file sent twice is two files, and what is not attached goes within a day",
-                ),
-            get("/api/files/types", SIGNED_IN, types),
+                )
+                // Of a guest it is his alone until a record that is for guests has it: he attaches it nowhere else.
+                .for_guests(),
+            get("/api/files/types", SIGNED_IN, types).for_guests(),
             post("/api/files/direct", SIGNED_IN, sending::direct)
                 .refuses(&[
                     "direct_upload_unavailable",
@@ -181,6 +200,7 @@ pub fn module() -> Module {
             post("/api/files/{id}/sent", SIGNED_IN, sending::sent)
                 .refuses(&[
                     "file_being_looked_at",
+                    "file_not_kept",
                     "file_not_sent",
                     "file_too_large",
                     "file_type_not_allowed",
@@ -188,15 +208,15 @@ pub fn module() -> Module {
                     "upload_broken",
                 ])
                 .repeatable("what is looked at once is not looked at again"),
-            delete("/api/files/{id}", SIGNED_IN, sending::let_go),
+            delete("/api/files/{id}", SIGNED_IN, sending::let_go).for_guests(),
         ])
-        .axum(PUBLIC, download)
+        .axum_for_guests(PUBLIC, download)
         .describes(
             "GET /api/files/{id}",
             serde_json::json!({
                 "operationId": "files.download",
                 "description": "The bytes of a file, for whoever sees the record it belongs to: with its name in Content-Disposition. A part of it is had by Range.",
-                "tags": ["files"],
+                "x-for-guests": true,
                 "parameters": [
                     {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
                     {"name": "small", "in": "query", "required": false, "schema": {"type": "integer", "enum": [1]}, "description": "The small one of a picture; 404 where there is none."},
@@ -246,17 +266,16 @@ fn coming(id: Uuid) -> String {
 /// Ties files to a record and takes them off it, in the transaction that has the record: where it may have several. One that a
 /// field of the record names comes and goes with the field, and needs neither.
 pub trait Attach {
-    /// Only what he sent himself, that is whole and nothing has yet. `types` are those the record takes, where that is less than
-    /// all.
+    /// Only what he sent himself, that is whole and nothing has yet, and of the types the operation says that the record was locked for
+    /// ([`roka_core::Operation::takes_files`]). The history of the record tells of it.
     fn attach<T: Resource>(
         &self,
         record: &T,
         files: &[Id<File>],
-        types: Option<&[&str]>,
     ) -> impl Future<Output = Result<()>> + Send;
 
     /// Takes files off the record that has them: they are loose again, as if just sent, and go after a day unless whoever sent them
-    /// attaches them anew.
+    /// attaches them anew. The history of the record tells of it.
     fn detach<T: Resource>(
         &self,
         record: &T,
@@ -266,16 +285,10 @@ pub trait Attach {
 
 /// What [`keep`] refuses with, for a route that makes a file.
 pub const MAKING: &[&str] = &["file_type_not_kept"];
-/// What [`Attach::attach`] refuses with, for a route that calls it or writes a record with a field that names a file.
-pub const ATTACHING: &[&str] = &["file_type_not_allowed", "file_unknown"];
+pub use roka_core::ATTACHING;
 
 impl Attach for Tx {
-    async fn attach<T: Resource>(
-        &self,
-        record: &T,
-        files: &[Id<File>],
-        types: Option<&[&str]>,
-    ) -> Result<()> {
+    async fn attach<T: Resource>(&self, record: &T, files: &[Id<File>]) -> Result<()> {
         if files.is_empty() {
             return Ok(());
         }
@@ -286,9 +299,8 @@ impl Attach for Tx {
             )
             .into());
         }
-        let id = record
-            .id()
-            .ok_or_else(|| anyhow::anyhow!("{} has no id", T::NAME))?;
+        let id = identified(record)?;
+        let types = self.files_taken::<T>(id)?;
         let all: Vec<_> = files.iter().map(|file| (id, file.uuid())).collect();
         let found = tie(self, T::NAME, &all).await?;
         if found.len() != files.len() {
@@ -299,7 +311,8 @@ impl Attach for Tx {
         {
             return Err(refuse("file_type_not_allowed"));
         }
-        self.changed(Topic::of(T::NAME, id));
+        let new = found.iter().filter(|one| one.comes);
+        told_of::<T>(self, id, (Vec::new(), new.map(Typed::told).collect()));
         Ok(())
     }
 
@@ -307,16 +320,31 @@ impl Attach for Tx {
         if files.is_empty() {
             return Ok(());
         }
-        let id = record
-            .id()
-            .ok_or_else(|| anyhow::anyhow!("{} has no id", T::NAME))?;
+        let id = identified(record)?;
         let all: Vec<_> = files.iter().map(|file| (id, file.uuid())).collect();
         let gone = untie(self, T::NAME, &all).await?;
-        if usize::try_from(gone).ok() != Some(files.len()) {
+        if gone.len() != files.len() {
             return Err(refuse("file_unknown"));
         }
-        self.changed(Topic::of(T::NAME, id));
+        told_of::<T>(
+            self,
+            id,
+            (gone.iter().map(Typed::told).collect(), Vec::new()),
+        );
         Ok(())
+    }
+}
+
+fn identified<T: Resource>(record: &T) -> Result<Uuid> {
+    let id = record.id();
+    Ok(id.ok_or_else(|| anyhow::anyhow!("{} has no id", T::NAME))?)
+}
+
+/// The files that came to a record and went from it stand in its history, as rows that belong to it do. A name says something of whoever
+/// the record is about.
+fn told_of<T: Resource>(tx: &Tx, id: Uuid, (gone, new): (Vec<Value>, Vec<Value>)) {
+    if !gone.is_empty() || !new.is_empty() {
+        tx.rows_changed::<T>(id, "roka_files.file", (gone.into(), new.into()), true);
     }
 }
 
@@ -324,7 +352,15 @@ impl Attach for Tx {
 struct Typed {
     of: Uuid,
     id: Uuid,
+    name: String,
     r#type: String,
+    /// The record did not have it before.
+    comes: bool,
+}
+impl Typed {
+    fn told(&self) -> Value {
+        json!({"id": self.id, "name": self.name})
+    }
 }
 
 /// Has these files belong to these records, each `(record, file)`, and gives those that could: whole, and nobody's or the record's
@@ -338,17 +374,17 @@ async fn tie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<Vec<Typed>> {
     };
     let (records, files): (Vec<Uuid>, Vec<Uuid>) = all.iter().copied().unzip();
     tx.all(
-        "UPDATE roka_files.file f SET kind = $3, record_id = t.record FROM unnest($4::uuid[], $1::uuid[]) AS t (record, file) WHERE f.id = t.file AND ((f.kind, f.record_id) = ($3, t.record) OR (f.record_id IS NULL AND (($2::uuid IS NULL AND f.kept) OR f.sent_by = $2))) AND f.size IS NOT NULL AND NOT f.goes RETURNING t.record AS of, f.id, f.type",
+        "UPDATE roka_files.file f SET kind = $3, record_id = t.record FROM unnest($4::uuid[], $1::uuid[]) AS t (record, file) WHERE f.id = t.file AND ((f.kind, f.record_id) = ($3, t.record) OR (f.record_id IS NULL AND (($2::uuid IS NULL AND f.kept) OR f.sent_by = $2))) AND f.size IS NOT NULL AND NOT f.goes RETURNING t.record AS of, f.id, f.name, f.type, old.record_id IS NULL AS comes",
         &[&files, &by, &kind, &records],
     )
     .await
 }
 
 /// Takes files off the records that have them, each `(record, file)`: they are loose again, as if just sent.
-async fn untie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<u64> {
+async fn untie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<Vec<Typed>> {
     let (records, files): (Vec<Uuid>, Vec<Uuid>) = all.iter().copied().unzip();
-    tx.execute(
-        "UPDATE roka_files.file f SET kind = NULL, record_id = NULL, sent_at = $4 FROM unnest($3::uuid[], $1::uuid[]) AS t (record, file) WHERE f.id = t.file AND (f.kind, f.record_id) = ($2, t.record)",
+    tx.all(
+        "UPDATE roka_files.file f SET kind = NULL, record_id = NULL, sent_at = $4 FROM unnest($3::uuid[], $1::uuid[]) AS t (record, file) WHERE f.id = t.file AND (f.kind, f.record_id) = ($2, t.record) RETURNING t.record AS of, f.id, f.name, f.type, false AS comes",
         &[&files, &kind, &records, &tx.now()],
     )
     .await

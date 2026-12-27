@@ -5,6 +5,7 @@
 const LETTER: &str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body style=\"margin:0;padding:24px;font:16px/1.6 sans-serif;color:#1f2328\"><div style=\"max-width:560px\">{body}</div></body></html>";
 
 pub(crate) const ENGLISH: &[(&str, &str)] = &[
+    ("roka.nameless", "somebody"),
     ("roka.letter.html", LETTER),
     ("roka.letter.register.subject", "{system}: your account"),
     (
@@ -257,6 +258,7 @@ pub(crate) const ENGLISH: &[(&str, &str)] = &[
 ];
 
 pub(crate) const CHINESE: &[(&str, &str)] = &[
+    ("roka.nameless", "有人"),
     ("roka.letter.html", LETTER),
     ("roka.letter.register.subject", "{system}：你的账号"),
     (

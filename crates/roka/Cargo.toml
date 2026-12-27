@@ -31,7 +31,7 @@ hooks = ["dep:roka-hooks"]
 # given to assistants.
 assistants = ["dep:roka-mcp"]
 # Running a program beside this one to its end (ffmpeg, a converter), within limits.
-programs = ["dep:rustix", "tokio/process"]
+programs = ["tokio/process"]
 # Where the processor is and what holds the memory, at an address of its own (APP_ADMIN_LISTEN); jemalloc to say the second. Off
 # unless asked for; the example readings has it on, so that Roka builds and checks it.
 profiling = ["dep:pprof", "dep:jemalloc_pprof", "dep:tikv-jemallocator"]
@@ -77,7 +77,7 @@ tokio = { workspace = true, features = ["net", "signal", "sync", "rt-multi-threa
 tracing.workspace = true
 uuid.workspace = true
 roka-values.workspace = true
-rustix = { workspace = true, optional = true }
+rustix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

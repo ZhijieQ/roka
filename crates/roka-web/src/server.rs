@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -114,6 +114,8 @@ pub struct Server {
     endpoints: Vec<Arc<Endpoint>>,
     /// What plain axum routers say of their addresses.
     described: Vec<(&'static str, Value)>,
+    /// The modules of the system, beside those Roka puts in itself.
+    own: Vec<&'static str>,
     /// Each with the name it has in the audit.
     routers: Vec<(String, Plain)>,
 }
@@ -145,6 +147,7 @@ impl Server {
         identify: Box<dyn Identify>,
         settings: Settings,
         modules: Vec<Brought>,
+        own: Vec<&'static str>,
     ) -> anyhow::Result<Arc<Self>> {
         let (mut endpoints, mut routers, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
         let (mut names, mut addresses) = (BTreeSet::new(), BTreeMap::new());
@@ -168,15 +171,17 @@ impl Server {
                     Err(why) => wrong.push(format!("{at}: {why}")),
                 }
             }
-            for (at, operation) in module.described {
+            for (at, mut operation) in module.described {
                 if let Some(first) = addresses.insert(at.to_owned(), module.name) {
                     wrong.push(twice(at, first, module.name));
                 }
+                operation["tags"] = [module.name].as_slice().into();
                 described.push((at, operation));
             }
             let name = format!("{}.axum", module.name);
             routers.extend(module.routers.into_iter().map(|one| (name.clone(), one)));
         }
+        wrong.extend(crate::openapi::called_the_same(&endpoints, &own));
         ensure!(
             wrong.is_empty(),
             "the routes do not fit together:\n{}",
@@ -197,6 +202,7 @@ impl Server {
             draining: watch::Sender::new(false),
             endpoints,
             described,
+            own,
             routers,
         });
         if let Ok(served) = server.cx.shared::<Served>() {
@@ -253,6 +259,7 @@ impl Server {
                 },
                 challenge: plain.challenge.clone(),
                 scoped: plain.scoped,
+                for_guests: plain.for_guests,
             };
             all = all.merge(
                 plain
@@ -353,7 +360,21 @@ impl Server {
     }
 }
 
+/// The page that an address belongs to where there is no file of that name.
+async fn page_above(folder: &Path, at: &str) -> PathBuf {
+    let first = at.trim_start_matches('/').split('/').next().unwrap_or("");
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if !first.is_empty() && first.chars().all(plain) {
+        let own = folder.join(first).join("index.html");
+        if tokio::fs::metadata(&own).await.is_ok_and(|m| m.is_file()) {
+            return own;
+        }
+    }
+    folder.join("index.html")
+}
+
 /// A file of the pages; where there is none, the page itself, which knows its own addresses. What begins with /api/ is none.
+/// Pages of another kind may lie in a folder of their own beside them: an address beneath it is theirs, and never brings the others.
 async fn pages_or_nothing(pages: Option<PathBuf>, request: Request) -> Response {
     let reads = [Method::GET, Method::HEAD].contains(request.method());
     let page = pages.filter(|_| reads && !request.uri().path().starts_with("/api/"));
@@ -372,11 +393,8 @@ async fn pages_or_nothing(pages: Option<PathBuf>, request: Request) -> Response 
             .await
             .map(IntoResponse::into_response)
     } else {
-        let files = files.fallback(
-            ServeFile::new(folder.join("index.html"))
-                .precompressed_br()
-                .precompressed_gzip(),
-        );
+        let page = page_above(&folder, request.uri().path()).await;
+        let files = files.fallback(ServeFile::new(page).precompressed_br().precompressed_gzip());
         files
             .oneshot(request)
             .await
@@ -417,6 +435,7 @@ struct Through {
     /// The door for assistants, with what it tells who is not let in.
     challenge: Option<String>,
     scoped: bool,
+    for_guests: bool,
 }
 
 /// What stands before a plain axum router: who is calling and whether he is let in, and whether a write comes from our own pages.
@@ -426,6 +445,7 @@ async fn let_through(State(through): State<Through>, request: Request, next: Nex
         action,
         challenge,
         scoped,
+        for_guests,
     } = through;
     let (mut parts, body) = request.into_parts();
     let origin = origin(&server, &parts);
@@ -434,6 +454,7 @@ async fn let_through(State(through): State<Through>, request: Request, next: Nex
             reads: [Method::GET, Method::HEAD, Method::OPTIONS].contains(&parts.method),
             before_second_factor: false,
             while_looking: false,
+            for_guests,
             confirmed: false,
             assistants: challenge.is_some(),
             everywhere: !scoped,
@@ -472,7 +493,19 @@ fn refuses(status: StatusCode) -> bool {
 /// What an OpenAPI description is made of.
 impl Server {
     pub fn describe(&self, title: &str, version: &str) -> Value {
-        crate::openapi(title, version, &self.endpoints, &self.described)
+        crate::openapi::openapi(
+            title,
+            version,
+            &self.endpoints,
+            &self.described,
+            &self.own,
+            &self.cx.kinds,
+        )
+    }
+
+    /// The modules of the system, beside those Roka puts in itself.
+    pub fn own(&self) -> &[&'static str] {
+        &self.own
     }
 
     /// What can be asked of the system: each with its method, its address and who may, in the order of the modules.
@@ -491,7 +524,9 @@ mod tests {
     async fn a_file_of_the_pages_is_sent_as_the_build_packed_it() {
         let folder = std::env::temp_dir().join(format!("roka-pages-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("assets")).unwrap();
+        std::fs::create_dir_all(folder.join("practice")).unwrap();
         for (file, is) in [
+            ("practice/index.html", "page beneath"),
             ("index.html", "page"),
             ("index.html.br", "packed page"),
             ("assets/a.js", "script"),
@@ -513,6 +548,12 @@ mod tests {
         assert_eq!(ask("/assets/a.js", "gzip, br").await, packed("script"));
         assert_eq!(ask("/orders/7", "br").await, packed("page"));
         assert_eq!(ask("/assets/a.js", "gzip").await, (false, "script".into()));
+        // What lies beneath a folder with a page of its own is of that page, and not of the one above it.
+        let beneath = || (false, "page beneath".into());
+        assert_eq!(ask("/practice/", "").await, beneath());
+        assert_eq!(ask("/practice/people/7", "").await, beneath());
+        assert_eq!(ask("/practices/7", "").await, (false, "page".into()));
+        assert_eq!(ask("/../practice", "").await, (false, "page".into()));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

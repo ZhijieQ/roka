@@ -16,7 +16,9 @@ const PASS_INSTEAD: Permission = Permission::new(
     "wishes.pass_instead",
     "Pass one where nobody is whose it is",
 );
-const HEAD: Role = Role::new("head", "Runs a hall", &[PASS]);
+const OPEN: Permission = Permission::new("wishes.open", "Open what is got").in_places(&[HALL]);
+const HEAD: Role = Role::new("head", "Runs a hall", &[PASS, OPEN]);
+const KEEPER: Role = Role::new("keeper", "Has the keys of a hall", &[OPEN]);
 const DEPUTY: Role = Role::new("deputy", "Takes the place of a head", &[PASS_INSTEAD]);
 
 /// A place that is a record itself: what a rule looks up of it is no statement of one's own over it.
@@ -65,6 +67,29 @@ fn passing() -> Operation<Wish> {
     Operation::new("pass", his.or(may(PASS_INSTEAD).and(nobody_else)))
 }
 
+/// What is got for a wish. It lies in no hall itself: whoever may pass the wish it is for may get it, with a key to anything.
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Gift {
+    id: Id<Gift>,
+    wish_id: Id<Wish>,
+    got: bool,
+}
+impl Resource for Gift {
+    const NAME: &'static str = "gift";
+    const TABLE: &'static str = "through.gift";
+    fn visible() -> Rule<Self> {
+        along(Gift::wish_id)
+    }
+    fn operations() -> Vec<Operation<Self>> {
+        vec![getting()]
+    }
+}
+fn getting() -> Operation<Gift> {
+    let another_s = may(PASS).and(not(owned()));
+    let his = along_only(Gift::wish_id, another_s).and(may_anywhere(OPEN));
+    Operation::new("get", his)
+}
+
 async fn pass(tx: Tx, Path(id): Path<Id<Wish>>) -> Result<()> {
     let mut one = tx.lock(id, passing()).await?;
     one.passed = true;
@@ -105,10 +130,13 @@ fn wishes() -> App {
             Wish::passed.is(false),
             passing(),
         ))
+        .resource::<Gift>()
+        .reminder(Reminder::new("gifts.waits", Gift::got.is(false), getting()))
         .shareable::<Wish>()
         .nested_place(HALL, "SELECT id, within_id FROM through.hall")
         .role(HEAD)
         .role(DEPUTY)
+        .role(KEEPER)
         .routes([
             list(
                 "/api/wishes",
@@ -122,7 +150,12 @@ fn wishes() -> App {
         ]);
     App::new("wishes", "0.1.0")
         .migrations(migrations!("through"))
-        .words("en", &[("wishes.waits", "A wish is to be passed")])
+        .words(
+            r#"{
+                "wishes.waits": {"en": "A wish is to be passed"},
+                "gifts.waits": {"en": "A gift is to be got"}
+            }"#,
+        )
         .module(module)
 }
 
@@ -276,4 +309,71 @@ async fn who_holds_something_in_a_place_is_told_by_permission_and_by_role() {
     assert_eq!(asked(Some(&halls.house)).await, of_the_house);
     assert_eq!(asked(Some(&halls.other)).await, json!([[admin], []]));
     assert_eq!(asked(None).await, json!([[admin], []]));
+}
+
+#[tokio::test]
+async fn the_administrator_is_reminded_only_of_what_falls_to_nobody_else() {
+    let halls = Halls::open().await;
+    let app = &halls.app;
+    let (ann, admin) = (app.person("ann").await, app.admin().await);
+    let (ann_id, bob_id) = (ann.account().await, app.person("bob").await.account().await);
+    let house = Some(("hall", halls.house.as_str()));
+    app.grant(&ann_id, "head", house).await;
+    halls.wish(&bob_id, &halls.floor).await;
+    let elsewhere = halls.wish(&bob_id, &halls.other).await;
+    // Ann alone could pass this one, and made it.
+    let hers = halls.wish(&ann_id, &halls.floor).await;
+    let reminded = async || {
+        let all = admin.get("/api/me/reminders").await.ok();
+        let all = all["data"].as_array().unwrap().iter();
+        let mut all: Vec<_> = all
+            .map(|one| one["record_id"].as_str().unwrap().to_owned())
+            .collect();
+        all.sort();
+        all
+    };
+    assert_eq!(reminded().await, sorted([&elsewhere, &hers]));
+    // He can pass them all the same.
+    let can = admin.get("/api/wishes?can=pass").await.ok();
+    assert_eq!(can["data"].as_array().unwrap().len(), 3);
+    // What he is given by name is his as it is anybody's.
+    app.grant(&ann_id, "administrator", None).await;
+    let given = json!({"account_id": admin.account().await, "role": "head", "scope": "place", "place_kind": "hall", "place_id": halls.house});
+    ann.post("/api/grants", given).await.ok();
+    assert_eq!(reminded().await.len(), 3);
+}
+
+#[tokio::test]
+async fn what_is_ruled_by_the_record_it_names_falls_to_the_administrator_where_nobody_may_there() {
+    let halls = Halls::open().await;
+    let app = &halls.app;
+    let (ann, admin) = (app.person("ann").await, app.admin().await);
+    let (ann_id, bob_id) = (ann.account().await, app.person("bob").await.account().await);
+    // She runs the house and nothing of the other, and does not get what she wished for herself.
+    let house = Some(("hall", halls.house.as_str()));
+    app.grant(&ann_id, "head", house).await;
+    let gift = async |by: &str, hall: &str| {
+        let wish: uuid::Uuid = halls.wish(by, hall).await.parse().unwrap();
+        let sql = "INSERT INTO through.gift (wish_id) VALUES ($1) RETURNING id::text";
+        app.sql::<String>(sql, &[&wish]).await.remove(0)
+    };
+    let here = gift(&bob_id, &halls.floor).await;
+    let elsewhere = gift(&bob_id, &halls.other).await;
+    let hers = gift(&ann_id, &halls.floor).await;
+    let reminded = async |who: &Client| {
+        let all = who.get("/api/me/reminders").await.ok();
+        let all = all["data"].as_array().unwrap().iter();
+        let gifts = all.filter(|one| one["kind"] == "gifts.waits");
+        let mut ids: Vec<_> = gifts
+            .map(|one| one["record_id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(reminded(&ann).await, sorted([&here]));
+    assert_eq!(reminded(admin).await, sorted([&elsewhere, &hers]));
+    // That somebody has one of the two rights is not enough.
+    app.grant(&bob_id, "keeper", house).await;
+    app.revoke(&ann_id, "head").await;
+    assert_eq!(reminded(admin).await, sorted([&here, &elsewhere, &hers]));
 }

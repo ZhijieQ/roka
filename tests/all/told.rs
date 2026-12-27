@@ -13,6 +13,8 @@ use futures_util::future::BoxFuture;
 use roka::{notices::Channel, prelude::*};
 use roka_testing::{Receiver, TestApp, Value, json};
 
+use crate::none_begins;
+
 async fn tell(tx: Tx, Json(whom): Json<Vec<Id<Account>>>) -> Result<()> {
     tx.notify_all(&whom, Notice::new("fair.opens", "The fair opens"))
 }
@@ -181,10 +183,13 @@ async fn what_is_no_kind_of_the_system_is_said_at_once() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "two ways out of notices are called paper")]
 async fn two_ways_out_of_one_name_do_not_start() {
     let paper = Arc::new(Paper::default());
-    TestApp::start(yard(&paper).channel(Arc::new(Paper::default())), &[]).await;
+    none_begins([(
+        yard(&paper).channel(Arc::new(Paper::default())),
+        "two ways out of notices are called paper",
+    )])
+    .await;
 }
 
 /// So many who are there and never came in.

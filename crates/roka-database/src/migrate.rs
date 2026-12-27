@@ -101,14 +101,25 @@ async fn all_through(
     let mut db = open::single(url).await?;
     new_enough(&db).await?;
     let doing = || "migrate".to_owned();
-    // The lock goes with the connection.
-    db.execute("SELECT pg_advisory_lock($1)", &[&720_261_214_i64])
+    db.batch_execute("SET roka.old = 'migrates'")
         .await
         .doing(doing)?;
+    // The lock goes with the connection. Asked for again and again: one who waits for it within a statement is himself waited for by
+    // an index made CONCURRENTLY, which is of whom he waits for.
+    let turn = "SELECT pg_try_advisory_lock($1)";
+    while !db
+        .query_one(turn, &[&720_261_214_i64])
+        .await
+        .and_then(|row| row.try_get::<_, bool>(0))
+        .doing(doing)?
+    {
+        tokio::time::sleep(TURNS).await;
+    }
     db.batch_execute(KEPT).await.doing(doing)?;
     for (set, file) in pending(&db, sets).await? {
         let what = || format!("migrate {}/{}", set.name, file.name);
         if file.sql.lines().next().map(str::trim_end) == Some(ALONE) {
+            without_broken(&db, file).await.doing(what)?;
             db.batch_execute(file.sql).await.doing(what)?;
             record(&db, set, file).await.doing(what)?;
         } else {
@@ -151,6 +162,27 @@ async fn all_through(
     Ok(())
 }
 
+/// An index made CONCURRENTLY that broke off is there and serves nobody, and `IF NOT EXISTS` would leave it so: those the file names
+/// are taken away before it runs.
+async fn without_broken(
+    db: &impl GenericClient,
+    file: &File,
+) -> std::result::Result<(), tokio_postgres::Error> {
+    let sql = "SELECT c.relname::text, format('DROP INDEX CONCURRENTLY IF EXISTS %I.%I', n.nspname, c.relname)
+      FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE NOT i.indisvalid AND c.relkind = 'i'";
+    for row in db.query(sql, &[]).await? {
+        let (name, gone): (String, String) = (row.try_get(0)?, row.try_get(1)?);
+        let mut words = file.sql.split(|c: char| !c.is_alphanumeric() && c != '_');
+        if words.any(|word| word == name) {
+            db.batch_execute(&gone).await?;
+        }
+    }
+    Ok(())
+}
+
+/// So long between two times it is asked whether the other program has done migrating.
+const TURNS: Duration = Duration::from_millis(200);
 /// So long one file waits for a table somebody works with: whoever comes after it waits behind it.
 const WAITS: &str = "SET LOCAL lock_timeout = '3s'";
 /// So long the others have the table before it asks again.

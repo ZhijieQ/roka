@@ -32,6 +32,7 @@ pub(crate) const GENERAL: &[&str] = &[
     "not_json",
     "not_signed_in",
     "query_invalid",
+    "record_is_old",
     "reference_unknown",
     "second_factor_missing",
     "shown_once",
@@ -161,7 +162,7 @@ fn each_once(codes: impl IntoIterator<Item = Code>) -> Result<Vec<Code>, String>
 }
 
 /// Says of each id in it which kind of record it is of, as the system calls it; nothing where it is of none.
-fn of_kinds(schema: &mut Value, kinds: &Kinds) -> Result<(), String> {
+pub(crate) fn of_kinds(schema: &mut Value, kinds: &Kinds) -> Result<(), String> {
     match schema {
         Value::Object(all) => {
             if let Some(Value::String(named)) = all.remove(LABEL_OF)

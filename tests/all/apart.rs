@@ -7,6 +7,8 @@
 
 use roka::{permissions::who_may, prelude::*};
 use roka_testing::{Answer, Client, TestApp};
+
+use crate::none_begins_with_a_database;
 use uuid::Uuid;
 
 use crate::stand_in::{NORTH, OFFICE, stands_in};
@@ -330,7 +332,6 @@ async fn a_list_asks_it_of_all_at_once() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "odd keeps apart aprove, which is not among what can be done with it")]
 async fn a_step_there_is_not_does_not_start() {
     #[derive(Clone, Debug, Serialize, Schema, Record)]
     struct Odd {
@@ -349,5 +350,9 @@ async fn a_step_there_is_not_does_not_start() {
     let it = App::new("odd", "0.1.0")
         .migrations(migrations!("through"))
         .module(Module::new("odd").resource::<Odd>());
-    TestApp::start(it, &[]).await;
+    none_begins_with_a_database([(
+        it,
+        "odd keeps apart aprove, which is not among what can be done with it",
+    )])
+    .await;
 }

@@ -8,6 +8,8 @@
 use roka::prelude::*;
 use roka_testing::{TestApp, json};
 
+use crate::none_begins;
+
 const HALL: Place = Place::new("hall");
 const MAKE: Permission = Permission::new("wishes.make", "Make a wish").in_places(&[HALL]);
 const GUEST: Role = Role::new("guest", "Makes wishes in a hall", &[MAKE]);
@@ -139,7 +141,6 @@ async fn one_is_made_by_whom_the_operation_lets_and_who_may_not_is_told_apart() 
 
 /// The same code cannot be both: whoever reads it would not know which.
 #[tokio::test]
-#[should_panic(expected = "Code::forbidden in both or in neither")]
 async fn a_code_is_that_he_may_not_or_that_it_cannot_be_done_now() {
     let module = Module::new("halls").resource::<Wish>().routes([post(
         "/api/halls/{hall}/wishes/pass",
@@ -150,5 +151,5 @@ async fn a_code_is_that_he_may_not_or_that_it_cannot_be_done_now() {
     .refuses(&["not_your_wish"])]);
     let app = App::new("wishes", "0.1.0").migrations(migrations!("through"));
     let module = module.nested_place(HALL, "SELECT id, within_id FROM through.hall");
-    TestApp::start(app.module(module), &[]).await;
+    none_begins([(app.module(module), "Code::forbidden in both or in neither")]).await;
 }

@@ -5,12 +5,18 @@
 
 | To do | Read |
 | --- | --- |
-| a kind of record, its fields, who sees it; read, change, count; rows, numbers, money, files, migrations | [data](data.md) |
-| a route, its input, its refusals, what may be done; lists, search, live answers; what other systems send; tools for assistants | [interface](interface.md) |
+| a kind of record, its fields, who sees it; read, change, count; rows, numbers, money, migrations | [data](data.md) |
+| files sent by people or made by the system | [files](files.md) |
+| a route, its input, its refusals, what may be done; lists, search, live answers, glances; tools for assistants | [interface](interface.md) |
 | how the interface is asked from outside: its description, headers, lists, refusal codes | [calling](calling.md) |
-| permissions, places, roles; accounts, grants and shares by code; other ways to sign in | [people](people.md) |
-| tasks, the clock, asking and telling between modules, calling other systems, Kafka and RabbitMQ, caches | [background](background.md) |
-| settings of the deployment and while it runs, commands, addresses people type | [settings](settings.md) |
+| permissions, places, roles; grants and shares by code; two steps by two people; fields only some see | [rights](rights.md) |
+| accounts by code; other ways to sign in; keys that others have | [accounts](accounts.md) |
+| what is old: put aside, looked at, brought back | [warm](warm.md) |
+| tasks, times that are over, the clock, running a program | [tasks](tasks.md) |
+| calling other systems, what they send, Kafka and RabbitMQ | [outside](outside.md) |
+| asking and telling between modules, telling that something changed, caches | [background](background.md) |
+| settings that are changed while it runs, the calendar of who works | [settings](settings.md) |
+| settings of the deployment, commands, addresses people type | [deployment](deployment.md) |
 | the audit, notices, reminders, mail, words in several languages | [traces](traces.md) |
 
 ## A system
@@ -18,10 +24,8 @@
 ```rust
 pub fn app() -> App {
     App::new("shop", env!("CARGO_PKG_VERSION"))
-        .migrations(migrations!("migrations"))
         .module(stores::module())
         .module(orders::module())
-        .words("en", ENGLISH)
 }
 
 fn main() -> std::process::ExitCode {
@@ -65,8 +69,17 @@ pub fn module() -> Module {
         .routes([…])
         .task::<SendReceipt>()
         .setting(&MOST_ITEMS)
+        .with_app(|app| {
+            app.migrations(migrations!("migrations"))
+                .words(WORDS)
+                .setting(FORWARD)
+                .seed("demo", demo)
+        })
 }
 ```
+
+What a module needs of the system it is put into, whatever `App` takes (its tables, its texts, a command), stands in `.with_app`: then the system names the module once, and nothing
+else of it. Modules are put in after those they use. Two that bring a command, a setting of the deployment or a text of one name do not start.
 
 ## In what order
 
@@ -119,6 +132,8 @@ pub async fn demo(seed: Seeding) -> Result<()> {
 
 - `seed.admin()` may do all, `seed.grant(&ann, "clerk", Some(("store", &store["id"])))` gives a role. Where a module makes the account itself,
   `seed.who(&id, "ann")` is the one it is of. What is refused ends the seed and says who asked for what.
+- Several modules may each have a part of one seed: they are done in the order the modules were put in. `seed.keep(…)` hands on what
+  one made, by its type, and `seed.kept()` takes it up.
 - Each has a password, the same for all, which the command says at the end; it comes out of the keys of the deployment.
 - What is due by the clock counts from the earliest moment `seed.at` went to: a round of every night has all the nights since, by the command and in a
   test alike.

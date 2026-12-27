@@ -9,7 +9,10 @@ use roka_tasks::{Deadlines, Queue};
 use roka_web::{Brought, Shareable};
 use serde_json::Value as Json;
 
-use crate::indexes::Wanted;
+use crate::{
+    adjust::{MANAGE_SETTINGS, Registered},
+    indexes::Wanted,
+};
 
 #[derive(Default)]
 pub(crate) struct Gathered {
@@ -18,7 +21,7 @@ pub(crate) struct Gathered {
     /// What the lists need an index for.
     pub indexes: Vec<Wanted>,
     pub glances: Vec<roka_web::Glance>,
-    pub settings: Vec<&'static dyn roka_core::AnySetting>,
+    pub settings: Vec<Registered>,
     pub checks: Vec<(&'static str, roka_web::Check)>,
     pub personal: Vec<roka_web::Personal>,
     pub meetings: roka_core::Meetings,
@@ -85,6 +88,12 @@ impl Gathered {
         let mut wrong = Vec::new();
         all.kinds.add_along(roka_permissions::GO_ALONG);
         all.kinds.add_along(roka_tasks::GO_ALONG);
+        for waits in roka_tasks::KEEPS_HOT
+            .into_iter()
+            .chain([roka_notices::KEEPS_HOT])
+        {
+            all.kinds.add_keeps_hot(waits);
+        }
         #[cfg(feature = "files")]
         {
             all.kinds.add_along(roka_files::GO_ALONG);
@@ -128,6 +137,25 @@ impl Gathered {
                 ));
             }
         }
+        wrong.extend(all.kinds.wrong_with());
+        for one in all.kinds.warm() {
+            if !all
+                .settings
+                .iter()
+                .any(|s| s.setting.name() == one.days.name)
+            {
+                wrong.push(format!(
+                    "{} is put aside by the setting {}, which no module has: Module::setting",
+                    one.kind, one.days.name
+                ));
+            }
+            if let Some(with) = all.kinds.all_with().find(|with| with.kind == one.kind) {
+                wrong.push(format!(
+                    "{} is put aside with {}, and not by itself",
+                    one.kind, with.of
+                ));
+            }
+        }
         for field in all.kinds.no_files() {
             wrong.push(format!(
                 "{field}: `types` and `elsewhere` are said of the id of a file, which this is not"
@@ -140,7 +168,14 @@ impl Gathered {
                     one.kind
                 )
             });
-            let said = one.wrong.clone().or(unknown);
+            let set = one.settings.iter();
+            let unset = set
+                .clone()
+                .find(|name| !all.settings.iter().any(|s| s.setting.name() == **name));
+            let unset = unset.map(|name| {
+                format!("it goes by the setting {name}, which no module has: Module::setting")
+            });
+            let said = one.wrong.clone().or(unknown).or(unset);
             wrong.extend(said.map(|said| format!("the reminder {}: {said}", one.name)));
             if !all.notices.0.insert(one.name) {
                 wrong.push(format!(
@@ -164,7 +199,7 @@ impl Gathered {
             ));
         }
         for (name, value, fits) in usual {
-            if !all.settings.iter().any(|s| s.name() == *name) {
+            if !all.settings.iter().any(|s| s.setting.name() == *name) {
                 wrong.push(format!(
                     "the system says what {name} is where nobody set it, and no module has such a setting"
                 ));
@@ -231,6 +266,12 @@ impl Gathered {
             wrong.extend(names.take("resource", kind.name, kind.type_name, module.name));
             self.kinds.add(kind);
         }
+        for one in module.with.drain(..) {
+            self.kinds.add_with(one);
+        }
+        for one in module.along.drain(..) {
+            self.kinds.add_along(one);
+        }
         for part in module.parts.drain(..) {
             // personal data of nobody in particular: whom to empty it for, export it to, cannot be told
             if !part.personal.is_empty() && !part.about {
@@ -277,10 +318,40 @@ impl Gathered {
             self.reminders.0.push(one);
         }
         for setting in module.settings.drain(..) {
-            if self.settings.iter().any(|s| s.name() == setting.name()) {
+            if self
+                .settings
+                .iter()
+                .any(|s| s.setting.name() == setting.name())
+            {
                 wrong.push(format!("the setting {} is there twice", setting.name()));
             }
-            self.settings.push(setting);
+            if let Some(group) = setting.group() {
+                wrong.extend(names.take("group of settings", group.name, group.title, module.name));
+            }
+            self.settings.push(Registered {
+                setting,
+                module: module.name,
+                by: module.settings_by.unwrap_or(MANAGE_SETTINGS),
+            });
+        }
+        for one in module.warm.drain(..) {
+            if self.kinds.warm().any(|other| other.kind == one.kind) {
+                wrong.push(format!("it is said twice when {} is put aside", one.kind));
+            }
+            if !one.days.for_all {
+                wrong.push(format!(
+                    "the setting {} says when records are put aside, everywhere the same: .for_all()",
+                    one.days.name
+                ));
+            }
+            if !one.only_added {
+                self.indexes.push(Wanted {
+                    table: one.table,
+                    needs: roka_core::Needs::Column(one.moment.to_owned()),
+                    whose: format!("when {} is put aside", one.kind),
+                });
+            }
+            self.kinds.add_warm(one);
         }
         if let Some(sql) = module.zone_by
             && self.zone_by.replace(sql).is_some()

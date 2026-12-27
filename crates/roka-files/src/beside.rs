@@ -11,6 +11,8 @@ pub struct Kept {
     pub id: Uuid,
     pub size: u64,
     pub small: bool,
+    /// It is read from the second place (APP_FILES_COLD).
+    pub cold: bool,
 }
 
 /// What the small one of a picture is called where the files are.
@@ -24,7 +26,7 @@ pub async fn kept(db: &roka_database::Client) -> anyhow::Result<Vec<Kept>> {
     if !db.query_one(there, &[]).await?.try_get::<_, bool>(0)? {
         return Ok(Vec::new());
     }
-    let sql = "SELECT id, size, small IS NOT NULL FROM roka_files.file WHERE size IS NOT NULL AND NOT goes ORDER BY id";
+    let sql = "SELECT id, size, small IS NOT NULL, coalesce(cold IN ('comes', 'there'), false) FROM roka_files.file WHERE size IS NOT NULL AND NOT goes ORDER BY id";
     let none: [&str; 0] = [];
     let rows = std::pin::pin!(db.query_raw(sql, none).await?);
     rows.map_err(anyhow::Error::from)
@@ -33,10 +35,17 @@ pub async fn kept(db: &roka_database::Client) -> anyhow::Result<Vec<Kept>> {
                 id: row.try_get(0)?,
                 size: row.try_get::<_, i64>(1)?.unsigned_abs(),
                 small: row.try_get(2)?,
+                cold: row.try_get(3)?,
             })
         })
         .try_collect()
         .await
+}
+
+/// Says of all files that they are where all are kept: once they were put back there, and there is no second place.
+pub async fn all_in_one(db: &roka_database::Client) -> anyhow::Result<()> {
+    let sql = "DO $$ BEGIN IF to_regclass('roka_files.file') IS NOT NULL AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('roka_files.file') AND attname = 'cold') THEN UPDATE roka_files.file SET cold = NULL WHERE cold IS NOT NULL; END IF; END $$";
+    Ok(db.batch_execute(sql).await?)
 }
 
 /// Whether the file is still there: one nobody used may have gone meanwhile.

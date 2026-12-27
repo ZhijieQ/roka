@@ -30,7 +30,7 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-use crate::{Module, Output, Reply, Visit, get, handler::InParts};
+use crate::{Module, Output, Reply, Visit, get, handler::InParts, openapi::OF_MODULES};
 
 /// So many are asked for at once at most: more than a page has room for.
 const MOST: usize = 50;
@@ -402,8 +402,6 @@ impl Output for Glanced {
 /// The module with the route that answers with these, in a system that may have so many connections to the database.
 pub fn glances(all: Vec<Glance>, connections: usize) -> Module {
     let places = (connections / 3).max(1);
-    let mut names: Vec<_> = all.iter().map(|one| one.name).collect();
-    names.sort_unstable();
     let codes = ["not_allowed", "took_too_long", "failed", "unknown"];
     let codes = json!({"anyOf": [{"type": "string", "enum": codes}, {"type": "null"}], "description":
         "Why there is no value: it is not for him; it did not come in time, and may the next time; the program failed at it; there is no such."});
@@ -414,12 +412,9 @@ pub fn glances(all: Vec<Glance>, connections: usize) -> Module {
     });
     let each: Map<_, _> = each.collect();
     let answer = json!({"type": "object", "required": ["glances"], "additionalProperties": false, "properties": {
-        "glances": {"type": "object", "description": "Those that were asked for, each by its name.", "properties": each}
+        "glances": {"type": "object", "description": "Those that were asked for, each by its name.", "properties": each, (OF_MODULES): true}
     }});
-    let about = format!(
-        "Names with commas between, {MOST} at most: {}.",
-        names.join(", ")
-    );
+    let about = format!("Names of what is in the answer with commas between, {MOST} at most.");
     let its = || Semaphore::new((places / 2).max(1));
     let known = Arc::new(Glances {
         all: all

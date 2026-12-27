@@ -14,9 +14,14 @@ pub const WATCH: Permission =
 pub const REPORT: Permission =
     Permission::new("readings.report", "Report readings of a site").in_places(&[SITE]);
 
-/// Readings older than this go, every night.
-pub const KEEP_DAYS: Setting<i64> =
-    Setting::new("readings.keep_days", "Days a reading is kept", || 365).least(1);
+/// A site can have less.
+pub const MOST_TOGETHER: Setting<i64> = Setting::new(
+    "readings.most_together",
+    "Most readings in one report",
+    || 10_000,
+)
+.least(1)
+.most(10_000);
 
 /// For the account of a device.
 pub const DEVICE: Role = Role::new("device", "Device", &[REPORT]);
@@ -38,10 +43,7 @@ pub const FORWARD: EnvSetting = EnvSetting::new(
 
 /// The whole system, for `main` and for the tests.
 pub fn app() -> App {
-    App::new("readings", env!("CARGO_PKG_VERSION"))
-        .setting(FORWARD)
-        .migrations(migrations!("migrations"))
-        .module(module())
+    App::new("readings", env!("CARGO_PKG_VERSION")).module(module())
 }
 
 #[derive(Clone, Debug, Serialize, Schema, Record)]
@@ -73,18 +75,14 @@ pub struct Sensor {
 
 fn module() -> Module {
     Module::new("sites")
+        .with_app(|app| app.setting(FORWARD).migrations(migrations!("migrations")))
         .resource::<Site>()
         .nested_place(SITE, "SELECT id, within_id FROM readings.sites")
         .role(DEVICE)
         .role(WATCHER)
         .role(MANAGER)
         .role(KEEPER)
-        .setting(&KEEP_DAYS)
-        .round(Round::at(
-            When::Daily(Time::constant(3, 0, 0, 0)),
-            "readings.forget_old",
-            forget_old,
-        ))
+        .setting(&MOST_TOGETHER)
         .routes([
             list(
                 "/api/sites",
@@ -95,7 +93,7 @@ fn module() -> Module {
             put("/api/sites/{id}", MANAGE, change_site).refuses(&["site_within_itself"]),
             post("/api/sites/{id}/sensors", MANAGE, add_sensor),
             post("/api/sites/{id}/readings", REPORT, report)
-                .refuses(&["sensor_unknown"])
+                .refuses(&[Code::from("sensor_unknown"), too_many()])
                 .repeatable("a reading that is there already is left as it is")
                 .unaudited("thousands a minute"),
             get("/api/sites/{id}/latest", WATCH, latest).live(),
@@ -199,6 +197,10 @@ struct Reported {
     added: u64,
 }
 
+fn too_many() -> Code {
+    Code::new("too_many_readings").tells::<i64>("most")
+}
+
 async fn report(
     tx: Tx,
     Path(site): Path<Id<Site>>,
@@ -206,6 +208,9 @@ async fn report(
 ) -> Result<Json<Reported>> {
     tx.require(REPORT, SITE.at(site))?;
     let all = &input.readings;
+    let most = tx.setting(&MOST_TOGETHER, Some(SITE.at(site))).await?;
+    let few = i64::try_from(all.len()).is_ok_and(|n| n <= most);
+    check(few, "too_many_readings").with("most", most)?;
     let sensors: Vec<_> = all.iter().map(|r| r.sensor_id).collect();
     let times: Vec<_> = all.iter().map(|r| r.at).collect();
     let values: Vec<_> = all.iter().map(|r| r.value).collect();
@@ -288,29 +293,4 @@ async fn history(
     )
     .await
     .map(Json)
-}
-
-/// What is older than the setting says goes, each site by its own: set for it, or for a site it is within, or for all.
-async fn forget_old(due: Due) -> Result<()> {
-    due.transaction(|tx| async move {
-        let sites: Vec<Site> = tx.find_all(anyone()).await?;
-        let mut by_days: std::collections::BTreeMap<i64, Vec<Id<Site>>> = std::collections::BTreeMap::new();
-        for site in sites {
-            let days = tx.setting(&KEEP_DAYS, Some(SITE.at(site.id))).await?;
-            by_days.entry(days).or_default().push(site.id);
-        }
-        let mut gone = 0;
-        for (days, sites) in by_days {
-            let before = tx.now() - SignedDuration::from_hours(days * 24);
-            gone += tx
-                .execute(
-                    "DELETE FROM readings.readings WHERE at < $1 AND sensor_id IN (SELECT id FROM readings.sensors WHERE site_id = ANY ($2))",
-                    &[&before, &sites],
-                )
-                .await?;
-        }
-        tx.note("gone", gone);
-        Ok(())
-    })
-    .await
 }

@@ -13,11 +13,14 @@ use roka::{
 };
 use roka_testing::TestApp;
 
+use crate::none_begins_with_a_database;
+
 const HALL: Place = Place::new("hall");
 const KEEP: Permission =
     Permission::new("goods.keep", "Keep the goods of a hall").in_places(&[HALL]);
 const BUY: Permission = Permission::new("goods.buy", "Buy goods").in_places(&[HALL]);
 const KEEPER: Role = Role::new("keeper", "Keeper", &[KEEP]);
+const BUYER: Role = Role::new("buyer", "Buyer", &[BUY]);
 
 #[derive(Clone, Debug, Serialize, Schema, Record)]
 struct Hall {
@@ -130,6 +133,7 @@ fn system() -> App {
                 .nested_place(HALL, "SELECT id, within_id FROM through.hall")
                 .permissions(&[BUY])
                 .role(KEEPER)
+                .role(BUYER)
                 .routes([list("/api/goods", KEEP, listing())]),
         )
 }
@@ -140,6 +144,8 @@ fn listing() -> Listing<Goods> {
         .filter(Goods::state)
         .filter(Goods::price)
         .filter(Goods::amount)
+        .filter(Goods::cost)
+        .group(Goods::cost)
         .filter_part(Lot::maker)
         .sort(Goods::amount)
         .search(Goods::code)
@@ -799,17 +805,20 @@ fn listed<T: Resource + Schema>(listing: Listing<T>) -> App {
         )
 }
 
-/// The index there is holds some of them only: whoever puts them all in that order reads the whole table.
+/// The index there is on the day it is due holds some of them only: whoever puts them all in that order reads the whole table.
 #[tokio::test]
-#[should_panic(expected = "no index begins with: through.goods.due_at (GET /api/goods)")]
-async fn a_list_in_an_order_no_index_has_does_not_start() {
-    TestApp::start(listed(Listing::new().sort(Goods::due_at)), &[]).await;
-}
-
-#[tokio::test]
-#[should_panic(expected = "through.hall USING gin (roka.letter_pairs(")]
-async fn a_list_searched_by_what_no_index_has_does_not_start() {
-    TestApp::start(listed(Listing::new().search(Hall::name)), &[]).await;
+async fn a_list_in_an_order_or_searched_by_what_no_index_has_does_not_start() {
+    none_begins_with_a_database([
+        (
+            listed(Listing::new().sort(Goods::due_at)),
+            "no index begins with: through.goods.due_at (GET /api/goods)",
+        ),
+        (
+            listed(Listing::new().search(Hall::name)),
+            "through.hall USING gin (roka.letter_pairs(",
+        ),
+    ])
+    .await;
 }
 
 /// Of few rows just counted the database would rather read another index with the same words in it: the one that is there is found.
@@ -1225,4 +1234,85 @@ async fn what_is_there_already_is_told_by_a_field_there_is() {
         .unwrap_err();
     let no = made.refusal().unwrap();
     assert_eq!(no.faults, [Fault::new("size", "already_exists")]);
+}
+
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Contact {
+    id: Id<Contact>,
+    name: Option<String>,
+    town: Option<String>,
+}
+impl Resource for Contact {
+    const NAME: &'static str = "contact";
+    const TABLE: &'static str = "through.contact";
+    fn visible() -> Rule<Self> {
+        anyone()
+    }
+}
+
+/// By every word, whichever field it stands in; one that is empty takes nothing from the others.
+#[tokio::test]
+async fn several_fields_are_searched_though_one_is_empty() {
+    let contacts = Listing::new().search(Contact::name).search(Contact::town);
+    let module = Module::new("contacts").resource::<Contact>();
+    let module = module.routes([list("/api/contacts", SIGNED_IN, contacts)]);
+    let app = App::new("contacts", "0.1.0").migrations(migrations!("through"));
+    let app = TestApp::start(app.module(module), &[]).await;
+    app.owner_connection()
+        .await
+        .batch_execute(
+            "INSERT INTO through.contact VALUES (gen_random_uuid(), 'Anna', NULL), (gen_random_uuid(), NULL, 'Berlin'), (gen_random_uuid(), 'Beate', 'Bern')",
+        )
+        .await
+        .unwrap();
+    let ann = app.person("ann").await;
+    for (asked, found) in [
+        ("anna", 1),
+        ("ber", 2),
+        ("beate%20bern", 1),
+        ("anna%20bern", 0),
+    ] {
+        let page = ann.get(&format!("/api/contacts?search={asked}")).await.ok();
+        assert_eq!(page["total"], found, "{asked}: {page}");
+    }
+}
+
+/// What stands in a field he does not see is in the group of those without one, as it is where he narrows the list by it.
+#[tokio::test]
+async fn a_group_tells_nothing_of_a_field_that_is_not_seen() {
+    let app = TestApp::start(system(), &[]).await;
+    app.owner_connection()
+        .await
+        .batch_execute(
+            "INSERT INTO through.hall VALUES (gen_random_uuid(), NULL, 'one'), (gen_random_uuid(), NULL, 'other');
+             INSERT INTO through.goods (id, hall_id, code, state, amount, cost, version)
+             SELECT gen_random_uuid(), hall.id, name || n, 'open', n, CASE WHEN name = 'one' OR n > 1 THEN 7 END, 1
+             FROM through.hall, generate_series(1, 3) AS n",
+        )
+        .await
+        .unwrap();
+    let ann = app.person("ann").await;
+    let account = ann.account().await;
+    let one: Vec<Id<Hall>> = app
+        .sql("SELECT id FROM through.hall WHERE name = 'one'", &[])
+        .await;
+    app.grant(&account, "keeper", None).await;
+    app.grant(&account, "buyer", Some(("hall", &one[0].to_string())))
+        .await;
+    let answer = ann.get("/api/goods?group=cost&sort=amount").await.ok();
+    let mut groups: Vec<_> = answer["groups"].as_array().unwrap().iter().collect();
+    groups.sort_by_key(|group| group["value"].is_null());
+    let told: Vec<_> = groups
+        .iter()
+        .map(|one| (&one["value"], &one["total"]))
+        .collect();
+    assert_eq!(told, [(&json!(7), &json!(3)), (&json!(null), &json!(3))]);
+    for (group, narrowed) in groups.iter().zip(["7", ""]) {
+        let list = ann
+            .get(&format!("/api/goods?cost={narrowed}&sort=amount"))
+            .await
+            .ok();
+        assert_eq!(list["data"], group["data"], "{narrowed}");
+        assert!(narrowed == "7" || !group["data"].to_string().contains("\"cost\":7"));
+    }
 }

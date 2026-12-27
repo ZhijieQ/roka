@@ -72,7 +72,8 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
                 #(#properties)*
                 #(#required)*
                 let mut all = ::roka::__private::json!({
-                    "type": "object", "title": #title, "properties": properties, "required": required, "additionalProperties": #open
+                    "type": "object", "title": #title, "properties": properties, "required": required, "additionalProperties": #open,
+                    (::roka::__private::IN): ::std::module_path!()
                 });
                 ::roka::__private::describe(&mut all, #doc);
                 all

@@ -11,8 +11,8 @@ use roka_web::{Brought, Module, Server};
 use tokio::{net::TcpListener, sync::watch};
 
 use crate::{
-    App, Settings, gathered::Gathered, identify::Identifier, indexes::Wanted, late::Lates,
-    rounds::Rounds,
+    App, Settings, client::File, gathered::Gathered, identify::Identifier, indexes::Wanted,
+    late::Lates, rounds::Rounds,
 };
 
 /// A system, put together and ready to run: what `serve` runs, and what a test drives.
@@ -99,12 +99,12 @@ fn words_of(
     name: &'static str,
     settings: &Settings,
     language: &str,
-    texts: Vec<(&'static str, &'static [(&'static str, &'static str)])>,
+    texts: Vec<&'static str>,
 ) -> anyhow::Result<roka_words::Words> {
     let spoken = settings.language.as_deref().unwrap_or(language);
     let mut words = roka_words::Words::new(spoken);
-    for (language, texts) in texts {
-        words.add(language, texts);
+    for texts in texts {
+        words.read(texts).map_err(|wrong| anyhow::anyhow!(wrong))?;
     }
     words.named(name);
     if let Some(fault) = words.faults().first() {
@@ -150,6 +150,7 @@ async fn accounts_of(
             session_idle: settings.session_idle,
             session_longest: settings.session_longest,
             second_factor: settings.second_factor,
+            passkeys: settings.passkeys,
             mail_sign_in: settings.mail_sign_in,
             own_keys: settings.own_keys,
         },
@@ -210,11 +211,47 @@ impl Program {
 
     /// The interface as a client in TypeScript, one file with all its types: what the command `client` writes.
     pub fn client(&self) -> anyhow::Result<String> {
-        crate::client::typescript(&self.server.describe(self.name, self.version))
+        Ok(self.client_as(File::Whole)?.unwrap_or_default())
+    }
+
+    /// That part of the client which is Roka's, with what sends: beside it each module has one of its own ([`Program::client_of`]).
+    pub fn client_of_roka(&self) -> anyhow::Result<String> {
+        Ok(self.client_as(File::Roka)?.unwrap_or_default())
+    }
+
+    /// That part of the client which is this module's; none where it brings no address, no type of one, no setting and nothing seen at a
+    /// glance. It takes the others from `others`, with the name of the module for its `*` (`@app/*/api`), and Roka's from `roka`.
+    pub fn client_of(
+        &self,
+        module: &str,
+        others: &str,
+        roka: &str,
+    ) -> anyhow::Result<Option<String>> {
+        ensure!(
+            self.server.own().contains(&module),
+            "there is no module called {module}: {}",
+            self.server.own().join(", ")
+        );
+        self.client_as(File::Of {
+            module,
+            others,
+            roka,
+        })
+    }
+
+    fn client_as(&self, file: File<'_>) -> anyhow::Result<Option<String>> {
+        crate::client::typescript(
+            &self.server.describe(self.name, self.version),
+            &self.settings_there()?,
+            self.server.own(),
+            file,
+        )
     }
 
     /// Puts it together. Where the routes, the roles or the tasks do not fit, all of that is told.
     pub async fn new(app: App, settings: Settings) -> anyhow::Result<Self> {
+        app.fits_together()?;
+        let own = app.modules.iter().map(|one| one.brought().name).collect();
         let App {
             name,
             version,
@@ -261,6 +298,13 @@ impl Program {
         #[cfg(feature = "files")]
         {
             let mut files = roka_files::Files::open(&settings.files)?;
+            if let Some(cold) = &settings.files_cold {
+                files.set_cold(cold)?;
+            }
+            files.set_was(
+                settings.files_was.as_deref(),
+                settings.files_cold_was.as_deref(),
+            )?;
             for module in &modules {
                 files.add(&module.brought().files);
             }
@@ -270,6 +314,7 @@ impl Program {
             if let Some(wrong) = files.unfit() {
                 anyhow::bail!(wrong);
             }
+            shared.add(Arc::new(roka_core::LargestFile(files.largest)));
             shared.add(Arc::new(files));
             modules.push(roka_files::module());
         }
@@ -296,6 +341,7 @@ impl Program {
         modules.extend([
             roka_accounts::module(),
             crate::adjust::module(),
+            crate::old::module(),
             crate::work_days::module(),
             roka_notices::module(),
             roka_permissions::module(),
@@ -349,7 +395,7 @@ impl Program {
         shared.add(Arc::new(roka_core::Owing(Box::new(roka_tasks::DueFirst(
             deadlines,
         )))));
-        let known = settings_known.iter().map(|setting| setting.name());
+        let known = settings_known.iter().map(|s| s.setting.name());
         shared.add(Arc::new(roka_core::Values::of(known)));
         shared.add(Arc::new(crate::adjust::Known(settings_known)));
         shared.add(Arc::new(crate::known::Known(personal)));
@@ -427,10 +473,8 @@ impl Program {
             // The database is the system's own: its name keeps what this one keeps in a shared service apart from others'.
             let database: tokio_postgres::Config = settings.database.parse()?;
             let whose = database.get_dbname().unwrap_or(name);
-            shared.add(Arc::new(roka_cache::Caches::new(roka_cache::Shared::open(
-                settings.cache.as_deref(),
-                whose,
-            )?)));
+            let service = roka_cache::Shared::open(settings.cache.as_deref(), whose).await?;
+            shared.add(Arc::new(roka_cache::Caches::new(service)));
         }
         shared.add(Arc::new(crate::partners::Partners::of(
             &partners, &settings,
@@ -475,7 +519,7 @@ impl Program {
             pages: settings.pages.clone(),
             strict: settings.environment != crate::Environment::Production,
         };
-        let server = Server::new(cx.clone(), identify, web, modules)?;
+        let server = Server::new(cx.clone(), identify, web, modules, own)?;
         let sets = crate::commands::sets(&migrations);
         let names: BTreeSet<_> = sets.iter().map(|s| s.name).collect();
         ensure!(
@@ -550,6 +594,7 @@ impl Program {
             "rules that cannot be made: {}",
             broken.join("; ")
         );
+        crate::old::is_said(&db, &self.cx.kinds).await?;
         let mut unlike = crate::tables::unlike(&db, &self.cx.kinds).await?;
         let mut wrong = std::mem::take(&mut unlike.wrong);
         wrong.extend(crate::indexes::missing(&db, self.wanted()).await?);
@@ -591,12 +636,33 @@ impl Program {
                 whose: format!("the rule of {}", kind.name),
             }));
         }
+        wanted.extend(self.cx.kinds.all_with().map(|one| Wanted {
+            table: one.table,
+            needs: Needs::Column(one.by.to_owned()),
+            whose: format!("what goes with {}", one.of),
+        }));
         wanted.extend(self.cx.kinds.parts().map(|part| Wanted {
             table: part.table,
             needs: Needs::Column(part.by.to_owned()),
             whose: format!("what belongs to {}", part.of),
         }));
         wanted
+    }
+
+    /// Says in the log where a place files are kept in does not answer: the rest goes on without it.
+    #[cfg(feature = "files")]
+    fn look_at_files(&self) {
+        let cx = self.cx.clone();
+        tokio::spawn(async move {
+            for (name, called, looked) in crate::commands::places_of_files(&cx).await {
+                if let Err(error) = looked {
+                    tracing::error!(
+                        error = format!("{error:#}"),
+                        "{name}, {called}, does not answer"
+                    );
+                }
+            }
+        });
     }
 
     /// Answers and does what is due until `stop` is over.
@@ -640,6 +706,8 @@ impl Program {
             self.settings.address_header.is_none(),
         ));
         let mut events = self.spawn_events();
+        #[cfg(feature = "files")]
+        self.look_at_files();
         events.push(tokio::spawn(self.late().said()));
         let (queue, cx, lanes, stops) = (
             self.queue.clone(),

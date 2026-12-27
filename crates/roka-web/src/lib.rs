@@ -8,6 +8,7 @@ mod argument;
 mod around;
 mod codes;
 mod coming;
+mod doing;
 mod door;
 mod endpoint;
 mod form;
@@ -34,13 +35,14 @@ pub use axum::{
     Json,
     extract::{Path, Query},
 };
+pub use doing::{Does, Sent, operation};
 pub use endpoint::Endpoint;
 pub use glance::{Glance, glances};
 pub use handler::{Act, Handler, Look, Report};
 pub use module::{
     Brought, Check, Export, FileType, Module, Personal, Plain, SHARE, Shareable, Told,
 };
-pub use openapi::{openapi, refused};
+pub use openapi::{COMMON, OF_MODULES, refused};
 pub use problem::Problem;
 pub use remind::{Condition, Reminder, Reminding, ToSay};
 pub use reply::{Created, Output, Reply};

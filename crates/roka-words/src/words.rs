@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
 };
 
 use anyhow::anyhow;
@@ -70,9 +70,12 @@ impl Text {
     /// What it lacks before it can be said to everybody, while the system is made: a text of its key in each language the system has
     /// words in.
     pub fn is_whole(&self, words: &Words) -> Result<()> {
-        let Self::Words { key, .. } = self else {
+        let Self::Words { key, with } = self else {
             return Ok(());
         };
+        for text in with.values().filter_map(crate::written::inner) {
+            text.is_whole(words)?;
+        }
         let lacks = words.lacking(key);
         if lacks.is_empty() {
             return Ok(());
@@ -123,7 +126,9 @@ pub struct Words {
     /// The deployment's: APP_LANGUAGE.
     usual: String,
     /// The languages the system itself has words in.
-    spoken: BTreeSet<&'static str>,
+    spoken: BTreeSet<String>,
+    /// The keys the system gave a text, with the language.
+    given: BTreeSet<(String, String)>,
 }
 
 /// The key of what the system is called, as people know it: a shop is not known to its customers by the name of its program.
@@ -145,20 +150,42 @@ impl Words {
             by: HashMap::new(),
             usual: usual.to_owned(),
             spoken: BTreeSet::new(),
+            given: BTreeSet::new(),
         };
         words.add("en", crate::words_of_roka::ENGLISH);
         words.add("zh", crate::words_of_roka::CHINESE);
-        words.spoken.clear();
         words
     }
 
-    /// Texts in a language (`zh`, `pt-BR`), in the place of any there were under the same keys.
-    pub fn add(&mut self, language: &'static str, texts: &'static [(&'static str, &'static str)]) {
+    pub(crate) fn add(
+        &mut self,
+        language: &'static str,
+        texts: &'static [(&'static str, &'static str)],
+    ) {
         let there = self.by.entry(Cow::Borrowed(language)).or_default();
         for (key, text) in texts {
             there.insert(Cow::Borrowed(key), Cow::Borrowed(text));
         }
-        self.spoken.insert(language);
+    }
+
+    /// Texts of the system as JSON, by key and then by language, in the place of Roka's under the same keys:
+    /// `{"orders.paid": {"en": "It is paid", "zh": "付好了"}}`. A key has one text in a language: a second is refused.
+    pub fn read(&mut self, texts: &str) -> std::result::Result<(), String> {
+        let texts: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_str(texts)
+            .map_err(|wrong| {
+                format!("the words of the system are no texts by key and language: {wrong}")
+            })?;
+        for (key, by) in texts {
+            for (language, text) in by {
+                if !self.given.insert((language.clone(), key.clone())) {
+                    return Err(format!("two parts of the system say {key} in {language}"));
+                }
+                let there = self.by.entry(Cow::Owned(language.clone())).or_default();
+                there.insert(Cow::Owned(key.clone()), Cow::Owned(text));
+                self.spoken.insert(language);
+            }
+        }
+        Ok(())
     }
 
     /// Its name where no text of [`SYSTEM`] says another.
@@ -258,7 +285,7 @@ impl Words {
         if key.starts_with("roka.") {
             return Vec::new();
         }
-        let mut all: Vec<&str> = self.spoken.iter().copied().collect();
+        let mut all: Vec<&str> = self.spoken.iter().map(String::as_str).collect();
         if all.is_empty() {
             all.push(&self.usual);
         }

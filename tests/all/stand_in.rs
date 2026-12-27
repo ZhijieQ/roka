@@ -121,6 +121,19 @@ async fn file(tx: Tx, Json(input): Json<FileOne>) -> Result<Created<Claim>> {
     Ok(Created(it))
 }
 
+#[derive(Deserialize, Schema)]
+struct Move {
+    office_id: Uuid,
+}
+
+/// It is another office's from now on.
+async fn hand_on(tx: Tx, Path(id): Path<Id<Claim>>, Json(input): Json<Move>) -> Result<()> {
+    let mut it = tx.lock(id, may(FILE)).await?;
+    tx.require(FILE, OFFICE.at(input.office_id))?;
+    it.office_id = input.office_id;
+    tx.save(&mut it).await
+}
+
 /// Tells the chiefs: of one claim, of an office, or all of them.
 async fn tell(tx: Tx, Json(input): Json<Tell>) -> Result<Json<i64>> {
     let notice = Notice::words("claims.told", json!({}));
@@ -186,6 +199,7 @@ pub(crate) fn app() -> App {
             get("/api/claims/{id}/who", SIGNED_IN, who),
             post("/api/claims", FILE, file),
             post("/api/claims/{id}/approve", SIGNED_IN, approve).refuses(&["claim_not_waiting"]),
+            post("/api/claims/{id}/hand-on", FILE, hand_on),
             post("/api/tell", SIGNED_IN, tell),
             post("/api/leave", SIGNED_IN, on_leave).refuses(roka::permissions::STANDING),
             post("/api/leave/{id}/back", SIGNED_IN, back),
@@ -193,7 +207,7 @@ pub(crate) fn app() -> App {
     App::new("claims", "0.1.0")
         .migrations(migrations!("through"))
         .module(claims)
-        .words("en", &[("claims.told", "Something is to be looked at")])
+        .words(r#"{"claims.told": {"en": "Something is to be looked at"}}"#)
 }
 
 pub(crate) async fn claim(app: &TestApp, owner: &Client, office: &str) -> String {

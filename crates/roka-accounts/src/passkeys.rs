@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{
     Account, Action, Caller, Context, Event, Id, Outcome, Reader, Record, Refusal, Result, Schema,
-    Setting, Tx, check, refuse,
+    Setting, SettingGroup, Tx, check, refuse,
 };
 use roka_web::{Created, Json, Path, Visit};
 use serde::{Deserialize, Serialize};
@@ -34,7 +34,9 @@ pub const MOST: Setting<i64> = Setting::new(
     || 10,
 )
 .least(1)
-.most(100);
+.most(100)
+.for_all()
+.in_group(SettingGroup::new("signing_in", "Signing in"));
 
 /// Of one in doubt he is told once in so long, however often it is tried.
 const TOLD_AGAIN_AFTER: SignedDuration = SignedDuration::from_hours(24);
@@ -458,6 +460,7 @@ pub(crate) async fn sign_in_finish(visit: Visit, Json(input): Json<Answered>) ->
 /// Asks his passkeys to show anew that it is he: those he has, whether or not his device can tell which they are.
 pub(crate) async fn confirm_begin(visit: Visit) -> Result<Json<Asked>> {
     let accounts: Arc<Accounts> = visit.context().shared()?;
+    visit.caller().is_here_himself()?;
     let me = visit.caller().account()?;
     let keys = keys_of(&visit.reader().await?, me).await?;
     check(!keys.is_empty(), "no_passkey")?;
@@ -475,6 +478,7 @@ pub(crate) async fn confirm_finish(visit: Visit, Json(input): Json<Answered>) ->
     let accounts: Arc<Accounts> = visit.context().shared()?;
     let site = site(&accounts)?;
     let caller = visit.caller();
+    caller.is_here_himself()?;
     let me = caller.account()?;
     let session = caller.session.as_deref();
     let session = session.ok_or_else(Refusal::not_signed_in)?;

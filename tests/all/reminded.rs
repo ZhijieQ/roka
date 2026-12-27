@@ -10,6 +10,8 @@ use std::{sync::Arc, sync::Mutex, time::Duration};
 use futures_util::future::BoxFuture;
 use roka::{notices::Channel, prelude::*};
 use roka_testing::{Client, TestApp};
+
+use crate::none_begins;
 use uuid::Uuid;
 
 use crate::stand_in::{NORTH, OFFICE, SOUTH, day, stands_in};
@@ -123,10 +125,10 @@ fn waits() -> Reminder<Loan> {
         .with(|loan| json!({"note": loan.note}))
         .link(|loan| format!("/loans/{}", loan.id))
 }
-const WORDS: &[(&str, &str)] = &[
-    ("loan.waits", "A loan is to be approved: {note}"),
-    ("loan.late", "Your loan is to be paid back"),
-];
+const WORDS: &str = r#"{
+    "loan.waits": {"en": "A loan is to be approved: {note}"},
+    "loan.late": {"en": "Your loan is to be paid back"}
+}"#;
 
 type Said = Mutex<Vec<(Id<Account>, String)>>;
 /// A way out that only keeps what went by it, and to whom.
@@ -145,6 +147,13 @@ impl Channel for Paper {
     }
 }
 
+fn system(loans: Module) -> App {
+    App::new("loans", "0.1.0")
+        .migrations(migrations!("through"))
+        .module(loans)
+        .words(WORDS)
+}
+
 struct Bank {
     app: TestApp,
     paper: Arc<Paper>,
@@ -152,12 +161,7 @@ struct Bank {
 impl Bank {
     async fn with(loans: Module) -> Self {
         let paper = Arc::new(Paper::default());
-        let app = App::new("loans", "0.1.0")
-            .migrations(migrations!("through"))
-            .module(loans)
-            .channel(paper.clone())
-            .words("en", WORDS);
-        let app = TestApp::start(app, &[]).await;
+        let app = TestApp::start(system(loans).channel(paper.clone()), &[]).await;
         Self { app, paper }
     }
     async fn person(&self, name: &str, role: &str) -> Client {
@@ -420,6 +424,38 @@ async fn the_list_follows_while_it_is_open() {
     many(0).await;
 }
 
+/// Whoever may do nothing of the sort is not asked for; once he may, whichever way, his list has it.
+#[tokio::test]
+async fn the_list_of_who_may_nothing_begins_once_he_may() {
+    let bank = Bank::with(loans().reminder(waits())).await;
+    let (ann, dan) = (
+        bank.person("ann", "banker").await,
+        bank.person("dan", "banker").await,
+    );
+    let ben = bank.app.person("ben").await;
+    made(&ann, json!({})).await;
+    let mut open = ben.live("/api/me/reminders").await;
+    let soon = Duration::from_secs(5);
+    let mut many = async || {
+        open.next(soon).await.unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(many().await, 0);
+    let his = ben.account().await;
+    bank.app
+        .grant(&his, "banker", Some(("office", NORTH)))
+        .await;
+    assert_eq!(many().await, 1);
+    made(&ann, json!({})).await;
+    assert_eq!(many().await, 2);
+    bank.app.revoke(&his, "banker").await;
+    assert_eq!(many().await, 0);
+    stands_in(&dan, &ben, &["banker"], json!({"until": day(&bank.app, 1)})).await;
+    assert_eq!(many().await, 2);
+}
+
 #[tokio::test]
 async fn it_is_told_by_itself_alone() {
     let bank = Bank::with(loans().reminder(waits())).await;
@@ -428,31 +464,25 @@ async fn it_is_told_by_itself_alone() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "the reminder loan.waits: its condition asks who is calling")]
-async fn a_condition_that_asks_who_is_calling_does_not_start() {
-    let one = Reminder::new("loan.waits", asked().and(owned()), approving());
-    Bank::with(loans().reminder(one)).await;
-}
-
-#[tokio::test]
-#[should_panic(expected = "the reminder loan.waits: its condition asks who is calling")]
-async fn nor_does_one_that_asks_that_it_is_not_his() {
-    let one = Reminder::new("loan.waits", asked().and(not(owned())), approving());
-    Bank::with(loans().reminder(one)).await;
-}
-
-#[tokio::test]
-#[should_panic(
-    expected = "the reminder loan.waits: it is for whom a rule lets that asks for no permission"
-)]
-async fn one_for_nobody_in_particular_does_not_start() {
-    let one = Reminder::new("loan.waits", asked(), anyone());
-    Bank::with(loans().reminder(one)).await;
-}
-
-#[tokio::test]
-#[should_panic(expected = "nothing is said of what these remind of: loan.unsaid")]
-async fn one_without_words_does_not_start() {
-    let one = Reminder::new("loan.unsaid", asked(), approving());
-    Bank::with(loans().reminder(one)).await;
+async fn a_reminder_that_could_remind_nobody_rightly_does_not_start() {
+    fn with(name: &'static str, rule: Rule<Loan>, whom: impl Into<Operation<Loan>>) -> App {
+        system(loans().reminder(Reminder::new(name, rule, whom)))
+    }
+    let his = "the reminder loan.waits: its condition asks who is calling";
+    none_begins([
+        (with("loan.waits", asked().and(owned()), approving()), his),
+        (
+            with("loan.waits", asked().and(not(owned())), approving()),
+            his,
+        ),
+        (
+            with("loan.waits", asked(), anyone()),
+            "the reminder loan.waits: it is for whom a rule lets that asks for no permission",
+        ),
+        (
+            with("loan.unsaid", asked(), approving()),
+            "nothing is said of what these remind of: loan.unsaid",
+        ),
+    ])
+    .await;
 }

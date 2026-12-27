@@ -48,7 +48,7 @@ impl Task for Sheet {
         .await?;
         job.transaction(|tx| {
             let it = it.clone();
-            async move { tx.attach(&it, &[file.id], None).await }
+            async move { tx.attach(&it, &[file.id]).await }
         })
         .await
     }
@@ -76,7 +76,7 @@ impl Task for Adopt {
         let (id, file) = (self.consignment, self.file);
         job.transaction(|tx| async move {
             let it: Consignment = tx.find(id).await?;
-            tx.attach(&it, &[file], None).await
+            tx.attach(&it, &[file]).await
         })
         .await
     }

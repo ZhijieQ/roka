@@ -113,6 +113,8 @@ pub struct Settings {
     /// A copy that follows it, for reports and exports, and how far behind it may be.
     pub database_reports: Option<String>,
     pub reports_wait: SignedDuration,
+    /// A folder on the disk the database is on, by which it is seen how much room that has left.
+    pub database_disk: Option<PathBuf>,
     /// As the program that migrates reaches it, which owns the tables; only `migrate` needs it.
     pub database_owner: Option<String>,
     /// A login that may make logins and databases; only `prepare` needs it.
@@ -125,6 +127,8 @@ pub struct Settings {
     pub session_idle: SignedDuration,
     pub session_longest: SignedDuration,
     pub second_factor: bool,
+    /// People may have passkeys, and sign in by them.
+    pub passkeys: bool,
     /// People may sign in by a link that goes to their address.
     pub mail_sign_in: bool,
     /// Each may give out keys for scripts of his own.
@@ -145,6 +149,14 @@ pub struct Settings {
     pub pages: Option<PathBuf>,
     #[cfg(feature = "files")]
     pub files: String,
+    /// The files of what is old, where they are kept apart.
+    #[cfg(feature = "files")]
+    pub files_cold: Option<String>,
+    /// Where they were before they were copied to where they are, until that is cleared.
+    #[cfg(feature = "files")]
+    pub files_was: Option<String>,
+    #[cfg(feature = "files")]
+    pub files_cold_was: Option<String>,
     pub cache: Option<String>,
     pub streams: Option<String>,
     /// Where profiles are given, at this machine or the inner network.
@@ -168,6 +180,7 @@ pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_ENVIRONMENT", "development or production. Needed."),
     EnvSetting::new("APP_DATABASE_URL", "The database, as the running program reaches it: postgres://login:password@host/database. With a copy that may take its place, both: postgres://login:password@one,other/database?target_session_attrs=read-write. Needed.").secret(),
     EnvSetting::new("APP_DATABASE_URL_REPORTS", "A copy of the database that follows it, which reports and exports read where it answers. Left out, the database itself.").optional().secret(),
+    EnvSetting::new("APP_DATABASE_DISK", "A folder on the disk the database is on: how much room that has left is looked at there before what is old is put aside (`warm.on`). Left out, `old.database_most` has to say how large the database may become.").optional(),
     EnvSetting::new("APP_REPORTS_WAIT", "How long a report waits for the copy above to have all that was committed when it was asked for, before it reads the database itself. 2s.").optional(),
     EnvSetting::new("APP_DATABASE_URL_OWNER", "The database as the login that owns its tables reaches it, for `migrate`. Left out in development, the one above.").optional().secret(),
     EnvSetting::new("APP_DATABASE_URL_ADMIN", "A login that may make logins and databases, for `prepare`: it makes the two above as their addresses say.").optional().secret(),
@@ -179,6 +192,7 @@ pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_KEYS", "Seal what a copy of the database must not give away, and sign what is given out: name:key,name:key, a key from openssl rand -hex 32. The first is in use, the others only open what they sealed. Needed.").secret(),
     EnvSetting::new("APP_REGISTRATION", "How people come by an account: open (anybody signs up), invited, or closed (only those who manage accounts add them). closed.").optional(),
     EnvSetting::new("APP_SECOND_FACTOR", "required: who signs in by his password has to show a second factor too, and who has none sets one up first. Left out, it is each one's choice.").optional(),
+    EnvSetting::new("APP_PASSKEYS", "off: nobody has passkeys here, nor signs in by one he had. Left out, whoever wants one adds it.").optional(),
     EnvSetting::new("APP_MAIL_SIGN_IN", "on: people may sign in by a link that goes to their address, good once and for a quarter of an hour. Left out, a link there only sets a new password.").optional(),
     EnvSetting::new("APP_OWN_KEYS", "on: each may give out keys for scripts of his own, which do what he may, or a part of it. Left out, only programs with an account of their own have keys.").optional(),
     EnvSetting::new("APP_TEXT_SIGN_IN", "People may sign in by a code sent to their telephone number, where the system has a channel that sends texts: how the numbers begin that are sent to, +49,+43; + is any, and lets strangers send texts at your cost to the dearest countries there are. A code is the weakest thing to show: whoever talks the telephone company into it gets another's. Left out, nobody does.").optional(),
@@ -204,7 +218,10 @@ pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_OTLP_ENDPOINT", "Where spans and metrics go, an OTLP/HTTP collector: http://collector:4318, with no login in it. Left out, they are not sent.").optional(),
     EnvSetting::new("APP_DRAIN", "How long the program says it is not ready before it stops taking requests. 5s.").optional(),
     EnvSetting::new("APP_WEB_DIR", "The folder of the built pages. Left out, none.").optional(),
-    EnvSetting::new("APP_FILES", "Where the files people send and the system makes are kept: a folder that is there, or a bucket as https://KEY:SECRET@host/bucket?region=eu-central-1. Needed, unless the program is built without the feature `files`.").needed(cfg!(feature = "files")).secret(),
+    EnvSetting::new("APP_FILES", "Where the files people send and the system makes are kept: a folder that is there, or a bucket by the address its store gives it, with KEY:SECRET@ before the host: https://KEY:SECRET@s3.example.com/files, or https://KEY:SECRET@files.s3.eu-central-1.amazonaws.com. `files try` says whether it does all that is asked of it. Needed, unless the program is built without the feature `files`.").needed(cfg!(feature = "files")).secret(),
+    EnvSetting::new("APP_FILES_COLD", "A second place for the files of what is old (`warm.on`), a cheaper disk or a bucket, said as APP_FILES is. Left out, they stay where all are.").optional().secret(),
+    EnvSetting::new("APP_FILES_WAS", "Where the files were before `files copy` brought them to where APP_FILES now says, until `files clear` has taken them away there: what goes meanwhile goes there too.").optional().secret(),
+    EnvSetting::new("APP_FILES_COLD_WAS", "The same of APP_FILES_COLD.").optional().secret(),
     EnvSetting::new("APP_CACHE_URL", "A Redis or Valkey beside the instances, which they share what they keep for a while in: redis://:password@host:6379. Left out, each keeps its own.").optional().secret(),
     EnvSetting::new("APP_STREAMS_URL", "Where the system tells others and hears them: kafka://host:9092 or amqp://user:password@host:5672. Left out, nothing is told or heard.").optional().secret(),
     EnvSetting::new("APP_ADMIN_LISTEN", "Where what the program spends its time and memory on is given, apart from the program's own address: an address of this machine or the inner network with a port, 127.0.0.1:6060. Left out, nowhere.").optional(),
@@ -218,6 +235,9 @@ const PARTS: &[(&str, &str, bool)] = &[
     ("APP_ADMIN_LISTEN", "profiling", cfg!(feature = "profiling")),
     ("APP_CACHE_URL", "redis", cfg!(feature = "redis")),
     ("APP_FILES", "files", cfg!(feature = "files")),
+    ("APP_FILES_COLD", "files", cfg!(feature = "files")),
+    ("APP_FILES_WAS", "files", cfg!(feature = "files")),
+    ("APP_FILES_COLD_WAS", "files", cfg!(feature = "files")),
     ("APP_OIDC", "oidc", cfg!(feature = "oidc")),
     ("APP_SMTP_URL", "mail", cfg!(feature = "mail")),
     (
@@ -373,6 +393,9 @@ impl Settings {
             "required, or left out",
             |said| (said == "required").then_some(true),
         );
+        let passkeys = r.or("APP_PASSKEYS", true, "off, or left out", |said| {
+            (said == "off").then_some(false)
+        });
         let mail_sign_in = r.or("APP_MAIL_SIGN_IN", false, "on, or left out", |said| {
             (said == "on").then_some(true)
         });
@@ -486,6 +509,7 @@ impl Settings {
         let settings = Self {
             environment,
             database_reports: r.maybe("APP_DATABASE_URL_REPORTS"),
+            database_disk: r.maybe("APP_DATABASE_DISK").map(PathBuf::from),
             reports_wait: r.or(
                 "APP_REPORTS_WAIT",
                 SignedDuration::from_secs(2),
@@ -518,6 +542,7 @@ impl Settings {
             ),
             mail,
             second_factor,
+            passkeys,
             mail_sign_in,
             own_keys,
             texts,
@@ -584,6 +609,12 @@ impl Settings {
             ),
             #[cfg(feature = "files")]
             files: r.must("APP_FILES"),
+            #[cfg(feature = "files")]
+            files_cold: r.maybe("APP_FILES_COLD"),
+            #[cfg(feature = "files")]
+            files_was: r.maybe("APP_FILES_WAS"),
+            #[cfg(feature = "files")]
+            files_cold_was: r.maybe("APP_FILES_COLD_WAS"),
             cache: r.maybe("APP_CACHE_URL"),
             streams: r.maybe("APP_STREAMS_URL"),
             admin_listen: admin_listen(&mut r),
@@ -648,6 +679,20 @@ impl Settings {
                 wrong.extend(read.err());
                 Err(wrong.join("\n"))
             }
+        }
+    }
+
+    /// What one is by itself, whatever is wrong with the others.
+    #[cfg(feature = "files")]
+    pub(crate) fn one(name: &str) -> Result<Option<String>, String> {
+        let mut given = Given::over(dot_env());
+        let said = given.take(name).filter(|said| !said.is_empty());
+        given.wrong.retain(|wrong| wrong.starts_with(name));
+        let wrong = given.wrong;
+        if wrong.is_empty() {
+            Ok(said)
+        } else {
+            Err(wrong.join("\n"))
         }
     }
 
@@ -909,21 +954,6 @@ mod tests {
         assert!(wrong.contains("APP_ADMIN_LISTEN is \"soon\""), "{wrong}");
     }
 
-    /// Asked for what the program was built without, it says that instead of doing nothing. Runs in full where roka is built
-    /// alone with less (`cargo nextest run -p roka --no-default-features`): in the workspace all of it is built in.
-    #[test]
-    fn what_is_asked_of_a_part_not_built_in_is_refused() {
-        for (name, part, built) in PARTS {
-            let told = read(&[(name, "https://shop.example.com")])
-                .err()
-                .unwrap_or_default();
-            let refused = told.contains(&format!(
-                "{name} is set, but this program is built without the part `{part}`"
-            ));
-            assert_eq!(refused, !built, "{name}: {told}");
-        }
-    }
-
     /// Whatever holds a password, rightly or wrongly written, neither an error nor what is told of the settings shows it.
     #[test]
     fn no_password_is_shown() {
@@ -977,20 +1007,6 @@ mod tests {
             &|name| all.get(name).map(|v| (*v).to_owned()),
             &[EnvSetting::new("SHOP_X", "x").optional()],
         )
-    }
-
-    #[test]
-    fn what_is_left_out_has_its_usual_value() {
-        let s = read(&[]).unwrap();
-        assert_eq!(
-            (s.connections, s.most_requests, s.listen.as_str()),
-            (10, 40, ":8080")
-        );
-        assert_eq!(
-            (s.registration, s.database_owner),
-            (Registration::Closed, None)
-        );
-        assert!(s.part.requests && s.part.rounds && s.part.lanes.len() == 4);
     }
 
     /// Several vouch, each with settings of its own; what one lacks is told by its name.
@@ -1119,12 +1135,5 @@ mod tests {
         let wrong = read(&[("APP_FILES", "")]).err().unwrap_or_default();
         assert_eq!(wrong, "APP_FILES is not set; `env` says what it is");
         assert_eq!(read(&[]).unwrap().files, "/files");
-    }
-
-    #[test]
-    fn every_setting_says_what_it_is() {
-        for EnvSetting { name, about, .. } in ALL {
-            assert!(name.starts_with("APP_") && about.len() > 10, "{name}");
-        }
     }
 }

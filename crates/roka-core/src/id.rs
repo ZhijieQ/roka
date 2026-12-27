@@ -11,7 +11,7 @@ use tokio_postgres::types::{FromSql, ToSql};
 use uuid::Uuid;
 
 use crate::{
-    Schema, Single,
+    Resource, Schema, Single,
     record::{BytesMut, IsNull, SqlError, Type},
 };
 
@@ -29,6 +29,22 @@ impl<T> Id<T> {
     }
     pub const fn uuid(self) -> Uuid {
         self.0
+    }
+}
+
+/// A kind of which each is somebody's account, and has its id: a person who works here. An id of one is that of the account, so that a
+/// field that names him says whose the record is ([`Resource::owner`](crate::Resource::owner)).
+pub trait IsAccount: Resource {}
+
+impl<O: IsAccount> Id<O> {
+    /// The one whose account this is, if there is one.
+    pub const fn of(account: Id<Account>) -> Self {
+        Self::new(account.0)
+    }
+}
+impl<O: IsAccount> From<Id<O>> for Id<Account> {
+    fn from(one: Id<O>) -> Self {
+        Self::new(one.0)
     }
 }
 

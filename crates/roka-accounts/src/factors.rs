@@ -192,10 +192,11 @@ pub(crate) async fn one_left(tx: &Tx, me: Id<Account>, code: bool) -> Result<()>
 
 /// Whether he has a passkey, or (`code`) the code of his telephone.
 async fn has_one(tx: &Tx, me: Id<Account>, code: bool) -> Result<bool> {
+    let accounts: std::sync::Arc<crate::Accounts> = tx.shared()?;
     tx.scalar(
-        "SELECT EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = $1)
+        "SELECT ($3 AND EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = $1))
              OR ($2 AND EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = $1 AND since IS NOT NULL))",
-        &[&me, &code],
+        &[&me, &code, &accounts.by_passkey()],
     )
     .await
 }

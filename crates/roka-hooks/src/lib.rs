@@ -22,7 +22,7 @@ pub fn signature(secrets: &[&str], id: &str, at: i64, body: &[u8]) -> String {
 
 use std::{sync::Arc, time::Duration};
 
-use roka_core::{Passes, Permission, Round, Tx, Vouched};
+use roka_core::{GoesWarm, OLD_DATA, Passes, Permission, Round, Setting, Tx, Vouched};
 use roka_web::{Module, PUBLIC, SIGNED_IN, delete, get, post, put};
 
 /// To say which other systems are told of changes, and as whom what others send here is done.
@@ -30,6 +30,19 @@ pub const MANAGE: Permission = Permission::new(
     "hooks.manage",
     "Say which other systems are told of changes, and as whom what others send is done",
 );
+
+/// After how many days what went between this system and others, and came to its end, is put aside; none: it stays where it is.
+pub const WARM_AFTER: Setting<Option<i64>> = Setting::new(
+    "hooks.warm_after_days",
+    "Days until what went between this system and others is put aside",
+    || None,
+)
+.least(1)
+.most(36_500)
+.for_all()
+.in_group(OLD_DATA);
+
+pub(crate) const DELIVERED: &str = "hooks.delivered";
 
 /// The columns that hold something sealed, for when the keys are changed.
 pub const SEALED: [roka_guard::Place; 4] =
@@ -72,15 +85,23 @@ pub fn module() -> Module {
             "hooks.tail",
             out::tail,
         ))
-        .round(Round::every(
-            Duration::from_hours(1),
-            "hooks.forget_deliveries",
-            out::forget_old,
+        .setting(&WARM_AFTER)
+        .warm(GoesWarm::rows(
+            (DELIVERED, "roka_hooks.delivery"),
+            "at",
+            &WARM_AFTER,
+            "roka_hooks.delivery.state = 'sent'",
+        ))
+        .warm(GoesWarm::rows(
+            ("hooks.received", "roka_hooks.received"),
+            "at",
+            &WARM_AFTER,
+            "roka_hooks.received.state IN ('done', 'dropped')",
         ))
         .round(Round::every(
             Duration::from_hours(1),
-            "hooks.forget_received",
-            inbound::forget_old,
+            "hooks.forget_known",
+            inbound::forget_known,
         ))
         .axum(PUBLIC, inbound::router())
         .describes("POST /api/inbound/{source}", inbound::described())

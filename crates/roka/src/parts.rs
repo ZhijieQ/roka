@@ -48,14 +48,6 @@ impl Program {
             .all()
             .map(|kind| json!({"name": kind.name, "table": kind.table, "fields": (kind.fields)(), "personal": kind.personal, "seen_by": (kind.seen_by)(), "history_by": (kind.history_by)()}))
             .collect();
-        let settings: Vec<_> = self
-            .cx
-            .shared::<adjust::Known>()
-            .map_err(shared)?
-            .0
-            .iter()
-            .map(|s| json!({"name": s.name(), "title": s.title(), "usual": s.usual()}))
-            .collect();
         let notices = self
             .cx
             .shared::<roka_notices::Kinds>()
@@ -78,13 +70,26 @@ impl Program {
             "permissions": permissions,
             "roles": roles,
             "records": records,
-            "settings": settings,
+            "settings": self.settings_there()?,
             "notices": notices,
             "rounds": rounds,
             "tasks": queue.names(),
             "partners": partners.names().collect::<Vec<_>>(),
             "meets": self.cx.shared::<roka_core::Meetings>().map_err(shared)?.described(),
         }))
+    }
+
+    pub(crate) fn settings_there(&self) -> anyhow::Result<Value> {
+        let shared = |wrong: roka_core::Error| wrong.into_anyhow();
+        let known = self.cx.shared::<adjust::Known>().map_err(shared)?;
+        let ours = self.cx.shared::<roka_core::Usual>().map_err(shared)?;
+        let mut all = Vec::new();
+        for one in &known.0 {
+            let mut told = serde_json::to_value(one.told(&ours))?;
+            told.as_object_mut().map(|fields| fields.remove("set"));
+            all.push(told);
+        }
+        Ok(Value::Array(all))
     }
 }
 

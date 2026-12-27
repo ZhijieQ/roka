@@ -19,7 +19,7 @@ pub struct Which<T> {
 enum By<T> {
     One(Id<T>),
     These(Vec<Id<T>>),
-    Those(Rule<T>),
+    Those(Box<Rule<T>>),
 }
 
 struct Sort {
@@ -62,7 +62,7 @@ impl<T> From<&Vec<Id<T>>> for Which<T> {
 }
 impl<T> From<Rule<T>> for Which<T> {
     fn from(rule: Rule<T>) -> Self {
-        By::Those(rule).into()
+        By::Those(Box::new(rule)).into()
     }
 }
 
@@ -199,15 +199,26 @@ impl Reader {
             }
         };
         Ok(match sight {
-            Sight::Whole => those,
+            // Past the rule of the kind, which says of itself which rows are of it.
+            Sight::Whole => match T::AMONG {
+                Some((column, word)) => format!("{those} AND {column} = {}", params.add(word)),
+                None => those,
+            },
             Sight::His => format!("{those} AND {}", self.rule(&T::visible(), params)),
         })
     }
 
     /// The kind whose records, or whose parts, are in this table.
     pub(crate) fn watch_table(&self, table: &str) {
-        if let Some(name) = self.kind_told(table) {
-            self.watch(Topic::new(name));
+        let kinds = &self.context().kinds;
+        if let Some(part) = kinds.parts().find(|part| part.table == table) {
+            return self.watch(Topic::new(part.of));
+        }
+        for kind in kinds
+            .all()
+            .filter(|kind| kind.table == table && !kind.shown_only)
+        {
+            self.watch(Topic::new(kind.name));
         }
     }
     /// The kind that what is changed in this table is told of: of two that look at one table, the one that is written.

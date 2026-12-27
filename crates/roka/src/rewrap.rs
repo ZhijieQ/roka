@@ -53,13 +53,15 @@ async fn rewrap(cx: &Context, place: &Place) -> anyhow::Result<Resealed> {
             column = place.column,
             table = place.table
         );
+        let mut turn = Batch::default();
+        turn.read("nothing moves", roka_core::NOTHING_MOVES, Vec::new());
         let length = i32::try_from(first.len())?;
         let ask = Ask {
             sql: &sql,
             with: &[&length, &first, &done.shut],
             rows: true,
         };
-        let rows = tx.ask(Batch::default(), ask).await?.pop();
+        let rows = tx.ask(turn, ask).await?.pop();
         let rows = rows.map(Got::rows).unwrap_or_default();
         if rows.is_empty() {
             return Ok(done);
@@ -73,6 +75,8 @@ async fn rewrap(cx: &Context, place: &Place) -> anyhow::Result<Resealed> {
             place.table, place.column, place.id
         );
         let mut last = Batch::default();
+        let old_too = "SELECT set_config('roka.old', 'forgets', true)";
+        last.read("what is old too", old_too, Vec::new());
         for row in &rows {
             let (id, sealed): (Uuid, Vec<u8>) = (row.try_get(0)?, row.try_get(1)?);
             match keys.open(place, id, &sealed) {

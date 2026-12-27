@@ -180,31 +180,3 @@ impl Drop for Kept {
         }
     }
 }
-
-#[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    reason = "a test stops where it is not as it should be"
-)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn one_more_than_he_may_have_ends_the_oldest() {
-        let lives = Arc::new(Lives::default());
-        let ann = Caller {
-            account: Some(uuid::Uuid::from_u128(1).into()),
-            ..Caller::default()
-        };
-        let mut hers: Vec<_> = (0..=LIVE_EACH).map(|_| lives.one_more(&ann)).collect();
-        assert!(hers[0].1.try_recv().is_ok(), "the first is over");
-        assert!(hers[1].1.try_recv().is_err());
-        // Another is none of hers, and an office has room for more.
-        let _nobody: Vec<_> = (0..=LIVE_EACH)
-            .map(|_| lives.one_more(&Caller::default()))
-            .collect();
-        assert!(hers[1].1.try_recv().is_err());
-        hers.clear();
-        assert_eq!(lives.all().len(), 1, "nothing is kept of who has none");
-    }
-}

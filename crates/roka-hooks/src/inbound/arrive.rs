@@ -20,9 +20,9 @@ use uuid::Uuid;
 
 use super::{Answer, Arrival, Arrived, BODY, SECRET, Sources, doing::Taking, name_id};
 
-/// How long what came is kept.
-const KEPT: SignedDuration = SignedDuration::from_hours(30 * 24);
-/// How long it is known that it came, where nothing in it says when it was sent: an old one sent again is as good as a new one.
+/// How long it is known that it came, where it says when it was sent.
+const DATED: SignedDuration = SignedDuration::from_hours(30 * 24);
+/// The same, where nothing in it says when it was sent: an old one sent again is as good as a new one.
 const KNOWN: SignedDuration = SignedDuration::from_hours(365 * 24);
 /// How much one message may have.
 const LARGEST: usize = 1 << 20;
@@ -36,7 +36,6 @@ pub(crate) fn described() -> serde_json::Value {
     serde_json::json!({
         "operationId": "hooks.arrive",
         "description": "What another system sends, as that one writes it. Whose it is, is told by its signature; done is it afterwards. A source that asks first whether anybody is here does so by GET.",
-        "tags": ["hooks"],
         "parameters": [{"name": "source", "in": "path", "required": true, "schema": {"type": "string"}}],
         "requestBody": {"required": true, "content": {"*/*": {"schema": {}}}},
         "responses": {
@@ -134,7 +133,7 @@ async fn arrived(
         }
     }
     let kept = serde_json::to_value(kept)?;
-    let until = now + if message.dated { KEPT } else { KNOWN };
+    let until = now + if message.dated { DATED } else { KNOWN };
     let (their_id, body) = (&message.id, &message.body);
     visit
         .transaction_as("hooks.arrive", |tx| {
@@ -166,9 +165,8 @@ async fn arrived(
     Ok(message.answer)
 }
 
-/// Lets go of what came, once it is old, and later of that it came.
-pub(crate) async fn forget_old(due: Due) -> Result<()> {
-    let (cx, now) = (due.context(), due.context().now());
-    clear_out(cx, "roka_hooks.received", "at < $1", &[&(now - KEPT)]).await?;
-    clear_out(cx, "roka_hooks.known", "until < $1", &[&now]).await
+/// Lets go of the marks by which it is known that something came, once their time is over.
+pub(crate) async fn forget_known(due: Due) -> Result<()> {
+    let cx = due.context();
+    clear_out(cx, "roka_hooks.known", "until < $1", &[&cx.now()]).await
 }

@@ -1,4 +1,4 @@
-# Data: kinds, fields, rules, changes, files, migrations
+# Data: kinds, fields, rules, changes, migrations
 
 The whole of it in use: `examples/shop/src/orders.rs`. What each call takes stands in its doc comment.
 
@@ -9,7 +9,7 @@ the copy of the database where there is one. `Ok` commits, an error takes everyt
 A `Tx` does all a `Reader` does.
 
 - The handler may run up to three times (two transactions stopped each other): leave no trace outside the transaction.
-- Call no other system in it: `tx.enqueue(task)` ([background](background.md)).
+- Call no other system in it: `tx.enqueue(task)` ([tasks](tasks.md)).
 - `tx.now()` and `tx.new_id()` give the moment and new ids: take neither from the machine.
 - Nothing to lock, and yet one after another (count his loans, then add one): `tx.one_at_a_time(&format!("loans of {account}")).await?`
   before counting. Where two want the same thing (a room at an hour), lock the thing and then look whether it is free: the second waits, and
@@ -59,8 +59,8 @@ impl Resource for Order {
 | `SHAREABLE` | one record can be shared; the module says `.shareable::<Order>()` too |
 | `SHOWN_ONLY` | another look at the table of another kind, with fewer fields. Writing one does not compile |
 
-`Module::keep(Order::placed_at, &KEEP_CANCELLED, || rule)` lets old ones go by a setting in days; once for a kind. The setting is a
-`Setting<Option<i64>>`, `None` for never, and the field a `Timestamp`.
+No record is deleted by the system itself. `Module::goes_warm(Order::placed_at, &WARM_AFTER, || rule)` lets old ones be put aside, where they are only looked at
+([what is old](warm.md)).
 
 ### Fields
 
@@ -122,6 +122,8 @@ by the kind that is named: `fn label() -> Option<Label<Self>> { Some(Store::name
 - Who does not see the one that is named (its `visible()`) gets `null`, as where nothing is named: neither the id nor how many name the same.
   A list finds nothing for him by it, the history of the record and the file of a list do not tell it either. He himself is always told: a
   `Ref` to the record that has the id of his account.
+- A kind whose id is that of an account, as a person who works here, says so by `impl IsAccount for Person {}`. A field `Id<Person>` then does for
+  `owner()`, for `.is_caller()` and for `nobody_holds`; `Id::of(account)` makes one of an account, `.into()` an account of it.
 - A label keeps to `fields_seen()` of its kind. A live answer comes again when what is named is called otherwise.
 - `store.id` is the `Id<Store>`; `store_id.into()` makes the `Ref`. What is sent in takes an `Id`. In the table, in the audit and in JSON you make
   yourself it is the id alone.
@@ -191,6 +193,7 @@ A rule becomes SQL, the same for one, a list, a count and an export.
 | `.or()`, `.and()`, `any([…])`, `all([…])` | put together |
 
 - `along_only` and `through_only` take a rule more, which can only narrow.
+- `unshared(rule)`: the same without what holds only because that one record was shared with him by itself.
 - For the system (tasks, what is done by the clock) `may` always holds, `owned` and `is_caller` never: a kind a task reads needs a
   `may` in its rule.
 - What none of these says, in SQL of your own, `asked.prefix` before each column (within `along` there are two tables) and each value by
@@ -227,6 +230,22 @@ Lines of an order: `impl Part for Line` with `TABLE`, `OF` (the column that poin
   by a foreign key stays. Without a key it is taken away and put in anew.
 - They go with it by `ON DELETE CASCADE`, written in the migration.
 
+## Records that go with another
+
+A kind of its own that is nothing without the record one of its fields names: `.goes_with(Remark::order_id)` in the module, beside its `.resource::<Remark>()`.
+
+- It goes when that record is deleted or kept no longer, in the same transaction, with its files, its shares and what goes with it in turn. The audit has a
+  line of each that it is gone, without what it said.
+- The field needs an index that begins with it. In a circle, or with a kind there is not: the program does not start.
+- Who sees it says its own rule, mostly `along(Remark::order_id)`.
+- `cx.kinds.with("order")` gives all that goes with a kind, each with its table and that field, for whoever takes a record elsewhere with all there is of it.
+- Rows of no `Resource` that name records of any kind, by its name and the id: `.along(Along { name: "readings", sql: "DELETE FROM shop.reading WHERE kind = $1 AND
+  record_id = ANY ($2)" })`.
+
+Kinds that are alike in every column and differ only in which kind they go with may lie in one table: each says `const AMONG: Option<(&'static str, &'static
+str)> = Some(("under", "order"))`, the column and what it says of its own, and its `visible()` begins with the same. Past every rule too it is only its own
+that it reads and changes, and a row that says something else is not written (500).
+
 ## Ids, days, numbers
 
 - What day it is: `tx.today()`, by the clock of the system (`APP_TIME_ZONE`); by that of a place the day of `tx.calendar(Some(STORE.at(id))).await?.there(tx.now())`.
@@ -248,22 +267,6 @@ Lines of an order: `impl Part for Line` with `TABLE`, `OF` (the column that poin
   refused where two of them disagree; `units.turn(&quantity, "case", 0, Rounding::Up)` turns by it, rounding once, at the end (`Rounding::Nearest`,
   `Rounding::Up`, `Rounding::Down`).
 - A setting for each currency is a `Setting<Each>`, read by `tx.setting_in(…)` ([settings](settings.md)).
-
-## Files
-
-- People send them to `/api/files` first, and then their ids with the record.
-- One that has its place in the record is a field: `photo_id: Option<Id<File>>`. `insert`, `save`, `delete` and the calls for its rows do the rest: the file is
-  the record's from when the field names it, seen by who sees the record, and nobody's once it names another; after a day it goes. `#[record(types = PICTURES)]`
-  says which it takes. A field that names a file of another record says `#[record(elsewhere)]`.
-- Any number of them, in no field: `tx.attach(&record, &[file], Some(&["application/pdf"]))` and `tx.detach(&record, &[file])`, of a record it has locked or made.
-- Either way the route says `.refuses(roka::files::ATTACHING)`.
-- `db.attached::<Order>(&ids)` gives the files of several records at once; `db.file(id)` what is known of one, by who is looking;
-  `roka::files::read(cx, id)` its bytes, asking nobody's right: for the system, or once `db.file(id)` said yes and `db` is dropped.
-- What the system makes: `roka::files::keep(cx, for_whom, "orders.csv", "text/csv", bytes)`, with `roka::files::whole(bytes)` or page by page
-  `roka::files::pages(first, |at| …)`. A route that does so says `.refuses(roka::files::MAKING)`.
-- What is taken: `App::files(|files| { files.largest = …; files.loose = …; files.types = vec![…]; })`. A module adds a type by
-  `.files(&[FileType { name, told }])` (both of `roka::files`), told by `Told::Begins` (bytes at a place), `Told::Holds` (names within a ZIP) or `Told::By` (the first 512 bytes).
-- Whoever installs a store of files asks it to prove itself: `roka::files::Place::verify`.
 
 ## Migrations
 

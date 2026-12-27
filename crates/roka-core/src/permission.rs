@@ -374,6 +374,29 @@ impl Held {
         }
     }
 
+    /// He without the role that has all there is, his own and that of those he stands in for: what was given to him by name. None where
+    /// nothing of it is by that role.
+    pub(crate) fn as_given(&self) -> Option<Self> {
+        let has_all = |held: &Self| held.grants.iter().any(|grant| grant.role.all);
+        let others = self.stands_for.iter();
+        if !has_all(self) && !others.clone().any(|one| has_all(&one.held)) {
+            return None;
+        }
+        let given = |held: &Self| {
+            let grants = held.grants.iter().filter(|grant| !grant.role.all);
+            Self {
+                grants: grants.cloned().collect(),
+                reached: Arc::default(),
+                ..held.clone()
+            }
+        };
+        let others = others.map(|one| StandsFor {
+            account: one.account,
+            held: given(&one.held),
+        });
+        Some(given(self).standing_for(others.collect()))
+    }
+
     /// Whether whatever it is that lets him do this is open to him at all, with this key.
     pub(crate) fn lets(&self, permission: &str) -> bool {
         self.only

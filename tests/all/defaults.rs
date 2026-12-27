@@ -7,6 +7,8 @@
 use roka::prelude::*;
 use roka_testing::{TestApp, json};
 
+use crate::none_begins;
+
 /// Tells the caller that something of his went out.
 async fn tell(tx: Tx) -> Result<()> {
     tx.notify(
@@ -28,27 +30,15 @@ fn parcels() -> Module {
 }
 
 #[tokio::test]
-#[should_panic(
-    expected = "notices of parcel_lost have something by default, and no module sends them"
-)]
 async fn a_default_for_a_sort_no_module_sends_does_not_start() {
-    let app = App::new("defaults", "0.1.0")
-        .module(parcels())
-        .notices_by_default("parcel_lost", &["mail"]);
-    TestApp::start(app, &[]).await;
-}
-
-#[tokio::test]
-#[should_panic(expected = "notices of parcel_lost have something by default")]
-async fn quiet_hours_for_a_sort_no_module_sends_do_not_start() {
-    let app = App::new("defaults", "0.1.0")
-        .module(parcels())
-        .quiet_by_default(
-            "parcel_lost",
-            Time::constant(22, 0, 0, 0),
-            Time::constant(7, 0, 0, 0),
-        );
-    TestApp::start(app, &[]).await;
+    let with = || App::new("defaults", "0.1.0").module(parcels());
+    let (from, to) = (Time::constant(22, 0, 0, 0), Time::constant(7, 0, 0, 0));
+    let why = "notices of parcel_lost have something by default, and no module sends them";
+    none_begins([
+        (with().notices_by_default("parcel_lost", &["mail"]), why),
+        (with().quiet_by_default("parcel_lost", from, to), why),
+    ])
+    .await;
 }
 
 /// A sort the system keeps quiet at night: whoever set no quiet hours of his own gets it in the morning, in the zone of the system;

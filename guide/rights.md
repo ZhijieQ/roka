@@ -1,4 +1,4 @@
-# People and permissions: accounts, roles, who may what
+# Rights: permissions, places, roles, who may what and sees what
 
 ## Permissions, places, roles
 
@@ -57,23 +57,6 @@ Whatever the caller holds, for the code has decided it:
 As the caller would, and only as far as he may: `roka::permissions::give_as_caller(tx, account, &given)`. There is one grant of a role in a place:
 given again it takes the place of what was there. Given by somebody it may begin later (`begins_at`) and end (`until`): it counts from the moment and to
 the moment, and what is open is answered again then.
-
-## Keys of it that others have
-
-Whoever made a key for a program while it held little would have by it what the program is given later. So each key, webhook and source of an account
-has somebody who stands for it: who made it, or who said since that it stays. When the account is given more by hand (`POST /api/grants`, a permission
-put into a role it has), each of these people has to hold that himself, for as long; else it is a 409 `passes_of_others`. Two ways on:
-
-- Make it anew: take the key away and give another, change the webhook, set the source again.
-- Send the same with `vouches_for`, the `id` of each in `about`: it stays, and whoever sent this stands for it from then on. The audit has it (`vouched`).
-
-```json
-{"account_id": "…", "role": "manager", "scope": "everything", "vouches_for": ["…"]}
-```
-
-Nothing is weighed as they are used: a key goes on working when who made it holds less, or is shut out. What code gives (`tx.grant`) is not weighed either.
-`give_as_caller` is, and has no way to say that one stays: that is done at `/api/grants`.
-A module of yours that hands out something of the kind answers `Passes`, and hears `Vouched`.
 
 ## Holding back for a time
 
@@ -134,46 +117,19 @@ whichever came first (403 `done_by_the_same`); an opened record shows it with th
 
 - Who does it in place of somebody else did it as both, and where he comes to do the other in his place, neither of the two may have done the one. His assistant is he.
 - What the system does by itself nobody did, and it is not asked of it. A lock by a rule alone (`tx.lock(id, may(REFUND))`) is no step and asks for none.
-- Done is what was locked for a step in a transaction that then changed something. It stays so: also where it was undone since, or done again by another.
-- Who did which is written in the same transaction, beside the audit, and stays as long as the record does: what `audit.keep_days` takes away takes nothing from it.
+- Done is what was locked for a step in a transaction that then changed something. It stays so, also where it is done again by another; only an operation that says so, `.undoes(["payment"])`,
+  makes it come to nothing ([interface](interface.md#what-may-be-done-with-a-record)).
+- Who did which is written in the same transaction, beside the audit, and stays as long as the record does.
 - Of records that were there before this was said nobody knows who did what, and they are not held back. A migration says it, from their own fields or from the audit:
 
   ```sql
-  INSERT INTO roka.step (kind, record_id, step, account_id)
-  SELECT 'order', id, 'made', made_by FROM shop.orders WHERE made_by IS NOT NULL ON CONFLICT DO NOTHING;
+  INSERT INTO roka.step (kind, record_id, step, account_id, at)
+  SELECT 'order', id, 'made', made_by, made_at FROM shop.orders WHERE made_by IS NOT NULL ON CONFLICT DO NOTHING;
   ```
 
+  Where nobody knows when, `at` is left out: it holds him back all the same, and `done` does not tell of it.
+
 - That a record is about him, whoever wrote it, is another thing, and stays in the rule: `may(APPROVE).and(not(owned()))`.
-
-## Accounts by code
-
-- `tx.add_account(&new)`, a `roka::accounts::NewAccount`, gives the account, and a link to set a password by where no address takes one; `tx.shut_account(account)`,
-  `tx.close_account(account)`.
-- A link somebody gives for another's account opens only while he holds all the account holds, for as long: when it is used he is weighed
-  again, and else it is refused (`link_outgrown`). Where your code gives the new account a role that he who calls has not,
-  `tx.link_opens_to(account, &[&MANAGER])` leaves that role out of it.
-- `roka::accounts::invite_to(tx, address, on_behalf_of)`, `roka::accounts::uninvite(tx, address)`. The route that calls it is guarded by you: its answer says
-  whether the address has an account.
-- Who was shut out and is let in again: `Module::hears` with `Returns`.
-- What of a person goes with him: `Module::hears` with `Leaves`, `Departure` says how. What you keep of him beside his records:
-  `Module::personal(name, about, export)`; what stays for a reason, `Module::personal_stays(name, about, why)`.
-- Somebody's address was shown to be his: hear `Verified`.
-- Whoever holds `accounts.manage` puts right what another who holds no more than he signs in by: `PUT /api/accounts/{id}/username`, `/email`, `/number`. It is there at
-  once, but nobody gets back in by the address or signs in by the number before it is shown to be his: by the letter that goes to the address, by a code he asks for
-  himself. He is told by whom, and so is the address before; to do more then, hear `roka::accounts::SetRight`.
-- The account that calls: `db.account()?`.
-- Whoever holds `accounts.look_as` sees the system for an hour at most as somebody else does who holds no more than he, nor for longer, and changes nothing
-  (`POST /api/accounts/{id}/look`). `db.account()?` is the other one then, `db.caller().acting` the one who looks. What a `get` shows only after
-  `.confirmed()` stays shut to him.
-
-## Other ways in
-
-- A platform that does not speak OIDC: implement `roka::accounts::Vouches`: `issuer`, what people are tied to, always the same; `way`,
-  where to send him; `who`, who he is who comes back. Give it by `App::login(|settings| Ok(settings.get(&CHAT).map(|_| Elsewhere { … })))`, a
-  `roka::accounts::Elsewhere`, none where its settings are not set; the button, the addresses and the ties are Roka's.
-- Links by something else than mail: `App::deliver(Arc::new(…))`; the link of a `Message` is a `Secret`: hand it to a task as it is, and open it with
-  `cx.reveal(&link)?` where it goes out.
-- Codes to telephones: a `Channel` that `texts()` ([traces](traces.md)); `roka::accounts::number_of_account(cx, account)` gives a number to a channel.
 
 ## Fields only some see
 

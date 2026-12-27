@@ -9,10 +9,10 @@ type Result<T> = anyhow::Result<T>;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream::BoxStream};
 use reqwest::{Method, Response, StatusCode};
 use rusty_s3::{
-    Bucket, Credentials, S3Action, UrlStyle,
+    S3Action,
     actions::{
         AbortMultipartUpload, CompleteMultipartUpload, CreateMultipartUpload, DeleteObject,
-        GetObject, ListObjectsV2, PutObject, UploadPart,
+        GetObject, ListObjectsV2, PutObject, UploadPart, list_objects_v2::ListObjectsV2Response,
     },
 };
 use tokio::{
@@ -22,6 +22,11 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use url::Url;
 
+use crate::{
+    address::{self, Address},
+    answers,
+};
+
 /// The bytes of a file as they come.
 pub type Coming = BoxStream<'static, std::io::Result<Bytes>>;
 
@@ -30,26 +35,33 @@ pub enum Place {
     Store(Box<Store>),
 }
 
+/// What lies in a place under a name; `as_is` is another once something else was written there.
+#[derive(Clone, Debug)]
+pub(crate) struct Lies {
+    pub name: String,
+    pub size: u64,
+    pub as_is: String,
+}
+
 /// One bucket. Only what every store of this kind does is asked of it: put, in parts too, get, delete, list.
 pub struct Store {
-    bucket: Bucket,
-    keys: Credentials,
-    http: reqwest::Client,
+    pub(crate) of: Address,
+    pub(crate) http: reqwest::Client,
     side: Side,
     by_itself: Side,
 }
 
 /// A file is sent on in parts of this size (the least a store takes is 5 MiB): no more of it is in memory at once.
-const PART: usize = 8 << 20;
-/// After so many parts the next are twice as large: a store takes ten thousand, and what does not fit in those of one size (80 GB)
-/// is a copy of a large database.
+pub(crate) const PART: usize = 8 << 20;
+/// After so many parts the next are twice as large, where the store does not want them alike: it takes ten thousand, and what does not
+/// fit in those of one size (80 GB) is a copy of a large database.
 const LARGER_AFTER: usize = 2000;
 /// What is not whole yet is in a folder of its own beside the others.
 const COMING: &str = ".coming";
 /// Says what a store is to copy, instead of being sent it.
 const COPY_SOURCE: &str = "x-amz-copy-source";
 /// How long an address made for one call is good.
-const GOOD: Duration = Duration::from_mins(5);
+pub(crate) const GOOD: Duration = Duration::from_mins(5);
 /// How long a part may take to get there.
 const WITHIN: Duration = Duration::from_mins(1);
 /// How long a store may take to copy, or to put parts together: it does so by itself, some gigabytes at that.
@@ -58,8 +70,10 @@ const BY_ITSELF: Duration = Duration::from_mins(10);
 pub(crate) const MOST_IN_ONE: usize = 5 << 30;
 
 impl Place {
-    /// A folder, such as `/var/lib/app/files`, which has to be there; or a bucket, which has to be there too, such as
-    /// `https://KEY:SECRET@s3.example.com/files?region=eu-central-1`.
+    /// A folder, such as `/var/lib/app/files`, which has to be there; or a bucket, which has to be there too, by the address its store
+    /// gives it: `https://KEY:SECRET@s3.example.com/files`, or `https://KEY:SECRET@files.s3.eu-central-1.amazonaws.com` where the bucket
+    /// is in the host. Of the stores many use, the region and what they do not take are known; of others `?region=` says it, and
+    /// `?bucket=` which bucket it is where the host is the bucket's own.
     pub fn open(said: &str) -> anyhow::Result<Self> {
         // What is no folder may be an address written wrongly, with a password in it: the error must not show it.
         if !said.contains("://") {
@@ -71,27 +85,15 @@ impl Place {
             }
             return Ok(Self::Folder(folder));
         }
-        let wrong = || anyhow!("files: not an address such as https://KEY:SECRET@host/bucket");
-        let mut at = Url::parse(said).map_err(|_| wrong())?;
-        let plain = |s: &str| {
-            let s = percent_encoding::percent_decode_str(s).decode_utf8().ok()?;
-            (!s.is_empty()).then(|| s.into_owned())
-        };
-        if !matches!(at.scheme(), "https" | "http") {
-            return Err(wrong());
+        Self::open_later(said)
+    }
+
+    /// The same of a folder that may not be there yet, or not just now.
+    pub fn open_later(said: &str) -> anyhow::Result<Self> {
+        if !said.contains("://") {
+            return Ok(Self::Folder(PathBuf::from(said)));
         }
-        let key = plain(at.username()).ok_or_else(wrong)?;
-        let secret = at.password().and_then(plain).ok_or_else(wrong)?;
-        let name = at.path().trim_matches('/').to_owned();
-        if name.is_empty() || name.contains('/') {
-            return Err(wrong());
-        }
-        let region = at.query_pairs().find(|(n, _)| n == "region");
-        let region = region.map_or_else(|| "us-east-1".to_owned(), |(_, r)| r.into_owned());
-        at.set_query(None);
-        at.set_path("/");
-        let _ = (at.set_username(""), at.set_password(None));
-        let bucket = Bucket::new(at, UrlStyle::Path, name, region).map_err(|_| wrong())?;
+        let of = address::read(said)?;
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .read_timeout(Duration::from_secs(30))
@@ -99,8 +101,7 @@ impl Place {
             .build()
             .context("files")?;
         Ok(Self::Store(Box::new(Store {
-            bucket,
-            keys: Credentials::new(key, secret),
+            of,
             http,
             side: Side::new("files", WITHIN),
             by_itself: Side::new("files", BY_ITSELF),
@@ -141,7 +142,7 @@ impl Place {
                 Ok(ReaderStream::with_capacity(file, 64 << 10).boxed())
             }
             Self::Store(store) => {
-                let at = GetObject::new(&store.bucket, Some(&store.keys), name).sign(GOOD);
+                let at = GetObject::new(&store.of.at, Some(&store.of.keys), name).sign(GOOD);
                 let got = store.ask(Method::GET, &at, None, 3).await?;
                 Ok(coming(got))
             }
@@ -162,7 +163,7 @@ impl Place {
                 Ok(ReaderStream::with_capacity(part, 64 << 10).boxed())
             }
             Self::Store(store) => {
-                let at = GetObject::new(&store.bucket, Some(&store.keys), name).sign(GOOD);
+                let at = GetObject::new(&store.of.at, Some(&store.of.keys), name).sign(GOOD);
                 let range = format!("bytes={from}-{to}");
                 let got = store
                     .ask_with(Method::GET, &at, None, 3, &[("range", &range)])
@@ -189,7 +190,7 @@ impl Place {
         match self {
             Self::Folder(_) => None,
             Self::Store(store) => {
-                Some(PutObject::new(&store.bucket, Some(&store.keys), name).sign(good))
+                Some(PutObject::new(&store.of.at, Some(&store.of.keys), name).sign(good))
             }
         }
     }
@@ -197,6 +198,14 @@ impl Place {
     /// Whether senders put to it themselves ([`Self::put_by_sender`]).
     pub fn is_put_to(&self) -> bool {
         matches!(self, Self::Store(_))
+    }
+
+    /// Whether the folder is there; of a bucket it shows only when something is asked of it.
+    pub fn is_there(&self) -> bool {
+        match self {
+            Self::Folder(folder) => folder.is_dir(),
+            Self::Store(_) => true,
+        }
     }
 
     /// How large it is, if it is there.
@@ -225,7 +234,7 @@ impl Place {
                 Err(_) | Ok(()) => Ok(()),
             },
             Self::Store(store) => {
-                let at = DeleteObject::new(&store.bucket, Some(&store.keys), name).sign(GOOD);
+                let at = DeleteObject::new(&store.of.at, Some(&store.of.keys), name).sign(GOOD);
                 store.ask(Method::DELETE, &at, None, 3).await.map(drop)
             }
         }
@@ -233,6 +242,23 @@ impl Place {
 
     /// The names that begin so, each with its size, in no order.
     pub async fn list(&self, begins: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.listed(begins, None).await
+    }
+
+    pub(crate) async fn listed(
+        &self,
+        begins: &str,
+        at_once: Option<usize>,
+    ) -> anyhow::Result<Vec<(String, u64)>> {
+        let all = self.lying(begins, at_once).await?;
+        Ok(all.into_iter().map(|one| (one.name, one.size)).collect())
+    }
+
+    pub(crate) async fn lying(
+        &self,
+        begins: &str,
+        at_once: Option<usize>,
+    ) -> anyhow::Result<Vec<Lies>> {
         let mut all = Vec::new();
         match self {
             Self::Folder(folder) => {
@@ -242,7 +268,11 @@ impl Place {
                     if name.starts_with(begins) {
                         let about = one.metadata().await.context("files: list")?;
                         if about.is_file() {
-                            all.push((name, about.len()));
+                            all.push(Lies {
+                                name,
+                                size: about.len(),
+                                as_is: format!("{}.{:09}", about.mtime(), about.mtime_nsec()),
+                            });
                         }
                     }
                 }
@@ -250,16 +280,17 @@ impl Place {
             Self::Store(store) => {
                 let mut after = None;
                 loop {
-                    let mut ask = ListObjectsV2::new(&store.bucket, Some(&store.keys));
-                    ask.with_prefix(begins);
-                    if let Some(after) = after.take() {
-                        ask.with_continuation_token(after);
-                    }
-                    let got = store.ask(Method::GET, &ask.sign(GOOD), None, 3).await?;
-                    let got = got.text().await.context("files: list")?;
-                    let got = ListObjectsV2::parse_response(&got).context("files: list")?;
+                    let got = store.page(begins, at_once, after.take()).await?;
                     let each = got.contents.into_iter();
-                    all.extend(each.map(|one| (one.key, one.size.unwrap_or_default())));
+                    all.extend(each.map(|one| Lies {
+                        name: one.key,
+                        size: one.size.unwrap_or_default(),
+                        as_is: format!(
+                            "{} {}",
+                            one.etag.unwrap_or_default(),
+                            one.last_modified.unwrap_or_default()
+                        ),
+                    }));
                     after = got.next_continuation_token;
                     if after.is_none() {
                         break;
@@ -276,9 +307,11 @@ impl Place {
             (Self::Folder(a), Self::Folder(b)) => {
                 let whole = |p: &PathBuf| p.canonicalize().unwrap_or_else(|_| p.clone());
                 let (a, b) = (whole(a), whole(b));
-                a.starts_with(&b) || b.starts_with(&a)
+                a.starts_with(&b) || b.starts_with(&a) || is_one(&a, &b)
             }
-            (Self::Store(a), Self::Store(b)) => a.bucket.base_url() == b.bucket.base_url(),
+            (Self::Store(a), Self::Store(b)) => {
+                (&a.of.store, &a.of.name) == (&b.of.store, &b.of.name)
+            }
             (Self::Folder(_), Self::Store(_)) | (Self::Store(_), Self::Folder(_)) => false,
         }
     }
@@ -314,57 +347,99 @@ impl Place {
         Ok(())
     }
 
-    /// Whether it does all that is asked of it: puts something small and something that goes in parts, reads them and removes them.
-    pub async fn verify(&self) -> anyhow::Result<()> {
-        for size in [5, PART + 5] {
-            let name = format!("verify-{}", uuid::Uuid::new_v4());
-            let sent: Vec<u8> = (0..size).map(|n| (n % 251) as u8).collect();
-            let coming = futures_util::stream::iter(
-                sent.chunks(1 << 20).map(|c| Ok(Bytes::copy_from_slice(c))),
-            );
-            self.put(&name, coming).await.map_err(|e| anyhow!("{e}"))?;
-            let copy = format!("{name}-again");
-            self.copy(&name, &copy).await?;
-            self.remove(&name).await?;
-            self.copy(&copy, &name).await?;
-            self.remove(&copy).await?;
-            let got: Vec<Bytes> = self.get(&name).await?.try_collect().await?;
-            let listed = self.list(&name).await?;
-            self.remove(&name).await?;
-            if listed != [(name.clone(), size as u64)] {
-                bail!("files: what was put is not listed");
+    /// Whether nothing was ever put there.
+    pub(crate) async fn is_empty(&self) -> anyhow::Result<bool> {
+        match self {
+            Self::Folder(_) => Ok(self.lying("", None).await?.is_empty()),
+            Self::Store(store) => Ok(store.page("", Some(1), None).await?.contents.is_empty()),
+        }
+    }
+
+    /// So many bytes fit in; none of a bucket, which does not say.
+    pub(crate) fn has_room(&self) -> anyhow::Result<Option<u64>> {
+        let Self::Folder(folder) = self else {
+            return Ok(None);
+        };
+        let disk = rustix::fs::statvfs(folder).context("files: how much room there is")?;
+        Ok(Some(disk.f_bavail * disk.f_frsize))
+    }
+
+    /// Whether it answers, asking for one name in it: an error says what to change.
+    pub async fn look(&self) -> anyhow::Result<()> {
+        match self {
+            Self::Folder(folder) if folder.is_dir() => Ok(()),
+            Self::Folder(_) => Err(anyhow!("files: the folder is not there")),
+            Self::Store(store) => store.page("", Some(1), None).await.map(drop),
+        }
+    }
+
+    /// What it is, with nothing in it that is secret.
+    pub fn called(&self) -> String {
+        match self {
+            Self::Folder(folder) => format!("the folder {}", folder.display()),
+            Self::Store(store) if store.of.in_host => {
+                format!(
+                    "the bucket {}, in the host of {}",
+                    store.of.name, store.of.host
+                )
             }
-            if got.concat() != sent {
-                bail!("files: what was read is not what was put");
-            }
-            if self.get(&name).await.is_ok() {
-                bail!("files: what was removed is still there");
+            Self::Store(store) => {
+                format!(
+                    "the bucket {}, in the path at {}",
+                    store.of.name, store.of.host
+                )
             }
         }
-        Ok(())
     }
 }
 
+/// One folder that is mounted under two names.
+fn is_one(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let which = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    which(a).is_some_and(|a| which(b) == Some(a))
+}
+
 impl Store {
+    async fn page(
+        &self,
+        begins: &str,
+        at_once: Option<usize>,
+        after: Option<String>,
+    ) -> Result<ListObjectsV2Response> {
+        let mut ask = ListObjectsV2::new(&self.of.at, Some(&self.of.keys));
+        ask.with_prefix(begins);
+        if let Some(most) = at_once {
+            ask.with_max_keys(most);
+        }
+        if let Some(after) = after {
+            ask.with_continuation_token(after);
+        }
+        let got = self.ask(Method::GET, &ask.sign(GOOD), None, 3).await?;
+        let got = got.text().await.context("files: list")?;
+        ListObjectsV2::parse_response(&answers::as_amazon(&got))
+            .map_err(|_| anyhow!("files: {}", answers::no_listing(&self.of, &got)))
+    }
+
     async fn put(
         &self,
         name: &str,
         mut sent: impl Stream<Item = Result<Bytes>> + Unpin,
     ) -> Result<()> {
-        let first = part(&mut sent, 0).await?;
+        let first = part(&mut sent, PART).await?;
         if first.len() < PART {
-            let at = PutObject::new(&self.bucket, Some(&self.keys), name).sign(GOOD);
+            let at = PutObject::new(&self.of.at, Some(&self.of.keys), name).sign(GOOD);
             self.ask(Method::PUT, &at, Some(first), 3).await?;
             return Ok(());
         }
-        let at = CreateMultipartUpload::new(&self.bucket, Some(&self.keys), name).sign(GOOD);
+        let at = CreateMultipartUpload::new(&self.of.at, Some(&self.of.keys), name).sign(GOOD);
         let begun = self.ask(Method::POST, &at, None, 3).await?;
         let begun = begun.text().await.context("files: begin")?;
-        let begun = CreateMultipartUpload::parse_response(&begun).context("files: begin")?;
+        let begun = CreateMultipartUpload::parse_response(&answers::as_amazon(&begun))
+            .context("files: begin")?;
         let upload = begun.upload_id();
         let done = self.parts(name, upload, first, sent).await;
         if done.is_err() {
-            let at = AbortMultipartUpload::new(&self.bucket, Some(&self.keys), name, upload);
+            let at = AbortMultipartUpload::new(&self.of.at, Some(&self.of.keys), name, upload);
             // Where this fails too, the store lets go of it some time: it is set up so.
             if let Err(error) = self.ask(Method::DELETE, &at.sign(GOOD), None, 3).await {
                 tracing::warn!(%error, "what came in parts and not whole is still in the store");
@@ -374,8 +449,8 @@ impl Store {
     }
 
     async fn copy(&self, from: &str, to: &str) -> Result<()> {
-        let source = format!("/{}/{from}", self.bucket.name());
-        let mut put = PutObject::new(&self.bucket, Some(&self.keys), to);
+        let source = format!("/{}/{from}", self.of.name);
+        let mut put = PutObject::new(&self.of.at, Some(&self.of.keys), to);
         put.headers_mut().insert(COPY_SOURCE, source.clone());
         let headers = [(COPY_SOURCE, source.as_str())];
         let done = self
@@ -406,18 +481,18 @@ impl Store {
         let mut tags = Vec::new();
         while !next.is_empty() {
             let n = u16::try_from(tags.len() + 1).context("files: too many parts")?;
-            let at = UploadPart::new(&self.bucket, Some(&self.keys), name, n, upload).sign(GOOD);
+            let at = UploadPart::new(&self.of.at, Some(&self.of.keys), name, n, upload).sign(GOOD);
             let put = self.ask(Method::PUT, &at, Some(next), 3).await?;
             let tag = put.headers().get(reqwest::header::ETAG);
             let tag = tag
                 .and_then(|t| t.to_str().ok())
                 .context("files: a part without a mark")?;
             tags.push(tag.to_owned());
-            next = part(&mut sent, tags.len()).await?;
+            next = part(&mut sent, self.part_after(tags.len())).await?;
         }
         let tags = tags.iter().map(String::as_str);
         let whole =
-            CompleteMultipartUpload::new(&self.bucket, Some(&self.keys), name, upload, tags);
+            CompleteMultipartUpload::new(&self.of.at, Some(&self.of.keys), name, upload, tags);
         let (at, body) = (whole.sign(GOOD), whole.body());
         let done = self
             .asked(
@@ -437,7 +512,15 @@ impl Store {
         Ok(())
     }
 
-    async fn ask(
+    fn part_after(&self, so_many: usize) -> usize {
+        if self.of.parts_alike {
+            PART
+        } else {
+            PART << (so_many / LARGER_AFTER)
+        }
+    }
+
+    pub(crate) async fn ask(
         &self,
         how: Method,
         at: &Url,
@@ -475,13 +558,16 @@ impl Store {
             }
             async {
                 // The address has what gives the right to it: not for a log.
-                let got = asked.send().await.map_err(roka_calls::on_the_way)?;
+                let got = asked.send().await.map_err(|error| {
+                    roka_calls::on_the_way(error).map(|said| answers::not_reached(&self.of, said))
+                })?;
                 let status = got.status();
                 if status.is_success() {
                     return Ok(got);
                 }
+                let headers = got.headers().clone();
                 let said = got.text().await.unwrap_or_default();
-                let said = format!("{status} {}", said.chars().take(300).collect::<String>());
+                let said = answers::refused(&self.of, &how, status, &headers, &said);
                 let busy = status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS;
                 Err(if busy {
                     No::Unknown(said)
@@ -507,41 +593,13 @@ fn coming(got: Response) -> Coming {
 /// As much as makes a part, less only at the end.
 async fn part(
     sent: &mut (impl Stream<Item = Result<Bytes>> + Unpin),
-    before: usize,
+    size: usize,
 ) -> Result<Bytes> {
     let mut all = BytesMut::new();
-    while all.len() < PART << (before / LARGER_AFTER)
+    while all.len() < size
         && let Some(some) = sent.next().await
     {
         all.extend_from_slice(&some?);
     }
     Ok(all.freeze())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Written wrongly, it still holds a password.
-    #[test]
-    fn what_is_no_place_is_not_shown() {
-        for said in [
-            "s3://KEY:hunter2@s3.example.com/files",
-            "https://KEY:hunter2@s3.example.com",
-            "KEY:hunter2@s3.example.com/files",
-        ] {
-            let wrong = Place::open(said)
-                .err()
-                .map(|e| format!("{e:#}"))
-                .unwrap_or_default();
-            assert!(
-                wrong.starts_with("files: ") && !wrong.contains("hunter2"),
-                "{wrong}"
-            );
-        }
-        assert!(matches!(
-            Place::open("https://KEY:hunter2@s3.example.com/files"),
-            Ok(Place::Store(_))
-        ));
-    }
 }

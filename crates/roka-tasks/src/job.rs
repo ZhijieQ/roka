@@ -303,6 +303,7 @@ mod tests {
             ))),
         );
         let refused = refused.unwrap_err();
+        assert!(!not_called(&refused));
         assert!(refused.to_string().contains("no such account"));
         assert_eq!(away(&refused), None, "it answered");
         assert_eq!(
@@ -318,9 +319,11 @@ mod tests {
             roka_calls::Failed::Unknown(anyhow::anyhow!("503")),
         ] {
             let known = !passes.may_be_done();
+            let shut = matches!(passes, roka_calls::Failed::Shut);
             let error = outcome::<()>("bank", Twice::InIt, Err(passes)).unwrap_err();
             assert!(error.refusal().is_none());
             assert_eq!(away(&error), Some("bank"));
+            assert_eq!(not_called(&error), shut, "nobody was asked");
             // What may have been done and would be done twice is not tried again.
             let passes = if known {
                 roka_calls::Failed::Shut
@@ -329,20 +332,6 @@ mod tests {
             };
             let error = outcome::<()>("bank", Twice::Double, Err(passes)).unwrap_err();
             assert_eq!(error.refusal().is_none(), known);
-        }
-    }
-
-    #[test]
-    fn it_is_seen_that_the_other_side_was_not_asked() {
-        let asked =
-            |failed| !not_called(&outcome::<()>("bank", Twice::InIt, Err(failed)).unwrap_err());
-        assert!(!asked(roka_calls::Failed::Shut));
-        for asked_in_vain in [
-            roka_calls::Failed::TooLong,
-            roka_calls::Failed::Unknown(anyhow::anyhow!("503")),
-            roka_calls::Failed::Refused(anyhow::anyhow!("no such account")),
-        ] {
-            assert!(asked(asked_in_vain));
         }
     }
 }

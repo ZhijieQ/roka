@@ -50,8 +50,10 @@ enum Came {
 
 /// What a try of a password is for.
 #[derive(Clone, Copy)]
-enum Purpose<'a> {
+pub(crate) enum Purpose<'a> {
     SignIn(&'a Opening),
+    /// Somebody who is in as a person shows that he is this guest too: nothing begins here.
+    Pair,
     /// The session goes on under a new number: one stolen before is no good after.
     Confirm {
         session: &'a [u8],
@@ -64,6 +66,7 @@ impl Purpose<'_> {
         match self {
             Self::SignIn(_) => "accounts.login",
             Self::Confirm { .. } => "accounts.confirm",
+            Self::Pair => "accounts.pair",
         }
     }
 }
@@ -72,9 +75,15 @@ impl Purpose<'_> {
 #[derive(Default)]
 struct Tried {
     id: i64,
+    /// How often it went wrong before: by this login, or by whichever of his, whatever is more.
     wrong: i64,
     account: Option<Id<Account>>,
+    /// None where nobody may come in: there is no such login, it is shut, or he waits.
     hash: Option<String>,
+    /// His password was tried too often, though not by this login: it is not looked at, and he hears what anybody hears who types a
+    /// wrong one. That he waits would say that this login is his too.
+    waits: bool,
+    guest: bool,
 }
 
 #[derive(Deserialize, Schema)]
@@ -114,6 +123,7 @@ pub(crate) struct Confirm {
 /// whoever sits down at his desk cannot try for ever; the session goes on all the same.
 pub(crate) async fn confirm(visit: Visit, Json(input): Json<Confirm>) -> Result<SignedIn> {
     let (cx, caller) = (visit.context(), visit.caller());
+    caller.is_here_himself()?;
     let accounts: Arc<Accounts> = cx.shared()?;
     let session = caller
         .session
@@ -149,15 +159,19 @@ pub(crate) async fn confirm(visit: Visit, Json(input): Json<Confirm>) -> Result<
 
 impl Accounts {
     /// One try of a password. Every one counts before the password is worked out, so tries sent at once count too; one that goes well
-    /// counts no more. Each is in the audit, but for those that come while he has to wait.
-    async fn attempt(
+    /// counts no more. They count for the account, by whichever of its logins, so that its password is looked at only so often; and
+    /// for the login as it was typed, which alone says when to wait, whether anybody has it or not. Each is in the audit, but for
+    /// those that are told to wait.
+    ///
+    /// Gives whose it is, and the hash the password was checked by.
+    pub(crate) async fn attempt(
         &self,
         cx: &Context,
         caller: &Caller,
         login: &str,
         shown: Shown<'_>,
         purpose: Purpose<'_>,
-    ) -> Result<()> {
+    ) -> Result<(Id<Account>, String)> {
         // No login is so long, but the tries count all the same; nor can the database hold what nobody can have.
         let login: String = normal(login).chars().take(LONGEST_LOGIN).collect();
         // One after the other for the same login, so that it is known how often it went wrong. Several instances side by side do not
@@ -165,17 +179,25 @@ impl Accounts {
         let _turn = self.turns.wait(&login).await;
         let (now, mark) = (cx.now(), cx.keys.mark(&MARK, &login));
         let source = match purpose {
-            Purpose::SignIn(_) => Some(caller.origin.network()),
+            Purpose::SignIn(_) | Purpose::Pair => Some(caller.origin.network()),
             Purpose::Confirm { .. } => None,
         };
-        let tried = count(cx, &login, &mark, source, now).await?;
+        let mut tried = count(cx, &login, &mark, source, now).await?;
+        // Only a guest is tied: whoever types the login of somebody else hears what anybody hears who types a wrong password.
+        let no_guest = matches!(purpose, Purpose::Pair) && !tried.guest;
+        if no_guest {
+            tried.hash = None;
+        }
         let known = tried.hash.is_some();
-        // Nobody has it, or it is shut: it takes as long.
+        // Nobody has it, it is shut, or he waits: it takes as long.
         let hash = tried.hash.clone().unwrap_or_else(|| self.nobody.clone());
         let right = password::matches(shown.password.to_owned(), hash.clone()).await?;
-        let who = Caller {
-            account: tried.account,
-            ..caller.clone()
+        let who = match purpose {
+            Purpose::SignIn(_) | Purpose::Confirm { .. } => Caller {
+                account: tried.account,
+                ..caller.clone()
+            },
+            Purpose::Pair => caller.clone(),
         };
         let mut why = "login_failed";
         if right
@@ -184,8 +206,11 @@ impl Accounts {
         {
             match let_in(cx, &who, (account, &hash), &tried, purpose, shown.code, now).await? {
                 Came::In => {
-                    self.work_out_anew(cx, account, shown.password, &hash).await;
-                    return Ok(());
+                    // Whoever is tied is checked by it once more.
+                    if !matches!(purpose, Purpose::Pair) {
+                        self.work_out_anew(cx, account, shown.password, &hash).await;
+                    }
+                    return Ok((account, hash));
                 }
                 Came::CodeMissing => return Err(Refusal::new(401, "code_required").into()),
                 Came::CodeWrong => why = "code_wrong",
@@ -200,8 +225,15 @@ impl Accounts {
         if tried.wrong + 1 >= MOST_WRONG || from_there {
             codes.push("too_many_attempts".to_owned()); // from now on he waits
         }
-        if !known && tried.account.is_some() {
-            codes.push("account_shut".to_owned());
+        if !known && !tried.waits && tried.account.is_some() {
+            codes.push(
+                if no_guest {
+                    "not_a_guest"
+                } else {
+                    "account_shut"
+                }
+                .to_owned(),
+            );
         }
         let mut event = Event::new(purpose.action(), Outcome::Refused);
         event.codes = codes;
@@ -237,6 +269,7 @@ impl Accounts {
     }
 }
 
+/// Counts a try, or refuses it where one has to wait.
 async fn count(
     cx: &Context,
     login: &str,
@@ -246,34 +279,40 @@ async fn count(
 ) -> Result<Tried> {
     let tx = Db::begin(&cx.write, Mode::Write).await?;
     let mut ask = Batch::default();
+    // Those of one account one after the other, by whichever of its logins they come.
     ask.read(
         "login",
-        "SELECT pg_advisory_xact_lock(hashtextextended('login ' || encode($1, 'hex'), 0))",
-        vec![Box::new(mark.to_vec())],
+        "SELECT pg_advisory_xact_lock(hashtextextended('login ' || coalesce((SELECT account_id::text FROM roka_accounts.login WHERE value = $2), encode($1, 'hex')), 0))",
+        vec![Box::new(mark.to_vec()), Box::new(login.to_owned())],
     );
     ask.read(
         "login",
-        "SELECT (SELECT count(*) FROM roka_accounts.attempt WHERE login = $1 AND at > $2), (SELECT at FROM roka_accounts.attempt WHERE login = $1 AND at > $2 ORDER BY at DESC OFFSET $4 LIMIT 1), (SELECT at FROM roka_accounts.attempt WHERE source = $3 AND at > $2 ORDER BY at DESC OFFSET $5 LIMIT 1)",
+        "SELECT (SELECT count(*) FROM roka_accounts.attempt WHERE login = $1 AND at > $2), (SELECT at FROM roka_accounts.attempt WHERE login = $1 AND at > $2 ORDER BY at DESC OFFSET $4 LIMIT 1), (SELECT at FROM roka_accounts.attempt WHERE source = $3 AND at > $2 ORDER BY at DESC OFFSET $5 LIMIT 1), (SELECT count(*) FROM roka_accounts.attempt WHERE account_id = his.id AND at > $2), (SELECT at FROM roka_accounts.attempt WHERE account_id = his.id AND at > $2 ORDER BY at DESC OFFSET $4 LIMIT 1) FROM (SELECT (SELECT account_id FROM roka_accounts.login WHERE value = $6) AS id) his",
         vec![
             Box::new(mark.to_vec()),
             Box::new(now - WINDOW),
             Box::new(source),
             Box::new(MOST_WRONG - 1),
             Box::new(MOST_WRONG_FROM - 1),
+            Box::new(login.to_owned()),
         ],
     );
     ask.read(
         "login",
-        "SELECT a.id, CASE WHEN a.state = 'active' THEN a.password END FROM roka_accounts.login l JOIN roka_accounts.account a ON a.id = l.account_id WHERE l.value = $1",
+        "SELECT a.id, CASE WHEN a.state = 'active' THEN a.password END, a.kind = 'guest' FROM roka_accounts.login l JOIN roka_accounts.account a ON a.id = l.account_id WHERE l.value = $1",
         vec![Box::new(login.to_owned())],
     );
     let mut got = tx.send(ask).await?.into_iter().skip(1).map(Got::rows);
     let mut tried = Tried::default();
-    // The one that has to grow old before there is room again: by his login, and by where it comes from.
-    let mut fills: [Option<Timestamp>; 2] = [None, None];
+    // The one that has to grow old before there is room again: by this login, by where it comes from, and by his account.
+    let mut fills: [Option<Timestamp>; 3] = [None; 3];
     if let Some(row) = got.next().and_then(|rows| rows.into_iter().next()) {
-        tried.wrong = row.try_get(0)?;
-        fills = [row.try_get(1)?, row.try_get(2)?];
+        tried.wrong = row.try_get::<_, i64>(0)?.max(row.try_get(3)?);
+        fills = [row.try_get(1)?, row.try_get(2)?, row.try_get(4)?];
+    }
+    // Who is in already knows his own account; who signs in is not told.
+    if source.is_some() {
+        tried.waits = fills[2].take().is_some();
     }
     if let Some(fills) = fills.into_iter().flatten().max() {
         let wait = until_old(fills, WINDOW, now);
@@ -281,12 +320,18 @@ async fn count(
     }
     if let Some(row) = got.next().and_then(|rows| rows.into_iter().next()) {
         (tried.account, tried.hash) = (row.try_get(0)?, row.try_get(1)?);
+        tried.guest = row.try_get(2)?;
+    }
+    // What is not looked at is no try of his password: it makes him wait no longer.
+    let counts = tried.account.filter(|_| !tried.waits);
+    if tried.waits {
+        tried.hash = None;
     }
     let mut count = Batch::default();
     count.read(
         "login",
-        "INSERT INTO roka_accounts.attempt (login, at) VALUES ($1, $2) RETURNING id",
-        vec![Box::new(mark.to_vec()), Box::new(now)],
+        "INSERT INTO roka_accounts.attempt (login, account_id, at) VALUES ($1, $2, $3) RETURNING id",
+        vec![Box::new(mark.to_vec()), Box::new(counts), Box::new(now)],
     );
     let rows = tx
         .commit(count)
@@ -385,9 +430,13 @@ async fn let_in(
         Purpose::Confirm { session, secret } => {
             sessions::renew(&mut last, session, secret, account, now, shown_second);
         }
+        Purpose::Pair => {}
     }
     forget(&mut last);
-    Event::new(purpose.action(), Outcome::Done).write(&mut last, who, now);
+    // Whoever ties the two says so once it is done.
+    if !matches!(purpose, Purpose::Pair) {
+        Event::new(purpose.action(), Outcome::Done).write(&mut last, who, now);
+    }
     tx.commit(last).await?;
     Ok(Came::In)
 }

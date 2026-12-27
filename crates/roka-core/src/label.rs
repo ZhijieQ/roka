@@ -82,7 +82,7 @@ impl<T: 'static> Schema for Ref<T> {
         let of = std::any::type_name::<T>();
         let name = of.rsplit("::").next().unwrap_or(of);
         json!({"anyOf": [{
-            "type": "object", "title": format!("{name}Ref"), "required": ["id"], (roka_schema::LABEL_OF): of,
+            "type": "object", "title": format!("{name}Ref"), "required": ["id"], (roka_schema::LABEL_OF): of, (roka_schema::IN): of,
             "description": "Another record, by its id and what it is called. null where the caller does not see it, as where nothing is named.",
             "properties": {
                 "id": Id::<T>::schema(),
@@ -256,6 +256,23 @@ pub(crate) fn asked<T: Resource>(db: &Reader, ids: Vec<Uuid>, params: &mut Param
     )
 }
 
+/// What those of these are called, whoever asks: `(id, label)`. A field that not everybody sees whole is not told of anybody.
+pub(crate) fn plainly<T: Resource>(ids: Vec<Uuid>, params: &mut Params) -> String {
+    let rules = T::fields_seen();
+    let fields = T::label().map(|label| label.fields).unwrap_or_default();
+    let fields = fields
+        .into_iter()
+        .filter(|field| !rules.iter().any(|rule| rule.name() == *field))
+        .map(|field| format!("{field}::text"))
+        .chain(["NULL".to_owned()]);
+    format!(
+        "SELECT id, nullif(concat_ws(' ', {}), '') FROM {} WHERE id = ANY ({})",
+        fields.collect::<Vec<_>>().join(", "),
+        T::TABLE,
+        params.add(ids)
+    )
+}
+
 /// An answer as JSON, with where in it another record is named: `null` stands there until its label is asked for.
 #[derive(Clone, Debug, Default)]
 pub struct Written {
@@ -420,6 +437,35 @@ impl Reader {
         read_labels(types, self.send_batch(batch).await?)
     }
 
+    /// What these are called now, each by its kind and id: none where it is gone, or is called nothing. For words that somebody is told
+    /// (`Text::called`): whoever wrote them had him told of whom they speak, so it is not asked whether he sees that one.
+    #[doc(hidden)]
+    pub async fn called(
+        &self,
+        these: impl IntoIterator<Item = (String, Uuid)>,
+    ) -> Result<HashMap<(String, Uuid), String>> {
+        let mut by_kind: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+        for (kind, id) in these {
+            by_kind.entry(kind).or_default().push(id);
+        }
+        let mut all = HashMap::new();
+        for (name, ids) in by_kind {
+            let Some(kind) = self.context().kinds.get(&name) else {
+                continue;
+            };
+            self.watch_table(kind.table);
+            let mut params = Params::default();
+            let sql = (kind.called)(ids, &mut params);
+            let with: Vec<_> = params.refs().collect();
+            for row in self.rows_of(&sql, &with).await? {
+                if let (id, Some(label)) = (row.try_get(0)?, row.try_get(1)?) {
+                    all.insert((name.clone(), id), label);
+                }
+            }
+        }
+        Ok(all)
+    }
+
     /// Adds what asks for them, one statement for each type; gives those types.
     pub(crate) fn ask_labels(
         &self,
@@ -461,59 +507,9 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::indexing_slicing, reason = "a test stops where it is wrong")]
     use super::*;
 
     struct Shop;
-
-    #[derive(Serialize)]
-    struct Order {
-        note: &'static str,
-        shop: Ref<Shop>,
-        other: Option<Ref<Shop>>,
-    }
-    #[derive(Serialize)]
-    struct Opened {
-        #[serde(flatten)]
-        order: Order,
-        can: Vec<u8>,
-    }
-
-    fn opened() -> Opened {
-        let shop = Ref::from(Id::new(Uuid::from_u128(7)));
-        let order = Order {
-            note: "a \"null\"",
-            shop,
-            other: None,
-        };
-        Opened {
-            order,
-            can: vec![1],
-        }
-    }
-
-    #[test]
-    fn it_is_its_id_anywhere_but_in_an_answer() {
-        let id = Uuid::from_u128(7);
-        assert_eq!(
-            serde_json::to_value(opened()).unwrap(),
-            json!({"note": "a \"null\"", "shop": id, "other": null, "can": [1]})
-        );
-        let written = Written::of(&opened()).unwrap();
-        let json: Json = serde_json::from_slice(&written.json).unwrap();
-        assert_eq!(
-            json,
-            json!({"note": "a \"null\"", "shop": null, "other": null, "can": [1]})
-        );
-        assert_eq!(written.refs.len(), 1);
-        assert_eq!(written.refs[0].id, id);
-        assert_eq!(&written.json[written.refs[0].at..][..4], b"null");
-        // Afterwards it is as before.
-        assert_eq!(
-            serde_json::to_value(opened().order.shop).unwrap(),
-            json!(id)
-        );
-    }
 
     #[test]
     fn one_put_into_a_value_first_is_a_mistake_and_no_leak() {

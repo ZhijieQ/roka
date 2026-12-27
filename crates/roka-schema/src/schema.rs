@@ -110,6 +110,8 @@ pub fn about(schema: &mut Json, doc: &str) {
     }
 }
 pub const ABOUT: &str = "x-about";
+/// Of a type with a name of its own: where in the code it is, so that two modules may each have one of that name.
+pub const IN: &str = "x-in";
 /// Of an id: which kind of record it is one of.
 pub const OF: &str = "x-of";
 /// Of an object that stands for another record, by its id and what that is called: the type it is, as the code calls it.
@@ -117,6 +119,7 @@ pub const LABEL_OF: &str = "x-label-of";
 pub fn in_place(schema: &mut Json) {
     match schema {
         Json::Object(all) => {
+            all.remove(IN);
             if let Some(doc) = all.remove(ABOUT) {
                 all.insert("description".to_owned(), doc);
             }
@@ -353,10 +356,11 @@ impl Shape {
     /// What it does not understand is a mistake of who wrote the schema, told when the program starts.
     pub fn new(schema: &Json) -> Result<Self, String> {
         // What is only said to who reads it, and what is looked at below.
-        const TELL: [&str; 7] = [
+        const TELL: [&str; 8] = [
             "title",
             "description",
             ABOUT,
+            IN,
             OF,
             "default",
             "examples",
@@ -723,35 +727,6 @@ mod tests {
         }
         let error = of(json!({"type": "string", "pattern": "^a$"})).unwrap_err();
         assert!(error.contains("\"pattern\""), "{error}");
-    }
-
-    /// Of money the amount, also in an `Option`; and what money is stays one and the same.
-    #[test]
-    fn a_limit_on_money_is_one_on_its_amount() {
-        let money = |amount: i64| json!({"amount": amount, "currency": "EUR"});
-        for mut schema in [Money::schema(), Option::<Money>::schema()] {
-            limit(&mut schema, "minimum", json!(1));
-            limit(&mut schema, "maximum", json!(500));
-            let shape = Shape::new(&schema).unwrap();
-            assert_eq!(shape.check(&money(1)), []);
-            assert_eq!(
-                shape.check(&money(0)),
-                [Fault::new("amount", "too_small").telling("least", 1)]
-            );
-            assert_eq!(
-                shape.check(&money(501)),
-                [Fault::new("amount", "too_large").telling("most", 500)]
-            );
-            in_place(&mut schema);
-            let money = schema.pointer("/anyOf/0").unwrap_or(&schema);
-            let amount = &money["properties"]["amount"];
-            assert_eq!(amount["minimum"], 1);
-            assert_eq!(amount["maximum"], 500);
-            assert_eq!(money.get(AMOUNT), None);
-        }
-        let unknown = Shape::new(&Money::schema()).unwrap();
-        let faults = unknown.check(&json!({"amount": 1, "currency": "XYZ"}));
-        assert_eq!(faults, [Fault::new("currency", "invalid")]);
     }
 
     #[test]

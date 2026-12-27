@@ -1,6 +1,9 @@
 //! How a notice goes out: whether whoever it is for sees what it is about, into his inbox, and by the ways he chose.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use jiff::{SignedDuration, Timestamp, civil::Time, tz::TimeZone};
 use roka_core::{
@@ -54,9 +57,21 @@ fn known(cx: &Context, kind: &str) -> Result<roka_core::Kind> {
     })
 }
 
+/// What the records are called now that these name, each by its kind and id.
+pub(crate) type Names = HashMap<(String, Uuid), String>;
+
+pub(crate) async fn names(db: &Reader, said: impl Iterator<Item = &Value>) -> Result<Names> {
+    let mut all = Vec::new();
+    for one in said {
+        all.extend(serde_json::from_value::<Text>(one.clone())?.names());
+    }
+    db.called(all).await
+}
+
 /// What he is told, in his language and by his clock.
-pub(crate) fn say(said: &Value, words: &Words, to: &To<'_>) -> Result<String> {
-    Ok(serde_json::from_value::<Text>(said.clone())?.say(words, to.clone()))
+pub(crate) fn say(said: &Value, words: &Words, to: &To<'_>, names: &Names) -> Result<String> {
+    let text = serde_json::from_value::<Text>(said.clone())?;
+    Ok(text.with_names(names).say(words, to.clone()))
 }
 
 /// The locks of whom something is told outside.
@@ -166,6 +181,7 @@ impl Out {
             .collect();
         let accounts: Vec<Id<Account>> = outside.iter().map(|(one, ..)| one.account_id).collect();
         let zones = db.zones_of(&accounts).await?;
+        let named = names(&db, outside.iter().map(|(one, ..)| &one.said)).await?;
         // What he is reminded of is asked as he, over another connection: this one is given back before. It is said as it is by now.
         drop(db);
         let mut anew: BTreeMap<Uuid, Said> = BTreeMap::new();
@@ -196,7 +212,7 @@ impl Out {
                     id: one.id,
                     account: one.account_id,
                     kind: one.kind.clone(),
-                    text: say(said, &words, &To { language, zone })?,
+                    text: say(said, &words, &To { language, zone }, &named)?,
                     link: link.clone(),
                     ways: ways.clone(),
                 })
@@ -460,8 +476,9 @@ impl Task for Gather {
                 if let Some(end) = quiet.into_iter().next().flatten() {
                     return tx.enqueue_at(Gather(one.clone()), end);
                 }
+                let named = names(&tx, held.iter().map(|one| &one.said)).await?;
                 // What came to be held since it was looked at was put together just now.
-                let said = |one: &Held| say(anew.get(&one.notice_id).map_or(&one.said, |(said, _)| said), words, to);
+                let said = |one: &Held| say(anew.get(&one.notice_id).map_or(&one.said, |(said, _)| said), words, to, &named);
                 let (text, link) = if held.len() == 1 {
                     let link = anew.get(&first.notice_id).map_or(&first.link, |(_, link)| link);
                     (said(first)?, link.clone())

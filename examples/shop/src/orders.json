@@ -1,0 +1,6 @@
+{
+  "shop.order_paid": { "en": "Your order {order} is paid.", "zh": "你的订单 {order} 已付款。" },
+  "shop.order_unpaid": { "en": "Order {order}, placed {at}, is not paid yet.", "zh": "{at} 下的订单 {order} 还没有付款。" },
+  "shop.receipt.subject": { "en": "Your receipt", "zh": "你的收据" },
+  "shop.receipt.text": { "en": "You paid {amount} {currency} for order {order}.", "zh": "订单 {order} 付了 {amount} {currency}。" }
+}

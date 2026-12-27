@@ -13,7 +13,9 @@ use super::{
     touched::PARTS,
     write::{columns_of, key_names, keyed, rows_into, written},
 };
-use crate::{Id, Moves, Params, Part, Reader, Refusal, Resource, Result, Tx, which::Sight};
+use crate::{
+    Id, Moves, Params, Part, Reader, Refusal, Resource, Result, Tx, hot_side, which::Sight,
+};
 
 /// What a row writes to its columns, as the database is sent each value (none for an empty one).
 type Written = Vec<Option<Vec<u8>>>;
@@ -172,8 +174,8 @@ impl Tx {
             row.write(&mut with);
             let marks: Vec<String> = (2..=with.len()).map(|n| format!("${n}")).collect();
             let sql = format!(
-                "DELETE FROM {table} WHERE ctid = (SELECT ctid FROM {table} WHERE {of_column} = $1 AND ({columns}) IS NOT DISTINCT FROM ({marks}) LIMIT 1)",
-                table = P::TABLE,
+                "DELETE FROM {hot} WHERE ctid = (SELECT ctid FROM {hot} WHERE {of_column} = $1 AND ({columns}) IS NOT DISTINCT FROM ({marks}) LIMIT 1)",
+                hot = hot_side(P::TABLE),
                 of_column = P::OF,
                 marks = marks.join(", "),
             );
@@ -268,9 +270,7 @@ impl Tx {
         removed: &[&P],
         added: &[&P],
     ) -> Result<()> {
-        // Of what this transaction made, nobody saw the parts it had before.
-        let made = (<P::Of as Resource>::TABLE, of);
-        if (removed.is_empty() && added.is_empty()) || self.changes().created.contains(&made) {
+        if removed.is_empty() && added.is_empty() {
             return Ok(());
         }
         let shown = |all: &[&P]| -> Result<Json> {
@@ -287,20 +287,33 @@ impl Tx {
             });
             Ok(Json::Array(each.collect::<Result<_, _>>()?))
         };
-        let field = format!("{PARTS}{}", P::TABLE);
-        let mut changed = Map::new();
-        changed.insert(
-            field.clone(),
-            serde_json::json!({"removed": shown(removed)?, "added": shown(added)?}),
-        );
-        // Personal data of whom the record is about: the whole of it goes from the audit with him.
         let speaks = !P::PERSONAL.is_empty();
-        let personal = speaks
-            .then(|| self.owner_held::<P::Of>(of))
-            .flatten()
-            .map(|owner| (owner, vec![field]));
-        self.touched_with::<P::Of>(of, Some(changed), personal, "update");
+        let (removed, added) = (shown(removed)?, shown(added)?);
+        self.rows_changed::<P::Of>(of, P::TABLE, (removed, added), speaks);
         Ok(())
+    }
+
+    /// Writes into the history of a record this transaction locked or made which rows of another table it has no more and which it has now.
+    /// `speaks`: they are personal data of whom the record is about, and the whole of it goes from the audit with him.
+    #[doc(hidden)]
+    pub fn rows_changed<T: Resource>(
+        &self,
+        of: Uuid,
+        table: &str,
+        (removed, added): (Json, Json),
+        speaks: bool,
+    ) {
+        // Of what this transaction made, nobody saw what it had before.
+        if self.changes().created.contains(&(T::TABLE, of)) {
+            return;
+        }
+        let field = format!("{PARTS}{table}");
+        let mut changed = Map::new();
+        let rows = serde_json::json!({"removed": removed, "added": added});
+        changed.insert(field.clone(), rows);
+        let personal = speaks.then(|| self.owner_held::<T>(of)).flatten();
+        let personal = personal.map(|owner| (owner, vec![field]));
+        self.touched_with::<T>(of, Some(changed), personal, "update");
     }
 
     /// Whom a record this transaction locked is about, as it was locked.

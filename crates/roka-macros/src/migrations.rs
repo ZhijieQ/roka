@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -27,7 +27,8 @@ impl Parse for Of {
 pub fn read(folder: &LitStr, name: Option<&LitStr>) -> Result<TokenStream> {
     let wrong = |why: String| Error::new_spanned(folder, why);
     let root = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| wrong(e.to_string()))?;
-    let at = PathBuf::from(root).join(folder.value());
+    let root = PathBuf::from(root);
+    let at = root.join(folder.value());
     let entries = std::fs::read_dir(&at).map_err(|e| wrong(format!("{}: {e}", at.display())))?;
     let mut files: Vec<PathBuf> = entries
         .filter_map(|entry| Some(entry.ok()?.path()))
@@ -45,17 +46,30 @@ pub fn read(folder: &LitStr, name: Option<&LitStr>) -> Result<TokenStream> {
         };
         all.push(quote!(::roka::__private::File { name: #name, sql: include_str!(#path) }));
     }
-    let at = at.to_str().unwrap_or_default();
+    let folder = match beneath(&root, &at) {
+        Some(at) => quote!(::std::option::Option::Some(#at)),
+        None => quote!(::std::option::Option::None),
+    };
     let name = name.map_or_else(|| quote!(env!("CARGO_PKG_NAME")), |name| quote!(#name));
     Ok(quote! {
         ::roka::__private::Migrations {
             set: ::roka::__private::Set { name: #name, files: &[#(#all),*] },
             folder: {
                 #[cfg(debug_assertions)]
-                { ::std::option::Option::Some(#at) }
+                { #folder }
                 #[cfg(not(debug_assertions))]
                 { ::std::option::Option::None }
             },
         }
     })
+}
+
+/// Where the folder lies in the workspace that is built: a program keeps no path of this machine, for what is built may be copied to another
+/// folder with the same source in it. None for a package fetched from elsewhere, whose files nobody adds to.
+fn beneath(root: &Path, at: &Path) -> Option<String> {
+    let workspace = std::env::current_dir().ok()?;
+    if root == workspace && std::env::var_os("CARGO_PRIMARY_PACKAGE").is_none() {
+        return None;
+    }
+    Some(at.strip_prefix(workspace).ok()?.to_str()?.to_owned())
 }

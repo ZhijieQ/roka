@@ -9,7 +9,10 @@ use roka_words::{To, Words};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Channels, Defaults, Kinds, out::say};
+use crate::{
+    Channels, Defaults, Kinds,
+    out::{names, say},
+};
 
 /// A notice, as its owner sees it in his inbox.
 #[derive(Clone, Debug, Serialize, Schema)]
@@ -74,12 +77,13 @@ pub(crate) async fn inbox(db: Reader, Query(page): Query<Older>) -> Result<Json<
         .get(PAGE)
         .and_then(|_| kept.get(PAGE - 1))
         .map(|last| last.id);
+    let named = names(&db, kept.iter().take(PAGE).map(|k| &k.said)).await?;
     let data = kept
         .into_iter()
         .take(PAGE)
         .map(|k| {
             Ok(Shown {
-                text: say(&k.said, &words, &to)?,
+                text: say(&k.said, &words, &to, &named)?,
                 id: k.id,
                 kind: k.kind,
                 link: k.link,

@@ -3,12 +3,15 @@
 //! it: whoever wants to know opens the record, where its own rule says what he sees. Of what is no record one can open (a setting, a
 //! role, a hook) the line itself says what was done to it.
 
+use std::sync::Arc;
+
 use jiff::{Timestamp, civil::Date};
 use roka_core::{
     __private::{BytesMut, IsNull, SqlError, ToSql, Type},
-    Account, Choice, Event, Fault, Grant, History, Id, Outcome, Over, Permission, Reader, Record,
-    Refusal, Result, Schema,
+    Account, Choice, Event, Fault, Grant, History, Id, Outcome, Over, PartOfHistory, Permission,
+    Reader, Record, Refusal, Result, Schema,
 };
+use roka_permissions::Permissions;
 use roka_web::{Json, Module, Query, SIGNED_IN, get};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::types::{self, FromSql, to_sql_checked};
@@ -36,15 +39,25 @@ struct Which {
     #[check(length = 1..=100)]
     kind: String,
     record_id: Uuid,
-    /// The `next` of the page before.
-    after: Option<Uuid>,
+    /// 50 where nothing is said.
+    #[check(range = 1..=200)]
+    limit: Option<u16>,
+    /// The `next_cursor` of the part before; the `prev_cursor` for what comes right before it.
+    cursor: Option<String>,
+    /// What is before and behind this place: the id of one of them, or a moment.
+    around: Option<String>,
 }
 
 /// What was done to one record, the newest first, for whom its kind lets see it ([`roka_core::Resource::history`]).
 async fn history(db: Reader, Query(which): Query<Which>) -> Result<Json<History>> {
     let kind = db.context().kinds.get(&which.kind);
     let kind = kind.ok_or_else(Refusal::not_found)?;
-    (kind.history)(db.clone(), which.record_id, which.after)
+    let part = PartOfHistory {
+        limit: which.limit,
+        cursor: which.cursor,
+        around: which.around,
+    };
+    (kind.history)(db.clone(), which.record_id, part)
         .await
         .map(Json)
 }
@@ -153,6 +166,8 @@ struct ItsGrant {
     role: String,
     /// What the role is called now.
     title: String,
+    /// It was made here, or given another title than the program has for it.
+    renamed: bool,
     scope: Over,
     place_kind: Option<String>,
     place_id: Option<Uuid>,
@@ -178,7 +193,7 @@ struct ItsStandIn {
 
 /// As the database puts it together, out of a line `h`.
 const IN_FULL: &str = "json_build_object(
- 'grants', (SELECT coalesce(json_agg(json_build_object('id', g.id, 'account_id', g.account_id, 'role', g.role, 'title', coalesce(r.title, g.role), 'scope', g.scope, 'place_kind', g.place_kind, 'place_id', g.place_id, 'below', g.below, 'until', g.until, 'given_by', g.given_by, 'given_at', g.given_at, 'ended_at', g.ended_at) ORDER BY o.nth), '[]')
+ 'grants', (SELECT coalesce(json_agg(json_build_object('id', g.id, 'account_id', g.account_id, 'role', g.role, 'title', coalesce(r.title, g.role), 'renamed', false, 'scope', g.scope, 'place_kind', g.place_kind, 'place_id', g.place_id, 'below', g.below, 'until', g.until, 'given_by', g.given_by, 'given_at', g.given_at, 'ended_at', g.ended_at) ORDER BY o.nth), '[]')
    FROM unnest(h.grants) WITH ORDINALITY o (id, nth) JOIN roka_permissions.grant g ON g.id = o.id LEFT JOIN roka_permissions.role r ON r.name = g.role),
  'stand_ins', (SELECT coalesce(json_agg(json_build_object('id', s.id, 'begins_at', s.begins_at, 'until', s.until, 'given_by', s.given_by) ORDER BY s.id), '[]')
    FROM roka_permissions.stand_in s WHERE s.by_id = h.acting_id AND s.for_id = h.account_id AND s.begins_at <= h.at AND s.until > h.at AND (s.ended_at IS NULL OR s.ended_at >= h.at)
@@ -213,6 +228,12 @@ struct FoundPage {
     next: Option<Id<Line>>,
 }
 
+/// The names of what was done, each looked for behind the one before: there are a few hundred at most, and any number of lines.
+const NAMED: &str = "WITH RECURSIVE each (action) AS (
+   SELECT min(action) FROM roka.audit
+   UNION ALL SELECT (SELECT h.action FROM roka.audit h WHERE h.action > each.action ORDER BY h.action LIMIT 1) FROM each WHERE each.action IS NOT NULL)
+ SELECT coalesce(array_agg(action), '{}') FROM each WHERE action = ANY ($1) OR substring(action FROM '[^.]*$') = ANY (SELECT split_part(one, ':', 2) FROM unnest($1::text[]) one)";
+
 /// The newest first, a hundred at a time.
 async fn search(db: Reader, Query(sought): Query<Sought>) -> Result<Json<FoundPage>> {
     db.require_everywhere(READ_AUDIT)?;
@@ -242,11 +263,16 @@ async fn search(db: Reader, Query(sought): Query<Sought>) -> Result<Json<FoundPa
         ..Event::new(SEARCH, Outcome::Done)
     };
     cx.recorded(db.caller(), asked).await?;
+    // Of all that was ever done, by their names, those that may be meant: each is found by the index, and not by reading every line.
+    let named = match &sought.action {
+        Some(any) => Some(db.scalar::<Vec<String>>(NAMED, &[any]).await?),
+        None => None,
+    };
     // What is done to one of these stands in its own history.
     let records: Vec<&str> = cx.kinds.all().map(|kind| kind.name).collect();
     let sql = format!(
         "SELECT h.*, {IN_FULL} AS by FROM (SELECT h.id, h.at, h.action, h.outcome, h.codes, h.account_id, (SELECT value FROM roka_accounts.login l WHERE l.account_id = h.account_id ORDER BY l.kind DESC LIMIT 1) AS account, h.acting_id, h.way, h.key_id, h.cause, h.kind, h.record_id, h.op, CASE WHEN h.outcome = 'done' AND (h.kind IS NULL OR h.kind <> ALL ($9)) THEN h.detail END AS said, h.trace, h.grants
-         FROM roka.audit h WHERE ($1::uuid IS NULL OR h.account_id = $1 OR h.acting_id = $1) AND ($2::text[] IS NULL OR h.action = ANY ($2) OR h.kind || ':' || substring(h.action FROM '[^.]*$') = ANY ($2)) AND ($3::text IS NULL OR h.outcome = $3) AND ($4::text IS NULL OR h.kind = $4) AND ($5::uuid IS NULL OR h.record_id = $5)
+         FROM roka.audit h WHERE ($1::uuid IS NULL OR h.account_id = $1 OR h.acting_id = $1) AND ($10::text[] IS NULL OR h.action = ANY ($10)) AND ($2::text[] IS NULL OR h.action = ANY ($2) OR h.kind || ':' || substring(h.action FROM '[^.]*$') = ANY ($2)) AND ($3::text IS NULL OR h.outcome = $3) AND ($4::text IS NULL OR h.kind = $4 AND h.record_id IS NOT NULL) AND ($5::uuid IS NULL OR h.record_id = $5)
          AND ($6::uuid IS NULL OR h.id >= $6) AND ($7::uuid IS NULL OR h.id < $7) AND ($8::uuid IS NULL OR h.id < $8) ORDER BY h.id DESC LIMIT {}) h ORDER BY h.id DESC",
         PAGE + 1
     );
@@ -263,13 +289,18 @@ async fn search(db: Reader, Query(sought): Query<Sought>) -> Result<Json<FoundPa
                 &until,
                 &sought.after,
                 &records,
+                &named,
             ],
         )
         .await?;
+    let roles: Arc<Permissions> = db.shared()?;
     let more = data.len() > PAGE;
     data.truncate(PAGE);
     for line in &mut data {
         line.said = line.said.take().and_then(roka_core::said);
+        for grant in &mut line.by.grants {
+            grant.renamed = roles.renamed(&grant.role, &grant.title);
+        }
     }
     let next = data.last().filter(|_| more).map(|l| l.id);
     Ok(Json(FoundPage { data, next }))

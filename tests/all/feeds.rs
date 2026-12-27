@@ -13,6 +13,8 @@ use roka::{
 };
 use roka_testing::{Body, Method, SignedDuration, TestApp, json};
 
+use crate::none_begins;
+
 /// What each module took, in order, by the message's id.
 static TAKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -261,40 +263,32 @@ async fn what_is_not_there_yet_is_done_once_it_is() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "the messages refund.failed of the source payments go to two")]
-async fn one_type_taken_by_two_modules_does_not_start() {
+async fn a_source_given_in_two_ways_or_in_none_does_not_start() {
+    let feeds = || App::new("feeds", "0.1.0");
     let twice = Inbound::types("payments", &["refund.failed"], taker("other"));
-    let app = App::new("feeds", "0.1.0")
-        .inbound(source())
-        .inbound(refunds())
-        .inbound(twice);
-    TestApp::start(app, &[]).await;
-}
-
-#[tokio::test]
-#[should_panic(expected = "the source payments is given whole and by type of message")]
-async fn one_source_given_whole_and_by_type_does_not_start() {
     let whole = Inbound::new("payments", Verify::StandardWebhooks, taker("all"));
-    let app = App::new("feeds", "0.1.0")
-        .inbound(whole)
-        .inbound(payments());
-    TestApp::start(app, &[]).await;
-}
-
-#[tokio::test]
-#[should_panic(expected = "the source payments is given twice")]
-async fn one_source_seen_two_ways_does_not_start() {
-    let app = App::new("feeds", "0.1.0")
-        .inbound(source())
-        .inbound(payments())
-        .inbound(source());
-    TestApp::start(app, &[]).await;
-}
-
-#[tokio::test]
-#[should_panic(expected = "how the source payments is seen to be itself is said by nobody")]
-async fn types_of_a_source_nobody_says_do_not_start() {
-    TestApp::start(App::new("feeds", "0.1.0").inbound(refunds()), &[]).await;
+    none_begins([
+        (
+            feeds().inbound(source()).inbound(refunds()).inbound(twice),
+            "the messages refund.failed of the source payments go to two",
+        ),
+        (
+            feeds().inbound(whole).inbound(payments()),
+            "the source payments is given whole and by type of message",
+        ),
+        (
+            feeds()
+                .inbound(source())
+                .inbound(payments())
+                .inbound(source()),
+            "the source payments is given twice",
+        ),
+        (
+            feeds().inbound(refunds()),
+            "how the source payments is seen to be itself is said by nobody",
+        ),
+    ])
+    .await;
 }
 
 /// What stands behind an address under this name.
@@ -413,13 +407,13 @@ async fn one_with_a_way_of_its_own_is_seen_opened_and_answered_by_its_own_code()
         app.sql::<i64>(all, &[]).await,
     );
     assert_eq!(counted, (vec![1], vec![1]));
-    // Months later the message itself is gone, and it is known all the same; its way of showing itself says no time.
+    // Months later it is known all the same; its way of showing itself says no time.
     app.later(SignedDuration::from_hours(24 * 90));
     app.rounds().await;
     let left = "SELECT count(*) FROM roka_hooks.received";
-    assert_eq!(app.sql::<i64>(left, &[]).await, [0]);
+    assert_eq!(app.sql::<i64>(left, &[]).await, [1]);
     assert_eq!(asks(&app, Method::POST, &good, body).await.0, 200);
-    assert_eq!(app.sql::<i64>(left, &[]).await, [0]);
+    assert_eq!(app.sql::<i64>(left, &[]).await, [1]);
 }
 
 #[tokio::test]

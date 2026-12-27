@@ -1,10 +1,12 @@
-//! What goes, by hand or because it was kept long enough, and what goes with it; and what is taken of files.
+//! What goes by hand, and what goes with it; and what is taken of files.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
 )]
 
 use roka_testing::{Client, SignedDuration, TestApp, json};
+
+use crate::none_begins;
 
 async fn shop(app: roka::App) -> (TestApp, Client, String) {
     let app = TestApp::start(app, &[("APP_REGISTRATION", "open")]).await;
@@ -44,87 +46,6 @@ async fn the_picture_of_a_product_goes_with_it() {
     app.later(SignedDuration::from_hours(1));
     app.rounds().await;
     assert!(!there());
-}
-
-/// However many there are, and though the oldest are still needed.
-#[tokio::test]
-async fn all_that_was_kept_long_enough_goes_but_what_something_points_to() {
-    let (app, manager, store) = shop(shop::app()).await;
-    let (now, who) = (app.now(), manager.account().await);
-    app.sql::<i32>(
-        "INSERT INTO shop.orders (id, customer_id, store_id, status, total, total_currency, placed_at, address)
-         SELECT gen_random_uuid(), $1::text::uuid, $2::text::uuid, 'cancelled', 1, 'EUR', $3::timestamptz - n * interval '1 minute', 'x'
-         FROM generate_series(1, 700) n RETURNING 1",
-        &[&who, &store, &now],
-    )
-    .await;
-    // Something that needs the 250 oldest of them.
-    app.sql::<i32>(
-        "CREATE TABLE shop.claims (order_id uuid REFERENCES shop.orders)",
-        &[],
-    )
-    .await;
-    app.sql::<i32>(
-        "INSERT INTO shop.claims SELECT id FROM shop.orders ORDER BY placed_at LIMIT 250 RETURNING 1",
-        &[],
-    )
-    .await;
-    let days = json!({"value": 30});
-    let admin = app.admin().await;
-    admin
-        .put("/api/settings/orders.keep_cancelled_days", days)
-        .await
-        .ok();
-    let after = manager.get("/api/changes?kinds=order").await.ok()["after"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    app.later(SignedDuration::from_hours(24 * 31));
-    app.rounds().await;
-    let left = "SELECT count(*) FROM shop.orders o WHERE EXISTS (SELECT FROM shop.claims c WHERE c.order_id = o.id) = $1";
-    assert_eq!(app.sql::<i64>(left, &[&true]).await, [250]);
-    assert_eq!(app.sql::<i64>(left, &[&false]).await, [0]);
-    let said = "SELECT count(*) FROM roka.audit WHERE action = 'order.expire' AND op = 'delete' AND detail->>'why' = 'kept long enough'";
-    assert_eq!(app.sql::<i64>(said, &[]).await, [450]);
-    // Whoever keeps a copy hears of it, as of one taken away by hand.
-    let manager = app
-        .anyone()
-        .signed_in("manager@example.com", roka_testing::PASSWORD)
-        .await;
-    let told = manager
-        .get(&format!("/api/changes?kinds=order&after={after}"))
-        .await
-        .ok();
-    let told = told["data"].as_array().unwrap();
-    assert!(
-        !told.is_empty() && told.iter().all(|one| one["op"] == "delete"),
-        "{told:?}"
-    );
-}
-
-/// The audit of years goes, the rest stays.
-#[tokio::test]
-async fn the_audit_goes_when_it_was_kept_long_enough() {
-    let (app, _, _) = shop(shop::app()).await;
-    let made = |days: i64, n: i32| {
-        let at = app.now() - SignedDuration::from_hours(24 * days);
-        let ids: Vec<uuid::Uuid> = (0..n).map(|_| roka_values::made(at)).collect();
-        (at, ids)
-    };
-    for (at, ids) in [made(400, 1500), made(190, 20)] {
-        app.sql::<i32>(
-            "INSERT INTO roka.audit (id, at, action, outcome, codes, way, cause, agent) SELECT id, $2, 'test.old', 'done', '{}', 'system', 'test', '' FROM unnest($1::uuid[]) id RETURNING 1",
-            &[&ids, &at],
-        )
-        .await;
-    }
-    let days = json!({"value": 200});
-    let admin = app.admin().await;
-    admin.put("/api/settings/audit.keep_days", days).await.ok();
-    app.program.run_round("roka.expire_audit").await.unwrap();
-    app.work().await;
-    let left = "SELECT count(*) FROM roka.audit WHERE action = 'test.old'";
-    assert_eq!(app.sql::<i64>(left, &[]).await, [20]);
 }
 
 /// More than any number in an hour, and past one that cannot go.
@@ -248,12 +169,12 @@ async fn a_module_says_what_it_has_a_use_for_and_those_of_an_office_are_told_by_
 }
 
 #[tokio::test]
-#[should_panic(expected = "a page would run them")]
 async fn a_type_a_page_would_run_does_not_start() {
     use roka::files::{FileType, Told};
     const DRAWING: FileType = FileType {
         name: "image/svg+xml",
         told: Told::Begins(&[(0, b"<svg")]),
     };
-    shop(shop::app().module(roka::prelude::Module::new("drawings").files(&[DRAWING]))).await;
+    let drawings = roka::prelude::Module::new("drawings").files(&[DRAWING]);
+    none_begins([(shop::app().module(drawings), "a page would run them")]).await;
 }

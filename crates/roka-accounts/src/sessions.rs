@@ -56,13 +56,17 @@ pub struct Session {
     pub language: Option<String>,
     /// Of an assistant: the tools he gave it, and nothing else it reaches.
     pub tools: Option<Vec<String>>,
+    /// It is the account of a guest.
+    pub guest: bool,
+    /// The person it is of goes on as the guest he is paired with.
+    pub switched: bool,
     seen: Option<Timestamp>,
 }
 
 impl Accounts {
     /// Asks who a session is of; [`Accounts::found`] reads the answer. `bearer`: it was shown in `Authorization`, and is of a
     /// device or a program; otherwise it is the cookie of a browser. `also` are more columns of the same row, which may name the
-    /// account as `s.account_id` and the moment as `$3`; they stand behind the tenth: what he holds, in one statement with who he is.
+    /// account as `s.account_id` and the moment as `$3`; they stand behind the twelfth: what he holds, in one statement with who he is.
     /// `former`: by the number a session had until just now, which is not looked for with the other: hardly anybody comes with it.
     pub fn ask(
         &self,
@@ -90,7 +94,7 @@ impl Accounts {
         };
         into.read(
             "session",
-            format!("SELECT s.id, s.account_id, s.confirmed_at, s.seen_at, s.kind, s.permissions, NOT s.second, a.language, s.tools, s.looker{also} FROM (SELECT o.*, CASE WHEN looks_until > $3 THEN looks_as ELSE whose END AS account_id, CASE WHEN looks_until > $3 THEN whose END AS looker FROM (SELECT id, digest, former, former_until, kind, account_id AS whose, permissions, begun_at, seen_at, confirmed_at, second, until, tools, looks_as, looks_until FROM roka_accounts.session) o) s JOIN roka_accounts.account a ON a.id = s.account_id WHERE {by} AND s.kind = ANY ($2) AND a.state = 'active' AND CASE WHEN s.kind IN ('program', 'own', 'assistant') THEN s.until > $3 ELSE s.seen_at > $4 AND s.begun_at > $5 END"),
+            format!("SELECT s.id, s.account_id, s.confirmed_at, s.seen_at, s.kind, s.permissions, NOT s.second, a.language, s.tools, s.looker, a.kind = 'guest', s.account_id <> s.whose AND s.looker IS NULL{also} FROM (SELECT o.*, CASE WHEN looks_until > $3 THEN looks_as WHEN as_guest THEN coalesce((SELECT g.id FROM roka_accounts.pair p JOIN roka_accounts.account g ON g.id = p.guest_id WHERE p.person_id = whose AND g.state = 'active'), whose) ELSE whose END AS account_id, CASE WHEN looks_until > $3 THEN whose END AS looker FROM (SELECT id, digest, former, former_until, kind, account_id AS whose, permissions, begun_at, seen_at, confirmed_at, second, until, tools, looks_as, looks_until, as_guest FROM roka_accounts.session) o) s JOIN roka_accounts.account a ON a.id = s.account_id WHERE {by} AND s.kind = ANY ($2) AND a.state = 'active' AND CASE WHEN s.kind IN ('program', 'own', 'assistant') THEN s.until > $3 ELSE s.seen_at > $4 AND s.begun_at > $5 END"),
             vec![
                 Box::new(digest(secret)),
                 Box::new(kinds),
@@ -109,20 +113,24 @@ impl Accounts {
         let program = kind == "program";
         let key = program || kind == "own";
         let looker: Option<Id<Account>> = row.try_get(9)?;
+        let (guest, switched): (bool, bool) = (row.try_get(10)?, row.try_get(11)?);
         Ok(Session {
             id,
             account: row.try_get(1)?,
             confirmed: row
                 .try_get::<_, Option<Timestamp>>(2)?
-                .filter(|_| looker.is_none()),
+                .filter(|_| looker.is_none() && !switched),
             seen: row.try_get(3)?,
             key: key.then_some(id),
             program,
             only: row.try_get(5)?,
-            wants_second: !key && self.settings.second_factor && row.try_get(6)?,
+            // It stands before what is real, of which a guest reaches nothing; one he set up himself is asked for all the same.
+            wants_second: !key && !guest && self.settings.second_factor && row.try_get(6)?,
             language: row.try_get(7)?,
             tools: row.try_get(8)?,
             looker,
+            guest,
+            switched,
         })
     }
 
@@ -238,7 +246,7 @@ pub(crate) enum By {
         issuer: String,
         subject: String,
     },
-    /// The account was made for him in this transaction.
+    /// The account was made for him in this transaction, or he is in already as the other of a pair.
     New,
     /// What he said yes to in this session, which is still there.
     Session(Vec<u8>),
@@ -399,12 +407,18 @@ pub(crate) fn end(into: &mut Batch, account: Id<Account>, but: Option<Vec<u8>>) 
     );
 }
 
-/// Nobody looks as him any more: his account is shut, and whoever did is himself again at once.
+/// Nobody looks as him any more, nor goes on as him: his account is shut, and whoever did is himself again at once.
 pub(crate) fn unseen(into: &mut Batch, account: Id<Account>) {
     into.change(
         "sessions",
         None,
         "UPDATE roka_accounts.session SET looks_as = NULL, looks_until = NULL WHERE looks_as = $1",
+        vec![Box::new(account)],
+    );
+    into.change(
+        "sessions",
+        None,
+        crate::pair::HIMSELF_AGAIN,
         vec![Box::new(account)],
     );
 }

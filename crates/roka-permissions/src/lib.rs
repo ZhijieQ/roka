@@ -15,7 +15,7 @@ mod then;
 mod vouching;
 
 pub use grants::{Given, give_as_caller};
-pub use holds::{Holds, nobody_holds, who_holds};
+pub use holds::{Holds, nobody, nobody_holds, who_holds};
 pub use pauses::Pause;
 pub use permit::{InPlaceOf, Permit};
 pub use shares::GO_ALONG;
@@ -83,7 +83,7 @@ impl Permissions {
     /// Who these are, each with what he holds, in their order ([`roka_core::Callers::callers`]).
     pub async fn callers(&self, db: &Reader, accounts: &[Id<Account>]) -> Result<Vec<Caller>> {
         let sql = format!(
-            "SELECT o.id AS account_id, a.language, a.state IS DISTINCT FROM 'active' AS shut, {} FROM unnest($1::uuid[]) WITH ORDINALITY AS o (id, n) LEFT JOIN roka_accounts.account a USING (id) ORDER BY o.n",
+            "SELECT o.id AS account_id, a.language, (a.state IS DISTINCT FROM 'active' OR a.kind = 'guest') AS shut, {} FROM unnest($1::uuid[]) WITH ORDINALITY AS o (id, n) LEFT JOIN roka_accounts.account a USING (id) ORDER BY o.n",
             Self::columns("o.id", "$2")
         );
         let all = db.all(&sql, &[&accounts, &db.now()]).await?;

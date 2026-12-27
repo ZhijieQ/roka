@@ -18,7 +18,12 @@ What was marked `.deprecated(…)` there may be gone.
 
 ## From a page
 
-`shop client > web/src/api.ts` writes the same as TypeScript, one file that needs no other:
+`shop client > web/src/api.ts` writes the same as TypeScript, one file that needs no other. A type of a module goes by that module there and in the description, whoever
+else has one of its name: `orders.Line`.
+
+Where many modules have their pages apart, each has a file of its own, and a change of one touches no other: `shop client roka` writes what is Roka's with what sends, and
+`shop client orders '@app/*/api' '@app/kit/api'` what the module `orders` brings, its own types without its name. The two paths say where a page imports the file of another module
+(its name for the `*`) and that of Roka. All addresses are then asked by the one `api`:
 
 ```ts
 import { api, around, outcome } from './api.ts';
@@ -31,6 +36,9 @@ if (!came.done && came.no.code === 'order_not_paid') …              // the cod
 
 An address that is not there, a field that is missing and an answer read wrongly do not compile. It sends the key of each request, waits where it is told to come again within three seconds, and asks
 `around.confirm` where he has to show anew that it is he. `api.every` reads a list to its end, `api.follow` hears a live answer, `api.any` asks what is known only as the page runs. A file comes back as a `File`.
+
+Two things are there as the page runs too, where the types are gone: `forms`, the addresses that say at `/form` what has to be filled in, and `refs`, which field of a record is the id of another, and of
+what kind (`'order.store_id': 'store'`). Each file has those of its own.
 
 A type is called in it as in the code. Two that share a name and differ are refused by the command: `#[schema(name = "StockSeen")]` on one of them gives it another.
 
@@ -88,14 +96,18 @@ Not in it is a record that comes to him or leaves him by what it says itself (an
 ```json
 { "data": [{ "id": "…", "status": "paid" }], "page": 1, "page_size": 50, "total": 2 }
 { "data": [{ "id": "…", "status": "paid" }], "next_cursor": "…" }
+{ "data": [{ "id": "…", "status": "paid" }], "at": 0, "prev_cursor": "…", "next_cursor": "…" }
+{ "groups": [{ "value": "paid", "total": 2, "total_is_capped": false, "data": [{ "id": "…", "status": "paid" }] }], "next_cursor": "…" }
 ```
 
-The first by `page`, the second by `cursor`; what was found stands in `data` in both.
+By `page`; on and on by `cursor`; both ways from a place by `around`; in groups by `group`.
 
 | Written | Gives |
 | --- | --- |
 | `page=2&page_size=50` | pages from 1 on, for people; `total` with the first and with `count=true`, no further than 10000 (`total_is_capped`) |
 | `limit=100`, then `cursor=…` | on and on, for programs: `next_cursor` is left out at the end; good for an hour, for the same question |
+| `limit=50&around=…` | what is before and behind a place, in the same order: the id of one of them, 404 where it is not among what he sees and asked for; or a value of the first field it is ordered by, written as that field is narrowed, of the newest first the moment one was made. `at` is which of `data` it is, for a value the first there or behind it. `prev_cursor` and `next_cursor` go on from either end, each its own way. Of a day give its beginning, and its end where the largest come first |
+| `group=customer_id&each=5&limit=20` | where the description has it: 20 groups of what has that field the same, the one with the newest first, each with its first 5 in the order asked for and how many there are, to 1000. `value` is null of those without one. `cursor=…` for other groups; one group is read on as the list narrowed by its value. No more than 200 in all |
 | `sort=-placed_at` | one field, with a minus the largest first; without it the newest first |
 | `sort=status,-placed_at` | by one and then by the next: only as the description names it (`enum`) |
 | `search=tea green` | every word is in one of the fields it searches |
@@ -106,7 +118,9 @@ The first by `page`, the second by `cursor`; what was found stands in `data` in 
 | `placed_at=2027-01-01T00:00:00Z..2027-01-01T23:59:59.999999Z` | a moment is written whole: a day has no beginning without a time zone, so whoever asks works out both ends |
 | `total=EUR:1200..EUR:5000`, `weight=kg:1.5..` | an amount in the smallest unit behind its currency, a quantity behind its unit |
 | `id=…,…` | those of these ids, in every list |
+| `old=true` | what is old too, in the same order. Without it `old` of the answer has `before`: there are some that were done with before that moment, and are not listed; `old.ids` are those of the rows that are old. Where `search` or `id` is asked, they are there anyway |
 | `can=approve,pay` | those the caller can do one of these with now: what waits for him |
+| `tells=can` | each row says beside its fields what he can do with it now, `can`, as when it is opened: only what `can=` may ask for. Not in a file |
 | `view=waiting` | those the system calls so, in the order it gives them unless `sort` says another; one of the names the description has (`enum`) |
 | the header `Accept: text/csv`, without a page or a limit | where the description has it, all of them as a file (CSV); `columns=status:State,placed_at` says which columns and what they are called |
 
@@ -136,8 +150,9 @@ the description says which, `x-values`. `others`: why not by the rights of those
 | 400 | `cannot_be_tried` | asked to try what does not say it can be |
 | 401 | `not_signed_in` | |
 | 401 | `login_failed`, `code_required`, `confirmation_required` | the login or the password is wrong; his second factor is asked; he has to show again that it is he |
-| 403 | `not_allowed` | he sees it and may not. `reason`: `no_permission`, `out_of_scope` (he has it, not here), `not_yours`, `field_not_yours`, `not_yours_to_give`, `longer_than_his`, `not_to_oneself`, `holds_more`, `assistants_use_tools`, `only_looking` (he sees the system as somebody else, and changes nothing); `permission` is the one that is missing |
+| 403 | `not_allowed` | he sees it and may not. `reason` says why (below); `permission` is the one that is missing, where it is one |
 | 403 | `done_by_the_same` | he did another step of this record that is kept apart from this one: somebody else has to |
+| 403 | a code of the system | the business does not let him, whatever it stands at; the description names those of each address |
 | 403 | `second_factor_missing`, `cross_site` | he has to set one up first; sent by another site |
 | 404 | `not_found` | it is not there, or not for him: nobody is told which |
 | 405 | `method_not_allowed` | |
@@ -148,11 +163,31 @@ the description says which, `x-values`. `others`: why not by the rights of those
 | 409 | `already_exists` | a unique constraint, with the field where that is known |
 | 409 | `idempotency_conflict`, `shown_once` | the same key with something else; the secret was given before |
 | 422 | `input_invalid`, `reference_unknown` | see `faults`; it points to what is not there |
+| 422 | `record_is_old` | it was put aside for being old, and is only looked at until somebody brings it back; an opened one has `old`, which says whether he may |
 | 422 | a code of the system | what the business does not allow now; the description names those of each address |
 | 429 | `too_many_requests`, `too_many_attempts`, `letter_just_sent` | |
 | 429 | `too_many_live` | only in the event `end`: he had more sent live than he may, and this was the oldest |
 | 500 | none, but `trace` | the program's mistake: the log has it under that number. In development `cause` says it at once: each layer of the error, and the statement the database refused, without what was given to it |
+| 503 | `file_away` | the place where this file is kept does not answer, of an old record: later, or whoever runs the system is told |
+| 503 | `file_not_kept` | the place files are kept in did not take this one: nothing of it is there; send it again, after what `Retry-After` says |
 | 503 | `busy`, `took_too_long`, `database_away`, `not_ready` | again later, with the same key |
+
+Why it is `not_allowed`, by its `reason`:
+
+| `reason` | Because | What helps |
+| --- | --- | --- |
+| `no_permission` | he has the `permission` nowhere | that it is given to him |
+| `out_of_scope` | he has it, not where this is | that it is given to him there |
+| `not_yours` | it is for whose it is, or for whom it names | nothing: another has to |
+| `field_not_yours` | a field he sent is not for him; `faults` say which | to leave it out |
+| `not_yours_to_give` | he gives what he does not hold himself | who holds it gives it |
+| `longer_than_his` | he gives it for longer than he has it | an earlier end |
+| `not_to_oneself` | he gives it to himself | another gives it |
+| `holds_more` | who he does it to holds more than he | who holds as much does it |
+| `only_looking` | he sees the system as somebody else, and changes nothing | to look no more |
+| `guests_not_here` | it is not for guests | to sign in as who he is besides, if he is |
+| `switched` | he goes on as the guest he is tied to, and what he asks changes how that one signs in | to sign in as the guest himself |
+| `assistants_use_tools` | an assistant asks an address that is no tool | the tool |
 
 Roka's own addresses refuse with these besides, 422 where nothing is said:
 
@@ -160,16 +195,18 @@ Roka's own addresses refuse with these besides, 422 where nothing is said:
 | --- | --- |
 | an account | `login_missing`, `username_invalid`, `email_invalid`, `address_taken`, `login_taken` (409; 422 where one who is gone had it), `account_unknown`, `account_shut`, `no_email`, `not_a_program`, `registration_closed` (403) |
 | a password, a code, a passkey | `password_too_short`, `password_too_long`, `password_too_easy`, `password_known` (one of the hundred thousand most used), `code_wrong` (401 at the login), `passkey_invalid`, `passkey_not_asked`, `passkey_there_already`, `too_many_passkeys`, `passkeys_unavailable` (503), `no_passkey`, `shows_nothing_anew`, `factor_not_begun` (409), `last_second_factor`, `last_way_in`, `link_void`, `link_outgrown` (whoever gave the link holds less by now than the account) |
+| a guest | `guest_by_username`, `password_of_guest`, `not_a_guest`, `paired_already` (409), `not_paired`, `pair_shut`, `sign_in_as_him` |
 | looking as another | `is_himself`, `account_shut`, `not_a_person`, `not_looking` |
 | a key of one's own | `too_many_keys`, `own_keys_off` (403) |
 | a link to sign in by | `link_void`, `code_required` and `code_wrong` (401), `letter_just_sent` (429), `mail_sign_in_off` (403) |
 | a telephone number | `number_invalid`, `number_not_reached`, `no_number` (404), `text_sign_in_off` (403), `no_way_to_send` (501) |
 | signing in elsewhere | `login_over` (400), `not_known_here`, `sign_in_here_first`, `somebody_else` (403), `tied_already` |
 | roles, grants, shares, standing in | `held_already`, `role_not_held`, `role_not_to_stand_in`, `stands_in_for_himself`, `role_unknown`, `role_exists` (409), `role_name_invalid`, `role_not_for_place`, `permission_unknown`, `permissions_missing`, `place_unknown`, `place_missing`, `place_not_wanted`, `administrator_stays`, `last_administrator`, `kind_not_shareable`, `until_has_passed`, `until_too_late`, `at_is_to_come` |
-| settings, notices, language | `setting_does_not_fit`, `hours_invalid`, `range_invalid`, `kind_unknown`, `channel_unknown`, `quiet_empty`, `language_unknown`, `zone_unknown` |
-| files | `file_unknown`, `file_too_large` (413), `file_type_not_allowed`, `file_not_sent`, `file_being_looked_at` (409), `picture_unreadable`, `upload_broken`, `too_many_unsent`, `too_many_loose`, `too_many_at_once` (429), `direct_upload_unavailable` (503) |
+| settings, notices, language | `setting_does_not_fit`, `setting_is_for_all`, `hours_invalid`, `range_invalid`, `kind_unknown`, `channel_unknown`, `quiet_empty`, `language_unknown`, `zone_unknown` |
+| files | `file_unknown`, `file_too_large` (413), `file_type_not_allowed`, `file_not_sent`, `file_being_looked_at` (409), `picture_unreadable`, `upload_broken`, `too_many_unsent`, `too_many_loose`, `too_many_at_once` (429), `direct_upload_unavailable` (503), `file_not_kept` (503) |
 | what a letter takes along, a file that is made | `mail_invalid`, `mail_too_large`, `mail_file_gone`, `file_type_not_kept` |
 | changes, webhooks, what others send | `kind_unknown`, `after_invalid`, `delivery_waiting`, `source_unknown`, `not_stuck`, `event_unknown`, `body_invalid`, `not_from_there` (401) |
 | what a task does (`tasks`), a message of a stream | `scratch_full`: what it puts by for the while is more than it said; `key_not_words` |
+| what is old | `record_is_not_old`, `old_is_on`, `room_too_small` (`values` have `needed` and `left`, in bytes) |
 | what the clock does | `round_paused`, `round_under_way`, `round_not_due` |
 | assistants | `client_unknown`, `redirect_unknown`, `challenge_method_unknown`; `not_waiting`, `tool_gone` where he says yes to a change that waited |

@@ -505,6 +505,10 @@ pub(crate) async fn put(tx: &Tx, account: Id<Account>, given: &Given) -> Result<
     // One after the other: of two who give him the same at once, the one who comes later takes the place of the other.
     let sql = "SELECT FROM roka_accounts.account WHERE id = $1 FOR NO KEY UPDATE";
     tx.execute(sql, &[&account]).await?;
+    // A guest holds nothing, so there is nothing to give him.
+    let sql = "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND kind = 'guest')";
+    let guest: bool = tx.scalar(sql, &[&account]).await?;
+    check(!guest, "account_unknown")?;
     let of = Of {
         role: given.role.clone(),
         scope: given.scope,

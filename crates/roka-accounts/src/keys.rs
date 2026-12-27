@@ -227,6 +227,9 @@ struct AccountKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
 pub enum Kind {
     Person,
+    /// Somebody who is let in at a few addresses only ([`roka_web::Route::for_guests`]): he holds nothing, is given nothing, and is no
+    /// person to whatever looks for people.
+    Guest,
     Program,
 }
 

@@ -18,8 +18,8 @@ use std::{
 use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, civil::Time};
 use roka_core::{
-    Account, CallersOf, Departure, Due, Id, Leaves, Reader, Resource, Result, RoleAt, Round,
-    Secret, Setting, Tx, clear_out,
+    Account, CallersOf, Departure, Due, GoesWarm, Id, Leaves, OLD_DATA, Reader, Resource, Result,
+    RoleAt, Round, Secret, Setting, Tx, clear_out,
 };
 use roka_tasks::Enqueue as _;
 use roka_web::{Module, SIGNED_IN, delete, get, post, put};
@@ -34,23 +34,21 @@ pub use standing::Reminders;
 /// So many people are told by one task.
 const TOGETHER: usize = 200;
 
-/// How long it is kept where each notice went: none, for ever.
-pub const KEEP_SENT: Setting<Option<i64>> = Setting::new(
-    "notices.keep_sent_days",
-    "Days it is kept where each notice went",
-    || Some(90),
+/// After how many days what somebody has read is put aside; none: it stays where it is.
+pub const WARM_AFTER: Setting<Option<i64>> = Setting::new(
+    "notices.warm_after_days",
+    "Days until notices that were read are put aside",
+    || None,
 )
 .least(1)
-.most(36_500);
+.most(36_500)
+.for_all()
+.in_group(OLD_DATA);
 
-/// How long a notice stays in the inbox, read or not: none, for ever.
-pub const KEEP: Setting<Option<i64>> = Setting::new(
-    "notices.keep_days",
-    "Days a notice stays in the inbox",
-    || Some(365),
-)
-.least(1)
-.most(36_500);
+/// A record of which somebody is still reminded is not put aside.
+pub const KEEPS_HOT: &str = "FROM roka_notices.standing AS s WHERE s.record_id = {id}";
+
+const NOT_HELD: &str = "NOT EXISTS (SELECT FROM roka_notices.sent AS s WHERE s.notice_id = roka_notices.notice.id AND s.outcome = 'held')";
 
 /// What somebody is told.
 #[derive(Clone, Debug)]
@@ -271,26 +269,33 @@ pub fn module() -> Module {
         // What he was told goes with him.
         .hears(|tx: Tx, left: Arc<Leaves>| async move {
             if left.how == Departure::Closed {
-                for sql in [
-                    "DELETE FROM roka_notices.choice WHERE account_id = $1",
-                    "DELETE FROM roka_notices.chose WHERE account_id = $1",
-                    "DELETE FROM roka_notices.quiet WHERE account_id = $1",
-                    "DELETE FROM roka_notices.sent WHERE account_id = $1",
-                    "DELETE FROM roka_notices.notice WHERE account_id = $1",
-                ] {
-                    tx.execute(sql, &[&left.account]).await?;
+                for table in ["choice", "chose", "quiet", "sent", "notice"] {
+                    let sql = format!("DELETE FROM roka_notices.{table} WHERE account_id = $1");
+                    tx.unchecked("what he was told goes with him, that which is old too")
+                        .execute_on_both_sides(&sql, &[&left.account])
+                        .await?;
                 }
             }
             Ok(())
         })
         .task::<Out>()
         .task::<Gather>()
-        .setting(&KEEP)
-        .setting(&KEEP_SENT)
+        .setting(&WARM_AFTER)
+        .warm(
+            GoesWarm::rows(
+                ("notices", "roka_notices.notice"),
+                "at",
+                &WARM_AFTER,
+                format!(
+                    "(NOT roka_notices.notice.shown OR roka_notices.notice.read_at IS NOT NULL) AND {NOT_HELD}"
+                ),
+            )
+            .with(&[("roka_notices.sent", "notice_id")]),
+        )
         .round(Round::every(
             Duration::from_hours(1),
-            "notices.forget_old",
-            forget_old,
+            "notices.forget_told",
+            forget_told,
         ))
         .topics(&[standing::STANDING])
         .round(Round::every(
@@ -313,31 +318,14 @@ pub fn module() -> Module {
         ])
 }
 
-/// Lets go of notices, and of where they went, once they are older than the settings say. What waits to go out stays until it went.
-async fn forget_old(due: Due) -> Result<()> {
-    let (keep, keep_sent) = {
-        let db = due.read().await?;
-        (
-            db.setting(&KEEP, None).await?,
-            db.setting(&KEEP_SENT, None).await?,
-        )
-    };
+/// Lets go of what people were reminded of once it went out: it is in no inbox, and nobody asks for it.
+async fn forget_told(due: Due) -> Result<()> {
     let cx = due.context();
-    let before = |days: i64| cx.now() - SignedDuration::from_hours(24 * days);
-    let not_held = "at < $1 AND NOT EXISTS (SELECT FROM roka_notices.sent s WHERE s.notice_id = notice.id AND s.outcome = 'held')";
-    // What people were reminded of is in no inbox: once it went out, nobody asks for it.
     let reminders = cx.shared::<Reminders>()?;
     let reminders: Vec<&str> = reminders.0.iter().map(|one| one.name).collect();
-    let old = format!("{not_held} AND kind = ANY ($2)");
-    clear_out(cx, "roka_notices.notice", &old, &[&before(1), &reminders]).await?;
-    if let Some(days) = keep {
-        clear_out(cx, "roka_notices.notice", not_held, &[&before(days)]).await?;
-    }
-    if let Some(days) = keep_sent {
-        let old = "at < $1 AND outcome <> 'held'";
-        clear_out(cx, "roka_notices.sent", old, &[&before(days)]).await?;
-    }
-    Ok(())
+    let old = format!("at < $1 AND kind = ANY ($2) AND {NOT_HELD}");
+    let day = cx.now() - SignedDuration::from_hours(24);
+    clear_out(cx, "roka_notices.notice", &old, &[&day, &reminders]).await
 }
 
 /// The tables of this crate.

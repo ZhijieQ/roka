@@ -46,13 +46,13 @@ Written once at the kind of record, in Rust, and turned into SQL for every way o
 
 ### Permissions
 
-Roles are data, not code: an administrator changes them while the system runs. [How it is written](guide/people.md)
+Roles are data, not code: an administrator changes them while the system runs. [How it is written](guide/rights.md)
 
 ![Permissions](guide/figures/grants.svg)
 
 ### Accounts and signing in
 
-Passwords are always there, each other way when it is set up; codes by text need a sender of your own. The sign-in page itself is yours to draw. [How it is written](guide/people.md)
+Passwords are always there, each other way when it is set up; codes by text need a sender of your own. The sign-in page itself is yours to draw. [How it is written](guide/accounts.md)
 
 ![Accounts and signing in](guide/figures/signin.svg)
 
@@ -76,25 +76,25 @@ Who, by what way, by which grant, each field before and after. A field marked se
 
 ### Background work
 
-Tasks, batches and what is done by the clock live in PostgreSQL, with the data they are about. [How it is written](guide/background.md)
+Tasks, batches and what is done by the clock live in PostgreSQL, with the data they are about. [How it is written](guide/tasks.md)
 
 ![Background work](guide/figures/tasks.svg)
 
 ### Calling other systems
 
-Deadlines and breakers are there for each system you name. Each call says whether it may be sent twice; one that may not is never sent again by itself. [How it is written](guide/background.md#other-systems)
+Deadlines and breakers are there for each system you name. Each call says whether it may be sent twice; one that may not is never sent again by itself. [How it is written](guide/outside.md#other-systems)
 
 ![Calling other systems](guide/figures/partner.svg)
 
 ### Overload
 
-How many requests, and how fast, are settings, counted by each instance; a single costly route can have a limit of its own. [How it is written](guide/settings.md#of-the-deployment)
+How many requests, and how fast, are settings, counted by each instance; a single costly route can have a limit of its own. [How it is written](guide/deployment.md#of-the-deployment)
 
 ![Overload](guide/figures/busy.svg)
 
 ### Webhooks, messages, assistants
 
-A tool for assistants is a route you marked for them. Kafka, RabbitMQ, a shared Redis and these tools are Cargo features, off until you ask for them. [How it is written](guide/interface.md#what-other-systems-send)
+A tool for assistants is a route you marked for them. Kafka, RabbitMQ, a shared Redis and these tools are Cargo features, off until you ask for them. [How it is written](guide/outside.md#what-other-systems-send)
 
 ![Webhooks, messages, assistants](guide/figures/outside.svg)
 
@@ -264,6 +264,7 @@ Next: [how a system is written](guide/README.md), and two whole ones: [a shop](e
 | `serve` | answers requests and does what is due |
 | `prepare`, `migrate`, `admin` | the logins and the database; its tables; the first administrator |
 | `check` | whether the settings and the database are as the program needs them |
+| `files try` | does once all that is asked of the place files are kept in, a folder or a bucket, and says what to change |
 | `tables` | a draft of the migration for a kind of record |
 | `openapi`, `client`, `parts` | the description of the interface; a client in TypeScript; what the system is made of |
 | `seed` | fills a new database to look at, by a seed you wrote that does what people would have done |
@@ -297,8 +298,10 @@ After writing, run `cargo run -- check` and the tests.
 | Read | For |
 | --- | --- |
 | [Guide](guide/README.md) | how a system is written, and which page to read for what |
-| [Data](guide/data.md), [interface](guide/interface.md), [people](guide/people.md) | records and rules; routes, lists and live answers; accounts and permissions |
-| [Background](guide/background.md), [traces](guide/traces.md), [settings](guide/settings.md) | tasks and other systems; history, notices and mail; what a deployment sets |
+| [Data](guide/data.md), [files](guide/files.md), [interface](guide/interface.md) | records and rules; what people send; routes, lists and live answers |
+| [Accounts](guide/accounts.md), [rights](guide/rights.md) | who somebody is; what he may do and see |
+| [Tasks](guide/tasks.md), [outside](guide/outside.md), [background](guide/background.md) | what is not done at once; other systems; between modules and instances |
+| [Traces](guide/traces.md), [settings](guide/settings.md), [deployment](guide/deployment.md) | history, notices and mail; what is changed while it runs; what a deployment sets |
 | [Calling](guide/calling.md) | whoever writes a page or a program that asks a system on Roka |
 
 <details>

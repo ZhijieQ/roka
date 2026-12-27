@@ -6,7 +6,7 @@ use std::{
     any::Any,
     collections::BTreeSet,
     convert::Infallible,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::Ordering},
     time::Duration,
 };
 
@@ -21,7 +21,7 @@ use bytes::Bytes;
 use jiff::Timestamp;
 use roka_core::{
     Account, Caller, CallersOf, Error, Id, Origin, PLACES_CHANGED, RIGHTS_CHANGED, Refusal, Result,
-    Said, Topic, rights_of,
+    Said, SentLive, Topic, rights_of,
 };
 use tokio::{
     sync::{broadcast, mpsc},
@@ -96,7 +96,7 @@ struct Asked {
     watched: Result<BTreeSet<Topic>>,
     /// Those of them that say that what he may do is another.
     rights: BTreeSet<Topic>,
-    /// When next that becomes another by the clock.
+    /// When next that becomes another by the clock; only of one asked whole, and it holds for those after it.
     until: Option<Timestamp>,
     /// It is to be asked again after so long, though nothing is said.
     again: Option<Duration>,
@@ -109,11 +109,12 @@ struct Asks {
     incoming: Arc<Incoming>,
     origin: Origin,
     between: Arc<Between>,
-    from: Arc<OnceLock<String>>,
+    live: Arc<SentLive>,
 }
 
 impl Asks {
-    async fn ask(&self, coming: &Arc<Coming>) -> Result<Asked> {
+    /// `whole`: he may be let do other things than the last time, and until when that is so is asked too.
+    async fn ask(&self, coming: &Arc<Coming>, whole: bool) -> Result<Asked> {
         let Self {
             endpoint,
             server,
@@ -129,7 +130,7 @@ impl Asks {
             .await?;
         let account = caller.account;
         let until = match (account, server.cx.shared::<CallersOf>()) {
-            (Some(account), Ok(callers)) => {
+            (Some(account), Ok(callers)) if whole => {
                 callers.0.changes_at(&server.cx, account, since).await?
             }
             _ => None,
@@ -137,7 +138,7 @@ impl Asks {
         between.asked_by(&caller);
         let by_places = caller.held.hangs_on_places();
         let (cx, mut action) = (server.cx.clone(), endpoint.action.clone());
-        action.from = Some(self.from.clone());
+        action.live = Some(self.live.clone());
         let visit = Visit::live((coming, between), cx, caller, action);
         let answered = endpoint.look(visit, incoming.clone()).await?;
         let rights = account.map(|his| [rights_of(his), Topic::new(RIGHTS_CHANGED)]);
@@ -146,6 +147,7 @@ impl Asks {
             rights.insert(Topic::new(PLACES_CHANGED));
         }
         let mut watched = answered.watched;
+        let not_all = self.live.not_all.load(Ordering::Relaxed);
         if let Ok(watched) = &mut watched {
             watched.extend(rights.iter().cloned());
         }
@@ -154,17 +156,19 @@ impl Asks {
             watched,
             rights,
             until,
-            again: between.known().again,
+            again: between.known().again.or(not_all.then_some(APART)),
         })
     }
 
     /// `changed`: what was said since the last answer, of what that hangs on; none where anything may be another.
     async fn again(&self, changed: Option<Vec<Said>>) -> Result<Asked> {
+        let whole = changed.is_none();
         self.between.begins(changed);
+        self.live.not_all.store(false, Ordering::Relaxed);
         // As any other who looks: where too much is asked of the program it waits.
         let coming = Coming::within(&self.server.gate, &self.server.kept).await;
         let coming = coming.ok_or_else(|| Refusal::new(503, "busy"))?;
-        self.ask(&coming).await
+        self.ask(&coming, whole).await
     }
 }
 
@@ -186,7 +190,7 @@ pub(crate) fn stream(
         incoming,
         origin,
         between: Arc::default(),
-        from: Arc::default(),
+        live: Arc::default(),
     };
     let (out, sent) = mpsc::channel(1);
     // Heard from before the first answer on: what changes meanwhile is not missed.

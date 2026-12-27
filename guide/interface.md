@@ -1,6 +1,6 @@
-# The interface: routes, answers, lists, live answers, glances, what comes in, tools for assistants
+# The interface: routes, answers, lists, live answers, glances
 
-How it is asked from outside, with all codes: [calling](calling.md).
+How it is asked from outside, with all codes: [calling](calling.md). What other systems send and what is asked of them: [outside](outside.md).
 
 ## A route
 
@@ -8,14 +8,27 @@ How it is asked from outside, with all codes: [calling](calling.md).
 Module::new("orders").routes([
     list("/api/orders", SIGNED_IN, Listing::<Order>::new().filter(Order::status).sort(Order::placed_at)),
     get("/api/orders/{id}", SIGNED_IN, read),
-    post("/api/orders/{id}/refund", REFUND, refund),
+    operation("/api/orders/{id}", refunding, refund),
 ])
 
-async fn refund(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Order>> {
-    let mut order = tx.lock(id, refunding()).await?;
+async fn refund(_: &Tx, order: &mut Order) -> Result<()> {
     order.status = Status::Refunded;
-    tx.save(&mut order).await?;
-    Ok(Json(order))
+    Ok(())
+}
+```
+
+- `operation` does an [operation](#what-may-be-done-with-a-record) to the record at the address: it locks it for that, has the function change it, saves it and answers
+  with it opened. The rest follows from the operation: its name is the last part of the address (`change` is a `put` of the record) and stands in the audit, `orders.order.refund`;
+  its codes are the route's, and who may do it it says: a permission without which nobody may, `may(REFUND)`, is what the address needs, else it is `SIGNED_IN`. What is sent for it is a third argument, `async fn change(tx: &Tx, order: &mut Order, input: Change)`.
+- What is not that is a route of its own, that does by hand as much of it as it needs: it answers with something else, asks a form (`.asks`), locks something else first, takes the
+  record away or out of his sight:
+
+```rust
+delete("/api/orders/{id}", SIGNED_IN, remove),
+
+async fn remove(tx: Tx, Path(id): Path<Id<Order>>) -> Result<()> {
+    let order = tx.lock(id, cancelling()).await?;
+    tx.delete(&order).await
 }
 ```
 
@@ -179,10 +192,16 @@ fn refunding() -> Operation<Order> {
 - Who may do it by his own right and in place of somebody else is told why not by the one by which he comes furthest; `others` has why not by the rest,
   where that is something else.
 - `only("field", rule)`: a field that is only for some; the lock is asked with `refunding().given(…)`, the fields that were sent.
-- Two of them that one person does not both do with the same record are said by `Resource::apart` ([two steps by two people](people.md#two-steps-by-two-people)).
+- `.signed()`: who did it, and when, is kept with the record and told of it, the last time of each step: `Opened` has `"done": [{"name": "approve", "account_id": "…", "at": "…"}]` for
+  everybody who sees the record (and `acting_id`, where somebody did it in his place), and code reads the same of many at once by `db.done(&[order.id])`. So its table has no columns for who approved it and when.
+  A list does not have it: where one is to be narrowed or ordered by it, it is a field.
+- `.undoes(["approve"])`: by this those steps come to nothing, as what goes back to be written anew was approved by nobody: `done` has them no more, and `apart` holds nobody back for them. The history still tells of them.
+- `.takes_files(&["application/pdf"])`: files are put to the record by it, of these types ([files](files.md)). `can` tells the page which and how large, `"takes": {"types": […], "largest": …}`,
+  and the codes for it are the route's.
+- Two of them that one person does not both do with the same record are said by `Resource::apart` ([two steps by two people](rights.md#two-steps-by-two-people)).
 - `Resource::operations` names them all, and a lock for one it does not name is an error while the system is made; `db.open(id)` gives an `Opened<Order>`: beside the fields of the record
   `"can": [{"name": "cancel"}, {"name": "refund", "code": "order_not_paid"}]`. With a code, and its `values`, it cannot be done yet; what is not named is not for him; `without` names fields that are not.
-  An act answers with `tx.open(id)`: that has `by` as well ([by which grant](people.md#by-which-grant-and-on-which-day)).
+  An act answers with `tx.open(id)`: that has `by` as well ([by which grant](rights.md#by-which-grant-and-on-which-day)).
 
 ## Lists
 
@@ -200,10 +219,12 @@ is told a name by a list he would not be told by its own.
 
 `.can(["approve", "pay"])` lets it be asked for those he can do one of these with now, by the names of the `Operation`s of the kind: `can=approve,pay`. It is the operation itself that is
 asked, who, `when` and `needs`: what is on such a list he can do, and what he can do is on it. It is for "what waits for me"; what the operations look at needs an index, which `check` asks for.
+By the same names a row may say what he can do with it, for buttons in the list: with `tells=can` each has its `can` as an opened record does. That is one statement more for the page,
+over its rows alone; who does not ask for it pays nothing.
 
 `.view("waiting", rule, [Order::placed_at.up()])` gives some of the list a name: `view=waiting`. What "waiting", "late", "mine" are, and in which order they come, is then written here
 once, not in each page. The rule is one as in `visible()`, and narrows what he sees; the order is `[]` for the newest first, and gives way to a `sort` that is asked for. It goes with every
-filter, the search, `can`, both ways of leafing and the file. One view at a time; a name the list does not have is a 400, never all of it. Each needs an index, which `check` asks for:
+filter, the search, `can`, every way of reading on and the file. One view at a time; a name the list does not have is a 400, never all of it. Each needs an index, which `check` asks for:
 
 | The rule | Index |
 | --- | --- |
@@ -212,8 +233,12 @@ filter, the search, `can`, both ways of leafing and the file. One view at a time
 | looks at records that name it (`named_by(…)`, `having(…)`) | one of what it asks of those |
 | is SQL of your own (`Rule::new`) | what it says with `.looks_up(table, column)`; without that it is refused as the list is made |
 
-A view may look at a `hidden` field of its kind: those of which one does not see it are not in it for him ([people](people.md#fields-only-some-see)). What it asks of records of another
+A view may look at a `hidden` field of its kind: those of which one does not see it are not in it for him ([rights](rights.md#fields-only-some-see)). What it asks of records of another
 kind it asks as you wrote it, whether he sees those or not. One that moves with the clock (`has_passed`) is asked anew at least every five minutes by who has it open live.
+
+`.group(Order::customer_id)` lets it be asked in groups, `group=customer_id&each=5`: the group with the newest order first, of each the first five and how many there are, all of it of what he
+sees. The field is one of the filters, no moment, amount or quantity; the index is `(customer_id, id)`, also where it is one of a few words. What stands in a field he does not see, or
+names one he does not see, is in the group without a value. What was put aside as old is in none.
 
 `.exported("orders", 10_000)` gives all of it as a file (CSV) to who asks for `text/csv`, up to so many rows: every column of the table the
 caller sees, moments by his clock, amounts in whole units, a `Ref` by its label; the audit keeps who took it. What has to be told in other words, or has more rows,
@@ -269,38 +294,3 @@ ended in the database too. With fewer than six connections glances are worked ou
 
 Live, a glance is worked out again when what it hangs on has changed, and the others stay as they were; all of them when what he may do is another, and every five minutes, which is how late one may be that
 moves with the clock alone (`has_passed`). One that came to nothing is tried again after half a minute, or as soon as what it read has changed.
-
-## What other systems send
-
-`App::inbound(Inbound::new("payments", Verify::StandardWebhooks, paid))`, where `paid(tx: Tx, got: Received)` does it in one transaction as the account
-chosen for the source; `got.json()` reads the body. `Inbound`, `Verify` and `Received` are of `roka::hooks`.
-
-- `Verify`: `StandardWebhooks`, `BodyHmac`, `Token`; for any other way a function of your own in its place, from what `Arrived` has (method, headers, query,
-  body as it came, secret, sender, time, `shared::<T>()`) to an `Arrival`:
-
-```rust
-fn from_the_bank(got: &Arrived<'_>) -> Arrival {
-    match opened(got) {
-        None => Arrival::NotFromThere,
-        Some(Said::Asks(word)) => Arrival::Hello(Answer::text(word)),
-        Some(Said::Paid { id, body }) => Arrival::Message(Message::new(id, body).answered(Answer::text("success"))),
-    }
-}
-```
-
-- What it gives as the body is what is kept and what the task gets: what comes encrypted is opened there. `.dated()` where a signed time was looked at.
-  Another answer to one of the usual ways: call `Verify::….judge(got)` and change what it gives.
-- `.needs(&[…])` the permissions its account has to hold; `.about("/order/id")` where the body says which one it is; `.keeps(&["x-event"])` headers the
-  task wants, no other is kept; `.sealed()` keeps the body encrypted; `.stopped(…)` tells your module of one that waits for a person.
-- The same message (one id) is taken once, however often it is sent, for a year. What it says may come again under another id, late, or before what it is about:
-
-| Comes | Do |
-| --- | --- |
-| said already, in another message or here by hand | `lock` by the permission alone (`may(TAKE_PAYMENT)`), look at the state, and give back `tx.unchanged(&order)`: nothing new is no refusal |
-| older than what is known | the same, by the time or the version in the body: messages are done in no order |
-| of a record that is not there yet | `return Err(got.not_yet("the order"))`: tried again after 1 and 5 minutes, half an hour, 2 and 8 hours, each up to half as long again; then it stops |
-| what cannot be right (paid, and it was cancelled) | refuse: it stops at once |
-
-- A refusal, a 404 of `find` and `lock` too, is not tried again by itself: the message stops, stands under `GET /api/inbound/stuck` for who holds `hooks.manage`, and `.stopped(…)` hears of it. He has it done
-  again, or drops it and says why.
-- Several modules, one source: one says `Inbound::by_type(name, verify, "type")`, each `Inbound::types(name, &["payment.succeeded"], take)`.

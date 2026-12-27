@@ -15,7 +15,8 @@ mod scratch;
 
 pub use batch::{Batch, Batches, NewBatch, Progress, cancel, tidy};
 pub use deadline::{
-    Deadline, Deadlines, DueFirst, GO_ALONG, Length, ReadDeadlines, Remains, SetDeadline, Timed,
+    Deadline, Deadlines, DueFirst, GO_ALONG, KEEPS_HOT, Length, ReadDeadlines, Remains,
+    SetDeadline, Timed,
 };
 pub use job::{Job, away, not_called, outcome};
 pub use kinds::{Pace, Stands};

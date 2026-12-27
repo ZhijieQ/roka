@@ -81,10 +81,94 @@ fn bucket() -> String {
         .unwrap_or_else(|_| "http://test:only-for-tests@127.0.0.1:57070/files".to_owned())
 }
 
+/// The same bucket, in the host: every machine knows what ends in `localhost` for itself.
+fn bucket_in_host() -> String {
+    let at = bucket().replace("@127.0.0.1", "@files.localhost");
+    let host = at.strip_suffix("/files").unwrap();
+    format!("{host}?bucket=files")
+}
+
+/// All that is asked of a place, of a folder, and of a bucket however its address is written; nothing of it stays.
+#[tokio::test]
+async fn a_place_proves_itself_whichever_way_it_is_written() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().to_str().unwrap().to_owned();
+    for (at, steps) in [(folder, 8), (bucket(), 10), (bucket_in_host(), 10)] {
+        let place = roka::files::Place::open(&at).unwrap();
+        let mut said = Vec::new();
+        let went = place.prove(None, |line| said.push(line.to_owned())).await;
+        went.unwrap_or_else(|e| panic!("{e:#}\n{said:#?}"));
+        assert_eq!(said.len(), steps, "{said:#?}");
+        assert!(
+            said.iter().all(|line| line.starts_with("ok   ")),
+            "{said:#?}"
+        );
+        assert!(place.list("try-").await.unwrap().is_empty());
+    }
+}
+
+/// A store lists no more than a thousand at once.
+#[tokio::test]
+async fn more_than_a_store_lists_at_once_are_all_listed() {
+    const MANY: usize = 1100;
+    let place = roka::files::Place::open(&bucket()).unwrap();
+    let begins = format!("many-{}-", uuid::Uuid::new_v4());
+    let names: Vec<String> = (0..MANY).map(|n| format!("{begins}{n:04}")).collect();
+    let put = stream::iter(&names).map(|name| {
+        let one = stream::iter([Ok(name.clone().into_bytes().into())]);
+        place.put(name, Box::pin(one))
+    });
+    let put: Vec<_> = put.buffer_unordered(16).collect().await;
+    let mut listed = place.list(&begins).await.unwrap();
+    let gone = stream::iter(&names).map(|name| place.remove(name));
+    let gone: Vec<_> = gone.buffer_unordered(16).collect().await;
+    for each in put.into_iter().chain(gone) {
+        each.unwrap();
+    }
+    listed.sort();
+    let all: Vec<_> = names.iter().map(|n| (n.clone(), n.len() as u64)).collect();
+    assert_eq!(listed, all);
+    assert!(place.list(&begins).await.unwrap().is_empty());
+}
+
+/// What a store refuses is told with what to change, and never with the secret.
+#[tokio::test]
+async fn what_a_store_refuses_is_told_with_what_to_change() {
+    let host = bucket_in_host();
+    let at = |from: &str, to: &str| {
+        assert!(host.contains(from), "{host}");
+        host.replace(from, to)
+    };
+    for (at, right) in [
+        (
+            at("only-for-tests", "hunter2"),
+            "the SECRET is not that of the KEY",
+        ),
+        (at("//test:", "//nobody:"), "no such KEY"),
+        (at("files", "nothing"), "there is no bucket nothing here"),
+        (format!("{host}&region=eu-west-1"), "?region=us-east-1"),
+        (
+            at("files.localhost", "files.nowhere.invalid"),
+            "no such host is known",
+        ),
+        (
+            "http://a:b@files.localhost:9?bucket=files".to_owned(),
+            "nothing answers there",
+        ),
+    ] {
+        let told = match roka::files::Place::open(&at) {
+            Ok(place) => place.look().await,
+            Err(error) => Err(error),
+        };
+        let told = format!("{:#}", told.expect_err(&at));
+        assert!(told.contains(right) && !told.contains("hunter2"), "{told}");
+    }
+}
+
 /// A large file goes straight into the bucket, and is looked at afterwards as one sent through the system is.
 #[tokio::test]
 async fn a_file_put_into_the_bucket_by_the_sender_is_looked_at_before_it_is_kept() {
-    let bucket = bucket();
+    let bucket = bucket_in_host();
     let app = TestApp::start(
         // Straight into the bucket goes what is too large to be sent through the system.
         shop::app().files(|files| files.largest = 100_000),
@@ -188,6 +272,21 @@ async fn a_file_put_into_the_bucket_by_the_sender_is_looked_at_before_it_is_kept
         )
         .await
         .refused(404, "not_found");
+}
+
+/// Whoever sends one hears that it is not kept, and that he may send it again.
+#[tokio::test]
+async fn a_file_the_store_does_not_take_is_said_not_to_be_kept() {
+    let down = axum::Router::new().fallback(async || axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://k:s@{}/files", door.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(door, down).await });
+    let settings = [("APP_REGISTRATION", "open"), ("APP_FILES", at.as_str())];
+    let app = TestApp::start(shop::app(), &settings).await;
+    let ann = app.sign_up("ann@example.com").await;
+    let sent = ann.upload("terms.pdf", paper(300_000)).await;
+    sent.refused(503, "file_not_kept");
+    assert!(sent.headers.contains_key("retry-after"), "{sent:?}");
 }
 
 /// Said twice at once, as by a double click, one looks at it and the other takes nothing away.

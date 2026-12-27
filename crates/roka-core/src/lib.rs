@@ -8,6 +8,7 @@ mod at_work;
 mod audit;
 mod by;
 mod caller;
+mod clear;
 mod context;
 mod day;
 mod error;
@@ -17,7 +18,6 @@ mod field;
 mod form;
 mod history;
 mod id;
-mod keep;
 mod label;
 mod language;
 mod listing;
@@ -40,19 +40,21 @@ mod secret;
 mod sight;
 mod told;
 mod tx;
+mod warm;
 mod when;
 mod whenever;
 mod which;
 mod work_days;
 mod zone;
 
-pub use adjust::{AnySetting, SETTINGS_CHANGED, Setting, Usual, Values};
+pub use adjust::{AnySetting, OLD_DATA, SETTINGS_CHANGED, Setting, SettingGroup, Usual, Values};
 pub use at_work::AtWork;
 pub use audit::{Event, Outcome};
 pub use by::{By, ByGrant, ByRight, Over};
 pub use caller::{Caller, Callers, CallersOf, Origin, RIGHTS_CHANGED, Way, rights_of};
+pub use clear::clear_out;
 pub use context::{
-    Along, Belonging, Comes, Context, Kind, Kinds, Moves, PartKind, Parts, Shared, WOKEN,
+    Along, Belonging, Comes, Context, GoesWith, Kind, Kinds, Moves, PartKind, Parts, Shared, WOKEN,
 };
 pub use day::day_in;
 pub use error::{Error, Refusal, Result, ResultExt, both, check, refuse};
@@ -60,17 +62,16 @@ pub use events::{CHANNEL, Events, Said, Topic};
 pub use export::Exported;
 pub use field::{FieldRule, Marked, Sealed, Seals, covered, hidden, sealed_place};
 pub use form::{AskedForm, Asks, Form, Measured, New, Plan, Standing};
-pub use history::{Happened, History, changed, said};
-pub use id::{Account, Id};
-pub use keep::{clear_out, let_old_go};
+pub use history::{Happened, History, PartOfHistory, changed, said};
+pub use id::{Account, Id, IsAccount};
 pub use label::{Label, Named, Ref, Written};
 pub use language::{asked as asked_languages, is_language};
-pub use listing::{ListQuery, Listing, Needs, Page, SortBy};
+pub use listing::{Group, Groups, ListQuery, Listing, Needs, OldInList, Page, SortBy};
 pub use meet::{Departure, Happening, Leaves, Meetings, Meets, Question, Returns, Verified};
 pub use memory::OLDEST;
 pub use migrations::Migrations;
 pub use once::Once;
-pub use operation::{Can, Opened, Operation};
+pub use operation::{ATTACHING, Can, InList, LargestFile, Opened, Operation, Takes};
 pub use owing::{Owed, Owing};
 pub use params::Params;
 pub use pass::{Pass, PassKind, Passes, Vouched};
@@ -83,16 +84,20 @@ pub use record::{Column, Field, Kept, NotOneOf, Ordered, Part, Pointer, Record, 
 pub use roka_macros::{Choice, Fields, Record, Schema, Single, migrations};
 pub use round::{Due, Round};
 pub use rule::{
-    Asked, Moment, OwnerColumn, PlaceColumn, Points, Resource, Rule, all, along, along_only, any,
-    anyone, by_himself, having, may, may_anywhere, named_by, nobody, not, owned, through,
-    through_only,
+    Asked, Moment, NamesAccount, NotHe, OwnerColumn, PlaceColumn, Points, ReachedBy, Resource,
+    Rule, all, along, along_only, any, anyone, by_himself, having, may, may_anywhere, named_by,
+    nobody, not, owned, through, through_only, unshared,
 };
-pub use run::{Action, Done, IfMatch, Weighed};
+pub use run::{Action, Done, IfMatch, SentLive, Weighed};
 #[doc(hidden)]
 pub use secret::{HIDDEN, SEALED, secret_of};
 pub use secret::{Secret, hide};
 pub use told::{Code, Tells, Told, WhyNot};
-pub use tx::{Key, MADE, Reader, Ruled, SAME, Together, Topics, Tx, Unchecked};
+pub use tx::{Did, Key, MADE, Reader, Ruled, SAME, Together, Topics, Tx, Unchecked};
+pub use warm::{
+    Before, GoesWarm, HasOld, MANAGE_OLD, NOTHING_MOVES, Old, PutAway, TOGETHER, WarmLink,
+    hot_side, warm_side,
+};
 pub use when::When;
 pub use whenever::{Watched, Whenever};
 pub use which::Which;
@@ -114,7 +119,7 @@ pub mod __private {
     };
     pub use roka_database::{File, Param, Set};
     pub use roka_schema::{
-        ABOUT, AMOUNT, Entry, Fields, InRange, LABEL_OF, OF, OfItems, OfText, Sent, about,
+        ABOUT, AMOUNT, Entry, Fields, IN, InRange, LABEL_OF, OF, OfItems, OfText, Sent, about,
         describe, in_place, is_nullable, limit, never_null,
     };
     pub use serde;

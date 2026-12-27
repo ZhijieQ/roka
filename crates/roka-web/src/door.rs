@@ -15,6 +15,8 @@ pub(crate) struct Door<'a> {
     pub before_second_factor: bool,
     /// Also for who looks as another, though it is no read.
     pub while_looking: bool,
+    /// Also for guests, who are let in nowhere else.
+    pub for_guests: bool,
     /// He has to have shown lately that it is he.
     pub confirmed: bool,
     /// An assistant may come here: it is their door, or one of the tools it was given.
@@ -46,7 +48,12 @@ impl Door<'_> {
                 if seen {
                     server.limits.take(&caller)?;
                 }
-                caller
+                // What is for all is for a guest as for anybody: as nobody, for he holds no more than they do.
+                if caller.guest && !self.for_guests && self.action.access == roka_core::PUBLIC {
+                    Caller::anonymous(origin)
+                } else {
+                    caller
+                }
             }
         };
         self.same_site(server, headers, &caller)?;
@@ -74,7 +81,13 @@ impl Door<'_> {
         if caller.way == Way::Assistant && !self.assistants {
             return Err(Refusal::not_allowed("assistants_use_tools", "").into());
         }
-        if let Err(error) = self.may(caller) {
+        let guest = caller.guest && !self.for_guests && self.action.access != roka_core::PUBLIC;
+        let may = if guest {
+            Err(Refusal::not_allowed("guests_not_here", "").into())
+        } else {
+            self.may(caller)
+        };
+        if let Err(error) = may {
             if !self.action.tried {
                 server
                     .cx
@@ -87,6 +100,7 @@ impl Door<'_> {
             return Err(Refusal::new(403, "second_factor_missing").passing().into());
         }
         if self.confirmed {
+            caller.is_here_himself()?;
             caller.confirmed_lately(server.cx.now())?;
         }
         Ok(())

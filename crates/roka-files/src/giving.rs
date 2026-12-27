@@ -36,17 +36,20 @@ struct Found {
     sent_by: Id<Account>,
     kind: Option<String>,
     record_id: Option<Uuid>,
+    is_cold: bool,
 }
 
 /// The one who asks may have it: he sees the record the file belongs to, or, before it belongs to one, sent it himself. To all
 /// others it is not there.
 async fn found(db: &Reader, id: Id<File>) -> Result<Found> {
-    let sql = "SELECT name, type, size, width, height, small, sent_by, kind, record_id FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
+    let sql = "SELECT name, type, size, width, height, small, sent_by, kind, record_id, coalesce(cold IN ('comes', 'there'), false) AS is_cold FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
     let found: Found = db.one(sql, &[&id]).await?;
     let sees = match (&found.kind, found.record_id) {
         (Some(kind), Some(record)) => match db.context().kinds.get(kind) {
-            Some(kind) => (kind.sees)(db.clone(), record).await?,
-            None => false,
+            Some(kind) if kind.for_guests || !db.caller().guest => {
+                (kind.sees)(db.clone(), record).await?
+            }
+            Some(_) | None => false,
         },
         _ => db.caller().account == Some(found.sent_by),
     };
@@ -189,8 +192,12 @@ async fn give(visit: &Visit, id: Id<File>, which: Which, asked: &HeaderMap) -> R
     });
     let what = match range.map_or(Part::Whole, |r| part(r, size)) {
         _ if has => What::Same,
-        Part::Whole => What::Whole(files.place.get(&at).await?),
-        Part::Some(from, to) => What::Part(files.place.get_part(&at, from, to).await?, from, to),
+        Part::Whole => What::Whole(files.coming(&at, found.is_cold, None).await?),
+        Part::Some(from, to) => What::Part(
+            files.coming(&at, found.is_cold, Some((from, to))).await?,
+            from,
+            to,
+        ),
         Part::Beyond => What::Beyond,
     };
     Ok(Given {
@@ -260,13 +267,32 @@ pub async fn read(cx: &Context, id: Id<File>) -> Result<(File, Coming)> {
     let caller = roka_core::Caller::system("files.read");
     let known = cx
         .transaction(&caller, &roka_core::Action::new("files.read"), |tx| async move {
-            let sql = "SELECT id, name, type, size, width, height FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
-            tx.maybe::<File>(sql, &[&id]).await
+            let sql = "SELECT id, name, type, size, width, height, coalesce(cold IN ('comes', 'there'), false) AS is_cold FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
+            tx.maybe::<Known>(sql, &[&id]).await
         })
         .await?
         .ok_or_else(Refusal::not_found)?;
-    let coming = files.place.get(&id.to_string()).await?;
+    let coming = files.coming(&id.to_string(), known.is_cold, None).await?;
+    let known = File {
+        id: known.id,
+        name: known.name,
+        r#type: known.r#type,
+        size: Some(known.size),
+        width: known.width,
+        height: known.height,
+    };
     Ok((known, coming))
+}
+
+#[derive(Record)]
+struct Known {
+    id: Id<File>,
+    name: String,
+    r#type: String,
+    size: i64,
+    width: Option<i32>,
+    height: Option<i32>,
+    is_cold: bool,
 }
 
 /// What part of a file is asked for (`Range: bytes=…`).

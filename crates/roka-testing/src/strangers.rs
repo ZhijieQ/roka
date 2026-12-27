@@ -167,6 +167,10 @@ impl Made<'_> {
             }
             return Some(whole);
         }
+        let is_anything = schema.is_object() && schema.get("type").is_none();
+        if is_anything {
+            return Some(1.into());
+        }
         let least = |of: &str| schema.get(of).and_then(Value::as_u64).unwrap_or_default();
         Some(match kind_of(schema)? {
             "object" => {

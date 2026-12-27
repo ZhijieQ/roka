@@ -17,7 +17,9 @@ use std::{
 use roka::{core::Topic, prelude::*};
 use roka_testing::{Client, TestApp, json};
 
-use crate::views::{DESK, LOOK, NORTH, Remark, SOUTH, Ticket, listing, many, open, some, ticket};
+use crate::none_begins;
+
+use crate::views::{DESK, LOOK, NORTH, Remark, SOUTH, Ticket, listing, open, some, ticket};
 
 const COUNT: Permission = Permission::new("tickets.count", "See what the desks have to do");
 
@@ -340,16 +342,32 @@ async fn the_client_knows_each_by_its_name() {
         said.contains("\"not_allowed\" | \"took_too_long\""),
         "{said}"
     );
+    let its = program.client_of("tickets", "@app/*/api", "@app/kit/api");
+    let its = its.unwrap().unwrap();
+    assert!(
+        its.contains("interface $glances {\n") && its.contains("\"tickets.late\"?: {"),
+        "{its}"
+    );
+    assert!(
+        its.contains("  interface Glances extends $glances {}"),
+        "{its}"
+    );
+    let rokas = program.client_of_roka().unwrap();
+    assert!(rokas.contains("glances: Glances;") && rokas.contains("export interface Glances {"));
+    assert!(!rokas.contains("tickets."));
     let parts = program.parts().unwrap();
     let late = json!({"name": "tickets.late", "access": "tickets.look"});
     assert!(parts["glances"].as_array().unwrap().contains(&late));
 }
 
 #[tokio::test]
-#[should_panic(expected = "the glance tickets.late is there twice")]
 async fn two_of_one_name_do_not_start() {
     let twice = Glance::count("tickets.late", LOOK, listing(), "view=late");
-    TestApp::start(holding(&Arc::default(), [twice]), &[]).await;
+    none_begins([(
+        holding(&Arc::default(), [twice]),
+        "the glance tickets.late is there twice",
+    )])
+    .await;
 }
 #[tokio::test]
 #[should_panic(
@@ -364,40 +382,4 @@ async fn one_by_a_list_without_its_index_does_not_start() {
 #[should_panic(expected = "asks the list of ticket for what it does not give")]
 fn one_that_asks_for_a_view_there_is_none_of_is_none() {
     let _ = Glance::count("tickets.lost", SIGNED_IN, listing(), "view=lost");
-}
-
-/// By hand, alone on the machine: `cargo nextest run --release -p roka-tests --run-ignored only --no-capture -E "test(glances::)"`.
-#[tokio::test]
-#[ignore = "a measurement, run by hand"]
-#[allow(clippy::print_stdout, reason = "a measurement says what it measured")]
-async fn a_glance_among_a_hundred_thousand() {
-    let app = TestApp::start(holding(&Arc::default(), []), &[]).await;
-    let [ann, _, cid] = some(&app).await;
-    many(&app).await;
-    app.grant(&ann.account().await, "clerk", None).await;
-    for (name, who) in [("ann, who sees all", &ann), ("cid, of one desk", &cid)] {
-        for names in [
-            "tickets.waiting",
-            "tickets.late",
-            "tickets.next",
-            "tickets.waiting,tickets.late,tickets.next",
-        ] {
-            let before = app.trips();
-            let mut took = Vec::new();
-            for _ in 0..40 {
-                let begun = Instant::now();
-                seen(who, names).await;
-                took.push(begun.elapsed());
-            }
-            took.sort();
-            println!(
-                "{name} {names}: p50 {:?}, p90 {:?}, max {:?}, {} trips each; {}",
-                took[20],
-                took[36],
-                took[39],
-                (app.trips() - before) / 40,
-                seen(who, "tickets.waiting").await["tickets.waiting"]["value"]
-            );
-        }
-    }
 }

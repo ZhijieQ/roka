@@ -1,6 +1,6 @@
 //! The stores, and who works in them.
 
-use roka::{MANAGE_SETTINGS, permissions::MANAGE_GRANTS, prelude::*};
+use roka::{permissions::MANAGE_GRANTS, prelude::*};
 
 use crate::{
     orders,
@@ -20,7 +20,7 @@ pub const MANAGER: Role = Role::new(
         orders::REFUND,
         orders::SHIP,
         MANAGE_GRANTS,
-        MANAGE_SETTINGS,
+        orders::SETTINGS,
     ],
 );
 pub const CLERK: Role = Role::new(

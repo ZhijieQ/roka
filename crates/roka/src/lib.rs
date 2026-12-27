@@ -35,6 +35,7 @@ mod late;
 #[cfg(feature = "mail")]
 mod letters;
 mod looked_up;
+mod old;
 pub mod partners;
 mod parts;
 #[cfg(feature = "profiling")]
@@ -56,11 +57,12 @@ mod work;
 mod work_days;
 
 pub use adjust::MANAGE_SETTINGS;
-pub use app::{App, Command, Making};
-pub use commands::migrate_at;
+pub use app::{App, Command, Making, WithApp};
+pub use commands::Tables;
 pub use commands::password_from_stdin;
 pub use given_up::MANAGE_TASKS;
 pub use looked_up::READ_AUDIT;
+pub use old::{AUDIT_WARM_AFTER, DATABASE_MOST, HOURS as OLD_HOURS, WARM};
 #[cfg(feature = "profiling")]
 pub use profiling::Allocator;
 pub use program::Program;
@@ -94,7 +96,7 @@ pub use roka_words as words;
 
 /// What a system needs to write its modules: `use roka::prelude::*;`.
 pub mod prelude {
-    pub use crate::{App, Env as _, EnvSetting};
+    pub use crate::{App, Env as _, EnvSetting, WithApp as _};
     pub use jiff::{
         SignedDuration, Timestamp,
         civil::{Date, Time, Weekday},
@@ -105,13 +107,13 @@ pub mod prelude {
     pub use roka_core::__private::ToSql;
     pub use roka_core::{
         Account, Action, Asks, Caller, Choice, Code, Column, Context, Decimal, Due, Each, Edit,
-        Error, FieldRule, Fields, Form, Happening, Id, Label, ListQuery, Listing, MADE, Marked,
-        Money, New, Opened, Operation, OwnerColumn, Page, Part, Permission, Place, PlaceColumn,
-        Quantity, Question, Rate, Reader, Record, Ref, Refusal, Resource, Result, ResultExt, Role,
-        Round, Rounding, Rule, Same, Schema, Scope, Sealed, Secret, Setting, Single, Told, Topic,
-        Tx, Units, When, Whenever, Which, all, along, along_only, any, anyone, both, by_himself,
-        check, covered, day_in, having, hidden, may, may_anywhere, migrations, named_by, nobody,
-        not, owned, refuse, through, through_only,
+        Error, FieldRule, Fields, Form, Happening, Id, IsAccount, Label, ListQuery, Listing, MADE,
+        Marked, Money, New, Opened, Operation, OwnerColumn, Page, Part, Permission, Place,
+        PlaceColumn, Quantity, Question, Rate, Reader, Record, Ref, Refusal, Resource, Result,
+        ResultExt, Role, Round, Rounding, Rule, Same, Schema, Scope, Sealed, Secret, Setting,
+        Single, Told, Topic, Tx, Units, When, Whenever, Which, all, along, along_only, any, anyone,
+        both, by_himself, check, covered, day_in, having, hidden, may, may_anywhere, migrations,
+        named_by, nobody, not, owned, refuse, through, through_only, unshared,
     };
     #[cfg(feature = "files")]
     pub use roka_files::{Attach as _, File, Kept as _};
@@ -127,7 +129,7 @@ pub mod prelude {
     };
     pub use roka_web::{
         Created, Glance, Json, Module, PUBLIC, Path, Query, Reminder, Report, Route, SIGNED_IN,
-        Visit, delete, get, list, patch, post, put,
+        Visit, delete, get, list, operation, patch, post, put,
     };
     pub use roka_words::Text;
     pub use serde::{Deserialize, Serialize};

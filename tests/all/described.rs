@@ -82,9 +82,12 @@ async fn the_description_says_the_codes_and_the_record() {
     );
 
     // Of which record an id is; of one that is none of the system's nothing is said, nor how the code calls it.
-    let product = &all["components"]["schemas"]["Product"]["properties"];
+    let product = &all["components"]["schemas"]["products.Product"]["properties"];
     assert_eq!(product["store_id"]["x-of"], "store");
     assert!(!all.to_string().contains("::"), "a name of the code");
+    let schemas = all["components"]["schemas"].as_object().unwrap();
+    let twice = schemas.keys().find(|name| name.ends_with(char::is_numeric));
+    assert_eq!(twice, None, "it stands there twice");
 }
 
 #[tokio::test]
@@ -118,7 +121,7 @@ async fn a_page_gets_the_interface_with_its_types() {
     let refund = refund.unwrap().split("\n  };").next().unwrap();
     for has in [
         "id: Id<\"order\">;",
-        "gives: OpenedOrder;",
+        "gives: orders.OpenedOrder;",
         "refuses: \"done_by_the_same\" | \"order_not_paid\";",
     ] {
         assert!(refund.contains(has), "{has} is not in {refund}");
@@ -129,10 +132,79 @@ async fn a_page_gets_the_interface_with_its_types() {
         "gives: File;",
         "live: true;",
         "export type AnyCode = ",
+        "export namespace orders {\n  ",
         "export const api = {",
     ] {
         assert!(client.contains(has), "{has}");
     }
+}
+
+#[tokio::test]
+async fn a_module_has_a_client_of_its_own_beside_the_one_of_roka() {
+    let program = roka::Program::described(shop::app()).await.unwrap();
+    let of = |module: &str| program.client_of(module, "@app/*/api", "@app/kit/api");
+    let orders = of("orders").unwrap().unwrap();
+    for has in [
+        "import type * as roka from '@app/kit/api';",
+        "import type * as products from '@app/products/api';",
+        "id: roka.Id<\"order\">;",
+        "gives: OpenedOrder;",
+        "export type OpenedOrder = {",
+        "interface $orders {",
+        "declare module '@app/kit/api' {\n",
+        "  interface Api extends $orders {}\n",
+        "export const settings: readonly Omit<roka.SettingSeen, 'set'>[] = [",
+    ] {
+        assert!(orders.contains(has), "{has} is not in {orders}");
+    }
+    for not in ["GET /api/products'", "GET /api/me'", "export type AnyCode"] {
+        assert!(!orders.contains(not), "{not}");
+    }
+    let rokas = program.client_of_roka().unwrap();
+    for has in [
+        "'GET /api/me': {",
+        "export type AnyCode = ",
+        "export type Money = ",
+        "export const api = {",
+    ] {
+        assert!(rokas.contains(has), "{has}");
+    }
+    for not in ["OpenedOrder", "'GET /api/orders", "'GET /api/products"] {
+        assert!(!rokas.contains(not), "{not}");
+    }
+    let no = of("nothing").unwrap_err().to_string();
+    assert!(no.contains("there is no module called nothing: "), "{no}");
+}
+
+#[tokio::test]
+async fn two_modules_may_each_have_a_type_of_one_name() {
+    mod first {
+        #[derive(serde::Serialize, roka::prelude::Schema)]
+        pub(super) struct Line {
+            pub at: String,
+        }
+    }
+    mod second {
+        #[derive(serde::Serialize, roka::prelude::Schema)]
+        pub(super) struct Line {
+            pub by: String,
+        }
+    }
+    async fn one(_: Reader) -> Result<Json<first::Line>> {
+        Err(Refusal::not_found().into())
+    }
+    async fn other(_: Reader) -> Result<Json<second::Line>> {
+        Err(Refusal::not_found().into())
+    }
+    let app = App::new("lines", "0.1.0")
+        .module(Module::new("first").routes([get("/api/first", PUBLIC, one)]))
+        .module(Module::new("second").routes([get("/api/second", PUBLIC, other)]));
+    let program = roka::Program::described(app).await.unwrap();
+    let all = program.client().unwrap();
+    assert!(all.contains("gives: first.Line;") && all.contains("gives: second.Line;"));
+    let second = program.client_of("second", "@app/*/api", "@app/kit/api");
+    let second = second.unwrap().unwrap();
+    assert!(second.contains("gives: Line;") && second.contains("  by: string;"));
 }
 
 #[tokio::test]
@@ -178,13 +250,12 @@ async fn two_types_of_one_name_are_told_apart_by_whoever_wrote_them() {
     let client = async |route| {
         let routes = [get("/api/comes", PUBLIC, comes), route];
         let app = App::new("seen", "0.1.0").module(Module::new("seen").routes(routes));
-        roka::Program::described(app).await.unwrap().client()
+        roka::Program::described(app).await?.client()
     };
     let no = client(get("/api/goes", PUBLIC, goes)).await.unwrap_err();
-    assert!(
-        no.to_string().starts_with("two types are called Seen"),
-        "{no}"
-    );
+    // The program does not start with them.
+    let said = "GET /api/goes: there is another type called Seen, which is not the same";
+    assert!(no.to_string().contains(said), "{no}");
     let all = client(get("/api/goes", PUBLIC, named)).await.unwrap();
     assert!(all.contains("export type Seen = ") && all.contains("export type SeenGoing = "));
     // What a field is for stands at the field, and makes no other type of it.
@@ -218,4 +289,28 @@ async fn the_description_is_read_where_it_runs_by_whom_the_system_says() {
         .get("/api/openapi.json")
         .await
         .refused(401, "not_signed_in");
+}
+
+/// Whoever calls the interface finds each code it says in the guide: those Roka's own routes refuse with.
+#[tokio::test]
+async fn every_code_the_description_says_is_in_the_guide() {
+    let own = roka::Program::described(App::new("own", "0.1.0")).await;
+    let all = own.unwrap().server.describe("own", "1");
+    // Those any address may say, and those each says of its own.
+    let mut lists = vec![&all["components"]["schemas"]["AnyCode"]];
+    let mut left = vec![&all["paths"]];
+    while let Some(one) = left.pop() {
+        lists.extend(one.pointer("/properties/code/anyOf/1"));
+        left.extend(one.as_object().into_iter().flat_map(|all| all.values()));
+        left.extend(one.as_array().into_iter().flatten());
+    }
+    let codes = lists.iter().map(|one| one["enum"].as_array().unwrap());
+    let mut codes: std::collections::BTreeSet<_> =
+        codes.flatten().map(|code| code.as_str().unwrap()).collect();
+    for one in ["not_signed_in", "login_failed"] {
+        assert!(codes.contains(one), "{codes:?}");
+    }
+    let guide = std::fs::read_to_string("../guide/calling.md").unwrap();
+    codes.retain(|code| !guide.contains(&format!("`{code}`")));
+    assert!(codes.is_empty(), "not in guide/calling.md: {codes:?}");
 }

@@ -59,10 +59,14 @@ pub(crate) struct AccountSeen {
     /// only he is told.
     #[serde(skip_serializing_if = "Option::is_none")]
     waits: Option<bool>,
+    /// The other account of the same one: of a guest that of the person he is as well, of a person that of the guest.
+    paired_with: Option<Id<Account>>,
+    /// What he signs in by there.
+    paired_login: Option<String>,
     created_at: Timestamp,
 }
 
-const SEEN: &str = "SELECT a.id, a.kind, a.state, (SELECT value FROM roka_accounts.login WHERE account_id = a.id AND kind = 'username') AS username, e.value AS email, e.verified_at IS NOT NULL AS email_verified, (SELECT value FROM roka_accounts.number WHERE account_id = a.id) AS number, EXISTS (SELECT FROM roka_accounts.number WHERE account_id = a.id AND since IS NOT NULL) AS number_verified, a.password IS NOT NULL AS has_password, (EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = a.id)) AS has_second_factor, EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) AS has_code, EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = a.id) AS has_login_elsewhere, a.language, e.bounced_at IS NOT NULL AS email_bounced, NULL::boolean AS waits, a.created_at FROM roka_accounts.account a LEFT JOIN roka_accounts.login e ON e.account_id = a.id AND e.kind = 'email'";
+const SEEN: &str = "SELECT a.id, a.kind, a.state, (SELECT value FROM roka_accounts.login WHERE account_id = a.id AND kind = 'username') AS username, e.value AS email, e.verified_at IS NOT NULL AS email_verified, (SELECT value FROM roka_accounts.number WHERE account_id = a.id) AS number, EXISTS (SELECT FROM roka_accounts.number WHERE account_id = a.id AND since IS NOT NULL) AS number_verified, a.password IS NOT NULL AS has_password, (EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = a.id)) AS has_second_factor, EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) AS has_code, EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = a.id) AS has_login_elsewhere, a.language, e.bounced_at IS NOT NULL AS email_bounced, NULL::boolean AS waits, o.id AS paired_with, (SELECT value FROM roka_accounts.login WHERE account_id = o.id ORDER BY kind DESC LIMIT 1) AS paired_login, a.created_at FROM roka_accounts.account a LEFT JOIN roka_accounts.login e ON e.account_id = a.id AND e.kind = 'email' LEFT JOIN LATERAL (SELECT CASE WHEN guest_id = a.id THEN person_id ELSE guest_id END AS id FROM roka_accounts.pair WHERE guest_id = a.id OR person_id = a.id) o ON true";
 
 /// His own account, as he sees it.
 #[derive(Serialize)]
@@ -85,9 +89,12 @@ impl Schema for Me {
 }
 
 pub(crate) async fn me(db: Reader) -> Result<Json<Me>> {
-    let account = db
+    let mut account: AccountSeen = db
         .one(&format!("{SEEN} WHERE a.id = $1"), &[&db.account()?])
         .await?;
+    let accounts: Arc<Accounts> = db.shared()?;
+    account.has_second_factor =
+        account.has_code || (account.has_second_factor && accounts.by_passkey());
     let sight = db.caller().sight(db.context());
     Ok(Json(Me { account, sight }))
 }
@@ -214,6 +221,7 @@ pub(crate) async fn closing(tx: &Tx, account: Id<Account>) -> Result<()> {
         )
         .await?;
     }
+    crate::pair::untied(tx, account).await?;
     // Where his letters went goes with the links, and the links with him.
     for sql in [
         "DELETE FROM roka_accounts.login WHERE account_id = $1",
@@ -296,8 +304,8 @@ pub(crate) async fn account(
     Ok(Json(account))
 }
 
-/// Marks those who have to wait before they may try again: their login is among the tries that went wrong by its mark alone, so the
-/// database cannot find it by the account.
+/// Marks those who have to wait before they may try again: by the account, or by one of their logins, which is among the tries by its
+/// mark alone.
 async fn who_waits(db: &Reader, all: &mut [AccountSeen]) -> Result<()> {
     let keys = &db.context().keys;
     let marks_of = |a: &AccountSeen| -> Vec<Vec<u8>> {
@@ -312,6 +320,13 @@ async fn who_waits(db: &Reader, all: &mut [AccountSeen]) -> Result<()> {
             &[&marks, &(db.now() - WINDOW), &MOST_WRONG],
         )
         .await?;
+    let accounts: Vec<Id<Account>> = all.iter().map(|a| a.id).collect();
+    let tried: Vec<Id<Account>> = db
+        .scalar(
+            "SELECT coalesce(array_agg(account_id), '{}') FROM (SELECT account_id FROM roka_accounts.attempt WHERE account_id = ANY ($1) AND at > $2 GROUP BY account_id HAVING count(*) >= $3) w",
+            &[&accounts, &(db.now() - WINDOW), &MOST_WRONG],
+        )
+        .await?;
     let texted: Vec<String> = db
         .scalar(
             "SELECT coalesce(array_agg(number), '{}') FROM (SELECT number FROM roka_accounts.text_code WHERE number = ANY ($1) AND at > $2 GROUP BY number HAVING count(*) >= $3) w",
@@ -321,7 +336,8 @@ async fn who_waits(db: &Reader, all: &mut [AccountSeen]) -> Result<()> {
     let waits: Vec<bool> = all
         .iter()
         .map(|a| {
-            marks_of(a).iter().any(|mark| waiting.contains(mark))
+            tried.contains(&a.id)
+                || marks_of(a).iter().any(|mark| waiting.contains(mark))
                 || a.number.as_ref().is_some_and(|n| texted.contains(n))
         })
         .collect();
@@ -339,6 +355,8 @@ pub struct NewAccount {
     pub username: Option<String>,
     #[check(format = "email")]
     pub email: Option<String>,
+    /// Of a guest, who gets no letter and no link: whoever adds him says it, and hands it to him.
+    pub password: Option<String>,
 }
 
 #[derive(Serialize, Schema)]
@@ -418,18 +436,42 @@ pub(crate) async fn add(tx: Tx, Json(input): Json<NewAccount>) -> Result<Created
     Ok(Created(Added { account, link }))
 }
 
-/// Adds an account without a password; somebody sets his by the link that goes to his address, or that is given back.
+/// Adds an account. That of a person has no password: he sets his by the link that goes to his address, or that is given back. A guest
+/// has a username and the password he is given with it, and nothing else he signs in by.
 pub(crate) async fn adding(tx: &Tx, new: &NewAccount) -> Result<(Id<Account>, Option<String>)> {
+    let guest = new.kind == Kind::Guest;
+    check(!guest || new.username.is_some(), "login_missing").at_field("username")?;
+    check(!guest || new.email.is_none(), "guest_by_username").at_field("email")?;
+    check(guest == new.password.is_some(), "password_of_guest").at_field("password")?;
     let account = insert(tx, new, false).await?;
     tx.about("account", account);
     let link = match new.kind {
         Kind::Program => None,
+        Kind::Guest => {
+            if let Some(password) = &new.password {
+                give_password(tx, account, password.clone()).await?;
+            }
+            None
+        }
         Kind::Person => {
             let username = new.username.as_deref().map(normal);
             welcome(tx, account, username, new.email.as_deref().map(normal)).await?
         }
     };
     Ok((account, link))
+}
+
+/// The password a guest is handed by whoever looks after his account. He was not asked whether he wants another, and is not made to
+/// choose one: it opens nothing but what is for guests, and he may choose one at any time.
+pub(crate) async fn give_password(tx: &Tx, guest: Id<Account>, password: String) -> Result<()> {
+    let logins: Vec<String> = beside::logins(tx, guest)
+        .await?
+        .username
+        .into_iter()
+        .collect();
+    password::fit(&password, &logins).at_field("password")?;
+    let hash = password::cost(None).hash(password).await?;
+    set_password(tx, guest, &hash, None).await
 }
 
 /// Lets somebody set his password by a link: it goes to his address, with what he signs in by, or, where he has none, is given back.
@@ -617,6 +659,7 @@ pub async fn first_administrator(
             kind: Kind::Person,
             username: (!by_address).then(|| login.clone()),
             email: by_address.then(|| login.clone()),
+            password: None,
         };
         async move {
             let account = insert(&tx, &new, true).await?;
@@ -707,6 +750,7 @@ impl roka_tasks::Task for Forget {
         for step in 1.. {
             let next: Option<uuid::Uuid> = job
                 .transaction(|tx| async move {
+                    tx.nothing_moves().await?;
                     tx.scalar(
                         "SELECT last FROM roka.forget_account($1, $2, $3, 1000)",
                         &[&account, &tx.now(), &after],
@@ -722,8 +766,8 @@ impl roka_tasks::Task for Forget {
     }
 }
 
-/// Lets one try again whose login waits after many wrong passwords, or his number after many codes: anybody who types it can make
-/// it wait, and an administrator who knows it was not he ends the wait.
+/// Lets one try again who waits after many wrong passwords, or his number after many codes: anybody who types his login can make
+/// him wait, and an administrator who knows it was not he ends the wait.
 pub(crate) async fn unlock(tx: Tx, Path(account): Path<Id<Account>>) -> Result<()> {
     tx.require_everywhere(MANAGE_ACCOUNTS)?;
     let there = beside::standing(&tx, account).await?;
@@ -735,8 +779,8 @@ pub(crate) async fn unlock(tx: Tx, Path(account): Path<Id<Account>>) -> Result<(
         marks.extend(tx.context().keys.marks(&MARK, &normal(login)));
     }
     tx.execute(
-        "DELETE FROM roka_accounts.attempt WHERE login = ANY ($1)",
-        &[&marks],
+        "DELETE FROM roka_accounts.attempt WHERE account_id = $1 OR login = ANY ($2)",
+        &[&account, &marks],
     )
     .await?;
     tx.execute(

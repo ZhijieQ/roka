@@ -46,14 +46,14 @@ use crate::{
     error::Earlier,
     once::Kept,
     owing::{First, Owing},
-    rule::{Here, NO},
+    rule::{Here, NO, Somebody, YES},
     run::{Answered, Weighed},
 };
 
 /// What a statement is given, in the order of its `$1`, `$2`.
 pub(crate) type Asking<'a> = &'a [&'a (dyn ToSql + Sync)];
 
-pub use steps::{MADE, SAME};
+pub use steps::{Did, MADE, SAME};
 pub use together::Together;
 pub use unchecked::Unchecked;
 pub use write::Key;
@@ -142,8 +142,10 @@ pub(crate) struct Changes {
     by_right: HashMap<(&'static str, Uuid), ByRight>,
     /// Their fields the caller does not see whole.
     not_his: HashMap<(&'static str, Uuid), Vec<&'static str>>,
-    /// The steps done here of records that keep some apart ([`Resource::apart`]).
+    /// The steps done here of records that keep who did them.
     steps: Steps,
+    /// For which operation each was locked last, and the files it takes ([`crate::Operation::takes_files`]).
+    takes: HashMap<(&'static str, Uuid), Locked>,
     touched: AllTouched,
     /// A statement of one's own changed rows.
     changed: bool,
@@ -165,6 +167,9 @@ pub(crate) struct Changes {
     /// What was locked and has not been done with yet, while the system is made.
     open: Open,
 }
+
+/// The name of an operation, and the types of the files it takes.
+type Locked = (&'static str, Option<&'static [&'static str]>);
 
 impl Changes {
     /// Something was changed, or is with the commit.
@@ -369,6 +374,20 @@ impl Reader {
         Ok(())
     }
 
+    /// What was sent beside others may hear first that one of them went wrong: that one is asked before, so that it is what is told.
+    pub(crate) async fn went<T>(
+        &self,
+        sent: std::result::Result<T, roka_database::Error>,
+    ) -> Result<T> {
+        if let Err(error) = &sent
+            && error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION)
+            && locked(&self.0.first).is_none()
+        {
+            tokio::task::yield_now().await;
+        }
+        sent.map_err(|error| self.failed(error))
+    }
+
     /// The first that went wrong is what is told, whichever statement after it is asked.
     fn failed(&self, error: roka_database::Error) -> Error {
         self.0.broken.store(true, Ordering::Release);
@@ -401,7 +420,7 @@ impl Reader {
         // What has to be known before anything is done goes first, by itself.
         self.send(Batch::default(), None).await?;
         let sent = self.0.db.send(batch).await;
-        sent.map_err(|error| self.failed(error))
+        self.went(sent).await
     }
 
     /// Sends what only reads and one statement behind it, or one of the two, in one trip, and gives what each of them gave; with it, if it is
@@ -415,7 +434,7 @@ impl Reader {
                 None if reads.is_empty() => return Ok(Vec::new()),
                 None => self.0.db.send(reads).await,
             };
-            return sent.map_err(|error| self.failed(error));
+            return self.went(sent).await;
         };
         let mut before = Batch::default();
         once.lock(&mut before);
@@ -565,11 +584,6 @@ impl Reader {
     pub(crate) fn aside<T: Resource>(&self, rule: &Rule<T>, params: &mut Params) -> String {
         rule.said(self.here(), &its_own::<T>(), params)
     }
-    /// The same for a statement of Roka's own over a table of a kind, each column with this before it.
-    #[doc(hidden)]
-    pub fn says<T: Resource>(&self, rule: &Rule<T>, prefix: &str, params: &mut Params) -> Ruled {
-        Ruled(rule.said(self.here(), prefix, params))
-    }
     pub(crate) fn aside_in<T: Resource>(
         &self,
         turn: Option<&StandsFor>,
@@ -577,6 +591,54 @@ impl Reader {
         params: &mut Params,
     ) -> String {
         rule.said_in(turn, self.here(), &its_own::<T>(), params)
+    }
+    /// The same for a statement of Roka's own over a table of a kind, each column with this before it.
+    #[doc(hidden)]
+    pub fn says<T: Resource>(&self, rule: &Rule<T>, prefix: &str, params: &mut Params) -> Ruled {
+        Ruled(rule.said(self.here(), prefix, params))
+    }
+    /// A rule said for whom it falls to: whoever holds what it asks for by a role that names it. The administrator holds all, and is let by
+    /// every rule; to him it falls where nobody else may: the rule is asked once more, each right in it of all who are there ([`crate::Callers::nobody_holds`]).
+    #[doc(hidden)]
+    pub fn falls_to<T: Resource>(
+        &self,
+        rule: &Rule<T>,
+        prefix: &str,
+        params: &mut Params,
+    ) -> Result<Ruled> {
+        let caller = self.caller();
+        let Some(given) = caller.held.as_given() else {
+            return Ok(self.says(rule, prefix, params));
+        };
+        let given = Caller {
+            held: given,
+            ..caller.clone()
+        };
+        let here = Here {
+            caller: &given,
+            ..self.here()
+        };
+        let given = rule.said(here, prefix, params);
+        if given == YES || rule.is_open() {
+            return Ok(Ruled(given));
+        }
+        let all = rule.said(self.here(), prefix, params);
+        let callers = self.shared::<crate::CallersOf>()?;
+        let somebody = Somebody::of(&*callers.0, rule, prefix);
+        let somebody = rule.sql(&mut crate::Asked {
+            caller,
+            now: self.now(),
+            params,
+            prefix,
+            places: &self.context().places,
+            turn: None,
+            denied: false,
+            somebody: Some(&somebody),
+            unshared: false,
+        });
+        Ok(Ruled(format!(
+            "({given} OR ({all}) AND ({somebody}) IS NOT TRUE)"
+        )))
     }
 
     /// How far a permission goes for him, with that of those he stands in for.
@@ -660,9 +722,31 @@ impl Reader {
     /// From where on an answer tells what is new, where who asks did not say it: from now. Of one that is sent live it is what the first
     /// said, each time: from another moment each time it would never have anything to tell.
     pub fn from_the_first(&self, now: String) -> String {
-        match &self.0.action.from {
-            Some(from) => from.get_or_init(|| now).clone(),
+        match &self.0.action.live {
+            Some(live) => live.from.get_or_init(|| now).clone(),
             None => now,
+        }
+    }
+    /// Something has happened that cannot be told yet, and nothing will say when it can: an answer that is sent live is asked for
+    /// again soon.
+    pub fn is_not_all(&self) {
+        if let Some(live) = &self.0.action.live {
+            live.not_all.store(true, Ordering::Relaxed);
+        }
+    }
+    /// Whether the answer is sent live, and again whenever it has become another.
+    pub fn is_live(&self) -> bool {
+        self.0.action.live.is_some()
+    }
+    /// How far the answers before this one looked without finding anything for him, of one that is sent live.
+    pub fn passed(&self) -> Option<String> {
+        let live = self.0.action.live.as_ref()?;
+        locked(&live.passed).clone()
+    }
+    /// Up to here there is nothing for him. He is not told so: that something was there is not his to know.
+    pub fn passes(&self, to: String) {
+        if let Some(live) = &self.0.action.live {
+            *locked(&live.passed) = Some(to);
         }
     }
     pub fn watched(&self) -> BTreeSet<Topic> {
@@ -921,6 +1005,22 @@ impl Tx {
     /// The caller as the audit is to have him, of what is about no record this transaction locked.
     pub fn who_did_it(&self) -> Caller {
         self.caller().as_one(self.by_first_right().of).into_owned()
+    }
+
+    /// Which files are put to a record by the operation it was locked for ([`crate::Operation::takes_files`]); none where it was made here, or
+    /// locked by a rule alone: whatever the system takes. An operation that does not say so takes none.
+    #[doc(hidden)]
+    pub fn files_taken<T: Resource>(&self, id: Uuid) -> Result<Option<&'static [&'static str]>> {
+        let locked = self.changes().takes.get(&(T::TABLE, id)).copied();
+        match locked {
+            None => Ok(None),
+            Some((_, Some(types))) => Ok(Some(types)),
+            Some((name, None)) => Err(anyhow!(
+                "files are put to a {} by its operation {name}, which does not say that it takes any, so no page is told which: Operation::takes_files",
+                T::NAME
+            )
+            .into()),
+        }
     }
 
     /// Whether this transaction locked or made a record: it alone changes it, and what is kept beside it.

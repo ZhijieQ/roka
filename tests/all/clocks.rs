@@ -7,6 +7,8 @@
 use roka::prelude::*;
 use roka_testing::{TestApp, json};
 
+use crate::none_begins;
+
 /// Tells the caller until when he can pay, and how much.
 async fn tell(tx: Tx) -> Result<()> {
     let with =
@@ -16,8 +18,7 @@ async fn tell(tx: Tx) -> Result<()> {
 
 fn dues() -> App {
     App::new("dues", "0.1.0")
-        .words("en", &[("dues.soon", "Pay {sum} by {until}")])
-        .words("zh", &[("dues.soon", "{until} 以前付好 {sum}")])
+        .words(r#"{"dues.soon": {"en": "Pay {sum} by {until}", "zh": "{until} 以前付好 {sum}"}}"#)
         .notices_by_default("dues.soon", &["mail"])
         .module(
             Module::new("dues")
@@ -120,8 +121,11 @@ async fn the_days_one_looks_for_in_the_audit_are_by_the_clock_one_is_told_moment
 }
 
 #[tokio::test]
-#[should_panic(expected = "two modules say by which clock people are told moments")]
 async fn two_modules_that_say_it_do_not_start() {
     let another = Module::new("another").zone_by("SELECT 'UTC' WHERE $1::uuid IS NULL");
-    TestApp::start(dues().module(another), HERE).await;
+    none_begins([(
+        dues().module(another),
+        "two modules say by which clock people are told moments",
+    )])
+    .await;
 }

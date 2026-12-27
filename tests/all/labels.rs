@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use roka::prelude::*;
 use roka_testing::{Client, Live, TestApp};
+
+use crate::none_begins;
 use uuid::Uuid;
 
 const BRANCH: Place = Place::new("branch");
@@ -194,6 +196,7 @@ fn system() -> App {
                         Listing::<Errand>::new()
                             .filter(Errand::client)
                             .filter(Errand::helper)
+                            .group(Errand::client)
                             .filter_part(Stop::whom)
                             .exported("errands", 10_000),
                     )
@@ -318,6 +321,35 @@ async fn what_is_named_is_told_to_whom_sees_it_and_to_no_other() {
 }
 
 #[tokio::test]
+async fn a_group_is_called_what_it_is_by_and_nothing_to_whom_does_not_see_that() {
+    let town = Town::open().await;
+    let [nora, sam] = &town.clients;
+    town.app
+        .sql::<i32>(
+            "INSERT INTO through.errand SELECT gen_random_uuid(), branch, $1, helper, 'Bread', 1 FROM through.errand, generate_series(1, 2) RETURNING 1",
+            &[&nora.parse::<Uuid>().unwrap()],
+        )
+        .await;
+    let all = [("errands", None), ("clients", None)];
+    let all = town.with("all", &all).await;
+    let some = [("errands", None), ("clients", Some(town.north.as_str()))];
+    let some = town.with("some", &some).await;
+    let groups = async |by: &Client| -> Vec<(Value, Value)> {
+        let answer = by.get("/api/errands?group=client").await.ok();
+        let groups = answer["groups"].as_array().unwrap().iter();
+        let mut groups: Vec<_> = groups
+            .map(|one| (one["value"].clone(), one["total"].clone()))
+            .collect();
+        groups.sort_by_key(|(_, total)| total.as_i64());
+        groups
+    };
+    let noras = (json!({"id": nora, "label": "N1 Nora"}), json!(2));
+    let sams = (json!({"id": sam, "label": "S1 Sam"}), json!(1));
+    assert_eq!(groups(&all).await, [sams, noras.clone()]);
+    assert_eq!(groups(&some).await, [(Value::Null, json!(1)), noras]);
+}
+
+#[tokio::test]
 async fn nothing_is_found_by_what_is_not_seen() {
     let town = Town::open().await;
     let [nora, sam] = &town.clients;
@@ -341,15 +373,14 @@ async fn nothing_is_found_by_what_is_not_seen() {
         // Whether anybody is named at all is not told either.
         ("helper=".to_owned(), 0, 1),
         ("helper=!".to_owned(), 1, 0),
+        // Each has a client: those are found of whom he does not see him.
+        ("client=".to_owned(), 0, 1),
+        ("client=!".to_owned(), 1, 0),
     ] {
         assert_eq!(town.found(&all, &query).await, whole, "all by {query}");
         assert_eq!(town.found(&some, &query).await, part, "some by {query}");
     }
     assert_eq!(town.found(hal, &format!("helper={h}")).await, 1);
-    // It never holds nobody: that is no question.
-    all.get("/api/errands?client=")
-        .await
-        .refused(400, "query_invalid");
 }
 
 #[tokio::test]
@@ -542,7 +573,6 @@ async fn all_that_an_answer_names_is_asked_for_in_one_trip() {
 
 /// What is wrong is told before anybody asks.
 #[tokio::test]
-#[should_panic(expected = "Bare, which has no label")]
 async fn an_answer_that_names_what_has_no_label_does_not_start() {
     #[derive(Clone, Debug, Serialize, Schema, Record)]
     struct Bare {
@@ -570,5 +600,5 @@ async fn an_answer_that_names_what_has_no_label_does_not_start() {
                 .resource::<Bare>()
                 .routes([get("/api/bare", PUBLIC, none)]),
         );
-    TestApp::start(app, &[]).await;
+    none_begins([(app, "Bare, which has no label")]).await;
 }

@@ -8,6 +8,8 @@
 use roka::prelude::*;
 use roka_testing::{TestApp, json};
 
+use crate::none_begins;
+
 #[derive(Clone, Debug, Serialize, Schema, Record)]
 struct Consignment {
     id: Id<Consignment>,
@@ -158,7 +160,6 @@ impl Part for Spoken {
 }
 
 #[tokio::test]
-#[should_panic(expected = "through.label has personal fields")]
 async fn personal_fields_in_parts_of_a_record_about_nobody_do_not_start() {
     let app = App::new("numbered", "0.1.0")
         .migrations(migrations!("through"))
@@ -167,7 +168,7 @@ async fn personal_fields_in_parts_of_a_record_about_nobody_do_not_start() {
                 .resource::<Consignment>()
                 .part::<Spoken>(),
         );
-    TestApp::start(app, &[]).await;
+    none_begins([(app, "through.label has personal fields")]).await;
 }
 
 #[derive(Deserialize, Schema)]
@@ -743,54 +744,4 @@ async fn a_gapless_number_whose_transaction_is_cut_off_comes_again() {
     drop(db);
     assert_eq!(waits.await.unwrap(), json!(1));
     hangs.abort();
-}
-
-/// How many are numbered in a second by sixteen at once in one segment: with the commit, and at once.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement, run by hand"]
-#[allow(clippy::print_stdout, reason = "a measurement says what it measured")]
-async fn how_many_are_numbered_in_a_second() {
-    let app = TestApp::start(parcels(), &[]).await;
-    let who: Id<Account> = app.person("ann").await.account().await.parse().unwrap();
-    let (system, by) = (Caller::system("a test"), Action::new("owned.number"));
-    for way in ["skips", "with the commit", "at once"] {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut all = tokio::task::JoinSet::new();
-        for _ in 0..16 {
-            let (cx, system, by) = (app.context().clone(), system.clone(), by.clone());
-            all.spawn(async move {
-                let mut done = 0_u32;
-                while std::time::Instant::now() < until {
-                    let one = |tx: Tx| async move {
-                        let mut it = Owned {
-                            id: tx.new_id(),
-                            account_id: who,
-                            number: None,
-                        };
-                        match way {
-                            "skips" => {
-                                it.number =
-                                    Some(tx.sequence_number("through.parcel_number").await?);
-                                tx.insert(&it).await
-                            }
-                            "at once" => {
-                                it.number =
-                                    Some(tx.gapless_number_now("owned.number", "one").await?);
-                                tx.insert(&it).await
-                            }
-                            _ => {
-                                tx.insert(&it).await?;
-                                tx.gapless_number(it.id, Owned::number, "owned.number", "two")
-                            }
-                        }
-                    };
-                    cx.transaction(&system, &by, one).await.unwrap();
-                    done += 1;
-                }
-                done
-            });
-        }
-        let done: u32 = all.join_all().await.into_iter().sum();
-        println!("{way}: {} in a second", done / 5);
-    }
 }

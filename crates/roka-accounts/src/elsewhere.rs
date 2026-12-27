@@ -218,7 +218,7 @@ pub(crate) fn described(start: bool) -> serde_json::Value {
         )
     };
     serde_json::json!({
-        "operationId": id, "description": about, "tags": ["accounts"], "parameters": parameters,
+        "operationId": id, "description": about, "parameters": parameters,
         "responses": {"303": {"description": "To the next page; where it came to nothing with ?elsewhere=, which says why."}},
     })
 }
@@ -250,16 +250,12 @@ pub(crate) struct Ways {
 
 pub(crate) async fn ways(db: Reader) -> Result<Json<Ways>> {
     let accounts: Arc<Accounts> = db.shared()?;
-    #[cfg(feature = "passkeys")]
-    let passkeys = accounts.passkeys.is_some();
-    #[cfg(not(feature = "passkeys"))]
-    let passkeys = false;
     let elsewhere = accounts.elsewhere.iter().map(|one| Way {
         name: one.name.clone(),
         title: one.title.clone(),
     });
     Ok(Json(Ways {
-        passkeys,
+        passkeys: accounts.by_passkey(),
         elsewhere: elsewhere.collect(),
         register: accounts.settings.registration == Registration::Open,
         recover: accounts.deliver.is_some(),
@@ -367,8 +363,8 @@ impl Accounts {
         let open: Vec<&str> = self.elsewhere.iter().map(|one| one.by.issuer()).collect();
         let some: bool = tx
             .scalar(
-                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND password IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = $1) OR EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = $1 AND issuer = ANY ($2)) OR ($3 AND EXISTS (SELECT FROM roka_accounts.number WHERE account_id = $1 AND since IS NOT NULL))",
-                &[&me, &open, &self.texts.is_some()],
+                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND password IS NOT NULL) OR ($4 AND EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = $1)) OR EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = $1 AND issuer = ANY ($2)) OR ($3 AND EXISTS (SELECT FROM roka_accounts.number WHERE account_id = $1 AND since IS NOT NULL))",
+                &[&me, &open, &self.texts.is_some(), &self.by_passkey()],
             )
             .await?;
         check(some, "last_way_in")

@@ -8,6 +8,8 @@
 use roka::prelude::*;
 use roka_testing::{Answer, TestApp, json};
 
+use crate::none_begins;
+
 const HALL: Place = Place::new("hall");
 const VIEW: Permission = Permission::new("gadgets.view", "See the gadgets").in_places(&[HALL]);
 
@@ -96,6 +98,27 @@ async fn a_setting_nobody_can_set_is_told() {
     assert_eq!(came.ok(), json!(3));
 }
 
+const WARM_AFTER: Setting<Option<i64>> = Setting::new(
+    "gadgets.warm_after_days",
+    "Days until a gadget is put aside",
+    || None,
+)
+.least(1);
+
+/// What a hall had of its own would count for nothing.
+#[tokio::test]
+#[should_panic(
+    expected = "the setting gadgets.warm_after_days says when records are put aside, everywhere the same: .for_all()"
+)]
+async fn a_setting_of_when_records_are_put_aside_is_one_for_everything() {
+    let module = Module::new("told").setting(&WARM_AFTER).goes_warm(
+        shop::orders::Order::placed_at,
+        &WARM_AFTER,
+        owned,
+    );
+    TestApp::start(shop::app().module(module), &[]).await;
+}
+
 const MADE: &str = "gadgets.made";
 async fn tells(tx: Tx) -> Result<()> {
     tx.notify(tx.account()?, Notice::words(MADE, json!({})))
@@ -113,7 +136,11 @@ async fn a_notice_without_words_is_told_where_it_is_sent() {
     let app = TestApp::start(telling(), &[]).await;
     let came = app.person("ann").await.post("/api/told", json!({})).await;
     said(&came, "there is no text of gadgets.made in en: App::words");
-    let app = TestApp::start(telling().words("en", &[(MADE, "It is made")]), &[]).await;
+    let app = TestApp::start(
+        telling().words(r#"{"gadgets.made": {"en": "It is made"}}"#),
+        &[],
+    )
+    .await;
     let ann = app.person("ann").await;
     ann.post("/api/told", json!({})).await.ok();
     app.work().await;
@@ -122,14 +149,14 @@ async fn a_notice_without_words_is_told_where_it_is_sent() {
 }
 
 #[tokio::test]
-#[should_panic(
-    expected = "notices of gadgets.made have a text in one language and none in zh: App::words"
-)]
 async fn a_notice_with_words_in_one_language_only_does_not_start() {
     let app = telling()
-        .words("en", &[(MADE, "It is made")])
-        .words("zh", &[("gadgets.other", "别的")]);
-    TestApp::start(app, &[]).await;
+        .words(r#"{"gadgets.made": {"en": "It is made"}, "gadgets.other": {"zh": "别的"}}"#);
+    none_begins([(
+        app,
+        "notices of gadgets.made have a text in one language and none in zh: App::words",
+    )])
+    .await;
 }
 
 #[tokio::test]
@@ -465,13 +492,16 @@ async fn a_change_of_nothing_there_is_is_told() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "what is sent live takes a Reader")]
 async fn a_visit_is_not_sent_live() {
     async fn looks(_: Visit) -> Result<()> {
         Ok(())
     }
     let route = get("/api/looks", SIGNED_IN, looks).live();
-    TestApp::start(with(Module::new("told").routes([route])), &[]).await;
+    none_begins([(
+        with(Module::new("told").routes([route])),
+        "what is sent live takes a Reader",
+    )])
+    .await;
 }
 
 /// A gadget is free again, and the others are not. One by the name of its hall closes that, of which it says nothing.
@@ -571,4 +601,53 @@ async fn a_deadline_says_what_it_changes_besides() {
         assert_eq!(free, [wrong.is_none()], "{told}");
         assert!(told.contains(wrong.unwrap_or_default()), "{told}");
     }
+}
+
+const GREET: roka::Command = roka::Command {
+    usage: "greet <whom>",
+    about: "says hello",
+    run: |_, _| Box::pin(async { Ok(()) }),
+};
+const SERVE_TOO: roka::Command = roka::Command {
+    usage: "serve twice",
+    ..GREET
+};
+const AT: EnvSetting = EnvSetting::new("GADGETS_AT", "Where they are").optional();
+
+#[tokio::test]
+async fn what_two_modules_both_bring_does_not_start() {
+    let two = |needs: fn(App) -> App| {
+        App::new("two", "0.1.0")
+            .module(Module::new("one").with_app(needs))
+            .module(Module::new("other").with_app(needs))
+    };
+    none_begins([
+        (
+            two(|app| app.command(GREET)),
+            "two commands are called greet",
+        ),
+        (
+            App::new("own", "0.1.0").command(SERVE_TOO),
+            "two commands are called serve",
+        ),
+        (
+            two(|app| app.setting(AT)),
+            "two parts of the system bring the setting GADGETS_AT",
+        ),
+        (
+            two(|app| app.words(r#"{"gadgets.made": {"en": "It is made"}}"#)),
+            "two parts of the system say gadgets.made in en",
+        ),
+    ])
+    .await;
+}
+
+#[test]
+fn a_file_of_a_migration_the_program_was_built_without_is_missed_from_any_folder() {
+    let built = migrations!("through");
+    assert_eq!(built.folder, Some("tests/through"));
+    assert_eq!(built.missed(), Vec::<String>::new());
+    let mut without = built;
+    without.set.files = &built.set.files[1..];
+    assert_eq!(without.missed().len(), 1, "{:?}", without.missed());
 }

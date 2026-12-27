@@ -38,13 +38,14 @@ impl Happening for SetRight {
 }
 
 /// One whose logins may be put right by who asks: whoever would get into it by the new one holds no more than he does.
-async fn opened(tx: &Tx, account: Id<Account>) -> Result<AccountSeen> {
+/// `of`: whose it can be.
+async fn opened(tx: &Tx, account: Id<Account>, of: &[Kind]) -> Result<AccountSeen> {
     tx.require_everywhere(MANAGE_ACCOUNTS)?;
     alone(tx, account).await?;
     let Json(seen) = standing(tx, account).await?;
     not_above(tx, account).await?;
     check(
-        seen.state == State::Active && seen.kind == Kind::Person,
+        seen.state == State::Active && of.contains(&seen.kind),
         "account_shut",
     )?;
     tx.about("account", account);
@@ -73,7 +74,7 @@ pub(crate) async fn username(
     Path(account): Path<Id<Account>>,
     Json(input): Json<Username>,
 ) -> Result<Json<AccountSeen>> {
-    let seen = opened(&tx, account).await?;
+    let seen = opened(&tx, account, &[Kind::Person, Kind::Guest]).await?;
     let username = username_of(&tx, &input.username).await?;
     if seen.username.as_ref() == Some(&username) {
         return Ok(Json(seen));
@@ -85,7 +86,10 @@ pub(crate) async fn username(
     .await
     .if_exists("login_taken")
     .at_field("username")?;
-    tell(&tx, account, LoginKind::Username).await?;
+    // A guest is told of nothing: whoever changed it tells him.
+    if seen.kind == Kind::Person {
+        tell(&tx, account, LoginKind::Username).await?;
+    }
     standing(&tx, account).await
 }
 
@@ -96,7 +100,7 @@ pub(crate) async fn email(
     Path(account): Path<Id<Account>>,
     Json(input): Json<Address>,
 ) -> Result<Json<AccountSeen>> {
-    let seen = opened(&tx, account).await?;
+    let seen = opened(&tx, account, &[Kind::Person]).await?;
     let accounts: Arc<Accounts> = tx.shared()?;
     let address = normal(&input.email);
     let same = seen.email.as_ref() == Some(&address);
@@ -153,7 +157,7 @@ pub(crate) async fn number(
     Path(account): Path<Id<Account>>,
     Json(input): Json<Number>,
 ) -> Result<Json<AccountSeen>> {
-    let seen = opened(&tx, account).await?;
+    let seen = opened(&tx, account, &[Kind::Person]).await?;
     let accounts: Arc<Accounts> = tx.shared()?;
     let number = accounts.reached(&input.number)?;
     if seen.number.as_ref() == Some(&number) {

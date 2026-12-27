@@ -373,6 +373,11 @@ impl Error {
         })
     }
 
+    /// The disk of the database is full.
+    pub fn is_out_of_room(&self) -> bool {
+        self.sql_state() == Some(&SqlState::DISK_FULL)
+    }
+
     /// Somebody else held on to what was to be changed for longer than is waited: done again in a moment it may go well.
     pub fn is_held_up(&self) -> bool {
         self.sql_state() == Some(&SqlState::LOCK_NOT_AVAILABLE)

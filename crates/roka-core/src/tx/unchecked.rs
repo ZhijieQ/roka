@@ -128,6 +128,10 @@ impl Unchecked<'_, Tx> {
     pub async fn execute(&self, sql: &str, with: Asking<'_>) -> Result<u64> {
         self.db.execute_of(sql, with).await
     }
+    /// The same, that changes what is old too, which nothing else does: only for what is personal of somebody who goes.
+    pub async fn execute_on_both_sides(&self, sql: &str, with: Asking<'_>) -> Result<u64> {
+        self.db.execute_on_both_sides(sql, with).await
+    }
     /// Statements that are sent with the commit, as [`Tx::with_commit`].
     pub fn with_commit(&self, add: impl FnOnce(&mut Batch)) {
         add(&mut self.db.changes().last);

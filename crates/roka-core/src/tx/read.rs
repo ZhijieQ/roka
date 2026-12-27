@@ -188,8 +188,8 @@ impl Reader {
             .collect::<Result<_, _>>()?)
     }
 
-    /// Which of these that are gone he would have seen, as they were: `{"id": "…", "status": "paid", "store_id": "…"}`. The rule is
-    /// asked of rows made of them, where what is missing is empty.
+    /// Which of these he would have seen as they were: `{"id": "…", "status": "paid", "store_id": "…"}`. The rule is asked of rows made of
+    /// them, where what is missing is as it is now, and empty of one that is gone.
     pub async fn would_have_seen<T: Resource>(&self, mut were: Vec<Json>) -> Result<Vec<Uuid>> {
         self.known::<T>()?;
         // A field of several columns (an amount and its currency) is not one of the row: it is left out, as if it were empty.
@@ -203,7 +203,8 @@ impl Reader {
         let at = params.add(Json::Array(were));
         let visible = self.rule_at(&T::visible(), "gone.", &mut params);
         let sql = format!(
-            "SELECT id FROM jsonb_populate_recordset(NULL::{}, {at}::jsonb) AS gone WHERE {visible}",
+            "SELECT gone.id FROM jsonb_array_elements({at}::jsonb) AS was LEFT JOIN {} AS now ON now.id = (was->>'id')::uuid
+             CROSS JOIN LATERAL jsonb_populate_record(now, was) AS gone WHERE {visible}",
             T::TABLE
         );
         let rows = self

@@ -4,9 +4,7 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use roka_core::{
-    Account, Context, Grant, Held, Id, Over, Reader, Record, Result, RoleNow, Schema, check,
-};
+use roka_core::{Account, Grant, Held, Id, Over, Reader, Record, Result, RoleNow, Schema, check};
 use roka_web::{Json, Query};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -102,21 +100,5 @@ impl Permissions {
         }
         let places = Arc::new(self.places.read_in(db).await?);
         Ok(held_with(&roles, places, rows, Shared::new()))
-    }
-
-    /// What is over goes with the audit of that time ([`Permissions::held_then`] then knows nothing of it): some at a time.
-    pub async fn forget_before(cx: &Context, before: Timestamp) -> Result<()> {
-        let db = cx.write.get().await?;
-        for sql in [
-            "DELETE FROM roka_permissions.grant WHERE id IN (SELECT id FROM roka_permissions.grant WHERE least(ended_at, until) < $1 LIMIT 1000)",
-            "DELETE FROM roka_permissions.pause WHERE id IN (SELECT id FROM roka_permissions.pause WHERE least(ended_at, until) < $1 LIMIT 1000)",
-            "DELETE FROM roka_permissions.stand_in WHERE id IN (SELECT id FROM roka_permissions.stand_in WHERE least(ended_at, until) < $1 LIMIT 1000)",
-            "DELETE FROM roka_accounts.shut WHERE (account_id, begun_at) IN (SELECT account_id, begun_at FROM roka_accounts.shut WHERE ended_at < $1 LIMIT 1000)",
-            // What was in a role stays till what came after it is as old.
-            "DELETE FROM roka_permissions.role_was WHERE (name, since) IN (SELECT w.name, w.since FROM roka_permissions.role_was w WHERE EXISTS (SELECT FROM roka_permissions.role_was later WHERE later.name = w.name AND later.since > w.since AND later.since < $1) LIMIT 1000)",
-        ] {
-            while db.execute(sql, &[&before]).await? > 0 {}
-        }
-        Ok(())
     }
 }

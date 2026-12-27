@@ -1,17 +1,17 @@
 use std::{
     sync::{
-        Arc, LazyLock, Mutex, PoisonError,
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use anyhow::Context;
 use redis::{
-    Client, FromRedisValue, Script, ScriptInvocation,
-    aio::{ConnectionManager, ConnectionManagerConfig},
+    AsyncConnectionConfig, Client, FromRedisValue, RedisResult, Script, ScriptInvocation,
+    aio::MultiplexedConnection,
 };
 use serde::{Serialize, de::DeserializeOwned};
+use tokio::{sync::Notify, task::JoinSet, time::timeout};
 use uuid::Uuid;
 
 /// A service that keeps values for every program, and speaks as Redis does: Redis, Valkey and others. It is asked within a
@@ -20,21 +20,31 @@ use uuid::Uuid;
 pub struct Shared(Option<Arc<Service>>);
 
 struct Service {
-    connection: ConnectionManager,
+    line: Arc<Line>,
     /// Before every key: whose they are, so that systems on one service do not meet.
     whose: String,
-    /// Until when it is left alone after it did not answer.
-    away: Mutex<Option<Instant>>,
+    /// Connects, and connects anew; it ends with the service.
+    _connects: JoinSet<()>,
+}
+
+/// The connection, while there is one. Who asks never makes it: it is made beside the requests.
+#[derive(Default)]
+struct Line {
+    open: Mutex<Option<MultiplexedConnection>>,
+    broken: Notify,
 }
 
 const WITHIN: Duration = Duration::from_millis(100);
+/// How long one attempt to connect may take: nobody but the start of the program waits for it.
+const CONNECTS: Duration = Duration::from_secs(1);
 const AWAY: Duration = Duration::from_secs(1);
 
 impl Shared {
     /// At an address such as `redis://:password@cache:6379/0`, with TLS `rediss://`; none: there is none. Each deployment has one,
-    /// or a numbered database in it, to itself. It need not be there yet.
+    /// or a numbered database in it, to itself. It need not be there yet: it is tried once, for a second at most, and then again
+    /// and again beside the requests.
     /// `whose` comes before every key: the systems that share a service each have their own (the name of the database does).
-    pub fn open(url: Option<&str>, whose: &str) -> anyhow::Result<Self> {
+    pub async fn open(url: Option<&str>, whose: &str) -> anyhow::Result<Self> {
         let Some(url) = url else {
             return Ok(Self::default());
         };
@@ -43,41 +53,67 @@ impl Shared {
         // The address holds a password: the error must not show it.
         let client = Client::open(url)
             .map_err(|_| anyhow::anyhow!("cache: not an address such as redis://cache:6379"))?;
-        let config = ConnectionManagerConfig::new()
-            .set_number_of_retries(1)
-            .set_connection_timeout(Some(WITHIN))
-            .set_response_timeout(Some(WITHIN));
-        let connection =
-            ConnectionManager::new_lazy_with_config(client, config).context("cache")?;
+        let line = Arc::new(Line::default());
+        let there = line.connect(&client).await;
+        let mut connects = JoinSet::new();
+        connects.spawn(line.clone().stay_connected(client, there));
         Ok(Self(Some(Arc::new(Service {
-            connection,
+            line,
             whose: whose.to_owned(),
-            away: Mutex::default(),
+            _connects: connects,
         }))))
+    }
+}
+
+fn silent(error: &dyn std::fmt::Display) {
+    tracing::warn!(%error, "the cache beside the programs does not answer");
+}
+
+impl Line {
+    fn open(&self) -> MutexGuard<'_, Option<MultiplexedConnection>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn connect(&self, client: &Client) -> RedisResult<()> {
+        let config = AsyncConnectionConfig::new()
+            .set_connection_timeout(Some(CONNECTS))
+            .set_response_timeout(Some(WITHIN));
+        let made = client.get_multiplexed_async_connection_with_config(&config);
+        let made = made.await?;
+        *self.open() = Some(made);
+        Ok(())
+    }
+
+    /// Says once that it is not there, however often it is tried.
+    async fn stay_connected(self: Arc<Self>, client: Client, first: RedisResult<()>) {
+        if let Err(error) = &first {
+            silent(error);
+        }
+        let mut there = first.is_ok();
+        loop {
+            if there {
+                self.broken.notified().await;
+            }
+            tokio::time::sleep(AWAY).await;
+            there = self.connect(&client).await.is_ok();
+        }
     }
 }
 
 impl Service {
     /// What it answers; none when it does not.
     async fn ask<T: FromRedisValue>(&self, what: &ScriptInvocation<'_>) -> Option<T> {
-        let away = || self.away.lock().unwrap_or_else(PoisonError::into_inner);
-        if away().is_some_and(|until| Instant::now() < until) {
-            return None;
+        let mut connection = self.line.open().clone()?;
+        let error = match timeout(WITHIN, what.invoke_async(&mut connection)).await {
+            Ok(Ok(answer)) => return Some(answer),
+            Ok(Err(error)) => error.to_string(),
+            Err(late) => late.to_string(),
+        };
+        if self.line.open().take().is_some() {
+            silent(&error);
+            self.line.broken.notify_one();
         }
-        let mut connection = self.connection.clone();
-        match what.invoke_async(&mut connection).await {
-            Ok(answer) => {
-                *away() = None;
-                Some(answer)
-            }
-            Err(error) => {
-                let before = away().replace(Instant::now() + AWAY);
-                if before.is_none() {
-                    tracing::warn!(%error, "the cache beside the programs does not answer");
-                }
-                None
-            }
-        }
+        None
     }
 }
 
@@ -227,5 +263,75 @@ impl<V> Far<V> {
             self.owed.store(true, Ordering::SeqCst);
         }
         begun.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test stops where it is wrong")]
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::{TcpListener, TcpStream},
+    };
+
+    use super::*;
+
+    async fn there() -> (TcpListener, String) {
+        let there = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}", there.local_addr().unwrap());
+        (there, url)
+    }
+
+    /// It answers every question of a connection until it is told to end, as the service does what a connection begins with.
+    async fn answers(there: &TcpListener) -> TcpStream {
+        let (mut one, _) = there.accept().await.unwrap();
+        let mut asked = [0; 1024];
+        let read = one.read(&mut asked).await.unwrap();
+        let asked = String::from_utf8_lossy(&asked[..read]);
+        let commands = asked.lines().filter(|line| line.starts_with('*')).count();
+        one.write_all("+OK\r\n".repeat(commands).as_bytes())
+            .await
+            .unwrap();
+        one
+    }
+
+    #[tokio::test]
+    async fn who_asks_never_connects_it_is_done_beside_him_late_and_after_a_break_too() {
+        let (there, url) = there().await;
+        // It closes on whoever comes first: not up yet.
+        let (shared, ()) = tokio::join!(Shared::open(Some(&url), "test"), async {
+            drop(there.accept().await.unwrap());
+        });
+        let far = Far::<u32>::new(&shared.unwrap(), "test", LOADS).unwrap();
+        assert!(matches!(far.find("one").await, Found::Away));
+        let first = answers(&there).await;
+        while far.service.line.open().is_none() {
+            tokio::task::yield_now().await;
+        }
+        drop(first);
+        assert!(matches!(far.find("one").await, Found::Away));
+        answers(&there).await;
+    }
+
+    #[tokio::test]
+    async fn one_that_has_become_slow_is_waited_for_a_tenth_of_a_second_in_all() {
+        let (there, url) = there().await;
+        let (shared, mut one) = tokio::join!(Shared::open(Some(&url), "test"), answers(&there));
+        let far = Far::<u32>::new(&shared.unwrap(), "test", LOADS).unwrap();
+        tokio::time::pause();
+        // Each answer is in time, but it has not the script yet, which takes two more.
+        tokio::spawn(async move {
+            while one.read(&mut [0; 1024]).await.is_ok_and(|read| read > 0) {
+                tokio::time::sleep(WITHIN * 4 / 5).await;
+                one.write_all(b"-NOSCRIPT not yet\r\n").await.unwrap();
+            }
+        });
+        let begun = tokio::time::Instant::now();
+        assert!(matches!(far.find("one").await, Found::Away));
+        let waited = begun.elapsed();
+        assert!(waited <= WITHIN + Duration::from_millis(5), "{waited:?}");
+        // Left alone from then on, until it is connected anew.
+        assert!(matches!(far.find("one").await, Found::Away));
+        assert_eq!(begun.elapsed(), waited);
     }
 }

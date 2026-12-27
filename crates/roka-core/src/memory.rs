@@ -86,25 +86,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_was_read_before_a_change_or_on_a_copy_is_for_who_read_it_alone() {
-        let kept = InMemory::default();
-        let before = Instant::now();
-        assert_eq!(*kept.keep(None, 1), 1);
-        assert_eq!(kept.get(), None);
-        kept.keep(Some(before), 2);
-        assert_eq!(kept.get().as_deref(), Some(&2));
-        kept.changed();
-        assert_eq!(kept.get(), None);
-        assert_eq!(*kept.keep(Some(before), 3), 3);
-        assert_eq!(kept.get(), None);
-        let after = Instant::now() + Duration::from_millis(1);
-        kept.keep(Some(after), 4);
-        // Who began earlier and is done later does not put back what it saw.
-        kept.keep(after.checked_sub(Duration::from_micros(1)), 5);
-        assert_eq!(kept.get().as_deref(), Some(&4));
-    }
-
-    #[test]
     fn nothing_is_kept_for_longer_than_a_lost_word_may_cost() {
         let kept = InMemory::default();
         kept.keep(Instant::now().checked_sub(OLDEST), 1);

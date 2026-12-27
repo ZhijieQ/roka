@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use axum::{
     body::to_bytes,
     extract::{FromRequestParts, RawPathParams, Request},
-    http::{HeaderMap, HeaderValue, Method, header, request::Parts},
+    http::{HeaderMap, HeaderValue, Method, Version, header, request::Parts},
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
@@ -241,7 +241,15 @@ impl Endpoint {
             });
             if self.options.live && live::wants(&incoming.headers) {
                 for_all = false;
-                return live::stream(self.clone(), server.clone(), incoming, origin, &caller);
+                let mut sent =
+                    live::stream(self.clone(), server.clone(), incoming, origin, &caller)?;
+                // It ends when its page goes. A browser that takes the connection for one to be used again keeps it for five seconds
+                // more, and has only six for all it asks here; over HTTP/2 there is one for everything, which goes on.
+                if parts.version <= Version::HTTP_11 {
+                    let close = HeaderValue::from_static("close");
+                    sent.headers_mut().insert(header::CONNECTION, close);
+                }
+                return Ok(sent);
             }
             let visit = Visit::new(coming.as_ref(), server.cx.clone(), caller, action);
             Ok(self.call(visit, incoming, once).await?.into_response())
@@ -285,6 +293,7 @@ impl Endpoint {
             reads: self.reads(),
             before_second_factor: self.options.before_second_factor,
             while_looking: self.options.while_looking,
+            for_guests: self.options.for_guests,
             confirmed: self.options.confirmed,
             assistants: tool,
             everywhere: self.everywhere,

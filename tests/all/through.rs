@@ -8,6 +8,8 @@
 use roka::prelude::*;
 use roka_testing::{TestApp, json};
 
+use crate::none_begins_with_a_database;
+
 const DEPOT: Place = Place::new("depot");
 const HANDLE: Permission =
     Permission::new("parcels.handle", "Handle the parcels of a depot").in_places(&[DEPOT]);
@@ -87,14 +89,6 @@ impl Resource for Back {
     }
 }
 
-#[test]
-fn a_rule_that_comes_back_to_itself_lets_nobody_and_says_the_way() {
-    assert_eq!(
-        Forth::visible().broken(),
-        Some("a rule comes back to itself through another kind: back → forth → back")
-    );
-}
-
 /// Seen through the hops that point at it, only those that are seen along the very same column: its own rule within its own.
 #[derive(Clone, Debug, Serialize, Schema, Record)]
 struct Narrow {
@@ -125,14 +119,6 @@ impl Resource for Hop {
     }
 }
 
-#[test]
-fn a_narrower_that_comes_back_to_its_own_kind_is_caught_too() {
-    assert_eq!(
-        Narrow::visible().broken(),
-        Some("a rule comes back to itself through another kind: narrow → narrow")
-    );
-}
-
 /// A parcel seen along its consignment, only where the consignment is seen through such parcels: its rule comes back to itself.
 /// Not a kind of any module, so the program starts; an action asks it.
 #[derive(Clone, Debug, Serialize, Schema, Record)]
@@ -156,14 +142,23 @@ async fn by_a_broken_rule(db: Reader, Path(id): Path<Id<Consignment>>) -> Result
 }
 
 #[tokio::test]
-#[should_panic(
-    expected = "rules that cannot be made: a rule comes back to itself through another kind: back → forth → back; a rule comes back to itself through another kind: forth → back → forth"
-)]
 async fn a_rule_that_comes_back_to_itself_does_not_start() {
-    let app = App::new("through", "0.1.0")
-        .migrations(migrations!("through"))
-        .module(Module::new("loop").resource::<Forth>().resource::<Back>());
-    TestApp::start(app, &[]).await;
+    let with = |module: Module| {
+        App::new("through", "0.1.0")
+            .migrations(migrations!("through"))
+            .module(module)
+    };
+    none_begins_with_a_database([
+        (
+            with(Module::new("loop").resource::<Forth>().resource::<Back>()),
+            "rules that cannot be made: a rule comes back to itself through another kind: back → forth → back; a rule comes back to itself through another kind: forth → back → forth",
+        ),
+        (
+            with(Module::new("loop").place(DEPOT).role(HANDLER).resource::<Narrow>()),
+            "a rule comes back to itself through another kind: narrow → narrow",
+        ),
+    ])
+    .await;
 }
 
 #[derive(Clone, Debug, Serialize, Schema, Record)]

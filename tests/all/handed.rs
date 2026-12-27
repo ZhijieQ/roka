@@ -397,12 +397,11 @@ async fn each_share_taken_back_has_a_line_of_its_own_and_one_never_given_has_non
 /// Whom he is invited for the letter says, and what the system is called, in the words the system has for it.
 #[tokio::test]
 async fn an_invitation_says_for_whom_and_into_what() {
-    const OURS: &str = "<html><title>{subject}</title><body><h1>{system}</h1>{body}</body></html>";
-    const WORDS: &[(&str, &str)] = &[
-        ("roka.system", "Parcels & Porto"),
-        ("roka.letter.html", OURS),
-    ];
-    let named = parcels().words("en", WORDS);
+    const WORDS: &str = r#"{
+        "roka.system": {"en": "Parcels & Porto"},
+        "roka.letter.html": {"en": "<html><title>{subject}</title><body><h1>{system}</h1>{body}</body></html>"}
+    }"#;
+    let named = parcels().words(WORDS);
     let app = TestApp::start(named, &[("APP_REGISTRATION", "invited")]).await;
     let ann = app.person("ann").await;
     let yan = json!({"email": "yan@example.com", "on_behalf_of": "Lamps & Co"});
@@ -432,8 +431,8 @@ async fn a_text_that_is_not_written_right_is_said_at_the_start() {
             "the case other",
         ),
     ] {
-        let words: &'static [(&str, &str)] = Box::leak(Box::new([(key, text)]));
-        let begun = roka::Program::described(parcels().words("en", words)).await;
+        let words = json!({key: {"en": text}}).to_string();
+        let begun = roka::Program::described(parcels().words(words.leak())).await;
         let no = begun.err().unwrap().to_string();
         assert!(no.contains(key) && no.contains(why), "{no}");
     }
@@ -735,4 +734,27 @@ async fn a_role_out_of_use_does_not_make_what_he_gives_last_longer() {
         (403, &json!("longer_than_his"))
     );
     bob.post("/api/grants", give(&anns, Some(&soon))).await.ok();
+}
+
+/// A page has a word of its own for a role of the program, until somebody here calls it otherwise.
+#[tokio::test]
+async fn a_role_that_is_called_otherwise_here_says_so() {
+    let app = shop().await;
+    let admin = app.admin().await;
+    let seen = async |name: &str| {
+        let roles = admin.get("/api/roles").await.ok();
+        let mut all = roles.as_array().unwrap().iter();
+        all.find(|r| r["name"] == name).unwrap().clone()
+    };
+    let is = seen("store_manager").await;
+    assert_eq!(is["renamed"], json!(false));
+    let one = |title: &Value| json!({"title": title, "permissions": is["permissions"], "disabled": false});
+    let put = |title: Value| admin.put("/api/roles/store_manager", one(&title));
+    put(json!("Shopkeeper")).await.ok();
+    assert_eq!(seen("store_manager").await["renamed"], json!(true));
+    put(is["title"].clone()).await.ok();
+    assert_eq!(seen("store_manager").await["renamed"], json!(false));
+    let new = json!({"name": "helper", "title": "Helper", "permissions": is["permissions"]});
+    let made = admin.post("/api/roles", new).await.ok();
+    assert_eq!(made["renamed"], json!(true));
 }

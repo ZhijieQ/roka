@@ -21,12 +21,10 @@ unused_dependencies = "allow"
 [dependencies]
 aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
 aws-lc-sys = { version = "0.48", default-features = false, features = ["prebuilt-nasm"] }
-backon = { version = "1", default-features = false, features = ["std"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 crc32fast = { version = "1" }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 event-listener = { version = "5" }
-fastrand = { version = "2" }
 form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", features = ["sink"] }
 futures-io = { version = "0.3" }
@@ -65,12 +63,10 @@ zeroize = { version = "1", features = ["derive"] }
 [build-dependencies]
 aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
 aws-lc-sys = { version = "0.48", default-features = false, features = ["prebuilt-nasm"] }
-backon = { version = "1", default-features = false, features = ["std"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 crc32fast = { version = "1" }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 event-listener = { version = "5" }
-fastrand = { version = "2" }
 form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", features = ["sink"] }
 futures-io = { version = "0.3" }

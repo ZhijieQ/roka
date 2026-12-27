@@ -20,6 +20,8 @@ use roka::{
 };
 use roka_testing::{TestApp, json};
 
+use crate::none_begins;
+
 const DESK_KEY: EnvSetting = EnvSetting::new("APP_TEST_DESK_KEY", "What the desk knows us by")
     .secret()
     .optional();
@@ -83,9 +85,8 @@ fn app(desk: &Arc<Desk>) -> App {
 }
 
 #[tokio::test]
-#[should_panic(expected = "no key for the desk")]
 async fn what_cannot_be_made_does_not_start() {
-    TestApp::start(app(&Arc::default()), &[]).await;
+    none_begins([(app(&Arc::default()), "no key for the desk")]).await;
 }
 
 #[tokio::test]

@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 
 use anyhow::anyhow;
-use jiff::Timestamp;
 use roka_database::{Batch, Got, Param};
 use serde_json::{Map, Value as Json};
 use tokio_postgres::{
@@ -22,6 +21,7 @@ use crate::{
     record::{BytesMut, IsNull},
     rule::Here,
     told::whys,
+    warm::{is_old, record_is_old},
     which::Sight,
 };
 
@@ -54,7 +54,7 @@ impl Reader {
     /// The types of the columns of a table, in the order of the fields of its rows.
     pub(super) async fn types<R: Record>(&self, table: &str) -> Result<Vec<Type>> {
         let types = self.0.db.types(&insertion::<R>(table, 1)).await;
-        types.map_err(|e| self.failed(e))
+        self.went(types).await
     }
 
     /// Why a rule does not let him, over a record he sees.
@@ -87,10 +87,15 @@ impl Tx {
         which: Which<T>,
         sight: Sight,
     ) -> Result<Vec<T>> {
-        let columns =
-            |params: &mut Params| Ok(select::<T>(self, params, false, sight == Sight::Whole));
+        let columns = |params: &mut Params| {
+            let all = select::<T>(self, params, false, sight == Sight::Whole);
+            Ok(self.with_old::<T>(all))
+        };
         let rows = self.kept(&which, sight, "FOR SHARE", columns).await?;
         all_there(rows.len(), which.named())?;
+        for row in &rows {
+            self.not_old(row)?;
+        }
         self.nothing_first(T::NAME, ids_of(&rows)?).await?;
         Ok(rows.iter().map(T::read).collect::<Result<_, _>>()?)
     }
@@ -174,6 +179,22 @@ impl Tx {
             .collect()
     }
 
+    /// Beside its columns whether a row is one that was put aside, where some of its kind are.
+    fn with_old<T: Resource>(&self, columns: String) -> String {
+        match self.context().kinds.may_be_old(T::TABLE) {
+            true => format!("{columns}, {} AS \"is old\"", is_old(T::TABLE)),
+            false => columns,
+        }
+    }
+    /// What is old is only looked at.
+    fn not_old(&self, row: &Row) -> Result<()> {
+        let told = row.columns().iter().any(|column| column.name() == "is old");
+        if told && row.try_get("is old")? {
+            return Err(record_is_old().into());
+        }
+        Ok(())
+    }
+
     /// While it is made: an operation with a name is among those of its kind, or no page would ever hear that it can be done.
     fn is_told<T: Resource>(&self, operation: &Operation<T>) -> Result<()> {
         let name = operation.name;
@@ -192,7 +213,23 @@ impl Tx {
     /// Whoever waits for a row goes on with the row as it is by then, but a statement sees all other rows as they were when it
     /// began, before the wait. So what is asked of other rows too (its parts, a record it points to) is asked by a second
     /// statement, once the rows are kept: in the same trip where they were named by their ids.
+    ///
+    /// Of those named by their ids one may have been put aside while it was waited for: then it is found there in a second look.
     async fn kept<T: Resource>(
+        &self,
+        which: &Which<T>,
+        sight: Sight,
+        lock: &str,
+        columns: impl Fn(&mut Params) -> Result<String>,
+    ) -> Result<Vec<Row>> {
+        let rows = self.kept_once(which, sight, lock, &columns).await?;
+        let named = which.named().unwrap_or_default();
+        if rows.len() < named && self.context().kinds.may_be_old(T::TABLE) {
+            return self.kept_once(which, sight, lock, &columns).await;
+        }
+        Ok(rows)
+    }
+    async fn kept_once<T: Resource>(
         &self,
         which: &Which<T>,
         sight: Sight,
@@ -275,7 +312,8 @@ impl Tx {
         sight: Sight,
         params: &mut Params,
     ) -> Result<String> {
-        self.asked_at(operation, sight, &its_own::<T>(), params)
+        let asked = self.asked_at(operation, sight, &its_own::<T>(), params)?;
+        Ok(self.with_old::<T>(asked))
     }
     /// The same of a row that has something else before its columns.
     fn asked_at<T: Resource>(
@@ -432,6 +470,7 @@ impl Tx {
         if !weighed.may {
             return Err(self.lacking(&operation.who).into());
         }
+        self.not_old(row)?;
         if !weighed.not_for_him.is_empty() {
             return Err(not_his_fields(weighed.not_for_him));
         }
@@ -467,7 +506,7 @@ impl Tx {
                 return Err(Refusal::because(operation.status_of(&no.0.code), no).into());
             }
         }
-        self.does_step::<T>(id, operation.name)?;
+        self.does_step::<T>(id, operation)?;
         let mut not_his = Vec::new();
         for rule in T::fields_seen().into_iter().filter(|_| sight == Sight::His) {
             if !holds(format!("may {}", rule.name()))? {
@@ -479,6 +518,10 @@ impl Tx {
         changes.before.insert((T::TABLE, id), before);
         self.opened(&it, id, operation.who.asks(), &mut changes);
         changes.not_his.insert((T::TABLE, id), not_his);
+        if !operation.name.is_empty() {
+            let takes = (operation.name, operation.files);
+            changes.takes.insert((T::TABLE, id), takes);
+        }
         // One that asks for no right says of nobody by whose it is done.
         if !operation.who.is_open() {
             let right = weighed.by.by(weighed.of);
@@ -561,8 +604,21 @@ impl Tx {
         const { is_written::<T>() };
         self.known::<T>()?;
         let ids = all.iter().map(identified).collect::<Result<Vec<_>>>()?;
+        if let Some((column, word)) = T::AMONG {
+            for it in all {
+                let said = serde_json::to_value(it)?;
+                if said.get(column).and_then(Json::as_str) != Some(word) {
+                    return Err(anyhow!(
+                        "a {} says of its {column} something else than {word}",
+                        T::NAME
+                    )
+                    .into());
+                }
+            }
+        }
         self.before_naming::<T>(|column| all.iter().filter_map(|it| it.uuid_in(column)).collect())
             .await?;
+        self.not_put_under_old(all).await?;
         // Made in this transaction, they are this transaction's to change: nobody else sees them before the commit. Known before
         // they are sent, for their parts may go with them; where they come to nothing, so does the whole transaction.
         for id in &ids {
@@ -585,6 +641,20 @@ impl Tx {
             self.names_first(&mut moves, id, it);
         }
         self.have_moved(moves).await
+    }
+
+    async fn not_put_under_old<T: Resource>(&self, all: &[T]) -> Result<()> {
+        let kinds = self.context().kinds.clone();
+        for one in kinds.all_with().filter(|one| one.kind == T::NAME) {
+            let Some(of) = kinds.get(one.of) else {
+                continue;
+            };
+            let mut ids: Vec<Uuid> = all.iter().filter_map(|it| it.uuid_in(one.by)).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            self.not_under_old(of.table, ids).await?;
+        }
+        Ok(())
     }
 
     /// Makes a record, or opens the one that is there already with the same `key` to change it: `insert_or_lock(&empty,
@@ -811,6 +881,8 @@ impl Tx {
                     now.retain(|one| changed.contains_key(one.field) || named.contains(&one.id));
                     Self::owns(&mut moves, id, named, now);
                     touched.push((id, changed, owner_of(it)));
+                } else if self.counts::<T>(id) {
+                    touched.push((id, changed, None));
                 }
                 writes
             };
@@ -973,6 +1045,7 @@ impl Tx {
             touched.push((was, owner_of(it)));
             ids.push(id);
         }
+        self.go_with::<T>(&ids).await?;
         let mut batch = Batch::default();
         batch.change(
             format!("delete {}", T::NAME),
@@ -988,25 +1061,54 @@ impl Tx {
         Ok(())
     }
 
-    /// Those of a kind that have been kept long enough, in one statement: only those that still are, and may still go. Of what
-    /// they were only that is kept by which it is known who saw them, for they are told that it is gone: nothing personal and
-    /// nothing secret, that is why they go.
-    pub(crate) async fn expire<T: Resource>(
+    async fn ids_of(&self, sql: &str, params: &Params) -> Result<Vec<Uuid>> {
+        let rows = self
+            .rows_of(sql, &params.refs().collect::<Vec<_>>())
+            .await?;
+        let ids = rows.iter().map(|row| row.try_get(0));
+        Ok(ids.collect::<Result<_, _>>()?)
+    }
+
+    /// What goes with these records of a kind, which are about to go ([`crate::GoesWith`]): before them, for a foreign key may say so too.
+    async fn go_with<T: Resource>(&self, ids: &[Uuid]) -> Result<()> {
+        let kinds = self.context().kinds.clone();
+        for one in kinds.with(T::NAME) {
+            (one.go)(self.clone(), one.by, ids.to_vec()).await?;
+        }
+        Ok(())
+    }
+
+    /// Those of this kind that go with records by this field.
+    pub(crate) async fn gone_with<T: Resource>(
         &self,
-        ids: &[Uuid],
-        column: &'static str,
-        before: Timestamp,
-        may_go: &Rule<T>,
+        by: &'static str,
+        of: Vec<Uuid>,
     ) -> Result<()> {
+        let mut params = Params::default();
+        let mut which = format!("{by} = ANY ({})", params.add(of));
+        if let Some((column, word)) = T::AMONG {
+            which = format!("{which} AND {column} = {}", params.add(word));
+        }
+        let sql = format!("SELECT id FROM {} WHERE {which} FOR UPDATE", T::TABLE);
+        let ids = self.ids_of(&sql, &params).await?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.go_with::<T>(&ids).await?;
+        let mut params = Params::default();
+        let which = format!("id = ANY ({})", params.add(ids.clone()));
+        self.gone::<T>(&ids, &which, &params).await
+    }
+
+    /// Takes away those of a kind that a condition says, of these. Of what they were only that is kept by which it is known who saw them,
+    /// for they are told that it is gone: nothing personal and nothing secret.
+    async fn gone<T: Resource>(&self, ids: &[Uuid], which: &str, params: &Params) -> Result<()> {
         #[derive(crate::Record)]
         struct Gone {
             id: Uuid,
             was: Json,
         }
         self.before_going::<T>(ids).await?;
-        let mut params = Params::default();
-        let (these, at) = (params.add(ids.to_vec()), params.add(before));
-        let rule = self.rule(may_go, &mut params);
         let visible = T::visible();
         let kept: Vec<String> = visible
             .reads()
@@ -1015,13 +1117,12 @@ impl Tx {
             .map(|name| format!("'{name}', {name}"))
             .collect();
         let sql = format!(
-            "DELETE FROM {} WHERE id = ANY ({these}) AND {column} < {at} AND {rule} RETURNING id, jsonb_build_object({}) AS was",
+            "DELETE FROM {} WHERE {which} RETURNING id, jsonb_build_object({}) AS was",
             T::TABLE,
             kept.join(", ")
         );
         let with: Vec<_> = params.refs().collect();
         let gone: Vec<Gone> = self.all_of(&sql, &with).await?;
-        self.note("why", "kept long enough");
         for one in &gone {
             let was = crate::audit::gone(&one.was, &[]);
             self.touched_with::<T>(one.id, Some(was), None, "delete");

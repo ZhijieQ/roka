@@ -3,6 +3,7 @@
 //! Only in development, and never beside what people have written.
 
 use std::{
+    collections::BTreeSet,
     net::{IpAddr, Ipv4Addr},
     sync::{
         Arc, Mutex, PoisonError,
@@ -45,6 +46,7 @@ struct Inner {
     /// How many things were asked for so far.
     asked: AtomicU64,
     past: Mutex<Past>,
+    kept: Mutex<roka_core::Shared>,
     administrator: Id<Account>,
 }
 
@@ -99,6 +101,17 @@ impl Seeding {
         }
         rounds.work(cx).await?;
         queue.work(cx).await.map(drop)
+    }
+
+    /// Keeps something by its type for the seeds of the same name that come after this one: the people and places it made.
+    pub fn keep<T: Send + Sync + 'static>(&self, it: T) {
+        let mut kept = self.0.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.add(Arc::new(it));
+    }
+    /// What a seed before this one kept.
+    pub fn kept<T: Send + Sync + 'static>(&self) -> Result<Arc<T>> {
+        let kept = self.0.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.get()
     }
 
     /// The administrator, who may do all.
@@ -205,8 +218,10 @@ impl Program {
             self.settings.environment != Environment::Production,
             "a seed fills a database with what is not true: never in production"
         );
-        let Some(seed) = self.seeds.iter().find(|seed| seed.name == name) else {
-            let all: Vec<_> = self.seeds.iter().map(|seed| seed.name).collect();
+        let seeds: Vec<_> = self.seeds.iter().filter(|one| one.name == name).collect();
+        let Some(seed) = seeds.first() else {
+            let all: BTreeSet<_> = self.seeds.iter().map(|seed| seed.name).collect();
+            let all: Vec<_> = all.into_iter().collect();
             bail!("there is no seed {name}; there is: {}", all.join(", "));
         };
         self.check_tables().await?;
@@ -255,10 +270,13 @@ impl Program {
                 first: self.cx.now(),
                 new: true,
             }),
+            kept: Mutex::default(),
             administrator,
         }));
-        let done = (seed.does)(seeding.clone()).await;
-        done.map_err(Error::into_anyhow)?;
+        for seed in seeds {
+            let done = (seed.does)(seeding.clone()).await;
+            done.map_err(Error::into_anyhow)?;
+        }
         seeding.work().await.map_err(Error::into_anyhow)?;
         let db = self.cx.write.get().await?;
         roka_accounts::stood_in(&self.cx)

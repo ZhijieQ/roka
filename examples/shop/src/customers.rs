@@ -16,6 +16,7 @@ pub struct Customer {
 
 pub fn module() -> Module {
     Module::new("customers")
+        .with_app(|app| app.inbound(mail_reports()))
         .hears(forget)
         .personal(
             "customer",
@@ -73,7 +74,7 @@ async fn exported(db: Reader, account: Id<Account>) -> Result<Value> {
 }
 
 /// What the mail provider reports of mail that came back: no more goes to that address, and whose it is is told.
-pub fn mail_reports() -> Inbound {
+fn mail_reports() -> Inbound {
     Inbound::new(
         "mail_reports",
         Verify::Token {

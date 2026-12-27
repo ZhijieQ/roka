@@ -96,6 +96,12 @@ impl Permissions {
     pub fn offered(&self) -> impl Iterator<Item = &Role> {
         self.roles.iter().chain([&ADMINISTRATOR])
     }
+    /// Whether a role is called otherwise than the program calls it: it was made here, or given another title.
+    pub fn renamed(&self, role: &str, title: &str) -> bool {
+        !self
+            .offered()
+            .any(|one| one.name == role && one.title == title)
+    }
     /// The permission of this name.
     pub fn find(&self, name: &str) -> Option<Permission> {
         self.known.get(name).copied()

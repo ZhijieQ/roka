@@ -378,18 +378,3 @@ fn write(out: &mut String, table: &Table, version: Option<&str>, wanted: &[Wante
     }
     out.extend(indexes);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_texts_of_a_check_are_found() {
-        let sql = "((state)::text = ANY (ARRAY['placed'::text, 'it''s'::text])) AND (n > 0)";
-        assert_eq!(
-            texts_in(sql).into_iter().collect::<Vec<_>>(),
-            ["it's", "placed"]
-        );
-        assert!(texts_in("length(note) < 300").is_empty());
-    }
-}

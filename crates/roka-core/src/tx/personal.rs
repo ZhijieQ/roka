@@ -24,7 +24,10 @@ fn records<T: Resource>() -> Option<About> {
     Some(About {
         kind: T::NAME,
         table: T::TABLE,
-        his: format!("{} = $1", T::subject()?.name),
+        his: match T::AMONG {
+            Some((column, word)) => format!("{} = $1 AND {column} = '{word}'", T::subject()?.name),
+            None => format!("{} = $1", T::subject()?.name),
+        },
         called: "id",
         order: "id".to_owned(),
     })
@@ -143,7 +146,7 @@ impl Tx {
             goes.extend(named.into_iter().map(|one| (one.of, one.named)));
         }
         let sql = format!("UPDATE {table} SET {} WHERE {his}", sets.join(", "));
-        let emptied = self.execute_of(&sql, &[&account]).await?;
+        let emptied = self.execute_on_both_sides(&sql, &[&account]).await?;
         let (kind, comes) = (about.kind, Vec::new());
         self.have_moved(Moves { kind, comes, goes }).await?;
         Ok(emptied)

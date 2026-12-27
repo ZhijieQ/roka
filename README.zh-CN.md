@@ -44,13 +44,13 @@ Roka 是用 Rust 写的后端框架，站在 PostgreSQL 上，什么系统都能
 
 ### 权限
 
-角色是数据，不是代码：管理员在系统跑着时就能改。 [怎样写](guide/people.md)
+角色是数据，不是代码：管理员在系统跑着时就能改。 [怎样写](guide/rights.md)
 
 ![权限](guide/figures/grants.zh.svg)
 
 ### 账号与登录
 
-密码总有，别的设好了才有；短信要自己接一家能发的。登录页面由你自己画。 [怎样写](guide/people.md)
+密码总有，别的设好了才有；短信要自己接一家能发的。登录页面由你自己画。 [怎样写](guide/accounts.md)
 
 ![账号与登录](guide/figures/signin.zh.svg)
 
@@ -74,25 +74,25 @@ Roka 是用 Rust 写的后端框架，站在 PostgreSQL 上，什么系统都能
 
 ### 后台任务
 
-任务、成批的活、到点的事，都和它们的数据一起放在 PostgreSQL 里。 [怎样写](guide/background.md)
+任务、成批的活、到点的事，都和它们的数据一起放在 PostgreSQL 里。 [怎样写](guide/tasks.md)
 
 ![后台任务](guide/figures/tasks.zh.svg)
 
 ### 调别的系统
 
-登记一个对方，时限与熔断就都有了。每次调用写明能不能重发；不能的，绝不自己再发。 [怎样写](guide/background.md#other-systems)
+登记一个对方，时限与熔断就都有了。每次调用写明能不能重发；不能的，绝不自己再发。 [怎样写](guide/outside.md#other-systems)
 
 ![调别的系统](guide/figures/partner.zh.svg)
 
 ### 过载
 
-多快、同时几个，部署时能设，每个实例各数各的；某一条贵的接口可以另外定。 [怎样写](guide/settings.md#of-the-deployment)
+多快、同时几个，部署时能设，每个实例各数各的；某一条贵的接口可以另外定。 [怎样写](guide/deployment.md#of-the-deployment)
 
 ![过载](guide/figures/busy.zh.svg)
 
 ### Webhook、消息、AI 助手
 
-给助手的工具，就是你标出来的那几条接口。Kafka、RabbitMQ、共用的 Redis 和这些工具都是 Cargo 特性，要用时才编进去。 [怎样写](guide/interface.md#what-other-systems-send)
+给助手的工具，就是你标出来的那几条接口。Kafka、RabbitMQ、共用的 Redis 和这些工具都是 Cargo 特性，要用时才编进去。 [怎样写](guide/outside.md#what-other-systems-send)
 
 ![Webhook、消息、AI 助手](guide/figures/outside.zh.svg)
 
@@ -261,6 +261,7 @@ curl -b jar $api/audit
 | `serve` | 接请求，做定时的事与后台任务 |
 | `prepare`、`migrate`、`admin` | 建登录与数据库；改表结构；建第一个管理员 |
 | `check` | 设置与数据库是不是程序要的样子 |
+| `files try` | 把放文件的地方（文件夹或桶）用到的操作真的走一遍，说哪里要改 |
 | `tables` | 印出一种数据的建表草稿 |
 | `openapi`、`client`、`parts` | 接口说明；TypeScript 客户端；这个系统由什么组成 |
 | `seed` | 照你写的种子把新库填满给人看，做法和真人做的一样 |
@@ -295,8 +296,10 @@ After writing, run `cargo run -- check` and the tests.
 | 看 | 讲什么 |
 | --- | --- |
 | [总的](guide/README.md) | 怎样写一个系统，什么事看哪一页 |
-| [数据](guide/data.md)、[接口](guide/interface.md)、[人](guide/people.md) | 数据与规则；接口、列表、实时更新；账号与权限 |
-| [后台](guide/background.md)、[痕迹](guide/traces.md)、[设置](guide/settings.md) | 任务与别的系统；操作记录、通知、邮件；部署时设什么 |
+| [数据](guide/data.md)、[文件](guide/files.md)、[接口](guide/interface.md) | 数据与规则；人传上来的；接口、列表、实时更新 |
+| [账号](guide/accounts.md)、[权限](guide/rights.md) | 是谁；能做什么、看得到什么 |
+| [任务](guide/tasks.md)、[别的系统](guide/outside.md)、[后台](guide/background.md) | 不当场做完的；和别的系统来往；模块之间、实例之间 |
+| [痕迹](guide/traces.md)、[设定](guide/settings.md)、[部署](guide/deployment.md) | 操作记录、通知、邮件；运行中能改的；部署时设什么 |
 | [怎样调用](guide/calling.md) | 给写页面、写程序来调接口的人 |
 
 ## 现在到哪了

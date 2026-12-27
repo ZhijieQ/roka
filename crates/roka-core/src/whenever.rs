@@ -196,6 +196,8 @@ impl Watched {
             places: here.places,
             turn: None,
             denied: false,
+            somebody: None,
+            unshared: false,
         })
     }
 

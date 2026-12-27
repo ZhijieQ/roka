@@ -107,6 +107,8 @@ fn looks_after_roles(db: &Reader) -> Result<()> {
 pub(crate) struct RoleSeen {
     name: String,
     title: String,
+    /// It was made here, or given another title than the program has for it.
+    renamed: bool,
     /// All permissions there are and will be.
     everything: bool,
     permissions: Vec<String>,
@@ -161,6 +163,7 @@ impl RoleRow {
             new: has
                 .filter(|p| !self.offered.contains(p) && !self.permissions.contains(p))
                 .collect(),
+            renamed: all.renamed(&self.name, &self.title),
             name: self.name,
             title: self.title,
             everything: self.everything,

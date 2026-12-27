@@ -24,6 +24,24 @@ async fn system() -> TestApp {
     TestApp::start(shop::app(), &OPEN).await
 }
 
+/// Turned off where people had them: none is added, those there are open nothing and count for nothing.
+#[tokio::test]
+async fn where_they_are_off_one_he_had_opens_nothing() {
+    let app = TestApp::start(shop::app(), &[OPEN[0], ("APP_PASSKEYS", "off")]).await;
+    let bob = app.sign_up("bob@example.com").await;
+    let sql = "INSERT INTO roka_accounts.passkey (id, account_id, name, key_id, public, counter, copies, reached, created_at)
+        SELECT id, id, 'laptop', '\\x01', '\\x01', 0, false, '{}', now() FROM roka_accounts.account RETURNING name";
+    assert_eq!(app.sql::<String>(sql, &[]).await.last().unwrap(), "laptop");
+    for what in [IN, NEW, ANEW] {
+        bob.post(&format!("{what}/begin"), json!({"name": "x"}))
+            .await
+            .refused(503, "passkeys_unavailable");
+    }
+    let ways = bob.get("/api/auth/ways").await.ok();
+    assert_eq!(ways["passkeys"], false);
+    assert_eq!(bob.get("/api/me").await.ok()["has_second_factor"], false);
+}
+
 /// What was asked for one thing is none for another, whichever two they are.
 #[tokio::test]
 async fn an_answer_to_one_question_is_none_to_another() {

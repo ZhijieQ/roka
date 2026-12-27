@@ -20,6 +20,8 @@ use roka::{
 };
 use roka_testing::{Receiver, TestApp, json};
 
+use crate::none_begins;
+
 const CARRIER_URL: EnvSetting =
     EnvSetting::new("APP_TEST_CARRIER_URL", "Where the carrier is called").optional();
 const CARRIER_KEY: EnvSetting = EnvSetting::new("APP_TEST_CARRIER_KEY", "What it knows us by")
@@ -552,7 +554,10 @@ async fn a_partner_whose_address_is_not_set_is_refused_at_once() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "the partner carrier is put in twice")]
 async fn one_partner_put_in_twice_does_not_start() {
-    TestApp::start(app().partner(CARRIER), &[]).await;
+    none_begins([(
+        app().partner(CARRIER),
+        "the partner carrier is put in twice",
+    )])
+    .await;
 }

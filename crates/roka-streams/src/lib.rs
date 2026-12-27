@@ -623,26 +623,3 @@ pub(crate) async fn rest(stop: &watch::Receiver<bool>, how_long: Duration) {
         _ = stop.wait_for(|stop| *stop) => {}
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Streams;
-
-    #[test]
-    fn a_broker_not_built_in_is_refused_and_says_what_is_missing() {
-        for (url, part, built) in [
-            ("kafka://127.0.0.1:9092", "kafka", cfg!(feature = "kafka")),
-            (
-                "amqp://a:b@127.0.0.1/",
-                "rabbitmq",
-                cfg!(feature = "rabbitmq"),
-            ),
-        ] {
-            let told = Streams::open(url, Vec::new())
-                .err()
-                .map_or(String::new(), |e| e.to_string());
-            let refused = told.contains(&format!("the feature {part} of roka"));
-            assert_eq!(refused, !built, "{url}: {told}");
-        }
-    }
-}

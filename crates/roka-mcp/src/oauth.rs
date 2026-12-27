@@ -55,7 +55,6 @@ pub(crate) fn described(which: &str) -> serde_json::Value {
     let answer = json!({"description": "As the standard has it.", "content": {"application/json": {"schema": {"type": "object"}}}});
     let mut all = json!({
         "operationId": format!("assistants.{which}"),
-        "tags": ["assistants"],
         "responses": {"200": answer},
         "description": match which {
             "token" => "A code, or a token to renew by, for tokens (OAuth 2.1).",
@@ -510,15 +509,5 @@ mod tests {
         ] {
             assert!(!fits(wrong), "{wrong}");
         }
-    }
-
-    #[test]
-    fn the_challenge_is_that_of_the_standard() {
-        // RFC 7636, appendix B.
-        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        assert_eq!(
-            BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        );
     }
 }

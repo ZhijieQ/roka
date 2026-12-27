@@ -59,7 +59,7 @@ pub struct App {
     pub(crate) made: Vec<Make>,
     /// What it says to whoever chose no language and asked for none it knows, where APP_LANGUAGE says nothing.
     pub(crate) language: &'static str,
-    pub(crate) words: Vec<(&'static str, &'static [(&'static str, &'static str)])>,
+    pub(crate) words: Vec<&'static str>,
     #[cfg(feature = "mail")]
     pub(crate) mailer: Option<roka_mail::Mailer>,
     pub(crate) deliver: Option<Arc<dyn Deliver>>,
@@ -94,8 +94,32 @@ pub struct Command {
     pub run: fn(App, Vec<String>) -> futures_util::future::BoxFuture<'static, anyhow::Result<()>>,
 }
 
+/// Of the system, what a module needs beside its routes ([`WithApp`]).
+type Needs = Box<dyn FnOnce(App) -> App + Send + Sync>;
+
+/// All of a module in one place: what it needs of the system it is put into comes with it.
+/// `Module::new("orders").routes([…]).with_app(|app| app.migrations(migrations!("migrations")).words(include_str!("../told.json")))`.
+pub trait WithApp {
+    /// Done to the system as the module is put in ([`App::module`]), before what comes after it.
+    #[must_use]
+    fn with_app(self, needs: impl FnOnce(App) -> App + Send + Sync + 'static) -> Self;
+}
+
+impl WithApp for Module {
+    fn with_app(self, needs: impl FnOnce(App) -> App + Send + Sync + 'static) -> Self {
+        let needs: Needs = Box::new(needs);
+        self.of_system(Box::new(needs))
+    }
+}
+
+/// The first that is there twice.
+fn twice<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let mut there = std::collections::BTreeSet::new();
+    names.into_iter().find(|name| !there.insert(*name))
+}
+
 impl Command {
-    pub(crate) fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         self.usage.split_whitespace().next().unwrap_or_default()
     }
 }
@@ -143,7 +167,8 @@ impl App {
     }
 
     /// What a new database is filled with to look at, by the command `seed <name>`: people who do things by the interface, as
-    /// they would (`Seeding`). `.seed("demo", |seed| async move { let ann = seed.person("ann").await?; … Ok(()) })`.
+    /// they would (`Seeding`). Several of one name are done one after the other, in the order they were put in: each module adds
+    /// what its people did, and finds what the ones before kept for it ([`crate::Seeding::kept`]). `.seed("demo", |seed| async move { let ann = seed.person("ann").await?; … Ok(()) })`.
     #[must_use]
     pub fn seed<Fut>(
         mut self,
@@ -165,10 +190,36 @@ impl App {
         self
     }
 
+    /// A part of the system, with all it brings ([`WithApp`]).
     #[must_use]
-    pub fn module(mut self, module: Module) -> Self {
+    pub fn module(mut self, mut module: Module) -> Self {
+        for needs in module.takes_of_system() {
+            if let Ok(needs) = needs.downcast::<Needs>() {
+                self = needs(self);
+            }
+        }
         self.modules.push(module);
         self
+    }
+
+    /// The commands of the system's own.
+    pub fn commands(&self) -> &[Command] {
+        &self.commands
+    }
+
+    /// What two parts of the system both brought, where only one can be meant.
+    pub(crate) fn fits_together(&self) -> anyhow::Result<()> {
+        let own = self.commands.iter().map(Command::name);
+        if let Some(name) = twice(commands::names().into_iter().chain(own)) {
+            anyhow::bail!("two commands are called {name}");
+        }
+        if let Some(name) = twice(self.partners.iter().map(|one| one.name)) {
+            anyhow::bail!("the partner {name} is put in twice");
+        }
+        if let Some(name) = twice(self.settings.iter().map(|one| one.name)) {
+            anyhow::bail!("two parts of the system bring the setting {name}");
+        }
+        Ok(())
     }
 
     /// A setting of the system's own, read and checked with Roka's.
@@ -221,16 +272,13 @@ impl App {
         self
     }
 
-    /// What the program says to people in a language (`zh`, `pt-BR`): the system's own texts, and its words in the place of Roka's
-    /// under the same keys (`roka.letter.recover.subject`). Each person gets them in the language of his account, else of his
+    /// What the program says to people: by key, the text in each language (`zh`, `pt-BR`), as JSON:
+    /// `{"orders.paid": {"en": "Your order {order} is paid.", "zh": "你的订单 {order} 已付款。"}}`. Under a key of Roka's
+    /// (`roka.letter.recover.subject`) it stands in the place of Roka's own. Each person gets them in the language of his account, else of his
     /// request, else of the deployment (APP_LANGUAGE).
     #[must_use]
-    pub fn words(
-        mut self,
-        language: &'static str,
-        texts: &'static [(&'static str, &'static str)],
-    ) -> Self {
-        self.words.push((language, texts));
+    pub fn words(mut self, texts: &'static str) -> Self {
+        self.words.push(texts);
         self
     }
 
@@ -318,7 +366,7 @@ impl App {
     }
 
     /// What a setting is in this system where nobody set it, instead of what it is of itself: a setting of Roka's this system wants
-    /// otherwise from the start (`notices.keep_sent_days` a year). Who runs it still sets it as he likes; one that does not fit what
+    /// otherwise from the start (`notices.warm_after_days` a year). Who runs it still sets it as he likes; one that does not fit what
     /// the setting allows, or that no module has, does not start.
     #[must_use]
     pub fn usual<T>(mut self, setting: &'static roka_core::Setting<T>, value: T) -> Self
@@ -372,11 +420,6 @@ impl App {
     /// The settings the system adds.
     pub fn own_settings(&self) -> &[EnvSetting] {
         &self.settings
-    }
-
-    /// All its migrations, Roka's first.
-    pub fn sets(&self) -> Vec<roka_database::Set> {
-        commands::sets(&self.migrations)
     }
 
     /// Does what the command line says: `serve` where it says nothing, `help` for what there is.

@@ -184,7 +184,7 @@ impl Permit for Tx {
         check(!permissions.is_empty(), "permissions_missing")?;
         let there: bool = self
             .scalar(
-                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1)",
+                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND kind <> 'guest')",
                 &[&account],
             )
             .await?;

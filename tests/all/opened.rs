@@ -8,6 +8,8 @@
 use roka::prelude::*;
 use roka_testing::{Client, TestApp};
 
+use crate::none_begins_with_a_database;
+
 use crate::shop::{open_store, order, shop};
 
 /// A placed order of Bob's, a clerk who takes payments there, and its manager.
@@ -83,7 +85,7 @@ async fn what_was_done_to_an_order_is_told_to_whom_its_kind_says_without_what_he
     assert_eq!(
         actions,
         [
-            "orders.post_orders_id_payment",
+            "orders.order.payment",
             "orders.put_orders_id_address",
             "orders.post_orders"
         ]
@@ -110,10 +112,60 @@ async fn what_was_done_to_an_order_is_told_to_whom_its_kind_says_without_what_he
     let clerks = clerk.get(&of).await.ok();
     assert_eq!(clerks["data"][1]["changes"], json!({}));
     assert_eq!(clerks["data"][2]["changes"].get("address"), None);
-    assert_eq!(clerks["next"], Value::Null);
-    let last = told["data"][1]["id"].as_str().unwrap();
-    let rest = manager.get(&format!("{of}&after={last}")).await.ok();
-    assert_eq!(rest["data"].as_array().unwrap().len(), 1);
+    assert_eq!(clerks["next_cursor"], Value::Null);
+    let ids = |part: &Value| -> Vec<Value> {
+        let data = part["data"].as_array().unwrap().iter();
+        data.map(|one| one["id"].clone()).collect()
+    };
+    let all = ids(&told);
+    let part = async |asked: String| manager.get(&format!("{of}&{asked}")).await.ok();
+    let first = part("limit=2".to_owned()).await;
+    assert_eq!(
+        (ids(&first), &first["prev_cursor"]),
+        (all[..2].to_vec(), &Value::Null)
+    );
+    let next = first["next_cursor"].as_str().unwrap();
+    let rest = part(format!("limit=2&cursor={next}")).await;
+    assert_eq!(
+        (ids(&rest), &rest["next_cursor"]),
+        (all[2..].to_vec(), &Value::Null)
+    );
+    // From the one in the midst, and back from there.
+    let midst = all[1].as_str().unwrap();
+    let there = part(format!("limit=1&around={midst}")).await;
+    assert_eq!((ids(&there), &there["at"]), (all[1..2].to_vec(), &json!(0)));
+    let prev = there["prev_cursor"].as_str().unwrap();
+    let before = part(format!("limit=2&cursor={prev}")).await;
+    assert_eq!(
+        (ids(&before), &before["prev_cursor"]),
+        (all[..1].to_vec(), &Value::Null)
+    );
+    assert_eq!(before["next_cursor"], Value::Null);
+    let behind = there["next_cursor"].as_str().unwrap();
+    assert_eq!(ids(&part(format!("cursor={behind}")).await), all[2..]);
+    // All of it was done at one moment: from that on, and from one long before.
+    let at = told["data"][1]["at"].as_str().unwrap();
+    let from = part(format!("limit=2&around={at}")).await;
+    assert_eq!((ids(&from), &from["at"]), (all[..2].to_vec(), &json!(0)));
+    assert_eq!(from["prev_cursor"], Value::Null);
+    let long_ago = part("around=2020-01-01T00:00:00Z".to_owned()).await;
+    assert_eq!((ids(&long_ago), &long_ago["at"]), (all.clone(), &json!(3)));
+    let strange = [
+        (format!("around={}", uuid::Uuid::new_v4()), 404, "not_found"),
+        ("around=yesterday".to_owned(), 400, "query_invalid"),
+        (
+            format!("around={midst}&cursor={next}"),
+            400,
+            "query_invalid",
+        ),
+        ("cursor=nothing".to_owned(), 400, "cursor_invalid"),
+    ];
+    for (asked, status, code) in strange {
+        manager
+            .get(&format!("{of}&{asked}"))
+            .await
+            .refused(status, code);
+    }
     // Bob sees his order and not who did what in the store; a stranger does not see the order; a store has no history.
     bob.get(&of).await.refused(403, "not_allowed");
     let stranger = app.sign_up("cid@example.com").await;
@@ -316,15 +368,17 @@ mod boxes {
 }
 
 #[tokio::test]
-#[should_panic(expected = "crate has a field called can")]
-async fn a_kind_with_operations_and_a_field_of_that_name_does_not_start() {
-    let module = Module::new("boxes").resource::<boxes::Crate>();
-    TestApp::start(App::new("boxes", "0.1.0").module(module), &[]).await;
-}
-
-#[tokio::test]
-#[should_panic(expected = "sack says the operation open twice")]
-async fn a_kind_that_says_an_operation_twice_does_not_start() {
-    let module = Module::new("boxes").resource::<boxes::Sack>();
-    TestApp::start(App::new("boxes", "0.1.0").module(module), &[]).await;
+async fn a_kind_whose_operations_nobody_could_tell_apart_does_not_start() {
+    let with = |module: Module| App::new("boxes", "0.1.0").module(module);
+    none_begins_with_a_database([
+        (
+            with(Module::new("boxes").resource::<boxes::Crate>()),
+            "crate has a field called can",
+        ),
+        (
+            with(Module::new("boxes").resource::<boxes::Sack>()),
+            "sack says the operation open twice",
+        ),
+    ])
+    .await;
 }

@@ -13,8 +13,10 @@ fn shop(app: &TestApp, words: &[&str]) -> Output {
     let settings = app.settings().iter();
     // The clock of the test, and how much it may ask for, are its own.
     let settings = settings.filter(|(name, _)| !name.starts_with("APP_CLOCK"));
-    let mut shop = Command::new(env!("CARGO_BIN_EXE_shop"));
+    let mut shop = Command::new(std::env::var_os("CARGO_BIN_EXE_shop").unwrap());
+    // Where the tests have their PostgreSQL is no setting of the program, which refuses a name it does not know.
     shop.args(words)
+        .env_remove("APP_TEST_DATABASE_URL")
         .envs(settings.cloned())
         .output()
         .expect("the shop does not run")
@@ -35,4 +37,42 @@ async fn a_new_database_is_filled_by_the_command() {
     let again = shop(&app, &["seed", "demo"]);
     let said = String::from_utf8_lossy(&again.stdout).into_owned();
     assert_eq!(said.trim(), "the seed demo is there already");
+
+    let looked = shop(&app, &["check"]);
+    let said = String::from_utf8_lossy(&looked.stdout).into_owned();
+    assert!(
+        said.contains("ok   APP_FILES answers: the folder "),
+        "{said}"
+    );
+}
+
+/// With nothing else set: whoever has a new account tries it before there is a system.
+#[test]
+fn a_place_for_files_is_tried_by_the_command_and_nothing_else_is_needed() {
+    let folder = tempfile::tempdir().unwrap();
+    let tried = |name: &str, at: &str| {
+        let mut shop = Command::new(std::env::var_os("CARGO_BIN_EXE_shop").unwrap());
+        let shop = shop.args(["files", "try", name]).env_clear();
+        let done = shop.env("BACKUP_TO", at).output().unwrap();
+        let all = [done.stdout, done.stderr].concat();
+        (done.status.success(), String::from_utf8(all).unwrap())
+    };
+    let (went, said) = tried("BACKUP_TO", folder.path().to_str().unwrap());
+    assert!(
+        went && said.contains("ok   a large one is put in parts"),
+        "{said}"
+    );
+    let mut left = folder.path().read_dir().unwrap();
+    assert!(left.all(|one| one.unwrap().file_name() == ".coming"));
+    let (went, said) = tried(
+        "BACKUP_TO",
+        "https://KEY:hunter2@cos.ap-guangzhou.myqcloud.com/shop-1250000000",
+    );
+    let right = "write https://KEY:SECRET@shop-1250000000.cos.ap-guangzhou.myqcloud.com";
+    assert!(
+        !went && said.contains(right) && !said.contains("hunter2"),
+        "{said}"
+    );
+    let (went, said) = tried("ANOTHER", "/");
+    assert!(!went && said.contains("ANOTHER is not set"), "{said}");
 }

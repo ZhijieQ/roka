@@ -2,10 +2,13 @@
 //! day, an amount. It is kept as what it is, and written when it is known who reads it, as the pages write it. How a language writes
 //! them is a text too (`roka.format.…`): whoever adds a language says it there.
 
+use std::collections::HashMap;
+
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
-use roka_core::{ByZone, Zone};
+use roka_core::{ByZone, Id, Resource, Zone};
 use roka_values::Money;
 use serde_json::{Map, Value as Json, json};
+use uuid::Uuid;
 
 use crate::{Text, Words};
 
@@ -31,6 +34,18 @@ const MOMENT: &str = "$moment";
 const HOUR: &str = "$hour";
 const DAY: &str = "$day";
 const MONEY: &str = "$money";
+const CALLED: &str = "$called";
+const TEXT: &str = "$text";
+
+/// What is said where somebody or something has no name any more.
+const NAMELESS: &str = "roka.nameless";
+
+/// The record a value names ([`Text::called`]).
+fn record(value: &Json) -> Option<(String, Uuid)> {
+    let it = value.get(CALLED)?;
+    let id = it.get("id")?.as_str()?.parse().ok()?;
+    Some((it.get("kind")?.as_str()?.to_owned(), id))
+}
 
 impl Text {
     /// A moment that goes into a text, by the clock of who reads it: 2 December 2026, 19:21.
@@ -49,6 +64,51 @@ impl Text {
     pub fn money(money: &Money) -> Json {
         json!({MONEY: money})
     }
+    /// What a record is called ([`Resource::label`]) at the moment it is said, not when it was written: whoever has another name since goes
+    /// by that, whoever has none any more by none. Where notices are said ([`Text::with_names`]); whether the reader sees that record is not
+    /// asked, for whoever writes this tells him of it.
+    pub fn called<T: Resource>(id: Id<T>) -> Json {
+        json!({CALLED: {"kind": T::NAME, "id": id}})
+    }
+    /// Another text that goes into this one, in the language of who reads it.
+    pub fn within(text: &Self) -> Json {
+        json!({TEXT: text})
+    }
+
+    /// The records it names, each by its kind and id.
+    pub fn names(&self) -> Vec<(String, Uuid)> {
+        let Self::Words { with, .. } = self else {
+            return Vec::new();
+        };
+        let within = with.values().filter_map(inner);
+        let within = within.flat_map(|text| text.names());
+        with.values().filter_map(record).chain(within).collect()
+    }
+    /// The same with what those are called.
+    #[must_use]
+    pub fn with_names(self, called: &HashMap<(String, Uuid), String>) -> Self {
+        let Self::Words { key, with } = self else {
+            return self;
+        };
+        let each = with.into_iter().map(|(name, value)| {
+            let it = record(&value).and_then(|one| called.get(&one));
+            let value = match (it, inner(&value)) {
+                (Some(it), _) => json!(it),
+                (None, Some(text)) => Self::within(&text.with_names(called)),
+                (None, None) => value,
+            };
+            (name, value)
+        });
+        Self::Words {
+            key,
+            with: each.collect(),
+        }
+    }
+}
+
+/// The text that goes into another ([`Text::within`]).
+pub(crate) fn inner(value: &Json) -> Option<Text> {
+    serde_json::from_value(value.get(TEXT)?.clone()).ok()
 }
 
 impl Words {
@@ -74,6 +134,10 @@ impl Words {
             MONEY => serde_json::from_value(value.clone())
                 .ok()
                 .map(|money| self.money(to.language, &money)),
+            CALLED => Some(self.say(to.language, NAMELESS, &Map::new())),
+            TEXT => serde_json::from_value::<Text>(value.clone())
+                .ok()
+                .map(|text| text.say(self, to.clone())),
             // Only what sends it on its way opens it first.
             roka_core::SEALED => Some(roka_core::HIDDEN.to_owned()),
             _ => None,

@@ -24,7 +24,7 @@ reqwest = { workspace = true, features = ["json"] }
 axum.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
-roka = { workspace = true, features = ["kafka", "programs", "rabbitmq", "redis"] }
+roka = { workspace = true, features = ["default", "kafka", "programs", "rabbitmq", "redis"] }
 roka-database.workspace = true
 roka-guard.workspace = true
 roka-testing.workspace = true
@@ -33,7 +33,8 @@ rskafka.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shop = { path = "../examples/shop" }
-tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
 totp-rs.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 

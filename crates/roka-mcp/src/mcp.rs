@@ -41,7 +41,6 @@ pub(crate) fn described() -> Value {
     json!({
         "operationId": "assistants.mcp",
         "description": "The door for AI assistants: the Model Context Protocol, one message a request.",
-        "tags": ["assistants"],
         "security": [{"key": []}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}}},
         "responses": {

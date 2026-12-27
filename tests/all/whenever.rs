@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use roka::prelude::*;
 use roka_testing::{Client, TestApp, json};
 
+use crate::none_begins;
+
 const LOOK: Permission = Permission::new("bills.look", "See bills and crates");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
@@ -408,34 +410,31 @@ async fn ended_in_the_middle_neither_side_has_changed() {
     assert_eq!(boss.get(&packed).await.ok()["sent"], 1);
 }
 
-async fn starts_with(rule: Rule<Bill>) {
-    let odd = Whenever::new("odd.one", rule, |_, _| async { Ok(()) });
-    let odd = Module::new("odd").whenever(odd);
-    TestApp::start(app(false).module(odd), &[]).await;
-}
-
 #[tokio::test]
-#[should_panic(expected = "whenever odd.one: its condition asks who is calling or what he may")]
-async fn a_condition_on_who_calls_does_not_start() {
-    starts_with(may(LOOK)).await;
-}
-
-#[tokio::test]
-#[should_panic(expected = "whenever odd.one: its condition asks what time it is: take a deadline")]
-async fn a_condition_on_the_time_does_not_start() {
+async fn a_condition_nobody_could_watch_does_not_start() {
+    let with = |rule: Rule<Bill>| {
+        let odd = Whenever::new("odd.one", rule, |_, _| async { Ok(()) });
+        app(false).module(Module::new("odd").whenever(odd))
+    };
     let late = Rule::new(Vec::new(), |asked| {
         let now = asked.params.add(asked.now);
         format!("{now} > '2027-01-01'")
     });
-    starts_with(late).await;
-}
-
-#[tokio::test]
-#[should_panic(
-    expected = "whenever odd.one: its condition looks at through.payment, whose changes it does not see: Whenever::by"
-)]
-async fn a_condition_on_what_is_not_watched_does_not_start() {
-    starts_with(is_paid()).await;
+    none_begins([
+        (
+            with(may(LOOK)),
+            "whenever odd.one: its condition asks who is calling or what he may",
+        ),
+        (
+            with(late),
+            "whenever odd.one: its condition asks what time it is: take a deadline",
+        ),
+        (
+            with(is_paid()),
+            "whenever odd.one: its condition looks at through.payment, whose changes it does not see: Whenever::by",
+        ),
+    ])
+    .await;
 }
 
 #[tokio::test]

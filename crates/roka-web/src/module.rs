@@ -39,10 +39,20 @@ pub struct Brought {
     pub shareable: Vec<Shareable>,
     /// Kinds of records that something else points to by name.
     pub kinds: Vec<roka_core::Kind>,
+    /// Which kinds go with the records of another.
+    pub with: Vec<roka_core::GoesWith>,
+    /// What names records of any kind in a table of the module's own, and goes with them.
+    pub along: Vec<roka_core::Along>,
     /// The rows that belong to records of a kind.
     pub parts: Vec<roka_core::PartKind>,
     /// What the people who run the system may set while it runs.
     pub settings: Vec<&'static dyn roka_core::AnySetting>,
+    /// Of what kinds what is old is put aside.
+    pub warm: Vec<roka_core::GoesWarm>,
+    /// What lets somebody change them; none: `settings.manage`.
+    pub settings_by: Option<Permission>,
+    /// Those that are read for everything at once, though a place could have its own.
+    pub not_for_all: Vec<&'static str>,
     /// What it tells other modules and hears of them, and what it asks and answers.
     pub meets: roka_core::Meets,
     /// With what it refuses what it hears.
@@ -59,6 +69,8 @@ pub struct Brought {
     pub topics: Vec<&'static str>,
     /// The types of files it has a use for, besides those a system takes anyway.
     pub files: Vec<FileType>,
+    /// What it needs of the system it is put into, which only that knows how to read.
+    pub of_system: Vec<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 /// A plain axum router, with who it is for.
@@ -70,6 +82,8 @@ pub struct Plain {
     pub challenge: Option<String>,
     /// Its handlers say over which data the permission is needed.
     pub scoped: bool,
+    /// Also for guests.
+    pub for_guests: bool,
 }
 
 /// A type of files, and how one is told to be of it: by what it is, never by its name.
@@ -179,6 +193,17 @@ impl Module {
         })
     }
 
+    #[doc(hidden)]
+    #[must_use]
+    pub fn of_system(mut self, needs: Box<dyn std::any::Any + Send + Sync>) -> Self {
+        self.0.of_system.push(needs);
+        self
+    }
+    #[doc(hidden)]
+    pub fn takes_of_system(&mut self) -> Vec<Box<dyn std::any::Any + Send + Sync>> {
+        std::mem::take(&mut self.0.of_system)
+    }
+
     pub fn brought(&self) -> &Brought {
         &self.0
     }
@@ -209,6 +234,21 @@ impl Module {
             router,
             challenge: None,
             scoped: false,
+            for_guests: false,
+        });
+        self
+    }
+
+    /// The same for guests too ([`crate::Route::for_guests`]): each of its handlers says by itself what of it is for them
+    /// ([`roka_core::Caller::guest`]).
+    #[must_use]
+    pub fn axum_for_guests(mut self, access: impl Into<Access>, router: Router) -> Self {
+        self.0.routers.push(Plain {
+            access: access.into(),
+            router,
+            challenge: None,
+            scoped: false,
+            for_guests: true,
         });
         self
     }
@@ -223,6 +263,7 @@ impl Module {
             router,
             challenge: None,
             scoped: true,
+            for_guests: false,
         });
         self
     }
@@ -241,6 +282,7 @@ impl Module {
             router,
             challenge: Some(challenge),
             scoped: false,
+            for_guests: false,
         });
         self
     }
@@ -443,6 +485,25 @@ impl Module {
         self
     }
 
+    /// Records of this kind are nothing without the one of another kind that this field names: `.goes_with(Remark::order_id)`. They go when it
+    /// does, by whichever way, with their files and what goes with them in turn. The field needs an index that begins with it.
+    #[must_use]
+    pub fn goes_with<T: Resource, V: roka_core::Points>(
+        mut self,
+        field: roka_core::Column<T, V>,
+    ) -> Self {
+        self.0.with.push(roka_core::GoesWith::by(field));
+        self
+    }
+
+    /// Rows of a table that is no resource's, which name records of any kind by its name and their id: how far somebody has read under one.
+    /// This statement takes them away when the records go: `$1` is the kind, `$2` the ids (`uuid[]`).
+    #[must_use]
+    pub fn along(mut self, along: roka_core::Along) -> Self {
+        self.0.along.push(along);
+        self
+    }
+
     /// Rows that belong to records of a resource, and are read as they are seen: `.part::<Line>()`.
     #[must_use]
     pub fn part<P: roka_core::Part + serde::Serialize>(mut self) -> Self {
@@ -477,6 +538,14 @@ impl Module {
         self
     }
 
+    /// The settings of this module are changed by whoever holds this, where he holds it, and no longer by `settings.manage`.
+    #[must_use]
+    pub fn settings_by(mut self, permission: Permission) -> Self {
+        self.0.permissions.push(permission);
+        self.0.settings_by = Some(permission);
+        self
+    }
+
     /// Something done again and again while the system runs, as the system, by one instance at a time.
     #[must_use]
     pub fn round(mut self, round: Round) -> Self {
@@ -484,20 +553,24 @@ impl Module {
         self
     }
 
-    /// Lets records of a kind go once they are old enough: those the rule says may go, whose `column` is further back than the
-    /// setting says, in days; none there keeps them for good. Looked at every hour: all that are old enough go, a page of them in
-    /// a transaction, each written into the audit. What another record still points to waits for that one.
+    /// What is old of a kind may be put aside: those that were done with at `moment` more days ago than the setting says, and that the
+    /// rule says may go, with their parts and what goes with them. None there: none is. They are found and read as ever and only looked
+    /// at. Whether it is done at all, and when, whoever looks after the system says (`warm.on`). The setting is one `for_all`, and a kind
+    /// is said once; else the program does not start.
     #[must_use]
-    pub fn keep<T: Resource, V: roka_core::Moment + 'static>(
+    pub fn goes_warm<T: Resource, V: roka_core::Moment + 'static>(
         self,
-        column: roka_core::Column<T, V>,
+        moment: roka_core::Column<T, V>,
         days: &'static roka_core::Setting<Option<i64>>,
         may_go: fn() -> roka_core::Rule<T>,
     ) -> Self {
-        let name: &'static str = Box::leak(format!("keep.{}", T::NAME).into_boxed_str());
-        self.round(Round::every(HOUR, name, move |due| {
-            roka_core::let_old_go(due.context().clone(), column, days, may_go)
-        }))
+        self.warm(roka_core::GoesWarm::of(moment, days, may_go))
+    }
+    /// The same of a table that is no record's.
+    #[must_use]
+    pub fn warm(mut self, it: roka_core::GoesWarm) -> Self {
+        self.0.warm.push(it);
+        self
     }
 
     /// A kind of work `tx.enqueue` can put in.
@@ -522,5 +595,3 @@ impl Module {
         self
     }
 }
-
-const HOUR: std::time::Duration = std::time::Duration::from_hours(1);

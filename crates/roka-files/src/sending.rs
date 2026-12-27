@@ -39,6 +39,18 @@ enum Stopped {
     GaveWay,
 }
 
+/// The place files are kept in did not take it, or did not give it back.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("files: not kept")]
+struct NotKept;
+
+fn by_place<T>(done: anyhow::Result<T>) -> anyhow::Result<T> {
+    done.map_err(|why| why.context(NotKept))
+}
+
+/// How soon whoever sent it tries again.
+const TRY_AGAIN: Duration = Duration::from_secs(5);
+
 /// What stopped is the sender's; all else is ours.
 fn stopped(error: Error) -> Error {
     let Error::Failed(why) = &error else {
@@ -48,6 +60,12 @@ fn stopped(error: Error) -> Error {
         Some(Stopped::TooLarge) => Refusal::new(413, "file_too_large").into(),
         Some(Stopped::BrokeOff) => refuse("upload_broken"),
         Some(Stopped::GaveWay) => Refusal::new(408, "body_too_slow").into(),
+        None if why.downcast_ref::<NotKept>().is_some() => {
+            tracing::error!(error = format!("{why:#}"), "a file was not kept");
+            Refusal::new(503, "file_not_kept")
+                .again_in(TRY_AGAIN)
+                .into()
+        }
         None => error,
     }
 }
@@ -108,7 +126,7 @@ pub(crate) async fn upload(visit: Visit, upload: Upload) -> Result<Created<File>
         .await?;
     let kept = async {
         let all = stream::iter([Ok(head.freeze())]).chain(sent);
-        files.place.put(&id.to_string(), Box::pin(all)).await?;
+        by_place(files.place.put(&id.to_string(), Box::pin(all)).await)?;
         let file = looked_at(
             &files,
             id,
@@ -193,7 +211,7 @@ async fn looked_at(
     }
     let _one = files.at_once.acquire().await.context("files: picture")?;
     let mut all = Vec::with_capacity(size);
-    let mut sent = files.place.get(&at).await?;
+    let mut sent = by_place(files.place.get(&at).await)?;
     while let Some(some) = sent.try_next().await.context("files: read")? {
         all.extend_from_slice(&some);
     }
@@ -215,10 +233,10 @@ async fn looked_at(
     file.width = i32::try_from(kept.width).ok();
     file.height = i32::try_from(kept.height).ok();
     let little = small(id.uuid());
-    tokio::try_join!(
+    by_place(tokio::try_join!(
         files.place.put(&at, crate::whole(kept.bytes)),
         files.place.put(&little, crate::whole(kept.small)),
-    )?;
+    ))?;
     Ok(Whole {
         file,
         small: Some(kept.small_kind),
@@ -393,7 +411,7 @@ async fn looks_at(visit: Visit, files: Arc<Files>, id: Id<File>, name: String) -
             let error = stopped(error);
             let never = error
                 .refusal()
-                .is_some_and(|no| no.code != "file_not_sent" && no.status != 404);
+                .is_some_and(|no| no.code != "file_not_sent" && no.status != 404 && !no.passes);
             let left = if never {
                 remove(cx, &files, id.uuid()).await
             } else {
@@ -425,10 +443,10 @@ async fn put_there(visit: &Visit, files: &Files, id: Id<File>, name: String) -> 
         }
         Ok(size)
     };
-    let put = files.place.size(&put_to).await?;
+    let put = by_place(files.place.size(&put_to).await)?;
     fits(put.ok_or_else(|| refuse("file_not_sent"))?)?;
     // From where the sender reaches it to where he does not: what is looked at is what is kept, whatever he puts there meanwhile.
-    files.place.copy(&put_to, &at).await?;
+    by_place(files.place.copy(&put_to, &at).await)?;
     let size = files.place.size(&at).await?;
     let size = fits(size.context("files: what was copied is not there")?)?;
     let last = u64::try_from(HEAD).unwrap_or(u64::MAX) - 1;

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use futures_util::{StreamExt, stream};
 use jiff::SignedDuration;
 use roka_core::{Context, Due, Result};
@@ -77,9 +78,21 @@ pub(crate) async fn remove(cx: &Context, files: &Files, id: Uuid) -> anyhow::Res
 
 /// Takes away one whose row says that it goes.
 pub(crate) async fn gone(cx: &Context, files: &Files, id: Uuid) -> anyhow::Result<()> {
-    files.place.remove(&small(id)).await?;
+    let cold = "SELECT cold IS NOT NULL FROM roka_files.file WHERE id = $1 AND goes";
+    let row = cx.write.get().await?.query_opt(cold, &[&id]).await?;
+    if row.map_or(Ok(false), |row| row.try_get(0))? {
+        let cold = files
+            .cold()
+            .context("the second place of files is not set")?;
+        cold.remove(&small(id)).await?;
+        cold.remove(&id.to_string()).await?;
+    }
     files.place.remove(&coming(id)).await?;
-    files.place.remove(&id.to_string()).await?;
+    let before = [&files.was, &files.cold_was];
+    for place in before.into_iter().flatten().chain([&files.place]) {
+        place.remove(&small(id)).await?;
+        place.remove(&id.to_string()).await?;
+    }
     let gone = "DELETE FROM roka_files.file WHERE id = $1 AND goes";
     cx.write.get().await?.execute(gone, &[&id]).await?;
     Ok(())

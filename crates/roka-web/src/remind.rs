@@ -15,7 +15,8 @@ type Shows<T, V> = Arc<dyn Fn(&T) -> V + Send + Sync>;
 /// [`crate::Module::reminder`] takes it; he has them all at `GET /api/me/reminders`.
 ///
 /// It is worked out when he asks, by what he holds then: who took over sees it, who did it or may no more does not, and so nobody
-/// sees one of a record he does not see. `holds` may ask what time it is, and not who is calling.
+/// sees one of a record he does not see. The administrator holds all there is, and is reminded only of what he was given a role for, and of
+/// what nobody else holds: that is his to see to. `holds` may ask what time it is, and not who is calling.
 ///
 /// ```ignore
 /// Module::new("orders").reminder(
@@ -68,7 +69,8 @@ impl<T: Resource> Reminder<T> {
         self.again = Some(every);
         self
     }
-    /// Where it has held for so long, these are reminded of it too.
+    /// Where it has held for so long, these are reminded of it too. Days that whoever runs the system sets
+    /// ([`Length::WorkingDaysSet`]) count for what begins to hold from then on.
     #[must_use]
     pub fn after(mut self, long: Length, who: impl Into<Operation<T>>) -> Self {
         self.after = Some((long, who.into().can()));
@@ -94,7 +96,7 @@ pub struct ToSay {
     pub link: Option<String>,
 }
 
-type ConditionOf = dyn Fn(&Reader, Condition, &str, &mut Params) -> Ruled + Send + Sync;
+type ConditionOf = dyn Fn(&Reader, Condition, &str, &mut Params) -> Result<Ruled> + Send + Sync;
 type Says = dyn Fn(Reader, Vec<Uuid>) -> BoxFuture<'static, Result<Vec<ToSay>>> + Send + Sync;
 
 /// One without its type.
@@ -109,6 +111,8 @@ pub struct Reminding {
     /// By which permissions it is for somebody, and by which columns that say whose the record is.
     pub permissions: Vec<&'static str>,
     pub owners: Vec<&'static str>,
+    /// The settings that say after how many days.
+    pub settings: Vec<&'static str>,
     /// What it wants an index for.
     pub needs: Vec<(&'static str, Needs)>,
     pub wrong: Option<String>,
@@ -118,7 +122,7 @@ pub struct Reminding {
 
 impl Reminding {
     /// One of its conditions, for whoever asks.
-    pub fn asks(&self, db: &Reader, what: Condition, params: &mut Params) -> Ruled {
+    pub fn asks(&self, db: &Reader, what: Condition, params: &mut Params) -> Result<Ruled> {
         (self.asks)(db, what, &format!("{}.", self.table), params)
     }
     /// What is said of these, as whoever asks sees each: of one he does not see, nothing.
@@ -148,8 +152,18 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
         let no_time = |long: &Length| match long {
             Length::Time(time) | Length::WorkingTime(time, _) => !time.is_positive(),
             Length::WorkingDays(days, _) => *days == 0,
+            Length::WorkingDaysSet(days, _) => days.least.is_none_or(|least| least < 1),
             Length::Until(_) => true,
         };
+        let in_places =
+            |long: &Length| matches!(long, Length::WorkingDaysSet(days, _) if !days.for_all);
+        let set = again.iter().chain(&long).filter_map(|long| {
+            let &Length::WorkingDaysSet(days, _) = long else {
+                return None;
+            };
+            Some(days.name)
+        });
+        let settings = set.collect();
         let wrong = if let Some(said) = broken {
             Some(said)
         } else if holds.asks_who() {
@@ -161,7 +175,13 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
                 "it is for whom a rule lets that asks for no permission and for nothing of his own: for nobody in particular",
             )
         } else if again.iter().chain(&long).any(no_time) {
-            Some("it is said again, or to others, after no time or at one moment for all")
+            Some(
+                "it is said again, or to others, after no time or at one moment for all; days that are set are at least 1: Setting::least",
+            )
+        } else if again.iter().chain(&long).any(in_places) {
+            Some(
+                "the days after which it is said are one number for all, and set in a place they would count for nothing: Setting::for_all",
+            )
         } else {
             None
         };
@@ -183,13 +203,14 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
             after: long,
             permissions: permissions.into_iter().collect(),
             owners: owners.into_iter().collect(),
+            settings,
             needs,
             wrong,
             asks: Arc::new(move |db, what, prefix, params| match (what, &up) {
-                (Condition::Holds, _) => db.says(&holds, prefix, params),
-                (Condition::Who, _) => db.says(&who, prefix, params),
-                (Condition::Later, Some(up)) => db.says(up, prefix, params),
-                (Condition::Later, None) => db.says(&nobody::<T>(), prefix, params),
+                (Condition::Holds, _) => Ok(db.says(&holds, prefix, params)),
+                (Condition::Who, _) => db.falls_to(&who, prefix, params),
+                (Condition::Later, Some(up)) => db.falls_to(up, prefix, params),
+                (Condition::Later, None) => Ok(db.says(&nobody::<T>(), prefix, params)),
             }),
             says: Arc::new(move |db, ids| {
                 let (with, link) = (with.clone(), link.clone());

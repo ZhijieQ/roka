@@ -4,7 +4,7 @@ use std::{
     future::Future,
     panic::AssertUnwindSafe,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -41,8 +41,19 @@ pub struct Action {
     pub owed: bool,
     /// The type whose form ([`crate::Asks`]) what was sent is checked by: one that is never asked is a mistake of the code.
     pub asks: Option<&'static str>,
-    /// Of an answer that is sent live: from where on it tells, as said by the first ([`crate::Reader::from_the_first`]).
-    pub from: Option<Arc<OnceLock<String>>>,
+    /// Of an answer that is sent live, again and again.
+    pub live: Option<Arc<SentLive>>,
+}
+
+/// What the answers of one live question know of each other.
+#[derive(Debug, Default)]
+pub struct SentLive {
+    /// From where on they tell, as said by the first ([`crate::Reader::from_the_first`]).
+    pub from: OnceLock<String>,
+    /// The last is not all there is by now ([`crate::Reader::is_not_all`]): it is asked again soon, though nothing is said.
+    pub not_all: AtomicBool,
+    /// How far they have looked without finding anything for him ([`crate::Reader::passed`]): the next looks from there on.
+    pub passed: Mutex<Option<String>>,
 }
 
 /// Whether it was asked over what the permission of a route is held: said by whatever asks it, looked at before anything is
@@ -90,7 +101,7 @@ impl Action {
             weighed: None,
             owed: false,
             asks: None,
-            from: None,
+            live: None,
         }
     }
 }

@@ -9,7 +9,9 @@ use axum::{
 use bytes::Bytes;
 use futures_util::StreamExt;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use roka_core::{Exported, Named, Page, Reader, Refusal, Result, Schema, WhyNot, Written};
+use roka_core::{
+    Exported, Groups, InList, Named, Page, Reader, Refusal, Result, Schema, WhyNot, Written,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
@@ -262,6 +264,8 @@ impl<T: Serialize + Schema + Send + 'static> Output for Page<T> {
 /// A list, or the file of all of it, as it was asked for.
 pub(crate) enum Listed<T> {
     Page(Page<T>),
+    WithCan(Page<InList<T>>),
+    InGroups(Groups<InList<T>>),
     File(Exported),
 }
 
@@ -273,6 +277,8 @@ impl<T: Serialize + Schema + Send + 'static> Output for Listed<T> {
     fn reply(self) -> Result<Reply> {
         match self {
             Self::Page(page) => page.reply(),
+            Self::WithCan(page) => page.reply(),
+            Self::InGroups(groups) => Json(groups).reply(),
             Self::File(file) => Ok(Reply::file(file)),
         }
     }

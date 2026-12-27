@@ -77,7 +77,7 @@ pub(crate) async fn share(tx: Tx, Json(input): Json<NewShare>) -> Result<Created
     (kind.may_share)(tx.clone(), input.record_id, named, till_then).await?;
     let share: Share = tx
         .one(
-            "INSERT INTO roka.share (account_id, kind, record_id, permissions, until, given_by, given_at) SELECT id, $2, $3, $4, $5, $6, $7 FROM roka_accounts.account WHERE id = $1 ON CONFLICT (account_id, kind, record_id, source) DO UPDATE SET permissions = excluded.permissions, until = excluded.until, given_by = excluded.given_by, given_at = excluded.given_at RETURNING *",
+            "INSERT INTO roka.share (account_id, kind, record_id, permissions, until, given_by, given_at) SELECT id, $2, $3, $4, $5, $6, $7 FROM roka_accounts.account WHERE id = $1 AND kind <> 'guest' ON CONFLICT (account_id, kind, record_id, source) DO UPDATE SET permissions = excluded.permissions, until = excluded.until, given_by = excluded.given_by, given_at = excluded.given_at RETURNING *",
             &[&input.account_id, &kind.kind, &input.record_id, &input.permissions, &input.until, &tx.account()?, &tx.now()],
         )
         .await

@@ -36,7 +36,11 @@ impl Identify for Identifier {
             let Some(row) = row else {
                 return Err(roka_core::Refusal::not_signed_in().into());
             };
-            let mut held = self.permissions.held_in(&cx.write, &row, 10).await?;
+            let mut held = self.permissions.held_in(&cx.write, &row, 12).await?;
+            // Whatever stands there for him, a guest holds nothing.
+            if session.guest {
+                held = roka_core::Held::default();
+            }
             if let Some(only) = &session.only {
                 held = held.only(only.iter().cloned().collect());
             }
@@ -70,6 +74,8 @@ impl Identify for Identifier {
                 tools: session.tools,
                 former,
                 shut: false,
+                guest: session.guest,
+                switched: session.switched,
             })
         })
     }
@@ -105,11 +111,11 @@ impl roka_core::Callers for Holders {
     ) -> BoxFuture<'a, Result<Caller>> {
         Box::pin(async move {
             let mut batch = Batch::default();
-            // Whether his account is shut, the language he chose, and what he holds, in one statement.
+            // Whether his account is shut (nothing is done in the name of a guest but what he asks for himself), the language he chose, and what he holds, in one statement.
             batch.read(
                 "holder",
                 format!(
-                    "SELECT NOT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND state = 'active'), (SELECT language FROM roka_accounts.account WHERE id = $1), {}",
+                    "SELECT NOT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND state = 'active' AND kind <> 'guest'), (SELECT language FROM roka_accounts.account WHERE id = $1), {}",
                     Permissions::columns("$1", "$2")
                 ),
                 vec![Box::new(account), Box::new(cx.now())],
@@ -157,6 +163,16 @@ impl roka_core::Callers for Holders {
         records: &'a [uuid::Uuid],
     ) -> BoxFuture<'a, Result<Vec<Caller>>> {
         Box::pin(self.0.who_might(db, permissions, kind, records))
+    }
+
+    fn nobody_holds(
+        &self,
+        permission: roka_core::Permission,
+        over: Option<&roka_core::ReachedBy>,
+        but: &[(String, roka_core::NotHe)],
+        asked: &mut roka_core::Asked<'_>,
+    ) -> String {
+        roka_permissions::nobody(permission, over, but, asked)
     }
 
     fn sooner_or_later<'a>(

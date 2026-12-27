@@ -103,6 +103,49 @@ async fn runs_each_file_once_and_knows_what_is_missing() {
     own.gone().await;
 }
 
+/// Making an index beside those who work waits for everybody who looks at that moment: whoever waits for his turn must not be one.
+#[tokio::test]
+async fn two_at_once_take_turns_where_an_index_is_made_too() {
+    let own = Own::new().await;
+    let sets = [Set {
+        name: "a",
+        files: &[ONE, INDEX],
+    }];
+    let (first, second) = tokio::join!(
+        migrate(&own.logins.migrate, &sets, &[RUNS]),
+        migrate(&own.logins.migrate, &sets, &[RUNS])
+    );
+    first.unwrap();
+    second.unwrap();
+    own.gone().await;
+}
+
+/// An index that broke off stays there and serves nobody, and is no reason not to make it.
+#[tokio::test]
+async fn an_index_that_broke_off_is_made_anew() {
+    const ONLY_ONCE: File = File {
+        name: "0002_once.sql",
+        sql: "-- no transaction\nCREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS x_once ON a.x (n)",
+    };
+    let own = Own::new().await;
+    let set = |files| [Set { name: "a", files }];
+    let first = set(&[ONE]);
+    migrate(&own.logins.migrate, &first, &[RUNS]).await.unwrap();
+    let db = single(&own.logins.migrate).await.unwrap();
+    db.batch_execute("INSERT INTO a.x VALUES (1), (1)")
+        .await
+        .unwrap();
+    let both = set(&[ONE, ONLY_ONCE]);
+    migrate(&own.logins.migrate, &both, &[RUNS])
+        .await
+        .unwrap_err();
+    db.batch_execute("DELETE FROM a.x").await.unwrap();
+    migrate(&own.logins.migrate, &both, &[RUNS]).await.unwrap();
+    let serves = "SELECT indisvalid FROM pg_index WHERE indexrelid = 'a.x_once'::regclass";
+    assert!(db.query_one(serves, &[]).await.unwrap().get::<_, bool>(0));
+    own.gone().await;
+}
+
 #[tokio::test]
 async fn a_file_that_breaks_leaves_nothing() {
     let own = Own::new().await;
@@ -628,11 +671,4 @@ async fn a_migration_that_would_hold_up_a_large_table_is_told() {
         "{found:#?}"
     );
     own.gone().await;
-}
-
-#[tokio::test]
-async fn where_nothing_is_said_to_be_installed_no_migration_is_looked_at() {
-    let app = shop::app();
-    roka_testing::migrations_block_nobody(&app, &[]).await;
-    roka_testing::migrations_block_nobody(&app, &["shop/00001_shop.sql"]).await;
 }

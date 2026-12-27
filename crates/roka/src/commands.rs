@@ -18,10 +18,15 @@ const HELP: &str = "what there is to do:
   admin <login>         make the first administrator, with the password on stdin; a login with an @ is an address
   seed <name>           fill a new database by a seed of the system, to look at; only in development. No name: which there are
   check                 read the settings, and look whether the database is as this program needs it
+  files try [<setting>]    do once all that is asked of the place APP_FILES names, or of that of another setting, and say what to change; no database is needed
+  files copy <setting>  copy all that is in the place a setting names to another, whose address is on stdin, while the system goes on; run again, it goes on where it was, and copies what came since. Nothing is taken away
+  files clear <setting> [--yes]    say what is still in the place <setting>_WAS names, or take it away
   tables [<kind>]       write the tables of a kind of record, or of all, as a migration would make them: a draft to go through
   openapi               write the description of the interface (OpenAPI 3.1)
   openapi --since <released.json>    what of it was taken away, renamed or made required since that one was written: any fails
   client                write the interface as a client in TypeScript, one file with all its types
+  client roka           write only what is Roka's of it, with what sends
+  client <module> <others> <roka>    write only what is that module's: the others are at <others>, their name for its `*`, Roka's at <roka>
   parts                 write what the system is made of, as JSON: operations and who may, records, settings, notices, rounds, tasks
   env                   write all settings with what they are, and new keys: the beginning of a .env
   keys rewrap           seal anew by the first key of APP_KEYS what older ones sealed
@@ -34,6 +39,14 @@ const HELP: &str = "what there is to do:
   tasks pause|resume <kind> <who> <why>    have a kind wait on all instances, let it go on
   ready [<url>]         whether the running program says it is ready: by default the one listening here (a health check)";
 
+/// The commands every system has.
+pub(crate) fn names() -> std::collections::BTreeSet<&'static str> {
+    let lines = HELP.lines().skip(1);
+    lines
+        .filter_map(|line| line.split_whitespace().next())
+        .collect()
+}
+
 pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let works = || {
@@ -41,6 +54,7 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
             .enable_all()
             .build()
     };
+    app.fits_together()?;
     // What a command warns of is said as it is while it serves: on stderr.
     let _logs = match words.first() {
         None | Some(&("serve" | "help" | "--help" | "-h" | "env" | "ready")) => None,
@@ -60,15 +74,24 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
         ["migrate"] => works()?.block_on(migrate(&app)),
         ["admin", login] => works()?.block_on(admin(app, login)),
         ["seed"] => {
-            app.seeds.iter().for_each(|seed| println!("{}", seed.name));
+            let names: std::collections::BTreeSet<_> = app.seeds.iter().map(|s| s.name).collect();
+            names.iter().for_each(|name| println!("{name}"));
             Ok(())
         }
         ["seed", name] => works()?.block_on(seed(app, name)),
         ["check"] => works()?.block_on(check(app)),
+        #[cfg(feature = "files")]
+        ["files", "try", rest @ ..] => works()?.block_on(try_files(rest)),
+        #[cfg(feature = "files")]
+        ["files", "copy", name] => works()?.block_on(copy_files(app, name)),
+        #[cfg(feature = "files")]
+        ["files", "clear", name] => works()?.block_on(clear_files(app, name, false)),
+        #[cfg(feature = "files")]
+        ["files", "clear", name, "--yes"] => works()?.block_on(clear_files(app, name, true)),
         ["tables", rest @ ..] => works()?.block_on(tables(app, rest)),
         ["openapi"] => works()?.block_on(openapi(app, None)),
         ["openapi", "--since", released] => works()?.block_on(openapi(app, Some(released))),
-        ["client"] => works()?.block_on(client(app)),
+        ["client", rest @ ..] => works()?.block_on(client(app, rest)),
         ["parts"] => works()?.block_on(parts(app)),
         ["keys", "rewrap"] => works()?.block_on(rewrap(app)),
         ["rounds", rest @ ..] => works()?.block_on(rounds(app, rest)),
@@ -228,24 +251,50 @@ async fn migrate(app: &App) -> anyhow::Result<()> {
         .database_owner
         .as_deref()
         .context("APP_DATABASE_URL_OWNER is not set")?;
-    migrate_at(app, owner, &s.database).await?;
+    app.tables().migrate(owner, &s.database).await?;
     println!("the tables are as this program needs them");
     Ok(())
 }
 
-/// Brings the tables to what the system needs, as the login that owns them; `runs` is the address the running program has.
-pub async fn migrate_at(app: &App, owner: &str, runs: &str) -> anyhow::Result<()> {
+/// What a system needs of its database, for a command that makes a [`Program`] of it and has the tables brought up to date too.
+pub struct Tables {
+    migrations: Vec<Migrations>,
+    warm: roka_core::Kinds,
+}
+
+impl App {
+    pub fn tables(&self) -> Tables {
+        Tables {
+            migrations: self.migrations.clone(),
+            warm: self.goes_warm(),
+        }
+    }
+}
+
+impl Tables {
+    /// All migrations, Roka's first.
+    pub fn sets(&self) -> Vec<Set> {
+        sets(&self.migrations)
+    }
+
+    /// Brings the tables to what the system needs, as the login that owns them; `runs` is the address the running program has.
+    pub async fn migrate(&self, owner: &str, runs: &str) -> anyhow::Result<()> {
+        migrate_at(self, owner, runs).await
+    }
+}
+
+async fn migrate_at(needs: &Tables, owner: &str, runs: &str) -> anyhow::Result<()> {
     let (owns, runs) = (login_of(owner)?, login_of(runs)?);
-    let missed = missed(&app.migrations);
+    let missed = missed(&needs.migrations);
     ensure!(
         missed.is_empty(),
         "migrations that cargo has not seen yet: {}; change a file of the crate and build again",
         missed.join(", ")
     );
-    let sets = app.sets();
+    let sets = needs.sets();
     if owns == runs {
         roka_database::migrate(owner, &sets, &[]).await?;
-        return Ok(());
+        return crate::old::say(&roka_database::single(owner).await?, &needs.warm).await;
     }
     let db = roka_database::single(owner).await?;
     // What is made from now on is the running program's to use, but for the audit: that it only adds to.
@@ -258,10 +307,11 @@ pub async fn migrate_at(app: &App, owner: &str, runs: &str) -> anyhow::Result<()
     db.batch_execute(&before).await?;
     roka_database::migrate(owner, &sets, &[&runs]).await?;
     db.batch_execute(&format!(
-        "REVOKE UPDATE, DELETE, TRUNCATE ON roka.audit, roka.removal FROM {quoted}"
+        "REVOKE UPDATE, DELETE, TRUNCATE ON roka.audit, roka.removal FROM {quoted};
+         REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON roka.warm_link FROM {quoted}"
     ))
     .await?;
-    Ok(())
+    crate::old::say(&db, &needs.warm).await
 }
 
 async fn admin(app: App, login: &str) -> anyhow::Result<()> {
@@ -289,16 +339,20 @@ async fn seed(app: App, name: &str) -> anyhow::Result<()> {
 /// The password a command is given: the first line of what is on stdin, so that it stands neither in a list of processes nor in what
 /// a shell remembers.
 pub fn password_from_stdin() -> anyhow::Result<String> {
+    line_from_stdin("the password")
+}
+
+fn line_from_stdin(what: &str) -> anyhow::Result<String> {
     if std::io::stdin().is_terminal() {
-        eprintln!("the password:");
+        eprintln!("{what}:");
     }
-    let mut password = String::new();
+    let mut line = String::new();
     std::io::stdin()
         .lock()
-        .read_line(&mut password)
-        .context("the password on stdin")?;
-    password.truncate(password.trim_end_matches(['\r', '\n']).len());
-    Ok(password)
+        .read_line(&mut line)
+        .with_context(|| format!("{what} on stdin"))?;
+    line.truncate(line.trim_end_matches(['\r', '\n']).len());
+    Ok(line)
 }
 
 impl Program {
@@ -322,6 +376,155 @@ async fn check(app: App) -> anyhow::Result<()> {
     program(app).await?.check(|line| println!("{line}")).await
 }
 
+#[cfg(feature = "files")]
+async fn try_files(rest: &[&str]) -> anyhow::Result<()> {
+    let names = match rest {
+        [] => ["APP_FILES", "APP_FILES_COLD"].as_slice(),
+        names => names,
+    };
+    let site = setting_of("APP_PUBLIC_URL")?;
+    let site = site.as_deref().map(|at| at.trim_end_matches('/'));
+    let mut failed = Vec::new();
+    for &name in names {
+        let Some(at) = setting_of(name)? else {
+            ensure!(rest.is_empty() && name != "APP_FILES", "{name} is not set");
+            continue;
+        };
+        println!("{name}");
+        let went = async {
+            let place = roka_files::Place::open(&at)?;
+            place.prove(site, |line| println!("{line}")).await
+        };
+        if let Err(error) = went.await {
+            failed.push(format!("{name}: {error:#}"));
+        }
+    }
+    ensure!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}
+
+#[cfg(feature = "files")]
+fn setting_of(name: &str) -> anyhow::Result<Option<String>> {
+    Settings::one(name).map_err(|wrong| anyhow!("{wrong}"))
+}
+
+/// The files the database has whole that are in the place this setting names; of a place that is no part of the files, none.
+#[cfg(feature = "files")]
+async fn known_in(
+    db: &roka_database::Client,
+    name: &str,
+) -> anyhow::Result<roka_files::moving::Known> {
+    let is_cold = match name {
+        "APP_FILES" => false,
+        "APP_FILES_COLD" => true,
+        _ => return Ok(Vec::new()),
+    };
+    let all = roka_files::beside::kept(db).await?.into_iter();
+    let here = all.filter(|one| one.cold == is_cold);
+    Ok(here.map(|one| (one.id.to_string(), one.size)).collect())
+}
+
+#[cfg(feature = "files")]
+async fn copy_files(app: App, name: &str) -> anyhow::Result<()> {
+    let from = setting_of(name)?.with_context(|| format!("{name} is not set"))?;
+    let was = setting_of(&format!("{name}_WAS"))?;
+    let to = line_from_stdin("the address of the other place")?;
+    let (from, to) = (
+        roka_files::Place::open(&from)?,
+        roka_files::Place::open(&to)?,
+    );
+    let was = was.as_deref().map(roka_files::Place::open_later);
+    let back = was.transpose()?.map(|was| was.meets(&to));
+    ensure!(
+        back != Some(false),
+        "{name}_WAS still names the place they came from: `files clear {name}` first"
+    );
+    println!("trying {}", to.called());
+    to.prove(None, |line| println!("{line}")).await?;
+    let db = roka_database::single(&settings(&app)?.database).await?;
+    let known = known_in(&db, name).await?;
+    let went = roka_files::moving::copy(&db, (&from, &to), back.is_some(), &known, |line| {
+        println!("{line}");
+    });
+    let went = went.await?;
+    for lost in went.lost.iter().take(20) {
+        println!("--   {lost} is whole in neither place");
+    }
+    if went.lost.len() > 20 {
+        println!("--   and {} more", went.lost.len() - 20);
+    }
+    if went.left > 0 {
+        println!(
+            "--   {} are not where they came from any more, and stay in {}",
+            went.left,
+            to.called()
+        );
+    }
+    println!(
+        "{} files, {} bytes, are whole in {}; {} of them seen to now",
+        went.there,
+        went.bytes,
+        to.called(),
+        went.now
+    );
+    Ok(())
+}
+
+#[cfg(feature = "files")]
+async fn clear_files(app: App, name: &str, really: bool) -> anyhow::Result<()> {
+    let was = format!("{name}_WAS");
+    let now = setting_of(name)?.with_context(|| format!("{name} is not set"))?;
+    let from = setting_of(&was)?;
+    let from = from.with_context(|| format!("{was} is not set: there is nothing to clear"))?;
+    let (from, now) = (
+        roka_files::Place::open(&from)?,
+        roka_files::Place::open(&now)?,
+    );
+    let db = roka_database::single(&settings(&app)?.database).await?;
+    let known = known_in(&db, name).await?;
+    let went = roka_files::moving::clear(&db, (&from, &now), &known, really, |line| {
+        println!("{line}");
+    });
+    let went = went.await?;
+    let place = from.called();
+    if went.others > 0 {
+        println!(
+            "--   {} in {place} stay: they were never moved, or are not where all is now",
+            went.others
+        );
+    }
+    let (files, bytes) = (went.files, went.bytes);
+    if really {
+        println!("{files} files, {bytes} bytes, are gone from {place}; {was} can go now");
+    } else {
+        println!(
+            "{files} files, {bytes} bytes, would go from {place}: files clear {name} --yes takes them away"
+        );
+    }
+    Ok(())
+}
+
+/// Whether the places files are kept in answer, by the setting that names each.
+#[cfg(feature = "files")]
+pub(crate) async fn places_of_files(
+    cx: &roka_core::Context,
+) -> Vec<(&'static str, String, anyhow::Result<()>)> {
+    let Ok(files) = cx.shared::<roka_files::Files>() else {
+        return Vec::new();
+    };
+    let places = [
+        ("APP_FILES", Some(files.place())),
+        ("APP_FILES_COLD", files.cold()),
+    ];
+    let mut all = Vec::new();
+    for (name, place) in places {
+        if let Some(place) = place {
+            all.push((name, place.called(), place.look().await));
+        }
+    }
+    all
+}
+
 impl Program {
     /// Looks whether all is as this program needs it, as the command `check` does, and says each thing as soon as it is known: `ok` or `--`
     /// and what it is, the second for what goes on but should be seen to. An error: what it cannot go on with.
@@ -332,6 +535,22 @@ impl Program {
         let loose = self.check_tables().await?;
         say("ok   the tables are this program's");
         loose.iter().for_each(|one| say(&format!("--   {one}")));
+        #[cfg(feature = "files")]
+        for (name, called, looked) in places_of_files(&self.cx).await {
+            match looked {
+                Ok(()) => say(&format!("ok   {name} answers: {called}")),
+                Err(error) => say(&format!("--   {name}, {called}: {error:#}")),
+            }
+        }
+        #[cfg(feature = "files")]
+        if let Ok(files) = self.cx.shared::<roka_files::Files>() {
+            for (name, place) in files.before() {
+                let place = place.called();
+                say(&format!(
+                    "--   what was copied to where {name} says is still in {place} too: `files clear {name}` says how much, and takes it away"
+                ));
+            }
+        }
         match self.sealed_by_older().await? {
             0 => say("ok   all that is sealed is sealed by the first key"),
             n => say(&format!(
@@ -407,9 +626,15 @@ async fn openapi(app: App, since: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn client(app: App) -> anyhow::Result<()> {
+async fn client(app: App, rest: &[&str]) -> anyhow::Result<()> {
     let program = Program::described(app).await?;
-    say(program.client()?.trim_end());
+    let written = match rest {
+        [] => program.client()?,
+        ["roka"] => program.client_of_roka()?,
+        [module, others, roka] => program.client_of(module, others, roka)?.unwrap_or_default(),
+        _ => bail!("{HELP}"),
+    };
+    say(written.trim_end());
     Ok(())
 }
 

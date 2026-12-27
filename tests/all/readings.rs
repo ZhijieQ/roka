@@ -213,43 +213,6 @@ async fn the_latest_comes_by_itself_and_stops_for_who_may_not_see_it() {
     assert_eq!(end["code"], "not_allowed");
 }
 
-#[tokio::test]
-async fn old_readings_go_every_night() {
-    let app = TestApp::start(readings::app(), &[("APP_TIME_ZONE", "Asia/Shanghai")]).await;
-    let north = site(&app, "North", 1).await;
-    let device = device(&app, &north, "gateway").await;
-    let path = format!("/api/sites/{}/readings", north.id);
-    device
-        .post(
-            &path,
-            readings(&north, app.now() - SignedDuration::from_hours(24 * 3), 2),
-        )
-        .await
-        .ok();
-    device
-        .post(&path, readings(&north, app.now(), 2))
-        .await
-        .ok();
-    app.admin()
-        .await
-        .put("/api/settings/readings.keep_days", json!({"value": 2}))
-        .await
-        .ok();
-    let count = || async {
-        app.sql::<i64>("SELECT count(*) FROM readings.readings", &[])
-            .await[0]
-    };
-    // The clock stands at 17:00 in Shanghai: nothing goes before 03:00.
-    app.rounds().await;
-    assert_eq!(count().await, 4);
-    app.later(SignedDuration::from_hours(9));
-    app.rounds().await;
-    assert_eq!(count().await, 4);
-    app.later(SignedDuration::from_hours(1));
-    app.rounds().await;
-    assert_eq!(count().await, 2);
-}
-
 /// What is told to others is written down with what it tells of, and not where that is refused.
 #[tokio::test]
 async fn what_others_are_told_goes_with_what_was_reported() {
@@ -369,63 +332,36 @@ async fn what_is_set_for_a_plant_counts_for_its_halls_but_where_they_have_their_
     let hall_id = site_within(&app, "Hall", &plant.id).await;
     let bay_id = site_within(&app, "Bay", &hall_id).await;
     let admin = app.admin().await;
-    let mut sensors = Vec::new();
-    for id in [&hall_id, &bay_id] {
-        let made = admin
-            .post(
-                &format!("/api/sites/{id}/sensors"),
-                json!({"name": "t", "unit": "°C"}),
-            )
-            .await
-            .ok();
-        sensors.push(made["id"].as_str().unwrap().to_owned());
-    }
-    let (hall, bay) = (
-        Site {
-            id: hall_id.clone(),
-            sensors: vec![sensors[0].clone()],
-        },
-        Site {
-            id: bay_id.clone(),
-            sensors: vec![sensors[1].clone()],
-        },
-    );
-    for one in [&plant, &hall, &bay] {
-        let device = device(&app, one, &format!("gateway-{}", one.id)).await;
-        device
-            .post(
-                &format!("/api/sites/{}/readings", one.id),
-                readings(one, app.now() - SignedDuration::from_hours(24 * 5), 1),
-            )
-            .await
-            .ok();
-    }
-    let set = |place: &str, days: i64| {
-        let (admin, place) = (admin.clone(), place.to_owned());
-        async move {
-            admin
-                .put(
-                    &format!("/api/settings/readings.keep_days?place_kind=site&place_id={place}"),
-                    json!({"value": days}),
-                )
-                .await
-                .ok();
-        }
+    let set = |place: &str, most: i64| {
+        let at = format!("/api/settings/readings.most_together?place_kind=site&place_id={place}");
+        let admin = admin.clone();
+        async move { admin.put(&at, json!({"value": most})).await.ok() }
     };
-    // Four days for the plant and all in it; the bay keeps ten.
-    set(&plant.id, 4).await;
-    set(&bay_id, 10).await;
-    // The first round is due at the next 03:00.
-    app.rounds().await;
-    app.later(SignedDuration::from_hours(24));
-    app.rounds().await;
-    let left = app
-        .sql::<uuid::Uuid>(
-            "SELECT s.site_id FROM readings.readings r JOIN readings.sensors s ON s.id = r.sensor_id",
-            &[],
-        )
-        .await;
-    assert_eq!(left, [bay_id.parse::<uuid::Uuid>().unwrap()]);
+    // Two for the plant and all in it; the bay takes three.
+    set(&plant.id, 2).await;
+    set(&bay_id, 3).await;
+    for (id, most) in [(&plant.id, 2), (&hall_id, 2), (&bay_id, 3)] {
+        let sensor = json!({"name": "t", "unit": "°C"});
+        let sensor = admin
+            .post(&format!("/api/sites/{id}/sensors"), sensor)
+            .await
+            .ok();
+        let one = Site {
+            id: id.clone(),
+            sensors: vec![sensor["id"].as_str().unwrap().to_owned()],
+        };
+        let device = device(&app, &one, &format!("gateway-{id}")).await;
+        let path = format!("/api/sites/{id}/readings");
+        device
+            .post(&path, readings(&one, app.now(), most))
+            .await
+            .ok();
+        let no = device
+            .post(&path, readings(&one, app.now(), most + 1))
+            .await;
+        no.refused(422, "too_many_readings");
+        assert_eq!(no.body["values"], json!({"most": most}));
+    }
 }
 
 /// Who gives others what he holds gives no more of it than he holds: not below where he holds it alone, not for longer, and not

@@ -120,14 +120,44 @@ async function ask(method: string, path: string, given: $Given = {}): Promise<un
   throw new Refused(r.status, no);
 }
 
-/** Hears an answer whenever it has become another, until it is told to stop. A connection that broke off is made again, later each
- * time; where it is not to be had live (a no, or an answer that comes once) nothing more is heard. Says whether the server ended it:
- * asked in the usual way it then says why. */
+/** The page this runs in, where it does. */
+const page = () => globalThis.document as Document | undefined;
+/** The page came over HTTP/1.1: no browser speaks HTTP/2 without a certificate. */
+const fewLines = () => (globalThis.location as Location | undefined)?.protocol === 'http:';
+/** Told when the page has been out of sight for a while, or when it is to stop: nobody looks at what is heard then, and a browser has
+ * no more than six connections to one address over HTTP/1.1, for all its pages together: there it lets go at once, or the next page
+ * would wait for these. */
+function outOfSight(stop: AbortSignal): { gone: AbortSignal; done: () => void } {
+  const it = new AbortController(), shown = page();
+  let later: ReturnType<typeof setTimeout> | undefined;
+  const look = () => {
+    clearTimeout(later);
+    if (shown?.hidden) later = setTimeout(() => it.abort(), fewLines() ? 0 : 10_000);
+  };
+  look();
+  shown?.addEventListener('visibilitychange', look, { signal: it.signal });
+  stop.addEventListener('abort', () => it.abort(), { signal: it.signal });
+  return { gone: it.signal, done: () => (clearTimeout(later), it.abort()) };
+}
+/** Once the page is in sight, or it is to stop. */
+async function inSight(stop: AbortSignal): Promise<void> {
+  const shown = page();
+  while (shown?.hidden && !stop.aborted)
+    await new Promise<void>((on) => {
+      shown.addEventListener('visibilitychange', () => on(), { once: true, signal: stop });
+      stop.addEventListener('abort', () => on(), { once: true });
+    });
+}
+
+/** Hears an answer whenever it has become another, until it is told to stop; while the page is out of sight nothing is heard, and once it
+ * is back what is true then. A connection that broke off is made again, later each time; where it is not to be had live (a no, or an
+ * answer that comes once) nothing more is heard. Says whether the server ended it: asked in the usual way it then says why. */
 async function follow(path: string, given: $Given, heard: (answer: unknown) => void, stop: AbortSignal): Promise<boolean> {
   const at = address(path, given);
   for (let wait = 1000; !stop.aborted; wait = Math.min(wait * 2, 30_000)) {
+    const { gone, done: over } = outOfSight(stop);
     try {
-      const r = await around.send(at, { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', signal: stop });
+      const r = await around.send(at, { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', signal: gone });
       if (r.status < 500 && !r.headers.get('Content-Type')?.startsWith('text/event-stream')) {
         await r.body?.cancel();
         return false;
@@ -149,6 +179,13 @@ async function follow(path: string, given: $Given, heard: (answer: unknown) => v
       }
     } catch {
       // It broke off, or was told to stop.
+    } finally {
+      over();
+    }
+    if (page()?.hidden) {
+      await inSight(stop);
+      wait = 500;
+      continue;
     }
     if (stop.aborted) break;
     await new Promise<void>((on) => {

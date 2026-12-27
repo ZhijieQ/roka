@@ -14,6 +14,7 @@ mod looking;
 mod mailed;
 mod manage;
 mod message;
+mod pair;
 #[cfg(feature = "passkeys")]
 mod passkeys;
 mod password;
@@ -87,6 +88,8 @@ pub struct Settings {
     pub session_longest: SignedDuration,
     /// Who signs in by his password has to show a second factor too: one who has none sets one up before anything else.
     pub second_factor: bool,
+    /// People may have passkeys, and sign in by them.
+    pub passkeys: bool,
     /// People may sign in by a link that goes to their address.
     pub mail_sign_in: bool,
     /// Each may give out keys for scripts of his own.
@@ -144,7 +147,7 @@ pub struct Accounts {
     deliver: Option<Arc<dyn Deliver>>,
     /// Codes to sign in by go to telephone numbers: how far, and by what.
     texts: Option<(Reach, Arc<dyn Texts>)>,
-    /// The party passkeys are made for; none where the address people open cannot have them (an address by number).
+    /// The party passkeys are made for; none where they are off, or the address people open cannot have them (an address by number).
     #[cfg(feature = "passkeys")]
     passkeys: Option<webauthn::Site>,
     /// Those elsewhere who vouch for people here, as the page where one comes in lists them.
@@ -165,9 +168,13 @@ impl Accounts {
             return Err(anyhow::anyhow!("APP_MAIL_SIGN_IN is on, and no message reaches anybody: give the system a way to deliver them").into());
         }
         #[cfg(feature = "passkeys")]
-        let passkeys = webauthn::Site::new(&settings.public_url, &settings.name)
-            .inspect_err(|error| tracing::warn!(%error, "no passkeys: the address people open cannot have them"))
-            .ok();
+        let passkeys = if settings.passkeys {
+            webauthn::Site::new(&settings.public_url, &settings.name)
+                .inspect_err(|error| tracing::warn!(%error, "no passkeys: the address people open cannot have them"))
+                .ok()
+        } else {
+            None
+        };
         Ok(Self {
             #[cfg(feature = "passkeys")]
             passkeys,
@@ -181,6 +188,13 @@ impl Accounts {
     }
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+    /// Whether anybody can come in by a passkey here: those he added before they were turned off count for nothing.
+    pub(crate) fn by_passkey(&self) -> bool {
+        #[cfg(feature = "passkeys")]
+        return self.passkeys.is_some();
+        #[cfg(not(feature = "passkeys"))]
+        return false;
     }
     /// With codes to sign in by that go to telephone numbers.
     pub fn with_texts(mut self, reach: Reach, by: Arc<dyn Texts>) -> Self {
@@ -201,6 +215,15 @@ pub const ADDING: &[&str] = &[
     "login_missing",
     "login_taken",
     "no_way_to_send",
+    "username_invalid",
+];
+/// The same for a guest, where a username and a password are given.
+pub const ADDING_A_GUEST: &[&str] = &[
+    "login_taken",
+    "password_known",
+    "password_too_easy",
+    "password_too_long",
+    "password_too_short",
     "username_invalid",
 ];
 /// What [`invite_to`] refuses with.
@@ -256,12 +279,14 @@ pub fn module() -> Module {
         ]);
     #[cfg(feature = "passkeys")]
     let module = module.setting(&MOST_PASSKEYS).routes([
-        get("/api/me/passkeys", SIGNED_IN, passkeys::list),
+        get("/api/me/passkeys", SIGNED_IN, passkeys::list).for_guests(),
         post("/api/me/passkeys/begin", SIGNED_IN, passkeys::begin)
+            .for_guests()
             .refuses(&["passkeys_unavailable", "too_many_passkeys"])
             .confirmed()
             .before_second_factor(),
         post("/api/me/passkeys", SIGNED_IN, passkeys::finish)
+            .for_guests()
             .refuses(&[
                 "passkey_invalid",
                 "passkey_not_asked",
@@ -273,6 +298,7 @@ pub fn module() -> Module {
             .confirmed()
             .before_second_factor(),
         delete("/api/me/passkeys/{id}", SIGNED_IN, passkeys::remove)
+            .for_guests()
             .refuses(&["last_second_factor", "last_way_in"])
             .confirmed(),
         post("/api/auth/passkey/begin", PUBLIC, passkeys::sign_in_begin)
@@ -290,6 +316,7 @@ pub fn module() -> Module {
             SIGNED_IN,
             passkeys::confirm_begin,
         )
+        .for_guests()
         .refuses(&["no_passkey", "passkeys_unavailable"])
         .repeatable("asks a passkey anew")
         .before_second_factor(),
@@ -298,6 +325,7 @@ pub fn module() -> Module {
             SIGNED_IN,
             passkeys::confirm_finish,
         )
+        .for_guests()
         .refuses(&[
             "login_failed",
             "passkey_not_asked",
@@ -340,10 +368,12 @@ pub fn module() -> Module {
             .named("mail_login")
             .shown_once(),
         post("/api/auth/logout", PUBLIC, sessions::logout)
+            .for_guests()
             .while_looking()
             .before_second_factor()
             .repeatable("a session that is over stays over"),
         post("/api/auth/confirm", SIGNED_IN, signing_in::confirm)
+            .for_guests()
             .refuses(&["code_required", "code_wrong", "login_failed"])
             .before_second_factor()
             .repeatable("he shows once more that it is he"),
@@ -392,15 +422,24 @@ pub fn module() -> Module {
             .refuses(&["link_outgrown", "link_void"])
             .before_second_factor()
             .repeatable("the link is good once"),
-        get("/api/me", SIGNED_IN, manage::me).before_second_factor(),
-        put("/api/me/language", SIGNED_IN, manage::choose_language).refuses(&["language_unknown"]),
-        get("/api/me/time-zone", SIGNED_IN, manage::zone),
-        put("/api/me/time-zone", SIGNED_IN, manage::in_zone).refuses(&["zone_unknown"]),
-        get("/api/me/sessions", SIGNED_IN, keys::sessions_of_mine),
+        get("/api/me", SIGNED_IN, manage::me)
+            .for_guests()
+            .before_second_factor(),
+        put("/api/me/language", SIGNED_IN, manage::choose_language)
+            .for_guests()
+            .refuses(&["language_unknown"]),
+        get("/api/me/time-zone", SIGNED_IN, manage::zone).for_guests(),
+        put("/api/me/time-zone", SIGNED_IN, manage::in_zone)
+            .for_guests()
+            .refuses(&["zone_unknown"]),
+        get("/api/me/sessions", SIGNED_IN, keys::sessions_of_mine).for_guests(),
         delete("/api/me/sessions", SIGNED_IN, keys::end_others)
+            .for_guests()
             .confirmed()
             .named("end_other_sessions"),
-        delete("/api/me/sessions/{id}", SIGNED_IN, keys::end_mine).confirmed(),
+        delete("/api/me/sessions/{id}", SIGNED_IN, keys::end_mine)
+            .for_guests()
+            .confirmed(),
         get("/api/me/keys", SIGNED_IN, keys::mine),
         post("/api/me/keys", SIGNED_IN, keys::add_mine)
             .refuses(&[
@@ -413,6 +452,7 @@ pub fn module() -> Module {
             .shown_once(),
         delete("/api/me/keys/{id}", SIGNED_IN, keys::revoke_mine).confirmed(),
         put("/api/me/password", SIGNED_IN, manage::change_password)
+            .for_guests()
             .refuses(&[
                 "link_void",
                 "password_known",
@@ -439,26 +479,69 @@ pub fn module() -> Module {
             .refuses(&["last_administrator"])
             .confirmed(),
         post("/api/me/factor", SIGNED_IN, factors::begin)
+            .for_guests()
             .before_second_factor()
             .confirmed()
             .shown_once(),
         post("/api/me/factor/verify", SIGNED_IN, factors::verify)
+            .for_guests()
             .refuses(&["code_wrong", "factor_not_begun"])
             .before_second_factor()
             .confirmed()
             .shown_once(),
         delete("/api/me/factor", SIGNED_IN, factors::remove)
+            .for_guests()
             .refuses(&["last_second_factor"])
             .confirmed(),
+        get("/api/me/pair", SIGNED_IN, pair::mine).for_guests(),
+        post("/api/me/pair", SIGNED_IN, pair::tie)
+            .refuses(&[
+                "code_required",
+                "code_wrong",
+                "login_failed",
+                "paired_already",
+            ])
+            .repeatable("the two are tied once")
+            .confirmed()
+            .named("pair"),
+        delete("/api/me/pair", SIGNED_IN, pair::untie_mine)
+            .refuses(&["not_paired"])
+            .confirmed()
+            .named("untie_mine"),
+        post("/api/me/pair/switch", SIGNED_IN, pair::switch)
+            .refuses(&["not_paired", "pair_shut", "sign_in_as_him"])
+            .repeatable("whoever is that one already stays it")
+            .named("switch")
+            .for_guests(),
+        delete("/api/accounts/{id}/pair", MANAGE_ACCOUNTS, pair::untie)
+            .refuses(&["not_paired"])
+            .confirmed()
+            .named("untie"),
+        put(
+            "/api/accounts/{id}/password",
+            MANAGE_ACCOUNTS,
+            pair::give_password,
+        )
+        .refuses(&[
+            "account_shut",
+            "not_a_guest",
+            "password_known",
+            "password_too_easy",
+            "password_too_long",
+            "password_too_short",
+        ])
+        .confirmed()
+        .named("give_password"),
         get("/api/accounts", MANAGE_ACCOUNTS, manage::accounts),
         get("/api/accounts/{id}", MANAGE_ACCOUNTS, manage::account),
         post("/api/accounts", MANAGE_ACCOUNTS, manage::add)
             .refuses(&[
+                "guest_by_username",
                 "letter_just_sent",
                 "login_missing",
-                "login_taken",
-                "username_invalid",
+                "password_of_guest",
             ])
+            .refuses(ADDING_A_GUEST)
             .confirmed()
             .shown_once(),
         post(

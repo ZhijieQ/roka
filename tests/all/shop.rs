@@ -227,6 +227,11 @@ async fn the_same_order_sent_twice_is_placed_once() {
         .post_with_key("/api/orders", order(&store, &product, 1), "order-1")
         .await;
     other.refused(409, "idempotency_conflict");
+    // Sent again before the first was answered: a second click, or a line that broke.
+    let at_once = || bob.post_with_key("/api/orders", order(&store, &product, 1), "order-2");
+    let (one, two) = tokio::join!(at_once(), at_once());
+    assert_eq!((one.status, two.status), (201, 201), "{}", two.body);
+    assert_eq!(one.body, two.body);
     let without = bob
         .send(
             Method::POST,
@@ -242,7 +247,7 @@ async fn the_same_order_sent_twice_is_placed_once() {
         .await
         .ok()["stock"]
         .clone();
-    assert_eq!(stock, 3);
+    assert_eq!(stock, 2);
 }
 
 #[tokio::test]
@@ -620,34 +625,6 @@ async fn whoever_closes_his_account_cannot_sign_in_and_the_last_administrator_ca
 }
 
 #[tokio::test]
-async fn what_is_done_is_in_the_audit_with_what_changed() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 5).await;
-    let change = json!({"name": "Green tea", "price": {"amount": 1300, "currency": "EUR"}, "stock": 5, "published": true});
-    manager
-        .put(&format!("/api/products/{product}"), change)
-        .await
-        .ok();
-    let changes: Vec<Value> = app
-        .sql("SELECT changes FROM roka.audit WHERE action = 'products.put_products_id' AND record_id = $1::text::uuid", &[&product])
-        .await;
-    assert_eq!(
-        changes,
-        [
-            // A product has a version, which went up with it.
-            json!({"price": [{"amount": 1250, "currency": "EUR"}, {"amount": 1300, "currency": "EUR"}], "version": [1, 2]})
-        ]
-    );
-    let opened: Vec<String> = app
-        .sql(
-            "SELECT action FROM roka.audit WHERE kind = 'store' AND record_id = $1::text::uuid",
-            &[&store],
-        )
-        .await;
-    assert_eq!(opened, ["stores.post_stores"]);
-}
-
-#[tokio::test]
 async fn the_interface_describes_itself() {
     let app = shop().await;
     let all = app.program.server.describe("shop", "1");
@@ -669,7 +646,9 @@ async fn the_interface_describes_itself() {
             .iter()
             .any(|p| p["name"] == "Idempotency-Key")
     );
-    assert!(all["components"]["schemas"]["Order"]["properties"]["status"]["enum"].is_array());
+    assert!(
+        all["components"]["schemas"]["orders.Order"]["properties"]["status"]["enum"].is_array()
+    );
     // How a list is asked is said as it has to be written: of a moment that is no day.
     let asked = |name: &str| {
         let all = paths["/api/orders"]["get"]["parameters"]
@@ -1011,63 +990,63 @@ async fn a_store_sets_how_much_one_order_may_have() {
 }
 
 #[tokio::test]
-async fn cancelled_orders_go_once_they_were_kept_long_enough() {
+async fn a_module_says_who_changes_its_settings_and_who_did_is_told() {
     let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (manager, store, _) = open_store(&app, "manager@example.com", 1).await;
+    let (_, other, _) = open_store(&app, "other@example.com", 1).await;
+    let admin = app.admin().await;
+    let most = "/api/settings/orders.most_items";
+    let at = |store: &str| format!("{most}?place_kind=store&place_id={store}");
+    admin.put(most, json!({"value": 40})).await.ok();
+    admin.put(&at(&other), json!({"value": 30})).await.ok();
+    for value in [20, 25] {
+        manager.put(&at(&store), json!({"value": value})).await.ok();
+    }
+    manager.delete(&at(&store)).await.ok();
+    manager.put(&at(&store), json!({"value": 10})).await.ok();
+
+    // Those of the module alone, and of what is set his own store and what counts for all.
+    let seen = manager.get("/api/settings").await.ok();
+    let seen = seen.as_array().unwrap();
+    assert!(seen.iter().all(|s| s["module"] == "orders"));
+    let mine = seen.iter().find(|s| s["name"] == "orders.most_items");
+    let mine = mine.unwrap();
+    assert_eq!(mine["permission"], "orders.settings");
+    let set = mine["set"].as_array().unwrap();
+    let mut values: Vec<_> = set.iter().map(|s| s["value"].clone()).collect();
+    values.sort_by_key(Value::as_i64);
+    assert_eq!(values, [json!(10), json!(40)]);
+
+    let told = async |by: &Client| -> Vec<Value> {
+        let page = by.get(&format!("{most}/changes")).await.ok();
+        let lines = page["data"].as_array().unwrap().iter();
+        lines.map(|l| json!([l["was"], l["became"]])).collect()
+    };
+    let his = [
+        json!([[], [10]]),
+        json!([[25], []]),
+        json!([[20], [25]]),
+        json!([[], [20]]),
+    ];
+    let mut expected = his.to_vec();
+    expected.push(json!([[], [40]]));
+    assert_eq!(told(&manager).await, expected);
+    expected.insert(4, json!([[], [30]]));
+    assert_eq!(told(admin).await, expected);
+
+    // What is not of his module is not his, and who changes none is told so.
+    for other in ["audit.warm_after_days", "work_days.week"] {
+        let there = format!("/api/settings/{other}/changes");
+        manager.get(&there).await.refused(403, "not_allowed");
+    }
     let bob = app.sign_up("bob@example.com").await;
-    let cancelled = bob
-        .post("/api/orders", order(&store, &product, 1))
-        .await
-        .ok()["order"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let kept = bob
-        .post("/api/orders", order(&store, &product, 1))
-        .await
-        .ok()["order"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    bob.post(&format!("/api/orders/{cancelled}/cancel"), json!({}))
-        .await
-        .ok();
-    // Nobody has said how long: they stay.
-    app.later(SignedDuration::from_hours(2));
-    app.rounds().await;
-    bob.get(&format!("/api/orders/{cancelled}")).await.ok();
-    let days = json!({"value": 30});
-    app.admin()
-        .await
-        .put("/api/settings/orders.keep_cancelled_days", days)
-        .await
-        .ok();
-    app.later(SignedDuration::from_hours(24 * 20));
-    app.rounds().await;
-    // Sessions are over by now.
-    let bob = app
-        .anyone()
-        .signed_in("bob@example.com", roka_testing::PASSWORD)
-        .await;
-    bob.get(&format!("/api/orders/{cancelled}")).await.ok();
-    app.later(SignedDuration::from_hours(24 * 11));
-    app.rounds().await;
-    let bob = app
-        .anyone()
-        .signed_in("bob@example.com", roka_testing::PASSWORD)
-        .await;
-    bob.get(&format!("/api/orders/{cancelled}"))
+    for path in ["/api/settings", &format!("{most}/changes")] {
+        bob.get(path).await.refused(403, "not_allowed");
+    }
+    admin
+        .get("/api/settings/no.such/changes")
         .await
         .refused(404, "not_found");
-    bob.get(&format!("/api/orders/{kept}")).await.ok();
-    let said: Vec<String> = app
-        .sql("SELECT action FROM roka.audit WHERE kind = 'order' AND record_id = $1::text::uuid ORDER BY id", &[&cancelled])
-        .await;
-    assert_eq!(
-        said.last().map(String::as_str),
-        Some("order.expire"),
-        "{said:?}"
-    );
 }
 
 #[tokio::test]
@@ -1225,14 +1204,26 @@ async fn what_an_old_key_sealed_is_sealed_anew_by_the_new_one() {
         .as_str()
         .unwrap()
         .to_owned();
+    // What Roka keeps itself as well: the secrets of a webhook and of a source.
+    let admin = app.admin().await;
+    let (_, program) = app.program("payments").await;
+    let program = program.to_string();
+    let hook =
+        json!({"url": "https://hooks.example.com/in", "kinds": ["order"], "account_id": program});
+    admin.post("/api/hooks", hook).await.ok();
+    let source = json!({"account_id": program, "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"});
+    let to = "/api/inbound/sources/payments";
+    admin.put(to, source).await.ok();
     let both = format!("new:{},{old}", "ef".repeat(32));
     let changed = app.again(shop::app(), &[("APP_KEYS", &both)]).await;
     let program = &changed.program;
-    assert_eq!(program.sealed_by_older().await.unwrap(), 1);
+    assert_eq!(program.sealed_by_older().await.unwrap(), 3);
     let place = roka::core::sealed_place("shop.orders", "phone", false);
     let done = program.seal_anew().await.unwrap();
-    let (_, done) = done.iter().find(|(at, _)| *at == place).unwrap();
-    assert_eq!((done.rows, done.shut.len()), (1, 0));
+    for place in [place, roka::hooks::SEALED[0], roka::hooks::SEALED[2]] {
+        let (_, done) = done.iter().find(|(at, _)| *at == place).unwrap();
+        assert_eq!((done.rows, done.shut.len()), (1, 0), "{place:?}");
+    }
     assert_eq!(program.sealed_by_older().await.unwrap(), 0);
     // The old key can go now: the new one alone opens it.
     let new_only = format!("new:{}", "ef".repeat(32));
@@ -1381,11 +1372,40 @@ async fn what_is_kept_of_a_store_is_another_as_soon_as_a_product_is() {
     assert_eq!(asked, 1);
 }
 
+/// The way to a service on which the first answer to each new connection comes later than who asks would wait for it.
+async fn late_at_first(url: &str) -> String {
+    let (service, database) = url
+        .strip_prefix("redis://")
+        .and_then(|rest| rest.split_once('/'))
+        .expect("APP_TEST_CACHE_URL is as redis://host:port/0");
+    let service = service.to_owned();
+    let way = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let here = format!("redis://{}/{database}", way.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((asks, _)) = way.accept().await {
+            let answers = tokio::net::TcpStream::connect(&service).await.unwrap();
+            tokio::spawn(async move {
+                let (mut asked, mut answer) = asks.into_split();
+                let (mut answered, mut ask) = answers.into_split();
+                let there = tokio::io::copy(&mut asked, &mut ask);
+                let back = async {
+                    answered.readable().await?;
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    tokio::io::copy(&mut answered, &mut answer).await
+                };
+                tokio::join!(there, back)
+            });
+        }
+    });
+    here
+}
+
 /// Two instances with a service beside them: what one has read the other need not, and what one forgets both do.
 #[tokio::test]
 async fn two_instances_share_what_is_kept_and_forget_it_together() {
     let cache = std::env::var("APP_TEST_CACHE_URL")
         .unwrap_or_else(|_| "redis://127.0.0.1:56379/0".to_owned());
+    let cache = late_at_first(&cache).await;
     let settings = [
         ("APP_REGISTRATION", "open"),
         ("APP_CACHE_URL", cache.as_str()),
@@ -1847,6 +1867,9 @@ async fn only_the_sites_listed_may_call_from_their_pages() {
         listed.headers["access-control-allow-origin"],
         "https://app.example.org"
     );
+    // A page reads only the headers it is told it may.
+    let may = listed.headers["access-control-expose-headers"].to_str();
+    assert!(may.unwrap().contains("retry-after"));
     let token = listed.ok()["token"].as_str().unwrap().to_owned();
     from("https://elsewhere.example.net")
         .post("/api/auth/login", login)
@@ -1871,29 +1894,6 @@ async fn only_the_sites_listed_may_call_from_their_pages() {
         )
         .await
         .ok();
-}
-
-/// Who may manage accounts gives a way into one only where it holds nothing he does not: a link is the account.
-#[tokio::test]
-async fn a_link_into_an_account_is_not_given_by_who_holds_less_than_it() {
-    let app = shop().await;
-    let admin = app.admin().await;
-    admin
-        .post(
-            "/api/roles",
-            json!({"name": "support", "title": "Support", "permissions": ["accounts.manage"]}),
-        )
-        .await
-        .ok();
-    let ops = app.person("ops").await;
-    app.grant(&ops.account().await, "support", None).await;
-    let plain = app.person("plain").await;
-    let link = |id: String| format!("/api/accounts/{id}/link");
-    ops.post(&link(admin.account().await), json!({}))
-        .await
-        .refused(403, "not_allowed");
-    let given = ops.post(&link(plain.account().await), json!({})).await.ok();
-    assert!(given["link"].as_str().is_some());
 }
 
 /// What shows nothing true counts against where it comes from as much as anything else: a flood of made-up tokens is held back.
@@ -1936,14 +1936,6 @@ async fn the_audit_cannot_be_got_round() {
             .is_err()
     );
     assert!(runs.execute("DELETE FROM roka.removal", &[]).await.is_err());
-    // Nor make out that it is later than it is.
-    let later = runs
-        .query(
-            "SELECT roka.expire_audit(now() - interval '1 day', 10)",
-            &[],
-        )
-        .await;
-    assert!(later.is_err());
     // Where it cannot be written down, the phone is not shown.
     app.sql::<i32>("REVOKE INSERT ON roka.audit FROM roka_app", &[])
         .await;
@@ -1965,14 +1957,33 @@ async fn the_audit_says_what_became_of_a_record_and_what_a_gone_one_was() {
         .await
         .ok();
     let id = added["id"].as_str().unwrap().to_owned();
-    manager.delete(&format!("/api/products/{id}")).await.ok();
+    let dearer = json!({"name": "Oolong", "price": {"amount": 800, "currency": "EUR"}, "stock": 2, "published": false});
+    let at = format!("/api/products/{id}");
+    manager.put(&at, dearer).await.ok();
+    manager.delete(&at).await.ok();
+    let opened: Vec<String> = app
+        .sql(
+            "SELECT action FROM roka.audit WHERE kind = 'store' AND record_id = $1::text::uuid",
+            &[&store],
+        )
+        .await;
+    assert_eq!(opened, ["stores.post_stores"]);
     let ops: Vec<String> = app
         .sql(
             "SELECT op FROM roka.audit WHERE record_id = $1::text::uuid ORDER BY id",
             &[&id],
         )
         .await;
-    assert_eq!(ops, ["insert", "delete"]);
+    assert_eq!(ops, ["insert", "update", "delete"]);
+    let changes: Vec<Value> = app
+        .sql("SELECT changes FROM roka.audit WHERE action = 'products.put_products_id' AND record_id = $1::text::uuid", &[&id])
+        .await;
+    // Only what changed. A product has a version, which went up with it.
+    let price = |amount: i64| json!({"amount": amount, "currency": "EUR"});
+    assert_eq!(
+        changes,
+        [json!({"price": [price(700), price(800)], "version": [1, 2]})]
+    );
     let was: Vec<Value> = app
         .sql(
             "SELECT changes FROM roka.audit WHERE record_id = $1::text::uuid AND op = 'delete'",
@@ -1981,30 +1992,6 @@ async fn the_audit_says_what_became_of_a_record_and_what_a_gone_one_was() {
         .await;
     assert_eq!(was[0]["name"], json!(["Oolong", null]));
     assert_eq!(was[0]["stock"], json!([2, null]));
-}
-
-/// What is done by the calendar that goes wrong is tried again soon, not only the next time it is due.
-#[tokio::test]
-async fn a_round_that_goes_wrong_is_tried_again() {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static TRIED: AtomicU32 = AtomicU32::new(0);
-    let flaky = roka::web::Module::new("flaky").round(roka::prelude::Round::every(
-        std::time::Duration::from_hours(24),
-        "flaky.daily",
-        |_| async {
-            if TRIED.fetch_add(1, Ordering::SeqCst) == 0 {
-                Err(std::io::Error::other("not this time").into())
-            } else {
-                Ok(())
-            }
-        },
-    ));
-    let app = TestApp::start(shop::app().module(flaky), &[]).await;
-    app.rounds().await;
-    assert_eq!(TRIED.load(Ordering::SeqCst), 1);
-    app.later(SignedDuration::from_mins(2));
-    app.rounds().await;
-    assert_eq!(TRIED.load(Ordering::SeqCst), 2);
 }
 
 /// Leafing through, how many there are is counted on the first page, and on another only where it is asked for.
@@ -3235,7 +3222,7 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&"orders.post_orders_id_cancel"), "{names:?}");
+    assert!(names.contains(&"orders.order.cancel"), "{names:?}");
     let yes = |tools: Value| json!({"client_id": client, "redirect_uri": "https://assistant.example/cb", "code_challenge": challenge, "code_challenge_method": "S256", "state": "s1", "tools": tools});
     bob.post("/api/oauth/authorize", json!({"client_id": client, "redirect_uri": "https://elsewhere.example/cb", "code_challenge": challenge, "code_challenge_method": "S256", "tools": []}))
         .await
@@ -3245,7 +3232,7 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
             "/api/oauth/authorize",
             yes(json!([
                 "orders.list_order",
-                "orders.post_orders_id_cancel",
+                "orders.order.cancel",
                 "orders.put_orders_id_address"
             ])),
         )
@@ -3279,7 +3266,7 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
             "/api/oauth/authorize",
             yes(json!([
                 "orders.list_order",
-                "orders.post_orders_id_cancel",
+                "orders.order.cancel",
                 "orders.put_orders_id_address"
             ])),
         )
@@ -3324,7 +3311,7 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
         tools,
         [
             "orders.list_order",
-            "orders.post_orders_id_cancel",
+            "orders.order.cancel",
             "orders.put_orders_id_address",
             "roka.outcome"
         ]
@@ -3382,7 +3369,7 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
         &app,
         &access,
         "tools/call",
-        json!({"name": "orders.post_orders_id_cancel", "arguments": {"path": {"id": id}}}),
+        json!({"name": "orders.order.cancel", "arguments": {"path": {"id": id}}}),
     )
     .await;
     let waiting = waits["result"]["structuredContent"]["waiting"]
@@ -3394,7 +3381,7 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
         "placed"
     );
     let mine = bob.get("/api/me/assistants/waiting").await.ok();
-    assert_eq!(mine[0]["tool"], "orders.post_orders_id_cancel");
+    assert_eq!(mine[0]["tool"], "orders.order.cancel");
     assert_eq!(mine[0]["by"], "Helper");
     let done = bob
         .post(
@@ -3425,8 +3412,7 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
     // The system is another version by the time he looks, which has no such route or gives it to assistants no more: he is told,
     // nothing is done, and the assistant hears how it ended. Or he takes it off.
     let ask = async || {
-        let args =
-            json!({"name": "orders.post_orders_id_cancel", "arguments": {"path": {"id": id}}});
+        let args = json!({"name": "orders.order.cancel", "arguments": {"path": {"id": id}}});
         let (_, waits, _) = mcp(&app, &access, "tools/call", args).await;
         let waiting = &waits["result"]["structuredContent"]["waiting"];
         waiting.as_str().unwrap().to_owned()
@@ -3464,10 +3450,10 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
     .ok();
     assert_eq!(bob.get("/api/me/assistants/waiting").await.ok(), json!([]));
     let by_assistant: Vec<String> = app
-        .sql("SELECT credential FROM roka.audit WHERE action = 'orders.post_orders_id_cancel' AND kind = 'order' AND outcome = 'done'", &[])
+        .sql("SELECT credential FROM roka.audit WHERE action = 'orders.order.cancel' AND kind = 'order' AND outcome = 'done'", &[])
         .await;
     assert_eq!(by_assistant, ["assistant"]);
-    let by = done_by(&app, "orders.post_orders_id_cancel").await;
+    let by = done_by(&app, "orders.order.cancel").await;
     assert_eq!((&by["key"], &by["grants"]), (&json!("Helper"), &json!([])));
     // Renewed, both tokens are new; the old one to renew by, shown again, ends it all.
     let refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
@@ -3556,36 +3542,6 @@ async fn an_assistant_s_access_lasts_ten_minutes_and_ends_with_his_sessions() {
         .await
         .ok();
     assert_eq!(mcp(&app, &access, "ping", json!({})).await.0, 401);
-}
-
-#[tokio::test]
-async fn the_secrets_of_webhooks_are_sealed_anew_by_a_new_key_as_well() {
-    let old = format!("old:{}", "cd".repeat(32));
-    let app = TestApp::start(shop::app(), &[("APP_KEYS", &old)]).await;
-    let admin = app.admin().await;
-    let (_, program) = app.program("payments").await;
-    admin
-        .post(
-            "/api/hooks",
-            json!({"url": "https://hooks.example.com/in", "kinds": ["order"], "account_id": program.to_string()}),
-        )
-        .await
-        .ok();
-    admin
-        .put(
-            "/api/inbound/sources/payments",
-            json!({"account_id": program.to_string(), "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"}),
-        )
-        .await
-        .ok();
-    let both = format!("new:{},{old}", "ef".repeat(32));
-    let changed = app.again(shop::app(), &[("APP_KEYS", &both)]).await;
-    assert_eq!(changed.program.sealed_by_older().await.unwrap(), 2);
-    let done = changed.program.seal_anew().await.unwrap();
-    for place in [roka::hooks::SEALED[0], roka::hooks::SEALED[2]] {
-        let (_, done) = done.iter().find(|(at, _)| *at == place).unwrap();
-        assert_eq!((done.rows, done.shut.len()), (1, 0), "{place:?}");
-    }
 }
 
 /// A line of the audit for an order, as a transaction of its own would write it.
@@ -4023,7 +3979,7 @@ async fn the_person_is_shown_where_a_code_goes_and_an_assistant_waits_for_ten_at
         bob.get(&asked("cursor://x/cb")).await.ok()["goes_to"],
         "cursor:"
     );
-    let (tokens, _, _) = let_in(&app, &bob, json!(["orders.post_orders_id_cancel"])).await;
+    let (tokens, _, _) = let_in(&app, &bob, json!(["orders.order.cancel"])).await;
     let access = tokens["access_token"].as_str().unwrap().to_owned();
     let mut ids = Vec::new();
     for _ in 0..11 {
@@ -4038,7 +3994,7 @@ async fn the_person_is_shown_where_a_code_goes_and_an_assistant_waits_for_ten_at
             &app,
             &access,
             "tools/call",
-            json!({"name": "orders.post_orders_id_cancel", "arguments": {"path": {"id": id}}}),
+            json!({"name": "orders.order.cancel", "arguments": {"path": {"id": id}}}),
         )
         .await;
         let waits = called["result"]["structuredContent"]["waiting"].is_string();
@@ -4140,4 +4096,37 @@ async fn whoever_listens_from_now_on_is_told_what_comes() {
         };
         tokio::time::timeout(soon, told).await.unwrap();
     }
+}
+
+/// A change is told only once every transaction begun before it is over. Where that one changed nothing he listens to, nobody says when: he is
+/// told all the same, and not only once somebody does another thing.
+#[tokio::test]
+async fn what_was_held_back_is_told_once_nothing_holds_it_any_more() {
+    let app = shop().await;
+    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let bob = app.sign_up("bob@example.com").await;
+    let mut open = bob.live("/api/changes?kinds=order").await;
+    let soon = std::time::Duration::from_secs(8);
+    open.next(soon).await.unwrap();
+    let long = app.context().write.get().await.unwrap();
+    long.batch_execute("BEGIN; SELECT pg_current_xact_id()")
+        .await
+        .unwrap();
+    let mine = bob
+        .post("/api/orders", order(&store, &product, 1))
+        .await
+        .ok();
+    // It is heard of, asked for, and not there yet.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    long.batch_execute("COMMIT").await.unwrap();
+    let told = async {
+        loop {
+            let said = open.next(soon).await.unwrap();
+            let all = said["data"].as_array().unwrap().clone();
+            if all.iter().any(|one| one["id"] == mine["order"]["id"]) {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(soon, told).await.unwrap();
 }

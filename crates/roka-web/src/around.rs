@@ -9,7 +9,7 @@ use std::{
 
 use axum::{
     extract::{ConnectInfo, MatchedPath, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, Method, header, request::Parts},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -197,18 +197,22 @@ pub(crate) async fn logged(
 
 const OF_DATA: &str =
     "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-pub(crate) const OF_PAGES: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+/// A PDF is shown within one of our own pages: in it is nothing that could be pressed for somebody.
+const OF_PDFS: &str =
+    "default-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+pub(crate) const OF_PAGES: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-/// The headers of every answer. What a handler has set itself stays.
+/// The headers of every answer. What a handler has set itself stays. That something is still what he has says nothing of what may be done
+/// with it: a browser would put that over what came with it, and refuse a page of ours the PDF it showed before.
 pub(crate) async fn headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
-    let page = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|kind| kind.starts_with("text/html"));
+    let kind = response.headers().get(header::CONTENT_TYPE);
+    let (policy, framed) = match kind.and_then(|v| v.to_str().ok()) {
+        Some(kind) if kind.starts_with("text/html") => (OF_PAGES, "DENY"),
+        Some("application/pdf") => (OF_PDFS, "SAMEORIGIN"),
+        _ => (OF_DATA, "DENY"),
+    };
     let same_origin = HeaderValue::from_static("same-origin");
-    let policy = if page { OF_PAGES } else { OF_DATA };
     let all = [
         (
             header::X_CONTENT_TYPE_OPTIONS,
@@ -223,15 +227,19 @@ pub(crate) async fn headers(request: Request, next: Next) -> Response {
             HeaderName::from_static("cross-origin-opener-policy"),
             same_origin,
         ),
-        (header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY")),
+        (header::X_FRAME_OPTIONS, HeaderValue::from_static(framed)),
         (
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(policy),
         ),
         (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
     ];
+    let same = response.status() == StatusCode::NOT_MODIFIED;
     let headers = response.headers_mut();
     for (name, value) in all {
+        if same && [header::X_FRAME_OPTIONS, header::CONTENT_SECURITY_POLICY].contains(&name) {
+            continue;
+        }
         headers.entry(name).or_insert(value);
     }
     response
@@ -281,7 +289,7 @@ pub(crate) async fn for_all(response: Response, if_none_match: Option<&HeaderVal
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     if has {
-        parts.status = axum::http::StatusCode::NOT_MODIFIED;
+        parts.status = StatusCode::NOT_MODIFIED;
         parts.headers.remove(header::CONTENT_TYPE);
         parts.headers.remove(header::CONTENT_LENGTH);
         return Response::from_parts(parts, axum::body::Body::empty());
@@ -321,7 +329,7 @@ pub(crate) async fn cors(
             .headers()
             .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
     let mut response = if before {
-        let mut asked = axum::http::StatusCode::NO_CONTENT.into_response();
+        let mut asked = StatusCode::NO_CONTENT.into_response();
         let headers = asked.headers_mut();
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
@@ -371,34 +379,6 @@ pub(crate) fn shed() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn what_went_wrong_is_told_only_where_the_system_is_written() {
-        let asked = async |development: bool, path: &str| {
-            let failed = || async { Problem(Error::Failed(anyhow::anyhow!("no such column"))) };
-            #[allow(clippy::panic, reason = "what is tried")]
-            async fn panics() -> Response {
-                panic!("nobody thought of this")
-            }
-            let router = axum::Router::new()
-                .route("/failed", axum::routing::get(failed))
-                .route("/panics", axum::routing::get(panics))
-                .route("/passes", axum::routing::get(|| async { "ok" }))
-                .layer(axum::middleware::from_fn_with_state(development, logged));
-            let request = Request::builder().uri(path);
-            let request = request.body(axum::body::Body::empty()).unwrap();
-            let answer = tower::ServiceExt::oneshot(router, request).await.unwrap();
-            let body = axum::body::to_bytes(answer.into_body(), 10_000).await;
-            serde_json::from_slice::<serde_json::Value>(&body.unwrap()).unwrap_or_default()
-        };
-        assert_eq!(asked(true, "/failed").await["cause"], "no such column");
-        let panicked = &asked(true, "/panics").await["cause"];
-        assert_eq!(panicked, "panic: nobody thought of this");
-        for path in ["/failed", "/panics"] {
-            let told = asked(false, path).await;
-            assert_eq!((&told["status"], told.get("cause")), (&500.into(), None));
-        }
-    }
 
     #[test]
     fn a_write_comes_from_our_own_pages_or_no_browser() {

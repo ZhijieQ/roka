@@ -9,6 +9,8 @@ use axum::{Router, routing::get as axum_get};
 use roka::prelude::*;
 use roka_testing::{Body, Client, Method, PASSWORD, TestApp, json};
 
+use crate::none_begins;
+
 const DO: Permission = Permission::new("doors.do", "Do it");
 
 async fn looks(db: Reader) -> Result<Json<bool>> {
@@ -216,7 +218,6 @@ async fn a_permission_held_in_one_place_is_not_held_in_all_because_nobody_asked(
 }
 
 #[tokio::test]
-#[should_panic(expected = "scoped() is for what takes a Visit")]
 async fn only_what_works_by_itself_says_that_it_asks_by_itself() {
     let app = App::new("wrong", "0.1.0").module(
         Module::new("wrong")
@@ -224,7 +225,7 @@ async fn only_what_works_by_itself_says_that_it_asks_by_itself() {
             .role(HOLDER)
             .routes([get("/reads", HELD, reads_only).scoped()]),
     );
-    TestApp::start(app, &[]).await;
+    none_begins([(app, "scoped() is for what takes a Visit")]).await;
 }
 
 /// Goes on as something else than HTTP, and says goodbye when the program stops.
@@ -309,18 +310,6 @@ async fn a_method_that_an_address_has_not_is_refused_as_all_else_is() {
     }
 }
 
-/// Behind a listed site a page reads only the headers it is told it may.
-#[tokio::test]
-async fn a_page_of_a_listed_site_may_read_what_our_answers_say() {
-    let app = TestApp::start(doors(), &[("APP_CORS_ORIGINS", "https://site.example.com")]).await;
-    let page = app
-        .anyone()
-        .with_header("origin", "https://site.example.com");
-    let shown = page.get("/route/public").await;
-    let may = shown.headers["access-control-expose-headers"].to_str();
-    assert!(may.unwrap().contains("retry-after"));
-}
-
 /// The browser keeps the headers of "not modified" with the page it has.
 #[tokio::test]
 async fn a_page_that_is_as_it_was_is_kept_as_the_page_was() {
@@ -347,8 +336,9 @@ async fn a_page_that_is_as_it_was_is_kept_as_the_page_was() {
 async fn one_more_live_answer_than_he_may_have_ends_the_oldest() {
     let live = Module::new("live").routes([get("/live", SIGNED_IN, looks).live()]);
     let app = TestApp::start(App::new("live", "0.1.0").module(live), &[]).await;
-    let ann = app.person("ann").await;
+    let (ann, bob) = (app.person("ann").await, app.person("bob").await);
     let soon = std::time::Duration::from_secs(5);
+    let mut bobs = bob.live("/live").await;
     let mut first = ann.live("/live").await;
     assert_eq!(first.next(soon).await, Some(json!(true)));
     let mut others = Vec::new();
@@ -357,6 +347,9 @@ async fn one_more_live_answer_than_he_may_have_ends_the_oldest() {
     }
     assert_eq!(first.end(soon).await.unwrap()["code"], "too_many_live");
     assert_eq!(others[0].next(soon).await, Some(json!(true)));
+    assert_eq!(bobs.next(soon).await, Some(json!(true)));
+    let short = std::time::Duration::from_millis(100);
+    assert!(bobs.end(short).await.is_none(), "hers end none of his");
 }
 
 /// What proves nothing is counted before the database is asked about it; who was known lately goes on, though he is where it comes
@@ -392,20 +385,24 @@ async fn what_proves_nothing_is_not_looked_up_for_ever() {
     ann.get("/route/signed").await.ok();
 }
 
-/// Whoever writes the system reads at once which statement the database did not take; anybody else gets the number of the log.
+/// Whoever writes the system reads at once which statement the database did not take, and what broke; anybody else gets the number of
+/// the log.
 #[tokio::test]
-async fn a_statement_the_database_refuses_is_told_to_whoever_writes_it() {
+async fn what_went_wrong_is_told_to_whoever_writes_it() {
     async fn wrong(db: Reader) -> Result<Json<i64>> {
         let sql =
             "SELECT count(*) FROM roka.audit WHERE account_id IS NOT NULL AND nothing_like_it = $1";
         db.scalar(sql, &[&"his secret"]).await.map(Json)
     }
+    #[allow(clippy::panic, reason = "what is tried")]
+    async fn breaks(_: Reader) -> Result<()> {
+        panic!("nobody thought of this")
+    }
     let app = || {
-        App::new("wrong", "0.1.0").module(Module::new("wrong").routes([get(
-            "/api/wrong",
-            PUBLIC,
-            wrong,
-        )]))
+        App::new("wrong", "0.1.0").module(Module::new("wrong").routes([
+            get("/api/wrong", PUBLIC, wrong),
+            get("/api/breaks", PUBLIC, breaks),
+        ]))
     };
     let written = TestApp::start(app(), &[]).await;
     let told = written.anyone().get("/api/wrong").await;
@@ -413,13 +410,17 @@ async fn a_statement_the_database_refuses_is_told_to_whoever_writes_it() {
     assert_eq!(told.status, 500);
     assert!(cause.contains("AND nothing_like_it = $1"), "{cause}");
     assert!(!cause.contains("his secret"), "{cause}");
+    let told = written.anyone().get("/api/breaks").await;
+    assert_eq!(told.body["cause"], "panic: nobody thought of this");
     let production = [
         ("APP_ENVIRONMENT", "production"),
         ("APP_CLOCK", ""),
         ("APP_PUBLIC_URL", "https://shop.example.com"),
     ];
     let sold = TestApp::start(app(), &production).await;
-    let told = sold.anyone().get("/api/wrong").await;
-    assert_eq!((told.status, told.body.get("cause")), (500, None));
-    assert!(told.body["trace"].is_string());
+    for at in ["/api/wrong", "/api/breaks"] {
+        let told = sold.anyone().get(at).await;
+        assert_eq!((told.status, told.body.get("cause")), (500, None), "{at}");
+        assert!(told.body["trace"].is_string());
+    }
 }

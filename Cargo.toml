@@ -30,7 +30,7 @@ roka-database = { path = "crates/roka-database" }
 roka-guard = { path = "crates/roka-guard" }
 roka-hooks = { path = "crates/roka-hooks" }
 roka-oidc = { path = "crates/roka-oidc" }
-roka = { path = "crates/roka" }
+roka = { path = "crates/roka", default-features = false }
 roka-accounts = { path = "crates/roka-accounts", default-features = false }
 roka-core = { path = "crates/roka-core" }
 roka-words = { path = "crates/roka-words" }
@@ -77,7 +77,7 @@ proc-macro2 = "1.0.107"
 quote = "1.0.47"
 rand = "0.10"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
-redis = { version = "1.8.5", default-features = false, features = ["connection-manager", "script", "tokio-rustls-comp"] }
+redis = { version = "1.8.5", default-features = false, features = ["script", "tokio-rustls-comp"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rust_decimal = { version = "1.43.0", default-features = false, features = ["db-tokio-postgres", "std"] }
 rskafka = { version = "0.6.0", default-features = false, features = ["compression-gzip", "compression-lz4", "compression-snappy", "compression-zstd", "transport-tls"] }
@@ -87,7 +87,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.11.3"
 url = { version = "2.5", features = ["serde"] }
-rustix = { version = "1.1.6", default-features = false, features = ["param", "process", "std"] }
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "param", "process", "std"] }
 syn = "3.0.10"
 tempfile = "3.24.0"
 thiserror = "2.0.21"
@@ -114,6 +114,24 @@ incremental = true
 opt-level = 1
 # Of what others wrote no lines are kept: a failure still says where in ours, and the test programs are a fraction as large.
 debug = false
+
+# What only runs while we build is not made fast: that took a quarter of a build from nothing, and gave none of it back afterwards.
+# The largest of them; one that is not named here is built as the rest.
+[profile.dev.package]
+async-trait = { opt-level = 0 }
+cc = { opt-level = 0 }
+futures-macro = { opt-level = 0 }
+prost-derive = { opt-level = 0 }
+serde_derive = { opt-level = 0 }
+syn = { opt-level = 0 }
+synstructure = { opt-level = 0 }
+thiserror-impl = { opt-level = 0 }
+tokio-macros = { opt-level = 0 }
+tracing-attributes = { opt-level = 0 }
+yoke-derive = { opt-level = 0 }
+zerofrom-derive = { opt-level = 0 }
+zeroize_derive = { opt-level = 0 }
+zerovec-derive = { opt-level = 0 }
 
 [profile.release]
 lto = "thin"

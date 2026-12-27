@@ -343,6 +343,13 @@ struct Itself {
     has_second_factor: bool,
 }
 
+/// The other account of the same one.
+#[derive(Serialize, Record)]
+struct Paired {
+    account_id: Id<Account>,
+    since: Timestamp,
+}
+
 async fn account_of(db: Reader, account: Id<Account>) -> Result<Value> {
     let itself: Itself = db
         .one(
@@ -380,8 +387,14 @@ async fn account_of(db: Reader, account: Id<Account>) -> Result<Value> {
             &[&account],
         )
         .await?;
+    let pair: Vec<Paired> = db
+        .all(
+            "SELECT CASE WHEN guest_id = $1 THEN person_id ELSE guest_id END AS account_id, since FROM roka_accounts.pair WHERE guest_id = $1 OR person_id = $1",
+            &[&account],
+        )
+        .await?;
     Ok(
-        json!({ "account": itself, "logins": logins, "elsewhere": elsewhere, "numbers": numbers, "sessions": ways, "passkeys": passkeys }),
+        json!({ "account": itself, "paired_with": pair, "logins": logins, "elsewhere": elsewhere, "numbers": numbers, "sessions": ways, "passkeys": passkeys }),
     )
 }
 

@@ -228,3 +228,32 @@ async fn a_picture_of_somebody_goes_with_him() {
     let named: Vec<Option<uuid::Uuid>> = app.sql("SELECT cover_id FROM through.album", &[]).await;
     assert_eq!(named, [None]);
 }
+
+#[tokio::test]
+async fn a_pdf_may_stand_in_a_page_of_ours_and_nothing_else_may() {
+    let app = TestApp::start(albums(), &[]).await;
+    let ann = app.person("ann").await;
+    let paper = ann.upload("a.pdf", b"%PDF-1.4\n%%EOF\n".to_vec()).await;
+    let paper = paper.ok()["id"].as_str().unwrap().to_owned();
+    let cover = picture(&ann).await;
+    for (file, options, ancestors) in [
+        (paper, "SAMEORIGIN", "frame-ancestors 'self'"),
+        (cover, "DENY", "frame-ancestors 'none'"),
+    ] {
+        let answer = ann.get(&format!("/api/files/{file}")).await;
+        assert_eq!(
+            (answer.status, &answer.headers["x-frame-options"]),
+            (200, &options.parse().unwrap())
+        );
+        let policy = answer.headers["content-security-policy"].to_str().unwrap();
+        assert!(policy.contains(ancestors), "{policy}");
+        // A browser that has it asks whether it is still the same, and puts the headers of that answer over those it has.
+        let has = answer.headers["etag"].to_str().unwrap();
+        let ann = ann.copied().with_header("if-none-match", has);
+        let same = ann.get(&format!("/api/files/{file}")).await;
+        assert_eq!(same.status, 304);
+        for name in ["x-frame-options", "content-security-policy"] {
+            assert_eq!(same.headers.get(name), None, "{name}");
+        }
+    }
+}

@@ -14,6 +14,20 @@ use uuid::Uuid;
 use crate::{Fault, PlaceAt, Reader, Result, Schema, Shape, memory::InMemory};
 use roka_schema::{InRange, in_place, limit};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingGroup {
+    pub name: &'static str,
+    pub title: &'static str,
+}
+
+impl SettingGroup {
+    pub const fn new(name: &'static str, title: &'static str) -> Self {
+        Self { name, title }
+    }
+}
+
+pub const OLD_DATA: SettingGroup = SettingGroup::new("old_data", "Old data");
+
 /// One of them: `const MOST: Setting<i32> = Setting::new("orders.most_items", "Most items in one order", || 50).least(1);`
 pub struct Setting<T: 'static> {
     /// `orders.most_items`: what it is for, and what it is.
@@ -26,6 +40,22 @@ pub struct Setting<T: 'static> {
     /// Of a number, or of the amount of money: no less, and no more. A page says so before it is sent.
     pub least: Option<i64>,
     pub most: Option<i64>,
+    /// It is one for everything: no place has its own.
+    pub for_all: bool,
+    pub group: Option<SettingGroup>,
+}
+
+/// Two are the same by their names, which is how everything else knows them.
+impl<T> PartialEq for Setting<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+impl<T> Eq for Setting<T> {}
+impl<T> std::fmt::Debug for Setting<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Setting({})", self.name)
+    }
 }
 
 impl<T> Setting<T> {
@@ -37,6 +67,23 @@ impl<T> Setting<T> {
             fits: |_| true,
             least: None,
             most: None,
+            for_all: false,
+            group: None,
+        }
+    }
+    #[must_use]
+    pub const fn in_group(self, group: SettingGroup) -> Self {
+        Self {
+            group: Some(group),
+            ..self
+        }
+    }
+    /// One for everything, and none of its own for a place: what is reckoned for the whole firm at once. A page offers no place for it.
+    #[must_use]
+    pub const fn for_all(self) -> Self {
+        Self {
+            for_all: true,
+            ..self
         }
     }
     /// A number that is no less than this, or money of no less an amount; one that may be left out may still be.
@@ -99,6 +146,9 @@ impl<T> Setting<T> {
 pub trait AnySetting: Send + Sync {
     fn name(&self) -> &'static str;
     fn title(&self) -> &'static str;
+    /// Whether a place may have its own.
+    fn in_places(&self) -> bool;
+    fn group(&self) -> Option<SettingGroup>;
     fn usual(&self) -> Json;
     /// What may be there, as JSON Schema says it.
     fn schema(&self) -> Json;
@@ -112,6 +162,12 @@ impl<T: Schema + Serialize + DeserializeOwned + Send + Sync + 'static> AnySettin
     }
     fn title(&self) -> &'static str {
         self.title
+    }
+    fn in_places(&self) -> bool {
+        !self.for_all
+    }
+    fn group(&self) -> Option<SettingGroup> {
+        self.group
     }
     fn usual(&self) -> Json {
         serde_json::to_value((self.usual)()).unwrap_or_default()
@@ -241,6 +297,7 @@ impl Reader {
             return Err(anyhow!("the setting {name} is not registered: Module::setting").into());
         }
         let values = values.now(self).await?;
+        let at = at.filter(|_| !setting.for_all);
         let above = match at {
             Some(at) => self.context().places.above_in(self, at).await?,
             None => Vec::new(),

@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use roka::prelude::*;
 use roka_testing::{Answer, Client, TestApp};
+
+use crate::none_begins;
 use uuid::Uuid;
 
 const BRANCH: Place = Place::new("branch");
@@ -707,6 +709,7 @@ async fn a_form_does_nothing_and_is_described() {
         "\"given.hours\"?: number | undefined;",
         "gives: AskedForm;",
         "fields?: AskedField[] | undefined;",
+        "\n  'POST /api/jobs/{id}/give',\n",
     ] {
         assert!(client.contains(line), "{line}: {client}");
     }
@@ -740,18 +743,18 @@ async fn who_forgets_to_ask_the_form_does_nothing() {
     assert_eq!(app.sql::<i32>(sql, &[&job]).await, [6]);
 }
 
-async fn start(route: Route) {
-    TestApp::start(app(jobs().routes([route])), &[]).await;
-}
-
 #[tokio::test]
-#[should_panic(expected = "that is not what it takes as Json")]
-async fn a_form_of_something_else_does_not_start() {
-    start(post("/api/jobs/{id}/give", SIGNED_IN, give).asks::<Begin>()).await;
-}
-
-#[tokio::test]
-#[should_panic(expected = "its form says that it does \"give\"")]
-async fn a_form_at_another_operation_does_not_start() {
-    start(post("/api/jobs/{id}/hand", SIGNED_IN, give).asks::<Give>()).await;
+async fn a_form_that_is_not_of_its_operation_does_not_start() {
+    let with = |route: Route| app(jobs().routes([route]));
+    none_begins([
+        (
+            with(post("/api/jobs/{id}/give", SIGNED_IN, give).asks::<Begin>()),
+            "that is not what it takes as Json",
+        ),
+        (
+            with(post("/api/jobs/{id}/hand", SIGNED_IN, give).asks::<Give>()),
+            "its form says that it does \"give\"",
+        ),
+    ])
+    .await;
 }

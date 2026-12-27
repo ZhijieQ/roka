@@ -604,7 +604,7 @@ pub(crate) async fn set_password(
     alone(tx, account).await?;
     let set = tx
         .execute(
-            "UPDATE roka_accounts.account SET password = $2 WHERE id = $1 AND state = 'active' AND kind = 'person'",
+            "UPDATE roka_accounts.account SET password = $2 WHERE id = $1 AND state = 'active' AND kind <> 'program'",
             &[&account, &hash],
         )
         .await?;

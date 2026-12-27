@@ -195,6 +195,8 @@ impl<T: Resource> Told<T> {
             places: &db.context().places,
             turn,
             denied: false,
+            somebody: None,
+            unshared: false,
         });
         let each = says.iter().zip(self.suffixes);
         let mut all: Vec<_> = each

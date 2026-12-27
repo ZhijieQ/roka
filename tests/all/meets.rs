@@ -10,6 +10,8 @@ use std::sync::Arc;
 use roka::prelude::*;
 use roka_testing::{TestApp, json};
 
+use crate::none_begins;
+
 /// Something was put on a shelf.
 struct Shelved {
     name: String,
@@ -102,14 +104,6 @@ async fn what_happens_is_heard_in_its_transaction_and_what_one_refuses_never_was
     );
 }
 
-#[tokio::test]
-#[should_panic(
-    expected = "the module shelves asks shelves.how_many, and no module answers it: Module::answers, or Module::asks_maybe where it goes on without"
-)]
-async fn what_nobody_answers_does_not_start() {
-    TestApp::start(system().module(shelves()), &[]).await;
-}
-
 /// What is told beside the rest where the module that knows it is one of the system, and left out where it is not.
 #[tokio::test]
 async fn what_nobody_answers_is_none_where_it_goes_on_without() {
@@ -135,21 +129,23 @@ async fn what_nobody_answers_is_none_where_it_goes_on_without() {
 }
 
 #[tokio::test]
-#[should_panic(
-    expected = "shelves.how_many is answered twice: in the module counts and in the module more"
-)]
-async fn what_two_answer_does_not_start() {
+async fn what_does_not_meet_does_not_start() {
     let more = Module::new("more").answers(how_many);
-    let app = system().module(shelves()).module(counts()).module(more);
-    TestApp::start(app, &[]).await;
-}
-
-#[tokio::test]
-#[should_panic(
-    expected = "the module guards hears shelves.shelved, which no module tells: Module::tells"
-)]
-async fn what_nobody_tells_and_somebody_hears_does_not_start() {
-    TestApp::start(system().module(guards()), &[]).await;
+    none_begins([
+        (
+            system().module(shelves()),
+            "the module shelves asks shelves.how_many, and no module answers it: Module::answers, or Module::asks_maybe where it goes on without",
+        ),
+        (
+            system().module(shelves()).module(counts()).module(more),
+            "shelves.how_many is answered twice: in the module counts and in the module more",
+        ),
+        (
+            system().module(guards()),
+            "the module guards hears shelves.shelved, which no module tells: Module::tells",
+        ),
+    ])
+    .await;
 }
 
 /// It would go round for ever: hearing it, somebody tells it again.

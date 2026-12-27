@@ -68,7 +68,8 @@ pub(crate) async fn blank() -> String {
 /// is installed somewhere, `shop/00004_paid.sql`. What would is all said at once ([`roka_database::what_blocks`]).
 pub async fn migrations_block_nobody(app: &App, released: &[&str]) {
     let name = blank().await;
-    let found = roka_database::what_blocks(&address(OWNS, &name), &app.sets(), released).await;
+    let found =
+        roka_database::what_blocks(&address(OWNS, &name), &app.tables().sets(), released).await;
     gone(name);
     let found = found.unwrap_or_else(|e| panic!("the migrations do not run through: {e}"));
     assert!(found.is_empty(), "{}", found.join("\n"));
@@ -78,7 +79,7 @@ pub async fn migrations_block_nobody(app: &App, released: &[&str]) {
 async fn pattern(app: &App) -> String {
     let mut hash = Sha256::new();
     hash.update(roka_database::KEPT);
-    for set in app.sets() {
+    for set in app.tables().sets() {
         for file in set.files {
             hash.update(format!(
                 "{} {} {}\n{}",
@@ -89,6 +90,7 @@ async fn pattern(app: &App) -> String {
             ));
         }
     }
+    hash.update(serde_json::to_vec(&app.goes_warm().warm_links()).unwrap());
     let name = format!("roka_{}", hex::encode(&hash.finalize()[..8]));
     let db = at_server().await;
     // Tests of several programs run side by side: one makes it, the others wait. The lock goes with the connection.
@@ -114,7 +116,7 @@ async fn pattern(app: &App) -> String {
     )
     .await
     .unwrap();
-    roka::migrate_at(app, &owner, &runs).await.unwrap();
+    app.tables().migrate(&owner, &runs).await.unwrap();
     // Whoever migrated has only just gone.
     db.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",

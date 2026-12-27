@@ -20,14 +20,18 @@ pub const SHIP: Permission =
     Permission::new("orders.ship", "Send what was ordered").in_places(&[STORE]);
 pub const REFUND: Permission =
     Permission::new("orders.refund", "Give the money of an order back").in_places(&[STORE]);
+pub const SETTINGS: Permission =
+    Permission::new("orders.settings", "Change the settings of orders").in_places(&[STORE]);
 
-/// Cancelled orders go after so many days; none: they stay.
-pub const KEEP_CANCELLED: Setting<Option<i64>> = Setting::new(
-    "orders.keep_cancelled_days",
-    "Days a cancelled order is kept",
+/// Orders that were paid or came to nothing are put aside after so many days; none: they stay where they are.
+pub const WARM_AFTER: Setting<Option<i64>> = Setting::new(
+    "orders.warm_after_days",
+    "Days until an order that was paid or came to nothing is put aside",
     || None,
 )
-.least(1);
+.least(1)
+.most(36_500)
+.for_all();
 
 /// A store can have less.
 pub const MOST_ITEMS: Setting<i32> =
@@ -143,6 +147,10 @@ fn listing() -> Listing<Order> {
 
 pub fn module() -> Module {
     Module::new("orders")
+        .with_app(|app| {
+            app.inbound(payments())
+                .words(include_str!("orders.json"))
+        })
         .resource::<Order>()
         .part::<Line>()
         .answers(ordered)
@@ -169,21 +177,22 @@ pub fn module() -> Module {
                 .refuses(&["not_in_stock", "nothing_ordered", "several_currencies"])
                 .refuses(&[Code::new("too_many_items").tells::<i32>("most")])
                 .asks::<PlaceOrder>(),
-            post("/api/orders/{id}/cancel", SIGNED_IN, cancel)
+            operation("/api/orders/{id}", cancelling, cancel)
                 .for_assistants("Cancels one of the person's own orders that is not paid yet. Not for refunds of paid ones."),
             put("/api/orders/{id}/address", SIGNED_IN, readdress)
                 .for_assistants("Sends one of the person's own orders somewhere else, as long as it is not paid."),
-            post("/api/orders/{id}/payment", TAKE_PAYMENT, take_payment),
-            post("/api/orders/{id}/refund", REFUND, refund),
+            operation("/api/orders/{id}", paying, take_payment),
+            operation("/api/orders/{id}", refunding, refund),
         ])
         // What the page he begins at shows of them, each for who asks: his own, and those of the stores he works in.
         .glance(Glance::count("orders.unpaid", SIGNED_IN, listing(), "view=unpaid"))
         .glance(Glance::first("orders.oldest", SIGNED_IN, listing(), "view=unpaid", 5))
         .task::<SendReceipt>()
+        .settings_by(SETTINGS)
         .setting(&MOST_ITEMS)
-        .setting(&KEEP_CANCELLED)
-        .keep(Order::placed_at, &KEEP_CANCELLED, || {
-            Order::status.is(Status::Cancelled)
+        .setting(&WARM_AFTER)
+        .goes_warm(Order::placed_at, &WARM_AFTER, || {
+            not(Order::status.is(Status::Placed))
         })
 }
 
@@ -342,12 +351,9 @@ async fn phone(db: Reader, Path(id): Path<Id<Order>>) -> Result<Json<Phone>> {
     Ok(Json(Phone { phone }))
 }
 
-async fn cancel(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Opened<Order>>> {
-    let mut order = tx.lock(id, cancelling()).await?;
+async fn cancel(tx: &Tx, order: &mut Order) -> Result<()> {
     order.status = Status::Cancelled;
-    put_back(&tx, id).await?;
-    tx.save(&mut order).await?;
-    tx.open(id).await.map(Json)
+    put_back(tx, order.id).await
 }
 
 #[derive(Deserialize, Schema)]
@@ -381,26 +387,18 @@ async fn ordered(db: Reader, asked: Arc<Ordered>) -> Result<bool> {
         .await
 }
 
-async fn take_payment(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Opened<Order>>> {
-    let order = tx.lock(id, paying()).await?;
-    paid(&tx, order).await?;
-    tx.open(id).await.map(Json)
-}
-
-async fn paid(tx: &Tx, mut order: Order) -> Result<()> {
+async fn take_payment(tx: &Tx, order: &mut Order) -> Result<()> {
     let id = order.id;
     order.status = Status::Paid;
     order.paid_at = Some(tx.now());
-    tx.save(&mut order).await?;
     tx.enqueue(SendReceipt { order: id })?;
     let paid = Notice::words("shop.order_paid", json!({"order": id})).link(format!("/orders/{id}"));
-    tx.notify(order.customer_id, paid.about(id))?;
-    Ok(())
+    tx.notify(order.customer_id, paid.about(id))
 }
 
 /// The payment provider says an order was paid, signed as Standard Webhooks has it; done as the account the shop gives it, which
 /// may take payments in the stores it serves.
-pub fn payments() -> Inbound {
+fn payments() -> Inbound {
     Inbound::new("payments", Verify::StandardWebhooks, paid_elsewhere)
 }
 
@@ -412,22 +410,20 @@ struct PaidElsewhere {
 /// The same message comes to this once, however often it is sent; that this order was paid may be said in several, and one may be late.
 async fn paid_elsewhere(tx: Tx, got: Received) -> Result<()> {
     let said: PaidElsewhere = got.json()?;
-    let order = tx.lock(said.order, may(TAKE_PAYMENT)).await?;
+    let mut order = tx.lock(said.order, may(TAKE_PAYMENT)).await?;
     if order.paid_at.is_some() {
         // It is known already, whatever became of the order since: nothing new, and nothing for a person to look at.
         return tx.unchanged(&order);
     }
     // Cancelled meanwhile, somebody has to give the money back: refused, it waits for him.
     check(order.status == Status::Placed, "order_not_open")?;
-    paid(&tx, order).await
+    take_payment(&tx, &mut order).await?;
+    tx.save(&mut order).await
 }
 
-async fn refund(tx: Tx, Path(id): Path<Id<Order>>) -> Result<Json<Opened<Order>>> {
-    let mut order = tx.lock(id, refunding()).await?;
+async fn refund(tx: &Tx, order: &mut Order) -> Result<()> {
     order.status = Status::Refunded;
-    put_back(&tx, id).await?;
-    tx.save(&mut order).await?;
-    tx.open(id).await.map(Json)
+    put_back(tx, order.id).await
 }
 
 /// The goods of an order that comes to nothing are in the store again.

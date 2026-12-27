@@ -148,6 +148,8 @@ impl Client {
         self.sessions.keep_up().await;
         let answer = self.by.open(asked).await.unwrap();
         assert_eq!(answer.status(), 200);
+        // Kept for later, it would keep a page that is left from asking anything for seconds.
+        assert_eq!(answer.headers()["connection"], "close");
         Live {
             body: answer.into_body().into_data_stream(),
             left: String::new(),

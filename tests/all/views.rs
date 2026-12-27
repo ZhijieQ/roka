@@ -10,6 +10,8 @@ use std::{collections::BTreeSet, time::Duration};
 use roka::prelude::*;
 use roka_testing::{Client, TestApp, json};
 
+use crate::none_begins_with_a_database;
+
 pub(crate) const DESK: Place = Place::new("desk");
 pub(crate) const LOOK: Permission =
     Permission::new("tickets.look", "See the tickets of a desk").in_places(&[DESK]);
@@ -252,20 +254,23 @@ async fn what_is_open_follows() {
 
 /// Oldest first of those that wait, an index in that order alone would go through all that are done.
 #[tokio::test]
-#[should_panic(
-    expected = "through.ticket (state, due_at, id) (GET /api/tickets, for the view soon)"
-)]
-async fn without_an_index_that_finds_it_in_its_order_it_does_not_start() {
-    let listing = Listing::new().view("soon", open(), [Ticket::due_at.up()]);
-    TestApp::start(holding(listing), &[]).await;
-}
-#[tokio::test]
-#[should_panic(expected = "one of through.ticket.title (GET /api/tickets, for the view named)")]
-async fn without_any_index_on_what_it_looks_at_it_does_not_start() {
+async fn without_an_index_that_finds_it_it_does_not_start() {
+    let soon = Listing::new().view("soon", open(), [Ticket::due_at.up()]);
     let named = Ticket::title.is_one_of(["a", "b"].map(str::to_owned));
-    let listing = Listing::new().view("named", named, []);
-    TestApp::start(holding(listing), &[]).await;
+    let named = Listing::new().view("named", named, []);
+    none_begins_with_a_database([
+        (
+            holding(soon),
+            "through.ticket (state, due_at, id) (GET /api/tickets, for the view soon)",
+        ),
+        (
+            holding(named),
+            "one of through.ticket.title (GET /api/tickets, for the view named)",
+        ),
+    ])
+    .await;
 }
+
 #[test]
 #[should_panic(expected = "does not say what its SQL looks at")]
 fn one_whose_sql_does_not_say_what_it_looks_at_is_none() {
@@ -324,49 +329,4 @@ async fn by_a_field_not_everybody_sees_each_finds_what_he_sees() {
         }
         assert_eq!(found.join(" "), all, "{asked}");
     }
-}
-
-/// By hand, alone on the machine: `cargo nextest run --release -p roka-tests --run-ignored only --no-capture -E "test(views::)"`.
-#[tokio::test]
-#[ignore = "a measurement, run by hand"]
-#[allow(clippy::print_stdout, reason = "a measurement says what it measured")]
-async fn a_page_among_a_hundred_thousand() {
-    let app = TestApp::start(holding(listing()), &[]).await;
-    let [ann, _, cid] = some(&app).await;
-    many(&app).await;
-    app.grant(&ann.account().await, "clerk", None).await;
-    for (name, who) in [("ann, who sees all", &ann), ("cid, of one desk", &cid)] {
-        for asked in [
-            "view=waiting",
-            "view=waiting&limit=50",
-            "view=late",
-            "view=mine",
-            "view=asked",
-            "limit=50",
-        ] {
-            let mut took = Vec::new();
-            for _ in 0..40 {
-                let begun = std::time::Instant::now();
-                who.get(&format!("/api/tickets?{asked}")).await.ok();
-                took.push(begun.elapsed());
-            }
-            took.sort();
-            println!(
-                "{name} {asked}: p50 {:?}, p90 {:?}, max {:?}",
-                took[20], took[36], took[39]
-            );
-        }
-    }
-}
-
-/// A hundred thousand, done but for one in fifty, the open ones the newest.
-pub(crate) async fn many(app: &TestApp) {
-    let fill = format!(
-        "INSERT INTO through.ticket SELECT gen_random_uuid(), gen_random_uuid(), CASE WHEN n % 20 = 0 THEN '{NORTH}'::uuid ELSE gen_random_uuid() END,
-           CASE WHEN n % 50 = 0 THEN 'open' ELSE 'done' END, 'n', now() - n * interval '1 minute' + CASE WHEN n % 50 = 0 THEN interval '1 year' ELSE interval '0' END, now() + n * interval '1 minute' - interval '1 day', 1
-           FROM generate_series(1, 100000) n;
-         ANALYZE through.ticket, through.remark;"
-    );
-    let owner = app.owner_connection().await;
-    owner.batch_execute(&fill).await.unwrap();
 }

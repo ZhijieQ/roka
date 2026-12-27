@@ -70,12 +70,15 @@ struct Since {
 /// Which records he is reminded of by it now, those that have waited longest first: all, or of these.
 async fn his(db: &Reader, one: &Reminding, of: Option<&[Uuid]>) -> Result<Vec<Since>> {
     let mut params = Params::default();
-    let who = one.asks(db, Condition::Who, &mut params);
-    let later = one.asks(db, Condition::Later, &mut params);
+    let who = one.asks(db, Condition::Who, &mut params)?;
+    let later = one.asks(db, Condition::Later, &mut params)?;
     if who.is_of_none() && later.is_of_none() {
         return Ok(Vec::new());
     }
-    let holds = one.asks(db, Condition::Holds, &mut params);
+    // Of what can never be for him nothing is watched either: only when he may do something else is it asked again.
+    db.watch(Topic::new(STANDING));
+    db.watch(Topic::new(one.kind));
+    let holds = one.asks(db, Condition::Holds, &mut params)?;
     let (name, now) = (params.add(one.name), params.add(db.now()));
     let (these, most) = match of {
         Some(of) => (
@@ -134,21 +137,30 @@ fn text(db: &Reader, one: &Reminding, with: Value) -> Result<Text> {
 /// All that he is reminded of now; sent again live when any of it changes.
 pub(crate) async fn mine(db: Reader) -> Result<Json<List>> {
     db.account()?;
-    db.watch(Topic::new(STANDING));
+    let (mut found, mut more) = (Vec::new(), false);
+    let reminders = db.shared::<Reminders>()?;
+    for one in &reminders.0 {
+        let mut all = his(&db, one, None).await?;
+        more |= all.len() > MOST;
+        all.truncate(MOST);
+        if !all.is_empty() {
+            found.push((one, all));
+        }
+    }
+    // Most have none, and are asked again whenever one more waits for somebody.
+    if found.is_empty() {
+        return Ok(Json(List {
+            data: Vec::new(),
+            more,
+        }));
+    }
     let words: Arc<Words> = db.shared()?;
     let to = To {
         language: words.for_caller(db.caller()),
         zone: db.zone_here().await?,
     };
-    let (mut data, mut more) = (Vec::new(), false);
-    for one in &db.shared::<Reminders>()?.0 {
-        db.watch(Topic::new(one.kind));
-        let mut all = his(&db, one, None).await?;
-        more |= all.len() > MOST;
-        all.truncate(MOST);
-        if all.is_empty() {
-            continue;
-        }
+    let mut data = Vec::new();
+    for (one, all) in found {
         let ids = all.iter().map(|one| one.id).collect();
         for ToSay { id, with, link } in one.says(&db, ids).await? {
             let since = all.iter().find(|one| one.id == id);
@@ -200,7 +212,7 @@ struct Turned {
 async fn note(due: &Due, one: &Reminding) -> Result<()> {
     due.transaction(|tx| async move {
         let mut params = Params::default();
-        let holds = one.asks(&tx, Condition::Holds, &mut params);
+        let holds = one.asks(&tx, Condition::Holds, &mut params)?;
         let name = params.add(one.name);
         let sql = format!(
             "SELECT s.record_id, false AS holds FROM roka_notices.standing s WHERE s.reminder = {name} AND NOT EXISTS (SELECT FROM {table} WHERE {table}.id = s.record_id AND ({holds}))
@@ -395,7 +407,7 @@ async fn told_now(db: &Reader, one: &Reminding, all: &[ToTell]) -> Result<Vec<Uu
         // Of those whom it was for from the first each was told already.
         let others: Vec<Uuid> = to_others.into_iter().map(|one| one.record_id).collect();
         let mut params = Params::default();
-        let who = one.asks(db, Condition::Who, &mut params);
+        let who = one.asks(db, Condition::Who, &mut params)?;
         let sql = format!(
             "SELECT id AS record_id FROM {table} WHERE {{visible:{kind}}} AND id = ANY ({these}) AND {{rule:who}} IS NOT TRUE",
             table = one.table,

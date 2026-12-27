@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 pub use self::sources::Sources;
 pub(crate) use self::{
-    arrive::{described, forget_old, router},
+    arrive::{described, forget_known, router},
     doing::{Taking, Telling},
     looked_at::{again, let_go, received, set_source, sources, stuck, there},
 };

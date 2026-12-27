@@ -12,7 +12,8 @@ use anyhow::anyhow;
 use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, Timestamp, civil::Time};
 use roka_core::{
-    Action, Caller, Context, Id, Owed, PlaceAt, Reader, Record, Resource, Result, Tx, anyone,
+    Action, Caller, Context, Id, Owed, PlaceAt, Reader, Record, Resource, Result, Setting, Tx,
+    anyone,
 };
 use roka_database::Param;
 use serde::{Deserialize, Serialize};
@@ -48,17 +49,17 @@ pub enum Length {
     WorkingTime(SignedDuration, Option<PlaceAt>),
     /// The same time of the day so many working days later ([`roka_core::Calendar::days_after`]).
     WorkingDays(u32, Option<PlaceAt>),
+    /// As many of them as the setting says when it begins, in that place or for all.
+    WorkingDaysSet(&'static Setting<i32>, Option<PlaceAt>),
 }
 
 impl Length {
     /// The moment it is over, counted from this one, by the calendar as it is now.
     pub async fn after(self, db: &Reader, since: Timestamp) -> Result<Timestamp> {
-        match self {
-            Self::Until(at) => Ok(at),
-            Self::Time(_) | Self::WorkingTime(..) | Self::WorkingDays(..) => {
-                Row::of(self, since)?.ends(db).await
-            }
+        if let Self::Until(at) = self {
+            return Ok(at);
         }
+        Row::of(db, self, since).await?.ends(db).await
     }
 }
 
@@ -102,12 +103,16 @@ fn millis(long: SignedDuration) -> Result<i64> {
 }
 
 impl Row {
-    fn of(length: Length, now: Timestamp) -> Result<Self> {
+    async fn of(db: &Reader, length: Length, now: Timestamp) -> Result<Self> {
         let (counts, amount, place) = match length {
             Length::Time(long) => (TIME, millis(long)?, None),
             Length::Until(at) => (TIME, millis(at.duration_since(now))?, None),
             Length::WorkingTime(long, place) => (WORKING_TIME, millis(long)?, place),
             Length::WorkingDays(n, place) => (WORKING_DAYS, i64::from(n), place),
+            Length::WorkingDaysSet(days, place) => {
+                let n = db.setting(days, place).await?;
+                (WORKING_DAYS, n.max(0).into(), place)
+            }
         };
         Ok(Self {
             counts: counts.to_owned(),
@@ -215,8 +220,12 @@ impl<D: Deadline> Timed<'_, D> {
             )
             .into());
         }
-        let row = Row::of(length, self.tx.now())?;
-        let at = length.after(self.tx, self.tx.now()).await?;
+        let row = Row::of(self.tx, length, self.tx.now()).await?;
+        let at = if let Length::Until(at) = length {
+            at
+        } else {
+            row.ends(self.tx).await?
+        };
         let over: Vec<Uuid> = self.also.iter().map(|one| one.id).collect();
         let sql = "INSERT INTO roka_tasks.deadline (record_id, name, kind, counts, amount, since, place_kind, place_id, at, over, cause) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT (record_id, name) DO UPDATE SET counts = excluded.counts, amount = excluded.amount, since = excluded.since, place_kind = excluded.place_kind, place_id = excluded.place_id, at = excluded.at, remains = NULL, clock = NULL, over = excluded.over, cause = excluded.cause, gave_up = false";
@@ -657,6 +666,12 @@ impl Owed for DueFirst {
         })
     }
 }
+
+/// A record for which a deadline runs is not put aside, nor one that is changed when it is over.
+pub const KEEPS_HOT: [&str; 2] = [
+    "FROM roka_tasks.deadline AS d WHERE d.record_id = {id}",
+    "FROM roka_tasks.deadline AS d, unnest(d.over) AS o (id) WHERE o.id = {id}",
+];
 
 /// The deadlines of a record go with it.
 pub const GO_ALONG: roka_core::Along = roka_core::Along {
