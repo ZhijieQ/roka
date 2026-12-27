@@ -90,6 +90,7 @@ pub use roka_permissions as permissions;
 pub use roka_streams as streams;
 pub use roka_tasks as tasks;
 pub use roka_web as web;
+pub use roka_words as words;
 
 /// What a system needs to write its modules: `use roka::prelude::*;`.
 pub mod prelude {

@@ -2,7 +2,7 @@
 //! day, an amount. It is kept as what it is, and written when it is known who reads it, as the pages write it. How a language writes
 //! them is a text too (`roka.format.…`): whoever adds a language says it there.
 
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use roka_core::{ByZone, Zone};
 use roka_values::Money;
 use serde_json::{Map, Value as Json, json};
@@ -68,12 +68,12 @@ impl Words {
         let (what, value) = value.as_object().filter(|o| o.len() == 1)?.iter().next()?;
         let read = value.as_str();
         match what.as_str() {
-            MOMENT => Some(self.at(to, read?.parse().ok()?, "moment")),
-            HOUR => Some(self.at(to, read?.parse().ok()?, "hour")),
-            DAY => Some(self.of_day(to.language, read?.parse().ok()?)),
+            MOMENT => Some(self.moment(to, read?.parse().ok()?)),
+            HOUR => Some(self.hour(to, read?.parse().ok()?)),
+            DAY => Some(self.day(to.language, read?.parse().ok()?)),
             MONEY => serde_json::from_value(value.clone())
                 .ok()
-                .map(|money| self.amount(to.language, &money)),
+                .map(|money| self.money(to.language, &money)),
             // Only what sends it on its way opens it first.
             roka_core::SEALED => Some(roka_core::HIDDEN.to_owned()),
             _ => None,
@@ -88,11 +88,24 @@ impl Words {
         self.say(language, &format!("roka.format.{name}"), &with)
     }
 
-    fn at(&self, to: &To<'_>, at: Timestamp, how: &str) -> String {
+    /// A moment as he reads it, where it does not go into a text of a key but onto a sheet, into a table: 2 December 2026, 19:21.
+    pub fn moment(&self, to: &To<'_>, at: Timestamp) -> String {
         let here = at.to_zoned_datetime(to.zone.zone.clone());
+        let (day, hour) = (self.day(to.language, here.date()), self.clock(to, &here));
+        let said = self.format(to.language, "moment", &[("day", day), ("hour", hour)]);
+        self.elsewhere(to, &here, said)
+    }
+
+    /// The time of day of a moment, as he reads it: 19:21.
+    pub fn hour(&self, to: &To<'_>, at: Timestamp) -> String {
+        let here = at.to_zoned_datetime(to.zone.zone.clone());
+        self.elsewhere(to, &here, self.clock(to, &here))
+    }
+
+    fn clock(&self, to: &To<'_>, here: &ZonedDateTime) -> String {
         let (hour, minute) = (here.hour(), here.minute());
         let half = if hour < 12 { "am" } else { "pm" };
-        let hour = self.format(
+        self.format(
             to.language,
             "hour",
             &[
@@ -101,23 +114,20 @@ impl Words {
                 ("minute", format!("{minute:02}")),
                 ("half", self.format(to.language, half, &[])),
             ],
-        );
-        let said = if how == "hour" {
-            hour
-        } else {
-            let day = self.of_day(to.language, here.date());
-            self.format(to.language, how, &[("day", day), ("hour", hour)])
-        };
-        // It is not his own clock, as far as is known: he is told which it is.
-        if to.zone.by == ByZone::System {
-            let zone = from_utc(here.offset().seconds());
-            self.format(to.language, "elsewhere", &[("said", said), ("zone", zone)])
-        } else {
-            said
-        }
+        )
     }
 
-    fn of_day(&self, language: &str, day: Date) -> String {
+    /// Where it is not his own clock, as far as is known, he is told which it is.
+    fn elsewhere(&self, to: &To<'_>, here: &ZonedDateTime, said: String) -> String {
+        if to.zone.by != ByZone::System {
+            return said;
+        }
+        let zone = from_utc(here.offset().seconds());
+        self.format(to.language, "elsewhere", &[("said", said), ("zone", zone)])
+    }
+
+    /// A day as a language writes it: 2 December 2026.
+    pub fn day(&self, language: &str, day: Date) -> String {
         let months = self.format(language, "months", &[]);
         let name = months
             .split('|')
@@ -133,8 +143,8 @@ impl Words {
         )
     }
 
-    /// As the pages write it: its sign (or its code, where the language has no sign for it), and its digits by threes.
-    fn amount(&self, language: &str, money: &Money) -> String {
+    /// An amount as the pages write it: its sign (or its code, where the language has no sign for it), and its digits by threes.
+    pub fn money(&self, language: &str, money: &Money) -> String {
         let plain = money.text();
         let digits = plain.strip_prefix('-');
         let minus = if digits.is_some() { "-" } else { "" };

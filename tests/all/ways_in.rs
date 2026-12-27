@@ -379,10 +379,146 @@ async fn who_manages_accounts_does_nothing_to_one_above_him() {
             .await;
         assert_eq!(no.body["reason"], "holds_more", "{what}: {}", no.body);
     }
+    // Nor makes his address, or his number, one that lets him in.
+    for (what, to) in [
+        ("username", json!({"username": "root"})),
+        ("email", json!({"email": "desk@example.com"})),
+        ("number", json!({"number": "+491511234567"})),
+    ] {
+        let no = desk.put(&format!("/api/accounts/{above}/{what}"), to).await;
+        assert_eq!(no.body["reason"], "holds_more", "{what}: {}", no.body);
+    }
     let ann = app.sign_up("ann@example.com").await.account().await;
+    // Whom he gave an address while she held less: she holds more by the time it is opened.
+    let hers = format!("/api/accounts/{ann}/email");
+    desk.put(&hers, json!({"email": "desk@example.com"}))
+        .await
+        .ok();
+    app.work().await;
+    let secret = json!({"secret": app.link_to("desk@example.com")});
+    app.grant(&ann, "administrator", None).await;
+    let opens = async || {
+        let anyone = app.anyone();
+        anyone
+            .post("/api/auth/email/complete", secret.clone())
+            .await
+    };
+    opens().await.refused(422, "link_outgrown");
+    app.revoke(&ann, "administrator").await;
+    opens().await.ok();
     desk.post(&format!("/api/accounts/{ann}/disable"), json!({}))
         .await
         .ok();
+}
+
+/// An address typed wrong is put right by who manages accounts: it is no way back in before it is shown to be his, he and the address
+/// before are told by whom, and what went to the wrong one opens nothing.
+#[tokio::test]
+async fn who_manages_accounts_puts_an_address_and_a_username_right() {
+    let app = shop().await;
+    let admin = app.admin().await.clone();
+    let by = admin.get("/api/me").await.ok()["email"].clone();
+    let by = by.as_str().unwrap();
+    let bob = app.sign_up("bob@example.com").await;
+    app.sign_up("ann@example.com").await;
+    let at = format!("/api/accounts/{}", bob.account().await);
+    app.work().await;
+    app.mails();
+    let recovers = async |email: &str| {
+        app.later(MINUTE);
+        let anyone = app.anyone();
+        let asked = anyone.post("/api/auth/recover", json!({"email": email}));
+        asked.await.ok();
+        app.work().await;
+        app.mails().len()
+    };
+    let email = async |to: &str| {
+        let to = json!({"email": to});
+        admin.put(&format!("{at}/email"), to).await
+    };
+    email("ann@example.com").await.refused(409, "login_taken");
+    let seen = email("Bob@new.example").await.ok();
+    assert_eq!(seen["email"], "bob@new.example");
+    assert_eq!(seen["email_verified"], false);
+    app.work().await;
+    let mails = app.mails();
+    let to = |address: &str| {
+        let mut all = mails.iter().filter(|mail| mail.to == address);
+        let one = all.next().unwrap().text.clone();
+        assert!(all.next().is_none(), "{mails:?}");
+        one
+    };
+    assert!(to("bob@example.com").starts_with(&format!("{by} ")));
+    let letter = to("bob@new.example");
+    let secret = letter
+        .split_whitespace()
+        .find_map(|word| word.split_once('#'));
+    let secret = secret.unwrap().1;
+    assert_eq!(recovers("bob@example.com").await, 0);
+    assert_eq!(recovers("bob@new.example").await, 0);
+    let opened = json!({"secret": secret});
+    let anyone = app.anyone();
+    anyone.post("/api/auth/email/complete", opened).await.ok();
+    assert_eq!(recovers("bob@new.example").await, 1);
+
+    let username = async |to: &str| {
+        let to = json!({"username": to});
+        admin.put(&format!("{at}/username"), to).await
+    };
+    username("bob@home").await.refused(422, "username_invalid");
+    app.person("carl").await;
+    username("carl").await.refused(409, "login_taken");
+    username("bobb").await.ok();
+    assert_eq!(username("bob").await.ok()["username"], "bob");
+    app.anyone().signed_in("bob", PASSWORD).await;
+    let no = json!({"login": "bobb", "password": PASSWORD});
+    let anyone = app.anyone();
+    anyone
+        .post("/api/auth/login", no)
+        .await
+        .refused(401, "login_failed");
+
+    // He is told of each, by whom; and it is known who did it to whom.
+    app.work().await;
+    let told = bob.get("/api/me/notices").await.ok();
+    let told: Vec<_> = told["data"].as_array().unwrap().iter().collect();
+    assert_eq!(told.len(), 3, "{told:?}");
+    for one in told {
+        assert!(
+            one["text"].as_str().unwrap().starts_with(&format!("{by} ")),
+            "{one}"
+        );
+    }
+    let done = "SELECT count(*) FROM roka.audit WHERE account_id = $1 AND record_id = $2 AND outcome = 'done' AND action LIKE 'accounts.put_accounts_id_%'";
+    let (by, whom): (uuid::Uuid, uuid::Uuid) = (
+        admin.account().await.parse().unwrap(),
+        bob.account().await.parse().unwrap(),
+    );
+    assert_eq!(app.sql::<i64>(done, &[&by, &whom]).await, [3]);
+}
+
+/// The first letter went to a stranger: by the one that goes to the right address he sets his password, and by the other nobody does.
+#[tokio::test]
+async fn who_never_came_in_sets_his_password_by_the_address_put_right() {
+    let app = shop().await;
+    let admin = app.admin().await.clone();
+    let new = json!({"kind": "person", "username": "bob", "email": "bbo@example.com"});
+    let bob = admin.post("/api/accounts", new).await.ok()["account"]["id"].clone();
+    app.work().await;
+    let strangers = app.link_to("bbo@example.com");
+    let at = format!("/api/accounts/{}/email", bob.as_str().unwrap());
+    let right = json!({"email": "bob@example.com"});
+    admin.put(&at, right).await.ok();
+    app.work().await;
+    let his = app.link_to("bob@example.com");
+    let sets = async |secret: &str| {
+        let set = json!({"secret": secret, "password": PASSWORD});
+        app.anyone().post("/api/auth/recover/complete", set).await
+    };
+    sets(&strangers).await.refused(422, "link_void");
+    sets(&his).await.ok();
+    let bob = app.anyone().signed_in("bob", PASSWORD).await;
+    assert_eq!(bob.get("/api/me").await.ok()["email_verified"], true);
 }
 
 /// He was taken back out of the hands of who had his account while that one was still on his way in: he does not come in after all.

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::Time};
-use roka_accounts::{Looks, MANAGE_ACCOUNTS};
+use roka_accounts::{LoginKind, Looks, MANAGE_ACCOUNTS, SetRight};
 use roka_core::{
     Account, CallersOf, Departure, Id, Leaves, Reader, Record, Refusal, Result, Schema, Scope, Tx,
 };
@@ -58,7 +58,14 @@ pub(crate) fn module() -> Module {
             Ok(())
         })
         .hears(|tx: Tx, looks: Arc<Looks>| async move { told_of_looking(&tx, &looks).await })
-        .notices(&["roka.accounts.looked_at", "roka.accounts.looks"])
+        .hears(|tx: Tx, it: Arc<SetRight>| async move { told_of_his_login(&tx, &it).await })
+        .notices(&[
+            "roka.accounts.email_set",
+            "roka.accounts.looked_at",
+            "roka.accounts.looks",
+            "roka.accounts.number_set",
+            "roka.accounts.username_set",
+        ])
         .routes([
             get("/api/me/close", SIGNED_IN, preview_mine).named("preview_mine"),
             // What is given is not kept as the answer to the same request: it would be one more copy of it.
@@ -80,7 +87,7 @@ pub(crate) fn module() -> Module {
 async fn told_of_looking(tx: &Tx, looks: &Looks) -> Result<()> {
     let name = async |account| {
         let his = roka_accounts::beside::logins(tx, account).await?;
-        Ok::<_, roka_core::Error>(his.username.or(his.email).unwrap_or_default())
+        Ok::<_, roka_core::Error>(his.called().unwrap_or_default())
     };
     let with = json!({
         "by": name(looks.by).await?,
@@ -96,6 +103,21 @@ async fn told_of_looking(tx: &Tx, looks: &Looks) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whose login somebody else has put right is told by whom, and what it is now.
+async fn told_of_his_login(tx: &Tx, it: &SetRight) -> Result<()> {
+    let his = roka_accounts::beside::logins(tx, it.account).await?;
+    let (kind, now) = match it.what {
+        LoginKind::Username => ("roka.accounts.username_set", his.username),
+        LoginKind::Email => ("roka.accounts.email_set", his.email),
+        LoginKind::Number => ("roka.accounts.number_set", None),
+    };
+    let by = roka_accounts::beside::logins(tx, it.by).await?.called();
+    tx.notify(
+        it.account,
+        Notice::words(kind, json!({"by": by, "now": now})),
+    )
 }
 
 /// What a record about him says of him goes: its personal fields are emptied.
@@ -294,7 +316,7 @@ struct Key {
 #[derive(Serialize, Record)]
 struct Number {
     value: String,
-    since: Timestamp,
+    since: Option<Timestamp>,
 }
 
 #[derive(Serialize, Record)]

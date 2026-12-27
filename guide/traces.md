@@ -59,7 +59,7 @@ Module::new("orders").reminder(
   has it at once, who stands in for somebody too, who may no more or did the other of two steps (`apart`) does not; of a record he does not see there is nothing.
 - Nobody marks it as read or closes it: it ends when the record is no more so.
 - Outside it goes as a notice does, by what each chose, his quiet hours and `App::notices_by_default`; several at once go in one message. What was done meanwhile is not told,
-  and who took over in between is told with the next `.again`.
+  the rest as it is by then; and who took over in between is told with the next `.again`.
 - A round (`notices.remind`) looks every minute since when each holds. `since` counts from there, also of what was so before the reminder was written. An `.after` that is changed, and an
   `.again` that is added later, count for what begins to hold from then on.
 - The condition wants an index, as a list does. Where nobody can do it, nobody hears of it: `.after` names somebody who will.
@@ -78,7 +78,8 @@ Module::new("orders").reminder(
 
 - `App::words("de", texts)`, a list of keys and texts; `{name}` is filled in, `{system}` is the text of `roka.system`. A key of Roka's is replaced by yours.
 - `Text::words(key, json!({…}))` is said in the language of whoever gets it. What goes in as `Text::moment`, `Text::hour`, `Text::day`, `Text::money` is written as he reads it:
-  `json!({"at": Text::moment(order.placed_at)})`.
+  `json!({"at": Text::moment(order.placed_at)})`. What is no text of a key, on a sheet, in a table, is written the same way by `Words` itself
+  (`let words: Arc<roka::words::Words> = db.shared()?`): `words.moment(&to, order.placed_at)`.
 - How many there are: `{n, plural, =0 {nothing} one {# day} other {# days}}`, by the rules of the language the text is in; `#` is the number. What is not written
   right is said when the system starts.
 - By which clock: `Module::zone_by(sql)` gives the zone of the place an account belongs to.

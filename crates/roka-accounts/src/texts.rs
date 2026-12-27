@@ -60,9 +60,15 @@ const CODE: Place = Place {
     marked: true,
 };
 
-/// What goes when somebody closes his account, or lost his telephone.
+const ITS_CODES: &str = "DELETE FROM roka_accounts.text_code WHERE account_id = $1 OR number = (SELECT value FROM roka_accounts.number WHERE account_id = $1)";
+/// What goes when somebody lost his telephone. One he never showed to be his signs in nobody, and stays.
+pub(crate) const OF_THE_NUMBER_SHOWN: [&str; 2] = [
+    ITS_CODES,
+    "DELETE FROM roka_accounts.number WHERE account_id = $1 AND since IS NOT NULL",
+];
+/// What goes when he closes his account, or takes the number off.
 pub(crate) const OF_THE_NUMBER: [&str; 2] = [
-    "DELETE FROM roka_accounts.text_code WHERE account_id = $1 OR number = (SELECT value FROM roka_accounts.number WHERE account_id = $1)",
+    ITS_CODES,
     "DELETE FROM roka_accounts.number WHERE account_id = $1",
 ];
 
@@ -101,15 +107,21 @@ impl Accounts {
         there.ok_or_else(|| Refusal::new(403, "text_sign_in_off").into())
     }
 
-    /// Asks for a code for a number, and gives the id it is shown with. All the same whether it is somebody's: that is looked at
-    /// by the task that sends it.
-    async fn ask_for(&self, tx: &Tx, purpose: Purpose, number: &str) -> Result<Asked> {
+    /// A number as it is kept, if codes are sent to such a one.
+    pub(crate) fn reached(&self, number: &str) -> Result<String> {
         let (reach, _) = self.reach()?;
         let number = plain(number).ok_or_else(|| roka_core::refuse("number_invalid"))?;
         check(
             reach.to.iter().any(|begins| number.starts_with(begins)),
             "number_not_reached",
         )?;
+        Ok(number)
+    }
+
+    /// Asks for a code for a number, and gives the id it is shown with. All the same whether it is somebody's: that is looked at
+    /// by the task that sends it.
+    async fn ask_for(&self, tx: &Tx, purpose: Purpose, number: &str) -> Result<Asked> {
+        let number = self.reached(number)?;
         let (now, me) = (tx.now(), tx.caller().account);
         let me = me.filter(|_| purpose == Purpose::Number);
         let source = me.is_none().then(|| tx.caller().origin.network());
@@ -179,7 +191,7 @@ impl Accounts {
 pub(crate) struct Number {
     /// As it is dialled from abroad: +49 151 1234567.
     #[check(length = 1..=40)]
-    number: String,
+    pub number: String,
 }
 
 /// What a code is shown with.
@@ -245,7 +257,7 @@ async fn send_code(tx: &Tx, id: Uuid, languages: &[String]) -> Result<()> {
     };
     let whose: Option<Whose> = tx
         .maybe(
-            "SELECT a.id, a.language FROM roka_accounts.account a WHERE a.state = 'active' AND a.id = coalesce($1, (SELECT account_id FROM roka_accounts.number WHERE value = $2))",
+            "SELECT a.id, a.language FROM roka_accounts.account a WHERE a.state = 'active' AND a.id = coalesce($1, (SELECT account_id FROM roka_accounts.number WHERE value = $2 AND since IS NOT NULL))",
             &[&waiting.account_id, &waiting.number],
         )
         .await?;
@@ -345,7 +357,7 @@ async fn missed(tx: Db, id: Uuid) -> Result<()> {
 }
 
 /// No code he asked for to sign in, or for his number, is good any more.
-fn used(into: &mut Batch, account: Id<Account>, now: Timestamp) {
+pub(crate) fn used(into: &mut Batch, account: Id<Account>, now: Timestamp) {
     into.change(
         "a texted code",
         None,
@@ -453,6 +465,13 @@ struct Value {
     value: String,
 }
 
+#[derive(Record)]
+struct Had {
+    value: String,
+    /// He has shown that it is his.
+    verified: bool,
+}
+
 /// He reads what is sent there: from now on the number is his, and that of nobody else. His other sessions are over; he is told by
 /// mail, and by a text to the number before.
 pub(crate) async fn verify(visit: Visit, Json(input): Json<Verify>) -> Result<()> {
@@ -485,10 +504,11 @@ pub(crate) async fn verify(visit: Visit, Json(input): Json<Verify>) -> Result<()
 async fn is_his(tx: &Tx, me: Id<Account>, number: &str) -> Result<()> {
     himself(tx).await?;
     let before = number_of(tx, me).await?;
-    // Whoever had it reads no more what is sent there. He is not named to the one who has it now.
+    // Whoever had it reads no more what is sent there. He is not named to the one who has it now. One who was only given it by
+    // somebody else never came in by it, and is not told.
     let other: Option<Uuid> = tx
         .scalar(
-            "WITH gone AS (DELETE FROM roka_accounts.number WHERE value = $1 AND account_id <> $2 RETURNING account_id) SELECT (SELECT account_id FROM gone)",
+            "WITH gone AS (DELETE FROM roka_accounts.number WHERE value = $1 AND account_id <> $2 RETURNING account_id, since) SELECT (SELECT account_id FROM gone WHERE since IS NOT NULL)",
             &[&number, &me],
         )
         .await?;
@@ -506,8 +526,8 @@ async fn is_his(tx: &Tx, me: Id<Account>, number: &str) -> Result<()> {
     check(set == 1, "account_shut")?;
     tx.about("account", me);
     told(tx, me, What::NumberAdded).await?;
-    if let Some(before) = before.filter(|before| before != number) {
-        goodbye(tx, &before)?;
+    if let Some(before) = before.filter(|before| before.verified && before.value != number) {
+        goodbye(tx, &before.value)?;
     }
     only_this_session(tx)
 }
@@ -521,13 +541,17 @@ pub(crate) async fn remove(tx: Tx) -> Result<()> {
     forget(&tx, me, &OF_THE_NUMBER).await?;
     accounts.gets_in(&tx, me).await?;
     tx.about("account", me);
+    // It signed nobody in.
+    if !number.verified {
+        return Ok(());
+    }
     told(&tx, me, What::NumberRemoved).await?;
-    goodbye(&tx, &number)?;
+    goodbye(&tx, &number.value)?;
     only_this_session(&tx)
 }
 
 /// Tells a number that it signs nobody in here any more; where texts are switched off, there is no way to.
-fn goodbye(tx: &Tx, number: &str) -> Result<()> {
+pub(crate) fn goodbye(tx: &Tx, number: &str) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let Ok((_, texts)) = accounts.reach() else {
         return Ok(());
@@ -540,14 +564,12 @@ fn goodbye(tx: &Tx, number: &str) -> Result<()> {
     texts.text(tx, number, &tx.context().secret(&said)?)
 }
 
-async fn number_of(db: &roka_core::Reader, account: Id<Account>) -> Result<Option<String>> {
-    let found: Option<Value> = db
-        .maybe(
-            "SELECT value FROM roka_accounts.number WHERE account_id = $1",
+async fn number_of(db: &roka_core::Reader, account: Id<Account>) -> Result<Option<Had>> {
+    db.maybe(
+            "SELECT value, since IS NOT NULL AS verified FROM roka_accounts.number WHERE account_id = $1",
             &[&account],
         )
-        .await?;
-    Ok(found.map(|n| n.value))
+        .await
 }
 
 /// The number of an account, for a way out for notices that sends texts: none where it has none, or is shut.
@@ -556,7 +578,7 @@ pub async fn number_of_account(cx: &Context, account: Id<Account>) -> Result<Opt
     let db = roka_core::Reader::begin(cx, by, roka_core::Action::new("texts")).await?;
     let found: Option<Value> = db
         .maybe(
-            "SELECT n.value FROM roka_accounts.number n JOIN roka_accounts.account a ON a.id = n.account_id WHERE a.id = $1 AND a.state = 'active'",
+            "SELECT n.value FROM roka_accounts.number n JOIN roka_accounts.account a ON a.id = n.account_id WHERE a.id = $1 AND a.state = 'active' AND n.since IS NOT NULL",
             &[&account],
         )
         .await?;

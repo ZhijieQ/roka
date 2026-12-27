@@ -262,7 +262,7 @@ impl By {
                 vec![account, Box::new(hash)],
             ),
             Self::Number(number) => (
-                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.number n ON n.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND n.value = $2)",
+                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.number n ON n.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND n.value = $2 AND n.since IS NOT NULL)",
                 vec![account, Box::new(number)],
             ),
             Self::Address(address) => (

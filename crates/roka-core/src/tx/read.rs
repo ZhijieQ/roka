@@ -5,7 +5,7 @@ use serde_json::Value as Json;
 use tokio_postgres::types::FromSql;
 use uuid::Uuid;
 
-use super::{Asking, its_own};
+use super::{Asking, Ruled, its_own};
 use crate::{
     Caller, Params, Reader, Record, Refusal, Resource, Result, Rule, Topic, Which, field::select,
     rule::Here, which::Sight,
@@ -108,12 +108,39 @@ impl Reader {
     /// another name there, that is said too: `FROM shop.orders o JOIN shop.customers c … WHERE {visible:order o} AND
     /// {visible:customer c}`. It may join tables that are no `Resource`'s; one of a kind it does not say this of is an error.
     pub async fn all_visible<R: Record>(&self, sql: &str, with: Asking<'_>) -> Result<Vec<R>> {
+        self.all_ruled(sql, &[], with).await
+    }
+
+    /// The same with `{rule:<name>}` where one of these rules is to stand. A rule may look at the tables of other kinds, as what says who
+    /// sees one may; the statement around it may not.
+    #[doc(hidden)]
+    pub async fn all_ruled<R: Record>(
+        &self,
+        sql: &str,
+        rules: &[(&str, &Ruled)],
+        with: Asking<'_>,
+    ) -> Result<Vec<R>> {
+        const VISIBLE: &str = "{visible:";
+        const RULE: &str = "{rule:";
+        let first = |rest: &str| {
+            let each = [VISIBLE, RULE].into_iter();
+            each.filter_map(|mark| Some((rest.find(mark)?, mark))).min()
+        };
         let mut params = Params::behind(with.len());
         let (mut said, mut rest, mut kinds) = (String::new(), sql, Vec::new());
-        while let Some((before, after)) = rest.split_once("{visible:") {
+        while let Some((at, mark)) = first(rest) {
+            let (before, after) = (&rest[..at], &rest[at + mark.len()..]);
             let (of, after) = after
                 .split_once('}')
-                .ok_or_else(|| anyhow!("{{visible: without an end: {sql}"))?;
+                .ok_or_else(|| anyhow!("{mark} without an end: {sql}"))?;
+            if mark == RULE {
+                let rule = rules.iter().find(|(name, _)| *name == of);
+                let (_, rule) = rule
+                    .ok_or_else(|| anyhow!("{{rule:{of}}} is of no rule given with it: {sql}"))?;
+                said.extend([before, "(", &rule.0, ")"]);
+                rest = after;
+                continue;
+            }
             let (name, alias) = of.split_once(' ').unwrap_or((of, ""));
             let kind = self.context().kinds.get(name).ok_or_else(|| {
                 anyhow!("{{visible:{of}}} is of no kind of record a module has: {sql}")

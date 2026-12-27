@@ -4,7 +4,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use futures_util::future::BoxFuture;
-use roka_core::{Id, Needs, Operation, Params, Reader, Resource, Result, Rule};
+use roka_core::{Id, Needs, Operation, Params, Reader, Resource, Result, Rule, Ruled, nobody};
 use roka_tasks::Length;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -94,7 +94,7 @@ pub struct ToSay {
     pub link: Option<String>,
 }
 
-type ConditionOf = dyn Fn(&Reader, Condition, &str, &mut Params) -> String + Send + Sync;
+type ConditionOf = dyn Fn(&Reader, Condition, &str, &mut Params) -> Ruled + Send + Sync;
 type Says = dyn Fn(Reader, Vec<Uuid>) -> BoxFuture<'static, Result<Vec<ToSay>>> + Send + Sync;
 
 /// One without its type.
@@ -118,7 +118,7 @@ pub struct Reminding {
 
 impl Reminding {
     /// One of its conditions, for whoever asks.
-    pub fn asks(&self, db: &Reader, what: Condition, params: &mut Params) -> String {
+    pub fn asks(&self, db: &Reader, what: Condition, params: &mut Params) -> Ruled {
         (self.asks)(db, what, &format!("{}.", self.table), params)
     }
     /// What is said of these, as whoever asks sees each: of one he does not see, nothing.
@@ -142,7 +142,7 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
         let whose: Vec<&Rule<T>> = std::iter::once(&who).chain(&up).collect();
         let all: Vec<&Rule<T>> = whose.iter().copied().chain([&holds]).collect();
         let broken = all.iter().find_map(|rule| rule.broken());
-        let nobody = |rule: &&Rule<T>| {
+        let for_nobody = |rule: &&Rule<T>| {
             rule.permissions().is_empty() && rule.via().is_empty() && rule.own().is_empty()
         };
         let no_time = |long: &Length| match long {
@@ -156,7 +156,7 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
             Some(
                 "its condition asks who is calling, or what he may: whom it is for is said beside it",
             )
-        } else if whose.iter().any(nobody) {
+        } else if whose.iter().any(for_nobody) {
             Some(
                 "it is for whom a rule lets that asks for no permission and for nothing of his own: for nobody in particular",
             )
@@ -189,7 +189,7 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
                 (Condition::Holds, _) => db.says(&holds, prefix, params),
                 (Condition::Who, _) => db.says(&who, prefix, params),
                 (Condition::Later, Some(up)) => db.says(up, prefix, params),
-                (Condition::Later, None) => "false".to_owned(),
+                (Condition::Later, None) => db.says(&nobody::<T>(), prefix, params),
             }),
             says: Arc::new(move |db, ids| {
                 let (with, link) = (with.clone(), link.clone());

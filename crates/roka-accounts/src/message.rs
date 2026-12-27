@@ -17,6 +17,8 @@ pub struct Message {
     pub on_behalf_of: Option<String>,
     /// What he will sign in by, where an account was made for him: his username, else his address.
     pub login: Option<String>,
+    /// Who did it, where it was not he.
+    pub by: Option<String>,
     /// What he calls the passkey it is about.
     pub passkey: Option<String>,
     /// How many passkeys open his account, where that is to be said: a password that was changed shuts none of them out.
@@ -44,6 +46,8 @@ pub enum What {
     Welcome,
     /// The address is to become that of his account.
     ChangeEmail,
+    /// Whoever manages accounts has put this address down as his: the link shows that it is.
+    AddressGiven,
     /// The password is another now.
     PasswordChanged,
     /// The address of the account is another now; this went to the one before.
@@ -83,6 +87,7 @@ impl What {
             Self::SignIn => "sign_in",
             Self::Welcome => "welcome",
             Self::ChangeEmail => "change_email",
+            Self::AddressGiven => "address_given",
             Self::PasswordChanged => "password_changed",
             Self::EmailChanged => "email_changed",
             Self::FactorAdded => "factor_added",
@@ -133,6 +138,7 @@ impl Message {
             link: link.map(|link| tx.context().secret(link)).transpose()?,
             on_behalf_of: None,
             login: None,
+            by: None,
             passkey: None,
             passkeys: None,
             at: tx.shared::<Accounts>()?.settings().public_url.clone(),

@@ -155,6 +155,8 @@ async fn an_order_is_refunded_once() {
 | ask every route as a stranger | `app.strangers(…)`, below |
 | go on from one state many times | `app.leave()`, then `again` on what it gives |
 
+`app.program.check(|line| …)` looks at all that the command `check` looks at, the modules' own checks with it.
+
 The log goes to where a failed test shows it; with RUST_LOG set to warn what went well is left out. `cargo doc -p roka-testing` runs in a clone of this repository, not in the system's own folder.
 
 Every module with an address that names a record, or a route that is sent ids of records, has a test in which somebody without any right asks them all:

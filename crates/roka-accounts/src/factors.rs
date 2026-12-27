@@ -11,7 +11,7 @@ use crate::{
     message::{What, told},
     sessions,
     signing_in::himself,
-    texts::OF_THE_NUMBER,
+    texts::OF_THE_NUMBER_SHOWN,
 };
 
 #[derive(Serialize, Schema)]
@@ -154,7 +154,7 @@ pub(crate) async fn forget_every_way(tx: &Tx, account: Id<Account>) -> Result<()
         &OF_THE_TELEPHONE[..],
         &OF_PASSKEYS,
         &OF_ELSEWHERE,
-        &OF_THE_NUMBER,
+        &OF_THE_NUMBER_SHOWN,
     ] {
         forget(tx, account, what).await?;
     }

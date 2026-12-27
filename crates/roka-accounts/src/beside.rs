@@ -32,6 +32,13 @@ pub struct Logins {
     pub email_verified: bool,
 }
 
+impl Logins {
+    /// What others know him by.
+    pub fn called(self) -> Option<String> {
+        self.username.or(self.email)
+    }
+}
+
 pub async fn logins(db: &Reader, account: Id<Account>) -> Result<Logins> {
     db.one(
         "SELECT (SELECT value FROM roka_accounts.login WHERE account_id = $1 AND kind = 'username') AS username, (SELECT value FROM roka_accounts.login WHERE account_id = $1 AND kind = 'email') AS email, EXISTS (SELECT FROM roka_accounts.login WHERE account_id = $1 AND kind = 'email' AND verified_at IS NOT NULL) AS email_verified",

@@ -6,3 +6,4 @@ CREATE TABLE through.wish (
   passed  boolean NOT NULL DEFAULT false
 );
 CREATE INDEX wish_hall ON through.wish (hall_id);
+CREATE INDEX wish_passed ON through.wish (passed);

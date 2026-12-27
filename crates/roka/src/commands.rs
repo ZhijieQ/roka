@@ -319,38 +319,43 @@ impl Program {
 }
 
 async fn check(app: App) -> anyhow::Result<()> {
-    let program = program(app).await?;
-    println!("ok   the settings");
-    println!(
-        "ok   {} routes fit together",
-        program.server.endpoints().len()
-    );
-    let loose = program.check_tables().await?;
-    println!("ok   the tables are this program's");
-    for one in loose {
-        println!("--   {one}");
-    }
-    match program.sealed_by_older().await? {
-        0 => println!("ok   all that is sealed is sealed by the first key"),
-        n => println!("--   {n} sealed by older keys: keys rewrap seals them by the first"),
-    }
-    match program.unattended().await?.as_slice() {
-        [] => println!("ok   nothing that is due waits for longer than it should"),
-        late => late.iter().for_each(|one| {
+    program(app).await?.check(|line| println!("{line}")).await
+}
+
+impl Program {
+    /// Looks whether all is as this program needs it, as the command `check` does, and says each thing as soon as it is known: `ok` or `--`
+    /// and what it is, the second for what goes on but should be seen to. An error: what it cannot go on with.
+    pub async fn check(&self, mut say: impl FnMut(&str)) -> anyhow::Result<()> {
+        say("ok   the settings");
+        let routes = self.server.endpoints().len();
+        say(&format!("ok   {routes} routes fit together"));
+        let loose = self.check_tables().await?;
+        say("ok   the tables are this program's");
+        loose.iter().for_each(|one| say(&format!("--   {one}")));
+        match self.sealed_by_older().await? {
+            0 => say("ok   all that is sealed is sealed by the first key"),
+            n => say(&format!(
+                "--   {n} sealed by older keys: keys rewrap seals them by the first"
+            )),
+        }
+        let late = self.unattended().await?;
+        if late.is_empty() {
+            say("ok   nothing that is due waits for longer than it should");
+        }
+        for one in late {
             let minutes = (one.oldest / 60.0).round();
-            println!(
+            say(&format!(
                 "--   {}: {} due, the oldest for {minutes} minutes: {}",
                 one.what, one.due, one.why
-            );
-        }),
+            ));
+        }
+        for (name, look) in &self.checks {
+            let said = look(self.cx.clone()).await;
+            let said = said.map_err(|e| anyhow!("{name}: {e}"))?;
+            said.iter().for_each(|line| say(line));
+        }
+        Ok(())
     }
-    for (name, look) in program.checks.clone() {
-        let said = look(program.cx.clone())
-            .await
-            .map_err(|e| anyhow!("{name}: {e}"))?;
-        said.iter().for_each(|line| println!("{line}"));
-    }
-    Ok(())
 }
 
 async fn rewrap(app: App) -> anyhow::Result<()> {

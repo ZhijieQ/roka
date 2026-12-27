@@ -19,6 +19,7 @@ mod passkeys;
 mod password;
 mod seeds;
 mod sessions;
+mod set_right;
 mod signing_in;
 mod texts;
 #[cfg(feature = "passkeys")]
@@ -43,6 +44,7 @@ pub use roka_oidc::{Oidc, Settings as OidcSettings};
 #[doc(hidden)]
 pub use seeds::{seeded, stand_in, stood_in};
 pub use sessions::{Session, digest};
+pub use set_right::{LoginKind, SetRight};
 pub use texts::{Reach, Texts, number_of_account};
 
 use std::{collections::HashMap, sync::Arc};
@@ -55,7 +57,7 @@ use tokio::sync::OwnedMutexGuard;
 /// To add accounts, to disable them, and to give programs their keys.
 pub const MANAGE_ACCOUNTS: Permission = Permission::new(
     "accounts.manage",
-    "Add and disable accounts, and give out keys for programs",
+    "Add and disable accounts, put right what people sign in by, and give out keys for programs",
 );
 /// To invite people who then sign up themselves.
 pub const INVITE: Permission = Permission::new("accounts.invite", "Invite somebody to sign up");
@@ -227,6 +229,7 @@ pub fn module() -> Module {
         .tells::<Returns>()
         .tells::<Verified>()
         .tells::<Looks>()
+        .tells::<SetRight>()
         .hears(keys::given)
         .hears(keys::vouched)
         .permissions(&[MANAGE_ACCOUNTS, INVITE, LOOK_AS])
@@ -386,7 +389,7 @@ pub fn module() -> Module {
         .before_second_factor()
         .repeatable("the link is good once"),
         post("/api/auth/email/complete", PUBLIC, links::complete_email)
-            .refuses(&["link_void"])
+            .refuses(&["link_outgrown", "link_void"])
             .before_second_factor()
             .repeatable("the link is good once"),
         get("/api/me", SIGNED_IN, manage::me).before_second_factor(),
@@ -466,6 +469,38 @@ pub fn module() -> Module {
         .refuses(&["account_shut", "letter_just_sent", "no_way_to_send"])
         .confirmed()
         .shown_once(),
+        put(
+            "/api/accounts/{id}/username",
+            MANAGE_ACCOUNTS,
+            set_right::username,
+        )
+        .refuses(&["account_shut", "login_taken", "username_invalid"])
+        .confirmed(),
+        put(
+            "/api/accounts/{id}/email",
+            MANAGE_ACCOUNTS,
+            set_right::email,
+        )
+        .refuses(&[
+            "account_shut",
+            "letter_just_sent",
+            "login_taken",
+            "no_way_to_send",
+        ])
+        .confirmed(),
+        put(
+            "/api/accounts/{id}/number",
+            MANAGE_ACCOUNTS,
+            set_right::number,
+        )
+        .refuses(&[
+            "account_shut",
+            "login_taken",
+            "number_invalid",
+            "number_not_reached",
+            "text_sign_in_off",
+        ])
+        .confirmed(),
         post(
             "/api/accounts/{id}/disable",
             MANAGE_ACCOUNTS,

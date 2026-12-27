@@ -35,8 +35,10 @@ pub(crate) enum Purpose {
 }
 
 impl Purpose {
-    fn lasts(self) -> SignedDuration {
+    fn lasts(self, given: Given) -> SignedDuration {
         match self {
+            // Whoever did not ask for it does not wait for it.
+            Self::Email if given == Given::Person => SignedDuration::from_hours(7 * 24),
             Self::Register | Self::Recover | Self::Email => SignedDuration::from_hours(1),
             Self::Invite | Self::Welcome => SignedDuration::from_hours(7 * 24),
             Self::SignIn => SignedDuration::from_mins(15),
@@ -207,7 +209,7 @@ impl Accounts {
                 &account,
                 &source,
                 &now,
-                &(now + purpose.lasts()),
+                &(now + purpose.lasts(given)),
                 &given,
                 &tx.caller().account.filter(|_| given == Given::Person),
             ],
@@ -297,7 +299,7 @@ pub(crate) async fn is_taken(tx: &Tx, login: &str) -> Result<bool> {
 #[schema(name = "AddressInput")]
 pub(crate) struct Address {
     #[check(format = "email")]
-    email: String,
+    pub email: String,
 }
 
 /// Sends a letter with a link to set a password; no account is there before it was opened.
@@ -567,10 +569,10 @@ pub(crate) async fn complete_recovery(visit: Visit, Json(input): Json<Completed>
 }
 
 /// Whether anybody could come in by this account: it has a password, a passkey, a login elsewhere or a telephone number.
-async fn came_in_before(tx: &Tx, account: Id<Account>) -> Result<bool> {
+pub(crate) async fn came_in_before(tx: &Tx, account: Id<Account>) -> Result<bool> {
     let ways: Option<Whose> = tx
         .maybe(
-            "SELECT a.id AS account_id FROM roka_accounts.account a WHERE a.id = $1 AND (a.password IS NOT NULL OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = a.id) OR EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = a.id) OR EXISTS (SELECT FROM roka_accounts.number WHERE account_id = a.id))",
+            "SELECT a.id AS account_id FROM roka_accounts.account a WHERE a.id = $1 AND (a.password IS NOT NULL OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = a.id) OR EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = a.id) OR EXISTS (SELECT FROM roka_accounts.number WHERE account_id = a.id AND since IS NOT NULL))",
             &[&account],
         )
         .await?;
@@ -617,6 +619,16 @@ pub(crate) async fn opens_to(tx: &Tx, account: Id<Account>, roles: &[&str]) -> R
     tx.execute(
         "UPDATE roka_accounts.link SET opens_to = $3 WHERE account_id = $1 AND given = 'person' AND until > $2",
         &[&account, &tx.now(), &roles],
+    )
+    .await?;
+    Ok(())
+}
+
+/// No link that was given out before now is good any more; one made after this in the same transaction is.
+pub(crate) async fn void_now(tx: &Tx, account: Id<Account>) -> Result<()> {
+    tx.execute(
+        "UPDATE roka_accounts.link SET until = $2 WHERE account_id = $1 AND until > $2",
+        &[&account, &tx.now()],
     )
     .await?;
     Ok(())
@@ -698,10 +710,10 @@ pub(crate) async fn whose(visit: Visit, Json(input): Json<Opened>) -> Result<Jso
         ],
     )
     .await?;
+    let db = visit.reader().await?;
+    reached_still(&db, &link).await?;
     let logins = match (link.purpose, link.account_id) {
         (Purpose::Recover | Purpose::Welcome | Purpose::SignIn, Some(account)) => {
-            let db = visit.reader().await?;
-            reached_still(&db, &link).await?;
             let his = logins(&db, account).await?;
             his.username.into_iter().chain(his.email).collect()
         }
@@ -714,10 +726,12 @@ pub(crate) async fn whose(visit: Visit, Json(input): Json<Opened>) -> Result<Jso
 pub(crate) async fn complete_email(tx: Tx, Json(input): Json<Opened>) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let link = use_up(&tx, &input.secret, &[Purpose::Email]).await?;
-    let (Some(account), Some(address)) = (link.account_id, link.address) else {
+    let (Some(account), Some(address)) = (link.account_id, link.address.clone()) else {
         return Err(refuse(VOID));
     };
     alone(&tx, account).await?;
+    // Whoever reads that address gets back into the account.
+    reached_still(&tx, &link).await?;
     let active: bool = tx
         .scalar(
             "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND state = 'active')",

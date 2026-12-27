@@ -19,6 +19,20 @@ const PASS_INSTEAD: Permission = Permission::new(
 const HEAD: Role = Role::new("head", "Runs a hall", &[PASS]);
 const DEPUTY: Role = Role::new("deputy", "Takes the place of a head", &[PASS_INSTEAD]);
 
+/// A place that is a record itself: what a rule looks up of it is no statement of one's own over it.
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Hall {
+    id: Id<Hall>,
+    name: String,
+}
+impl Resource for Hall {
+    const NAME: &'static str = "hall_of_wishes";
+    const TABLE: &'static str = "through.hall";
+    fn visible() -> Rule<Self> {
+        nobody()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Schema, Record)]
 struct Wish {
     id: Id<Wish>,
@@ -84,7 +98,13 @@ async fn heads(db: Reader, Query(asked): Query<Where>) -> Result<Json<Vec<Vec<Id
 
 fn wishes() -> App {
     let module = Module::new("wishes")
+        .resource::<Hall>()
         .resource::<Wish>()
+        .reminder(Reminder::new(
+            "wishes.waits",
+            Wish::passed.is(false),
+            passing(),
+        ))
         .shareable::<Wish>()
         .nested_place(HALL, "SELECT id, within_id FROM through.hall")
         .role(HEAD)
@@ -102,6 +122,7 @@ fn wishes() -> App {
         ]);
     App::new("wishes", "0.1.0")
         .migrations(migrations!("through"))
+        .words("en", &[("wishes.waits", "A wish is to be passed")])
         .module(module)
 }
 
@@ -135,15 +156,20 @@ impl Halls {
     }
 }
 
-/// What the list says he can pass, by their ids.
+/// What the list says he can pass, by their ids; he is reminded of the same.
 async fn can_pass(who: &Client) -> Vec<String> {
-    let all = who.get("/api/wishes?can=pass").await.ok();
-    let all = all["data"].as_array().unwrap().iter();
-    let mut ids: Vec<_> = all
-        .map(|one| one["id"].as_str().unwrap().to_owned())
-        .collect();
-    ids.sort();
-    ids
+    let ids = async |from: &str, field: &str| {
+        let all = who.get(from).await.ok();
+        let all = all["data"].as_array().unwrap().iter();
+        let mut ids: Vec<_> = all
+            .map(|one| one[field].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let listed = ids("/api/wishes?can=pass", "id").await;
+    assert_eq!(ids("/api/me/reminders", "record_id").await, listed);
+    listed
 }
 fn sorted<const N: usize>(ids: [&String; N]) -> Vec<String> {
     let mut ids: Vec<_> = ids.into_iter().cloned().collect();

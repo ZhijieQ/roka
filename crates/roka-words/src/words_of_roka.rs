@@ -72,6 +72,22 @@ pub(crate) const ENGLISH: &[(&str, &str)] = &[
         "The password of your account at {system} was changed. If it was not you, ask for a new one at once.\n\nPasskeys that still open your account without it: {passkeys}. Look at them once: sign in at {at}, open the page of your account, and remove any you do not know.",
     ),
     (
+        "roka.letter.address_given.subject",
+        "{system}: is this address yours?",
+    ),
+    (
+        "roka.letter.address_given.text",
+        "Whoever looks after the accounts at {system} has put this address down for yours. To show that it is, go here:\n\n{link}\n\nBefore that you cannot get back into your account by it. The link is good for seven days. If you have no account there, do nothing.",
+    ),
+    (
+        "roka.letter.email_changed_by.subject",
+        "{system}: your address was changed",
+    ),
+    (
+        "roka.letter.email_changed_by.text",
+        "{by} has put down another address for your account at {system}, and this one is of it no more. If that is not right, write to whoever runs {system}.",
+    ),
+    (
         "roka.letter.email_changed.subject",
         "{system}: your address was changed",
     ),
@@ -194,6 +210,18 @@ pub(crate) const ENGLISH: &[(&str, &str)] = &[
         "Mail to {address} comes back, so no more is sent there. Give your account another address.",
     ),
     (
+        "roka.accounts.username_set",
+        "{by} changed your username: you sign in with {now} from now on",
+    ),
+    (
+        "roka.accounts.email_set",
+        "{by} changed the address of your account to {now}. A letter went there: open its link to show that the address is yours",
+    ),
+    (
+        "roka.accounts.number_set",
+        "{by} changed the telephone number of your account. It signs you in once you have shown that it is yours",
+    ),
+    (
         "roka.accounts.looked_at",
         "{by} sees the system as you do until {until}, and changes nothing: {why}",
     ),
@@ -288,6 +316,19 @@ pub(crate) const CHINESE: &[(&str, &str)] = &[
     (
         "roka.letter.password_changed_passkeys.text",
         "你在 {system} 的账号密码刚改过。不是你改的，请立刻要一个新密码。\n\n不用密码也打得开你账号的通行密钥还有 {passkeys} 把。请去看一眼：在 {at} 登录，打开“我的账号”，不认识的去掉。",
+    ),
+    (
+        "roka.letter.address_given.subject",
+        "{system}：这是你的邮箱吗",
+    ),
+    (
+        "roka.letter.address_given.text",
+        "{system} 管账号的人把这个邮箱记成了你账号的邮箱。请打开这里，证明它是你的：\n\n{link}\n\n在这以前，不能用它找回账号。链接七天内有效。你在那里没有账号的话，不用理会。",
+    ),
+    ("roka.letter.email_changed_by.subject", "{system}：邮箱改了"),
+    (
+        "roka.letter.email_changed_by.text",
+        "{by} 给你在 {system} 的账号换了邮箱，不再用这个地址。觉得不对，请联系 {system} 的管理人。",
     ),
     ("roka.letter.email_changed.subject", "{system}：邮箱改了"),
     (
@@ -401,6 +442,18 @@ pub(crate) const CHINESE: &[(&str, &str)] = &[
     (
         "roka.notices.address_bounced",
         "寄到 {address} 的信被退回，以后不再寄到这里。请给账号换一个邮箱。",
+    ),
+    (
+        "roka.accounts.username_set",
+        "{by} 改了你的登录名，以后用 {now} 登录",
+    ),
+    (
+        "roka.accounts.email_set",
+        "{by} 把你账号的邮箱改成了 {now}。已往那里寄了一封信，打开信里的链接，证明它是你的",
+    ),
+    (
+        "roka.accounts.number_set",
+        "{by} 改了你账号的手机号。你证明它是你的以后，才能用它登录",
     ),
     (
         "roka.accounts.looked_at",

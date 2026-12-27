@@ -15,13 +15,13 @@ use serde_json::json;
 
 use crate::{
     Accounts, Departure, Leaves, MANAGE_ACCOUNTS, Returns, beside,
-    factors::forget_every_way,
+    factors::{forget, forget_every_way},
     keys::Kind,
-    links::{Purpose, names_of, set_password, void},
+    links::{Purpose, names_of, set_password, void, void_now},
     message::{Message, What, told},
     normal, password, sessions,
     signing_in::{MARK, MOST_WRONG, WINDOW, alone, himself},
-    texts::MOST_CODES,
+    texts::{MOST_CODES, OF_THE_NUMBER},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
@@ -35,13 +35,15 @@ pub enum State {
 #[derive(Clone, Debug, Serialize, Schema, Record)]
 pub(crate) struct AccountSeen {
     id: Id<Account>,
-    kind: Kind,
-    state: State,
-    username: Option<String>,
-    email: Option<String>,
-    email_verified: bool,
-    /// The telephone number he can sign in by, where the system sends codes to one.
-    number: Option<String>,
+    pub kind: Kind,
+    pub state: State,
+    pub username: Option<String>,
+    pub email: Option<String>,
+    pub email_verified: bool,
+    /// His telephone number, where the system sends codes to one.
+    pub number: Option<String>,
+    /// He has shown that the number is his; before that it signs him in nowhere.
+    pub number_verified: bool,
     has_password: bool,
     /// A passkey, or the code of his telephone.
     has_second_factor: bool,
@@ -60,7 +62,7 @@ pub(crate) struct AccountSeen {
     created_at: Timestamp,
 }
 
-const SEEN: &str = "SELECT a.id, a.kind, a.state, (SELECT value FROM roka_accounts.login WHERE account_id = a.id AND kind = 'username') AS username, e.value AS email, e.verified_at IS NOT NULL AS email_verified, (SELECT value FROM roka_accounts.number WHERE account_id = a.id) AS number, a.password IS NOT NULL AS has_password, (EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = a.id)) AS has_second_factor, EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) AS has_code, EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = a.id) AS has_login_elsewhere, a.language, e.bounced_at IS NOT NULL AS email_bounced, NULL::boolean AS waits, a.created_at FROM roka_accounts.account a LEFT JOIN roka_accounts.login e ON e.account_id = a.id AND e.kind = 'email'";
+const SEEN: &str = "SELECT a.id, a.kind, a.state, (SELECT value FROM roka_accounts.login WHERE account_id = a.id AND kind = 'username') AS username, e.value AS email, e.verified_at IS NOT NULL AS email_verified, (SELECT value FROM roka_accounts.number WHERE account_id = a.id) AS number, EXISTS (SELECT FROM roka_accounts.number WHERE account_id = a.id AND since IS NOT NULL) AS number_verified, a.password IS NOT NULL AS has_password, (EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = a.id)) AS has_second_factor, EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) AS has_code, EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = a.id) AS has_login_elsewhere, a.language, e.bounced_at IS NOT NULL AS email_bounced, NULL::boolean AS waits, a.created_at FROM roka_accounts.account a LEFT JOIN roka_accounts.login e ON e.account_id = a.id AND e.kind = 'email'";
 
 /// His own account, as he sees it.
 #[derive(Serialize)]
@@ -221,6 +223,7 @@ pub(crate) async fn closing(tx: &Tx, account: Id<Account>) -> Result<()> {
         tx.execute(sql, &[&account]).await?;
     }
     forget_every_way(tx, account).await?;
+    forget(tx, account, &OF_THE_NUMBER).await?;
     tx.with_commit(|last| sessions::end(last, account, None));
     // Where he came from and with what is no more in the audit, this too; what he did stays, by his number.
     tx.enqueue(Forget { account })?;
@@ -347,13 +350,31 @@ pub(crate) struct Added {
     link: Option<String>,
 }
 
+/// A username as it is kept, if it can be somebody's: one of an account that was closed is nobody's any more.
+pub(crate) async fn username_of(tx: &Tx, username: &str) -> Result<String> {
+    let username = normal(username);
+    check(
+        !username.is_empty() && !username.contains('@') && !username.contains(char::is_whitespace),
+        "username_invalid",
+    )
+    .at_field("username")?;
+    let marks = tx.context().keys.marks(&RETIRED, &username);
+    let retired: bool = tx
+        .scalar(
+            "SELECT EXISTS (SELECT FROM roka_accounts.retired WHERE mark = ANY ($1))",
+            &[&marks],
+        )
+        .await?;
+    check(!retired, "login_taken").at_field("username")?;
+    Ok(username)
+}
+
 /// Puts an account there, without a password.
 async fn insert(tx: &Tx, new: &NewAccount, verified: bool) -> Result<Id<Account>> {
     let account = tx.new_id::<Account>();
-    let username = new.username.as_deref().map(normal);
     let email = new.email.as_deref().map(normal);
     // Either will do, so it is said at both.
-    check(username.is_some() || email.is_some(), "login_missing")
+    check(new.username.is_some() || email.is_some(), "login_missing")
         .at_field("username")
         .at_field("email")?;
     tx.execute(
@@ -361,20 +382,8 @@ async fn insert(tx: &Tx, new: &NewAccount, verified: bool) -> Result<Id<Account>
         &[&account, &new.kind, &tx.now()],
     )
     .await?;
-    if let Some(username) = username {
-        check(
-            !username.contains('@') && !username.contains(char::is_whitespace),
-            "username_invalid",
-        )
-        .at_field("username")?;
-        let marks = tx.context().keys.marks(&RETIRED, &username);
-        let retired: bool = tx
-            .scalar(
-                "SELECT EXISTS (SELECT FROM roka_accounts.retired WHERE mark = ANY ($1))",
-                &[&marks],
-            )
-            .await?;
-        check(!retired, "login_taken").at_field("username")?;
+    if let Some(username) = &new.username {
+        let username = username_of(tx, username).await?;
         tx.execute(
             "INSERT INTO roka_accounts.login (value, kind, account_id) VALUES ($1, 'username', $2)",
             &[&username, &account],
@@ -424,7 +433,7 @@ pub(crate) async fn adding(tx: &Tx, new: &NewAccount) -> Result<(Id<Account>, Op
 }
 
 /// Lets somebody set his password by a link: it goes to his address, with what he signs in by, or, where he has none, is given back.
-async fn welcome(
+pub(crate) async fn welcome(
     tx: &Tx,
     account: Id<Account>,
     username: Option<String>,
@@ -487,11 +496,7 @@ pub(crate) async fn give_link(
     not_above(&tx, account).await?;
     tx.about("account", account);
     // Whoever reads his mail may have asked for a link before.
-    tx.execute(
-        "UPDATE roka_accounts.link SET until = $2 WHERE account_id = $1 AND until > $2",
-        &[&account, &tx.now()],
-    )
-    .await?;
+    void_now(&tx, account).await?;
     let in_hand = input.in_hand == Some(true);
     if in_hand {
         tx.execute(
@@ -550,7 +555,7 @@ pub(crate) async fn shutting(tx: &Tx, account: Id<Account>) -> Result<()> {
 }
 
 /// Who manages accounts does nothing to one that holds more than he does.
-async fn not_above(tx: &Tx, account: Id<Account>) -> Result<()> {
+pub(crate) async fn not_above(tx: &Tx, account: Id<Account>) -> Result<()> {
     let callers = tx.shared::<CallersOf>()?;
     callers
         .no_more_than_caller(tx, account, MANAGE_ACCOUNTS)
@@ -582,7 +587,7 @@ pub(crate) async fn enable(tx: Tx, Path(account): Path<Id<Account>>) -> Result<J
 }
 
 /// How an account stands now; one that is closed, or none, is not there.
-async fn standing(tx: &Tx, account: Id<Account>) -> Result<Json<AccountSeen>> {
+pub(crate) async fn standing(tx: &Tx, account: Id<Account>) -> Result<Json<AccountSeen>> {
     let sql = format!("{SEEN} WHERE a.id = $1 AND a.state <> 'closed'");
     let mut one = [tx.one(&sql, &[&account]).await?];
     who_waits(tx, &mut one).await?;

@@ -3,6 +3,13 @@
 What a system on Roka has to change in its code when it takes a newer commit, and what is new to it; the newest first. Nothing is released yet, so each part has a
 date and no version.
 
+## 2026-12-27
+
+### New
+
+- `PUT /api/accounts/{id}/username`, `/email`, `/number`: who manages accounts puts right what another signs in by. An account says `number_verified` beside its `number`.
+- A `Message` that a `Deliver` of your own gets says `by` whom, and there is one more `What`, `AddressGiven`.
+
 ## 2026-12-26
 
 ### New
@@ -28,6 +35,8 @@ The tables of `roka-accounts` and `roka-permissions` are made with a column and 
 
 ### New
 
+- `Words::moment`, `hour`, `day` and `money`, of `roka::words`: written as in a text, for what is no text of a key: a sheet, a table.
+- `program.check(|line| …)`: what the command `check` says, for a test of the whole system.
 - `tx.confirmed_for_this().await?`: he shows for this one thing that it is he, for what has to be meant each time.
 - `nobody_holds(APPROVE, [Order::made_by.into()])`: a rule that holds where nobody is there who may, so that another may in his place.
 - A `Happening` that says by `about()` of which record it is may be told of another within itself, at most sixteen deep.

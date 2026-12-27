@@ -72,7 +72,7 @@ async fn his(db: &Reader, one: &Reminding, of: Option<&[Uuid]>) -> Result<Vec<Si
     let mut params = Params::default();
     let who = one.asks(db, Condition::Who, &mut params);
     let later = one.asks(db, Condition::Later, &mut params);
-    if who == "false" && later == "false" {
+    if who.is_of_none() && later.is_of_none() {
         return Ok(Vec::new());
     }
     let holds = one.asks(db, Condition::Holds, &mut params);
@@ -86,30 +86,41 @@ async fn his(db: &Reader, one: &Reminding, of: Option<&[Uuid]>) -> Result<Vec<Si
     };
     let sql = format!(
         "SELECT {table}.id, s.since FROM {table} LEFT JOIN roka_notices.standing s ON s.reminder = {name} AND s.record_id = {table}.id
-         WHERE {{visible:{kind}}} AND ({holds}) AND (({who}) OR s.raises_at <= {now} AND ({later})) {these}
+         WHERE {{visible:{kind}}} AND {{rule:holds}} AND ({{rule:who}} OR s.raises_at <= {now} AND {{rule:later}}) {these}
          ORDER BY s.since, {table}.id LIMIT {most}",
         table = one.table,
         kind = one.kind,
     );
+    let rules = [("holds", &holds), ("who", &who), ("later", &later)];
     let with: Vec<_> = params.refs().collect();
-    db.all_visible(&sql, &with).await
+    db.all_ruled(&sql, &rules, &with).await
 }
 
-/// Which of these he is not reminded of any more, as he is now.
-pub(crate) async fn over(
+/// What is said of one, and where he does it.
+pub(crate) type Said = (Value, Option<String>);
+
+/// What is said of those of these he is still reminded of, as he is and as they are now, by their ids.
+pub(crate) async fn still(
     cx: &Context,
     him: &Caller,
     one: &Reminding,
     of: &[Uuid],
-) -> Result<BTreeSet<Uuid>> {
+) -> Result<BTreeMap<Uuid, Said>> {
     let db = Reader::begin(cx, him.clone(), Action::new(REMIND)).await?;
-    let still = his(&db, one, Some(of)).await?;
-    let still: BTreeSet<Uuid> = still.into_iter().map(|one| one.id).collect();
-    Ok(of
-        .iter()
-        .copied()
-        .filter(|id| !still.contains(id))
-        .collect())
+    let ids = his(&db, one, Some(of)).await?;
+    let ids = ids.into_iter().map(|one| one.id).collect();
+    Ok(said(&db, one, ids).await?.into_iter().collect())
+}
+
+async fn said(db: &Reader, one: &Reminding, ids: Vec<Uuid>) -> Result<Vec<(Uuid, Said)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let each = one.says(db, ids).await?.into_iter().map(|it| {
+        let said = serde_json::to_value(text(db, one, it.with)?)?;
+        Ok((it.id, (said, it.link)))
+    });
+    each.collect()
 }
 
 fn text(db: &Reader, one: &Reminding, with: Value) -> Result<Text> {
@@ -252,25 +263,20 @@ async fn tell(due: &Due, one: &Reminding) -> Result<bool> {
         let whom = whom(&db, one, &all).await?;
         (all, whom)
     };
-    let mut said = Vec::new();
+    let mut to_say = Vec::new();
     for him in whom {
         let Some(account) = him.account else {
             continue;
         };
         let db = Reader::begin(due.context(), him, Action::new(REMIND)).await?;
-        let ids = told_now(&db, one, &all).await?;
-        if ids.is_empty() {
-            continue;
+        let each = said(&db, one, told_now(&db, one, &all).await?).await?;
+        if !each.is_empty() {
+            to_say.push((account, each));
         }
-        let each = one.says(&db, ids).await?.into_iter().map(|it| {
-            let said = serde_json::to_value(text(&db, one, it.with)?)?;
-            Ok((it.id, said, it.link))
-        });
-        said.push((account, each.collect::<Result<Vec<_>>>()?));
     }
-    let (all, said) = (&all, &said);
+    let (all, to_say) = (&all, &to_say);
     due.transaction(|tx| async move {
-        for (account, each) in said {
+        for (account, each) in to_say {
             send(&tx, one, *account, each).await?;
         }
         let ids: Vec<Uuid> = all.iter().map(|one| one.record_id).collect();
@@ -391,29 +397,24 @@ async fn told_now(db: &Reader, one: &Reminding, all: &[ToTell]) -> Result<Vec<Uu
         let mut params = Params::default();
         let who = one.asks(db, Condition::Who, &mut params);
         let sql = format!(
-            "SELECT id AS record_id FROM {table} WHERE {{visible:{kind}}} AND id = ANY ({these}) AND ({who}) IS NOT TRUE",
+            "SELECT id AS record_id FROM {table} WHERE {{visible:{kind}}} AND id = ANY ({these}) AND {{rule:who}} IS NOT TRUE",
             table = one.table,
             kind = one.kind,
             these = params.add(others),
         );
         let with: Vec<_> = params.refs().collect();
-        let new: Vec<Its> = db.all_visible(&sql, &with).await?;
+        let new: Vec<Its> = db.all_ruled(&sql, &[("who", &who)], &with).await?;
         told.extend(new.into_iter().map(|one| one.record_id));
     }
     Ok(told)
 }
 
 /// Has it go out to him by the ways of a notice. It is no notice of his inbox: his list has it, for as long as it is so.
-async fn send(
-    tx: &Tx,
-    one: &Reminding,
-    to: Id<Account>,
-    each: &[(Uuid, Value, Option<String>)],
-) -> Result<()> {
+async fn send(tx: &Tx, one: &Reminding, to: Id<Account>, each: &[(Uuid, Said)]) -> Result<()> {
     let notices: Vec<Uuid> = each.iter().map(|_| tx.new_id::<Shown>().uuid()).collect();
-    let about: Vec<Uuid> = each.iter().map(|(id, ..)| *id).collect();
-    let said: Vec<&Value> = each.iter().map(|(_, said, _)| said).collect();
-    let links: Vec<Option<&str>> = each.iter().map(|(.., link)| link.as_deref()).collect();
+    let about: Vec<Uuid> = each.iter().map(|(id, _)| *id).collect();
+    let said: Vec<&Value> = each.iter().map(|(_, (said, _))| said).collect();
+    let links: Vec<Option<&str>> = each.iter().map(|(_, (_, link))| link.as_deref()).collect();
     tx.execute(
         "INSERT INTO roka_notices.notice (id, account_id, kind, said, link, about_kind, about_id, at)
          SELECT id, $1, $2, said, link, $3, about_id, $4 FROM unnest($5::uuid[], $6::jsonb[], $7::text[], $8::uuid[]) AS t (id, said, link, about_id)",

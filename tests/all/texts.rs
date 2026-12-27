@@ -415,3 +415,50 @@ async fn it_is_off_until_the_deployment_has_it() {
 async fn it_does_not_start_where_nothing_reaches_a_number() {
     TestApp::start(App::new("texts", "0.1.0"), &[("APP_TEXT_SIGN_IN", "+")]).await;
 }
+
+/// A number that is put right signs nobody in before he has shown that it is his; who came in by the one before is out.
+#[tokio::test]
+async fn a_number_put_right_by_another_signs_in_once_it_is_shown_to_be_his() {
+    let world = World::start(&[]).await;
+    let (bob, ann) = (
+        world.app.sign_up("bob@example.com").await,
+        world.app.sign_up("ann@example.com").await,
+    );
+    world.gives(&bob, BOB).await.ok();
+    let (came, answer) = world.comes(BOB, None).await;
+    answer.ok();
+    let admin = world.app.admin().await.clone();
+    let puts = async |whose: &Client, number: &str| {
+        let at = format!("/api/accounts/{}/number", whose.account().await);
+        admin.put(&at, json!({"number": number})).await
+    };
+    puts(&ann, BOB).await.refused(409, "login_taken");
+    let at = format!("/api/accounts/{}", bob.account().await);
+    let seen = puts(&bob, NOBODY).await.ok();
+    assert_eq!(
+        (&seen["number"], &seen["number_verified"]),
+        (&json!(NOBODY), &json!(false))
+    );
+    came.get("/api/me").await.refused(401, "not_signed_in");
+    // The one before is told, and neither signs in.
+    world.app.work().await;
+    let sent = world.telephones.take();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, BOB);
+    world.app.later(SignedDuration::from_mins(2));
+    for number in [BOB, NOBODY] {
+        world.asks(number).await.ok();
+        world.app.work().await;
+        assert!(world.telephones.take().is_empty(), "{number}");
+    }
+    let bob = world
+        .app
+        .anyone()
+        .signed_in("bob@example.com", PASSWORD)
+        .await;
+    world.app.later(SignedDuration::from_mins(2));
+    world.gives(&bob, NOBODY).await.ok();
+    assert_eq!(admin.get(&at).await.ok()["number_verified"], true);
+    let (_, answer) = world.comes(NOBODY, None).await;
+    answer.ok();
+}

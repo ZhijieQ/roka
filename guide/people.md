@@ -158,6 +158,9 @@ whichever came first (403 `done_by_the_same`); an opened record shows it with th
 - What of a person goes with him: `Module::hears` with `Leaves`, `Departure` says how. What you keep of him beside his records:
   `Module::personal(name, about, export)`; what stays for a reason, `Module::personal_stays(name, about, why)`.
 - Somebody's address was shown to be his: hear `Verified`.
+- Whoever holds `accounts.manage` puts right what another who holds no more than he signs in by: `PUT /api/accounts/{id}/username`, `/email`, `/number`. It is there at
+  once, but nobody gets back in by the address or signs in by the number before it is shown to be his: by the letter that goes to the address, by a code he asks for
+  himself. He is told by whom, and so is the address before; to do more then, hear `roka::accounts::SetRight`.
 - The account that calls: `db.account()?`.
 - Whoever holds `accounts.look_as` sees the system for an hour at most as somebody else does who holds no more than he, nor for longer, and changes nothing
   (`POST /api/accounts/{id}/look`). `db.account()?` is the other one then, `db.caller().acting` the one who looks. What a `get` shows only after

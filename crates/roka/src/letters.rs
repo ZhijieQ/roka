@@ -15,6 +15,8 @@ impl Deliver for ByMail {
     fn deliver(&self, tx: &Tx, message: Message) -> Result<()> {
         let key = if message.what == What::Invited && message.on_behalf_of.is_some() {
             "invited_for"
+        } else if message.what == What::EmailChanged && message.by.is_some() {
+            "email_changed_by"
         } else if message.passkeys.is_some() {
             "password_changed_passkeys"
         } else {
@@ -24,6 +26,7 @@ impl Deliver for ByMail {
             "link": message.link,
             "on_behalf_of": message.on_behalf_of,
             "login": message.login,
+            "by": message.by,
             "passkey": message.passkey,
             "passkeys": message.passkeys,
             "at": message.at,

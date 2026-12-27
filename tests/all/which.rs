@@ -1001,6 +1001,10 @@ async fn a_query_of_ones_own_goes_over_several_kinds() {
             "SELECT 'x' AS kind, 'y' AS name, 1::bigint AS nth",
             "without",
         ),
+        (
+            "SELECT 'x' AS kind, h.name, 1::bigint AS nth FROM through.hall h WHERE {visible:hall h} AND {rule:his}",
+            "of no rule",
+        ),
     ] {
         let no = db.all_visible::<Found>(sql, &[]).await.unwrap_err();
         assert!(no.to_string().contains(why), "{no}");

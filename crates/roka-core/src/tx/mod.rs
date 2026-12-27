@@ -46,7 +46,7 @@ use crate::{
     error::Earlier,
     once::Kept,
     owing::{First, Owing},
-    rule::Here,
+    rule::{Here, NO},
     run::{Answered, Weighed},
 };
 
@@ -224,6 +224,24 @@ async fn on_copy(
             return Ok(None);
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// What a rule says for somebody, in SQL ([`Reader::says`]). Nothing but a rule gives one, so that no statement of one's own passes for
+/// what one says ([`Reader::all_ruled`]).
+#[doc(hidden)]
+pub struct Ruled(String);
+
+impl Ruled {
+    /// It holds of none, whatever there is.
+    pub fn is_of_none(&self) -> bool {
+        self.0 == NO
+    }
+}
+
+impl std::fmt::Display for Ruled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -549,8 +567,8 @@ impl Reader {
     }
     /// The same for a statement of Roka's own over a table of a kind, each column with this before it.
     #[doc(hidden)]
-    pub fn says<T: Resource>(&self, rule: &Rule<T>, prefix: &str, params: &mut Params) -> String {
-        rule.said(self.here(), prefix, params)
+    pub fn says<T: Resource>(&self, rule: &Rule<T>, prefix: &str, params: &mut Params) -> Ruled {
+        Ruled(rule.said(self.here(), prefix, params))
     }
     pub(crate) fn aside_in<T: Resource>(
         &self,

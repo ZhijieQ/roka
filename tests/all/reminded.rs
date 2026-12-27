@@ -380,15 +380,20 @@ async fn what_was_done_at_night_is_not_told_in_the_morning_and_the_rest_once() {
     // The clock stands at 09:00 UTC.
     let quiet = json!({"starts": "08:00", "ends": "14:00", "zone": "UTC"});
     ben.put("/api/me/notices/quiet", quiet).await.ok();
+    let his = ben.account().await;
+    let north = Some(("office", NORTH));
+    bank.app.grant(&his, "boss", north).await;
     let one = made(&ann, json!({})).await;
-    made(&ann, json!({})).await;
+    made(&ann, json!({"note": "for a roof"})).await;
     for _ in 0..4 {
         assert!(bank.after(61).await.is_empty());
     }
     approves(&cid, &one).await;
+    // It is told as it is by then, not as it was when it was put aside.
+    let sql = "UPDATE through.loan SET note = 'for a house' WHERE note = 'for a roof' RETURNING 1";
+    assert_eq!(bank.app.sql::<i32>(sql, &[]).await, [1]);
     let out = bank.after(60).await;
-    assert_eq!(out.len(), 1, "{out:?}");
-    assert!(out[0].1.starts_with("A loan is to be approved"), "{out:?}");
+    assert_eq!(out, [(his, to_be_approved("for a house"))]);
 }
 
 #[tokio::test]

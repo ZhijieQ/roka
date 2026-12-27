@@ -367,7 +367,7 @@ impl Accounts {
         let open: Vec<&str> = self.elsewhere.iter().map(|one| one.by.issuer()).collect();
         let some: bool = tx
             .scalar(
-                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND password IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = $1) OR EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = $1 AND issuer = ANY ($2)) OR ($3 AND EXISTS (SELECT FROM roka_accounts.number WHERE account_id = $1))",
+                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND password IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = $1) OR EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = $1 AND issuer = ANY ($2)) OR ($3 AND EXISTS (SELECT FROM roka_accounts.number WHERE account_id = $1 AND since IS NOT NULL))",
                 &[&me, &open, &self.texts.is_some()],
             )
             .await?;
