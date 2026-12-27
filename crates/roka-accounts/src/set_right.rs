@@ -45,7 +45,7 @@ async fn opened(tx: &Tx, account: Id<Account>, of: &[Kind]) -> Result<AccountSee
     let Json(seen) = standing(tx, account).await?;
     not_above(tx, account).await?;
     check(
-        seen.state == State::Active && of.contains(&seen.kind),
+        seen.state == State::Active && of.contains(&seen.kind) && !seen.made_up,
         "account_shut",
     )?;
     tx.about("account", account);

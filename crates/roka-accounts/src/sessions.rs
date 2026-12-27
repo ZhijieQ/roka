@@ -48,8 +48,10 @@ pub struct Session {
     pub program: bool,
     /// What a key is limited to.
     pub only: Option<Vec<String>>,
-    /// Who looks as `account` in it, which is not his own: he changes nothing.
+    /// Whose it is, where `account` is not his own: he looks as that one and changes nothing, or sits in his seat.
     pub looker: Option<Id<Account>>,
+    /// In whose seat he sits, also where he is asked for himself.
+    pub seat: Option<Id<Account>>,
     /// He came in by his password alone where a second factor is wanted: he may only set one up.
     pub wants_second: bool,
     /// The language he chose for what the program says to him.
@@ -58,8 +60,6 @@ pub struct Session {
     pub tools: Option<Vec<String>>,
     /// It is the account of a guest.
     pub guest: bool,
-    /// The person it is of goes on as the guest he is paired with.
-    pub switched: bool,
     seen: Option<Timestamp>,
 }
 
@@ -67,12 +67,12 @@ impl Accounts {
     /// Asks who a session is of; [`Accounts::found`] reads the answer. `bearer`: it was shown in `Authorization`, and is of a
     /// device or a program; otherwise it is the cookie of a browser. `also` are more columns of the same row, which may name the
     /// account as `s.account_id` and the moment as `$3`; they stand behind the twelfth: what he holds, in one statement with who he is.
-    /// `former`: by the number a session had until just now, which is not looked for with the other: hardly anybody comes with it.
+    /// `himself`: he is asked for who he is, in whose seat ever he sits. `former`: by the number a session had until just now, which is not looked for with the other: hardly anybody comes with it.
     pub fn ask(
         &self,
         into: &mut Batch,
         (secret, bearer): (&str, bool),
-        former: bool,
+        (former, himself): (bool, bool),
         now: Timestamp,
         also: &str,
     ) {
@@ -92,9 +92,10 @@ impl Accounts {
         } else {
             format!(", {also}")
         };
+        let sits = if himself { "false" } else { "seat IS NOT NULL" };
         into.read(
             "session",
-            format!("SELECT s.id, s.account_id, s.confirmed_at, s.seen_at, s.kind, s.permissions, NOT s.second, a.language, s.tools, s.looker, a.kind = 'guest', s.account_id <> s.whose AND s.looker IS NULL{also} FROM (SELECT o.*, CASE WHEN looks_until > $3 THEN looks_as WHEN as_guest THEN coalesce((SELECT g.id FROM roka_accounts.pair p JOIN roka_accounts.account g ON g.id = p.guest_id WHERE p.person_id = whose AND g.state = 'active'), whose) ELSE whose END AS account_id, CASE WHEN looks_until > $3 THEN whose END AS looker FROM (SELECT id, digest, former, former_until, kind, account_id AS whose, permissions, begun_at, seen_at, confirmed_at, second, until, tools, looks_as, looks_until, as_guest FROM roka_accounts.session) o) s JOIN roka_accounts.account a ON a.id = s.account_id WHERE {by} AND s.kind = ANY ($2) AND a.state = 'active' AND CASE WHEN s.kind IN ('program', 'own', 'assistant') THEN s.until > $3 ELSE s.seen_at > $4 AND s.begun_at > $5 END"),
+            format!("SELECT s.id, s.account_id, s.confirmed_at, s.seen_at, s.kind, s.permissions, NOT s.second, a.language, s.tools, s.looker, a.kind = 'guest', s.seat{also} FROM (SELECT o.*, CASE WHEN looks_until > $3 THEN looks_as WHEN {sits} THEN seat ELSE whose END AS account_id, CASE WHEN looks_until > $3 OR {sits} THEN whose END AS looker FROM (SELECT id, digest, former, former_until, kind, account_id AS whose, permissions, begun_at, seen_at, confirmed_at, second, until, tools, looks_as, looks_until, (SELECT m.id FROM roka_accounts.account m WHERE m.id = seat AND m.made_up AND m.state = 'active') AS seat FROM roka_accounts.session) o) s JOIN roka_accounts.account a ON a.id = s.account_id WHERE {by} AND s.kind = ANY ($2) AND a.state = 'active' AND CASE WHEN s.kind IN ('program', 'own', 'assistant') THEN s.until > $3 ELSE s.seen_at > $4 AND s.begun_at > $5 END"),
             vec![
                 Box::new(digest(secret)),
                 Box::new(kinds),
@@ -113,13 +114,15 @@ impl Accounts {
         let program = kind == "program";
         let key = program || kind == "own";
         let looker: Option<Id<Account>> = row.try_get(9)?;
-        let (guest, switched): (bool, bool) = (row.try_get(10)?, row.try_get(11)?);
+        let guest: bool = row.try_get(10)?;
+        let (account, seat): (Id<Account>, Option<Id<Account>>) =
+            (row.try_get(1)?, row.try_get(11)?);
         Ok(Session {
             id,
-            account: row.try_get(1)?,
+            account,
             confirmed: row
                 .try_get::<_, Option<Timestamp>>(2)?
-                .filter(|_| looker.is_none() && !switched),
+                .filter(|_| looker.is_none() || seat == Some(account)),
             seen: row.try_get(3)?,
             key: key.then_some(id),
             program,
@@ -129,8 +132,8 @@ impl Accounts {
             language: row.try_get(7)?,
             tools: row.try_get(8)?,
             looker,
+            seat,
             guest,
-            switched,
         })
     }
 
@@ -246,7 +249,7 @@ pub(crate) enum By {
         issuer: String,
         subject: String,
     },
-    /// The account was made for him in this transaction, or he is in already as the other of a pair.
+    /// The account was made for him in this transaction.
     New,
     /// What he said yes to in this session, which is still there.
     Session(Vec<u8>),
@@ -261,37 +264,37 @@ pub(crate) struct Admitted {
 const TOGETHER: &str = "SELECT pg_advisory_xact_lock_shared($1, hashtext($2::uuid::text))";
 
 impl By {
-    /// Whether the account is open and this still one of his ways in.
+    /// Whether the account is open and this still one of his ways in; nobody comes in as one who is made up.
     fn still(self, account: Id<Account>) -> (&'static str, Vec<Param>) {
         let account: Param = Box::new(account);
         match self {
             Self::Password(hash) => (
-                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND state = 'active' AND password = $2)",
+                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND state = 'active' AND NOT made_up AND password = $2)",
                 vec![account, Box::new(hash)],
             ),
             Self::Number(number) => (
-                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.number n ON n.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND n.value = $2 AND n.since IS NOT NULL)",
+                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.number n ON n.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND NOT a.made_up AND n.value = $2 AND n.since IS NOT NULL)",
                 vec![account, Box::new(number)],
             ),
             Self::Address(address) => (
-                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.login l ON l.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND l.kind = 'email' AND l.verified_at IS NOT NULL AND l.value = $2)",
+                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.login l ON l.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND NOT a.made_up AND l.kind = 'email' AND l.verified_at IS NOT NULL AND l.value = $2)",
                 vec![account, Box::new(address)],
             ),
             #[cfg(feature = "passkeys")]
             Self::Passkey(id) => (
-                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.passkey p ON p.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND p.id = $2)",
+                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.passkey p ON p.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND NOT a.made_up AND p.id = $2)",
                 vec![account, Box::new(id)],
             ),
             Self::Elsewhere { issuer, subject } => (
-                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.identity i ON i.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND i.issuer = $2 AND i.subject = $3)",
+                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.identity i ON i.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND NOT a.made_up AND i.issuer = $2 AND i.subject = $3)",
                 vec![account, Box::new(issuer), Box::new(subject)],
             ),
             Self::New => (
-                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND state = 'active')",
+                "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND state = 'active' AND NOT made_up)",
                 vec![account],
             ),
             Self::Session(digest) => (
-                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.session s ON s.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND s.digest = $2)",
+                "SELECT EXISTS (SELECT FROM roka_accounts.account a JOIN roka_accounts.session s ON s.account_id = a.id WHERE a.id = $1 AND a.state = 'active' AND NOT a.made_up AND s.digest = $2)",
                 vec![account, Box::new(digest)],
             ),
         }
@@ -407,7 +410,7 @@ pub(crate) fn end(into: &mut Batch, account: Id<Account>, but: Option<Vec<u8>>) 
     );
 }
 
-/// Nobody looks as him any more, nor goes on as him: his account is shut, and whoever did is himself again at once.
+/// Nobody looks as him any more, nor sits in his seat: his account is shut, and whoever did is himself again at once.
 pub(crate) fn unseen(into: &mut Batch, account: Id<Account>) {
     into.change(
         "sessions",
@@ -418,7 +421,7 @@ pub(crate) fn unseen(into: &mut Batch, account: Id<Account>) {
     into.change(
         "sessions",
         None,
-        crate::pair::HIMSELF_AGAIN,
+        "UPDATE roka_accounts.session SET seat = NULL WHERE seat = $1",
         vec![Box::new(account)],
     );
 }

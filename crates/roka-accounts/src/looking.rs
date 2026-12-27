@@ -56,6 +56,7 @@ pub(crate) async fn begin(
     Path(account): Path<Id<Account>>,
     Json(input): Json<Why>,
 ) -> Result<Json<Looking>> {
+    tx.caller().is_here_himself()?;
     tx.require_everywhere(LOOK_AS)?;
     let me = himself(&tx).await?;
     check(me != account, "is_himself")?;
@@ -107,7 +108,7 @@ pub(crate) async fn now(db: Reader) -> Result<Json<Option<Looking>>> {
 
 /// He is himself again.
 pub(crate) async fn end(tx: Tx) -> Result<()> {
-    if tx.caller().acting.is_none() {
+    if tx.caller().acting.is_none() || tx.caller().is_seated() {
         return Err(refuse("not_looking"));
     }
     tx.execute(

@@ -20,10 +20,12 @@ jiff.workspace = true
 roka-macros.workspace = true
 roka-schema.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 tokio-postgres.workspace = true
+opentelemetry.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+zstd.workspace = true
 roka-values.workspace = true

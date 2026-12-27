@@ -126,7 +126,7 @@ struct Failed {
 async fn failing(db: Reader) -> Result<Json<AllThatFail>> {
     db.require_everywhere(MANAGE_TASKS)?;
     let (queue, rounds): (Arc<Queue>, Arc<Rounds>) = (db.shared()?, db.shared()?);
-    let known: Vec<&str> = rounds.0.iter().map(|job| job.name).collect();
+    let known: Vec<&str> = rounds.all.iter().map(|job| job.name).collect();
     let sql = "SELECT name, since, tries, CASE WHEN until IS NULL THEN at END AS next, failed, away FROM roka.round WHERE failed IS NOT NULL AND name = ANY ($1) ORDER BY since, name";
     let rounds: Vec<Failed> = db.all(sql, &[&known]).await?;
     let rounds = rounds.into_iter().map(|one| Fails {

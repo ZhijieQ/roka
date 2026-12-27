@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::{StreamExt, future::join_all, stream};
 use roka::prelude::*;
-use roka_testing::{Body, Method, TestApp, json};
+use roka_testing::{Answer, Body, Method, TestApp, json};
 
 use crate::shop::{PIXEL, open_store, shop};
 
@@ -18,6 +18,37 @@ fn paper(size: usize) -> Vec<u8> {
     let mut all = b"%PDF-1.7\n".to_vec();
     all.extend((0..size.saturating_sub(all.len())).map(|n| (n % 251) as u8));
     all
+}
+
+/// Where the place does not answer the file is only away; where it answers and has none, it is lost.
+#[tokio::test]
+async fn a_file_that_cannot_be_read_is_away_or_lost() {
+    let app = shop().await;
+    let ann = app.sign_up("ann@example.com").await;
+    let file = ann.upload("terms.pdf", paper(100)).await.ok();
+    let id = file["id"].as_str().unwrap().to_owned();
+    let at = format!("/api/files/{id}");
+    let away = async |of: &roka_testing::Client| {
+        let no = of.get(&at).await;
+        assert_eq!((no.status, no.code()), (503, "file_away"), "{no:?}");
+        assert_eq!(no.headers["retry-after"], "5");
+    };
+    let (there, aside) = (app.files(), app.files().with_extension("aside"));
+    std::fs::rename(&there, &aside).unwrap();
+    away(&ann).await;
+    std::fs::rename(&aside, &there).unwrap();
+    assert_eq!(ann.bytes(&at).await.0, 200);
+    std::fs::remove_file(there.join(&id)).unwrap();
+    assert_eq!(ann.get(&at).await.status, 500);
+    let none = "http://key:only-for-tests@127.0.0.1:9/files";
+    let down = app.again(::shop::app(), &[("APP_FILES", none)]).await;
+    away(
+        &down
+            .anyone()
+            .signed_in("ann@example.com", roka_testing::PASSWORD)
+            .await,
+    )
+    .await;
 }
 
 /// A file comes as it is sent, and not more of it than one may send; who reads it may ask for a part.
@@ -68,11 +99,6 @@ async fn a_file_is_taken_as_it_comes_and_given_in_parts() {
         .upload("huge.pdf", paper((15 << 20) + 1))
         .await
         .refused(413, "file_too_large");
-    // A folder has no address to put a file to oneself.
-    manager
-        .post("/api/files/direct", json!({"name": "big.pdf"}))
-        .await
-        .refused(503, "direct_upload_unavailable");
 }
 
 /// Where the tests keep files as a store does; APP_TEST_S3_URL says another.
@@ -93,7 +119,7 @@ fn bucket_in_host() -> String {
 async fn a_place_proves_itself_whichever_way_it_is_written() {
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path().to_str().unwrap().to_owned();
-    for (at, steps) in [(folder, 8), (bucket(), 10), (bucket_in_host(), 10)] {
+    for (at, steps) in [(folder, 9), (bucket(), 10), (bucket_in_host(), 10)] {
         let place = roka::files::Place::open(&at).unwrap();
         let mut said = Vec::new();
         let went = place.prove(None, |line| said.push(line.to_owned())).await;
@@ -165,113 +191,357 @@ async fn what_a_store_refuses_is_told_with_what_to_change() {
     }
 }
 
-/// A large file goes straight into the bucket, and is looked at afterwards as one sent through the system is.
+const PART: usize = 8 << 20;
+
+/// One sent in parts, as a page does it.
+struct InParts<'a> {
+    by: &'a roka_testing::Client,
+    id: String,
+    all: &'a [u8],
+}
+
+impl<'a> InParts<'a> {
+    async fn begin(by: &'a roka_testing::Client, mark: &str, all: &'a [u8]) -> Self {
+        let begun = begun(by, mark, all.len()).await.ok();
+        let id = begun["id"].as_str().unwrap().to_owned();
+        Self { by, id, all }
+    }
+    fn part(&self, number: usize) -> Vec<u8> {
+        let from = (number - 1) * PART;
+        self.all[from..self.all.len().min(from + PART)].to_vec()
+    }
+    async fn put(&self, number: usize) -> Answer {
+        self.put_as(number, self.part(number)).await
+    }
+    async fn put_as(&self, number: usize, bytes: Vec<u8>) -> Answer {
+        let at = format!("/api/files/{}/parts/{number}", self.id);
+        let sent = self.by.raw(Method::PUT, &at, Body::from(bytes), "");
+        sent.await.0
+    }
+    async fn sent(&self) -> Answer {
+        let at = format!("/api/files/{}/sent", self.id);
+        self.by.post(&at, json!({})).await
+    }
+    async fn is_kept(&self) {
+        let at = format!("/api/files/{}", self.id);
+        let (status, bytes) = self.by.bytes(&at).await;
+        assert_eq!((status, bytes == self.all), (200, true));
+    }
+}
+
+async fn begun(by: &roka_testing::Client, mark: &str, size: usize) -> Answer {
+    let asked = json!({"name": "big.pdf", "size": size, "mark": mark});
+    by.post("/api/files/unfinished", asked).await
+}
+
+/// A system that keeps files in a folder, and one that keeps them in a bucket.
+async fn each_place() -> [TestApp; 2] {
+    let settings = [("APP_REGISTRATION", "open"), ("APP_FILES", &*bucket())];
+    [shop().await, TestApp::start(shop::app(), &settings).await]
+}
+
+/// What is beside the files in the folder and not whole.
+fn still_coming(app: &TestApp) -> Vec<std::path::PathBuf> {
+    let there = std::fs::read_dir(app.files().join(".coming"));
+    there.map_or(Vec::new(), |all| {
+        all.map(|one| one.unwrap().path()).collect()
+    })
+}
+
+/// The program ends in the middle, and another goes on with the same file: only what is not there yet is sent again.
 #[tokio::test]
-async fn a_file_put_into_the_bucket_by_the_sender_is_looked_at_before_it_is_kept() {
-    let bucket = bucket_in_host();
-    let app = TestApp::start(
-        // Straight into the bucket goes what is too large to be sent through the system.
-        shop::app().files(|files| files.largest = 100_000),
-        &[("APP_REGISTRATION", "open"), ("APP_FILES", &bucket)],
+async fn a_large_file_goes_on_where_it_broke_off() {
+    let all = paper(2 * PART + 1000);
+    for app in each_place().await {
+        let ann = app.sign_up("ann@example.com").await;
+        let first = begun(&ann, "big 1", all.len()).await.ok();
+        assert_eq!(
+            (&first["part_size"], &first["parts"], &first["there"]),
+            (&json!(PART), &json!(3), &json!([]))
+        );
+        assert_eq!(first["straight"], json!(false));
+        let one = InParts::begin(&ann, "big 1", &all).await;
+        assert_eq!(first["id"], json!(one.id));
+        one.put(3).await.ok();
+        one.put(1).await.ok();
+        for wrong in [paper(1000), paper(PART + 1)] {
+            let no = one.put_as(2, wrong).await;
+            no.refused(422, "upload_broken");
+        }
+        for wrong in [0, 4] {
+            let no = one.put_as(wrong, paper(10)).await;
+            no.refused(422, "part_unknown");
+        }
+        let no = one.sent().await;
+        no.refused(422, "parts_missing");
+        assert_eq!(no.body["about"], json!([2]));
+
+        let anew = app.again(shop::app(), &[]).await;
+        let ann = anew.anyone();
+        let ann = ann
+            .signed_in("ann@example.com", roka_testing::PASSWORD)
+            .await;
+        let there = ann.get("/api/files/unfinished").await.ok();
+        assert_eq!(there[0]["there"], json!([1, 3]));
+        assert_eq!(there[0]["mark"], "big 1");
+        let same = InParts::begin(&ann, "big 1", &all).await;
+        assert_eq!(same.id, one.id);
+        // The last that came of a part is the one that counts.
+        same.put_as(2, vec![7; PART]).await.ok();
+        same.put(2).await.ok();
+        let bob = anew.sign_up("bob@example.com").await;
+        let his = InParts {
+            by: &bob,
+            id: one.id.clone(),
+            all: &all,
+        };
+        his.put(1).await.refused(404, "not_found");
+        his.sent().await.refused(404, "not_found");
+        assert_eq!(bob.get("/api/files/unfinished").await.ok(), json!([]));
+        assert_ne!(InParts::begin(&bob, "big 1", &all).await.id, one.id);
+
+        let done = same.sent().await.ok();
+        assert_eq!(
+            (&done["type"], &done["size"], &done["name"]),
+            (
+                &json!("application/pdf"),
+                &json!(all.len()),
+                &json!("big.pdf")
+            )
+        );
+        same.is_kept().await;
+        assert_eq!(same.sent().await.ok(), done);
+        same.put(1).await.refused(404, "not_found");
+        assert_eq!(ann.get("/api/files/unfinished").await.ok(), json!([]));
+        assert_ne!(InParts::begin(&ann, "big 1", &all).await.id, one.id);
+        let left = still_coming(&anew);
+        assert!(left.is_empty(), "{left:?}");
+    }
+}
+
+/// Two windows send the same file, and say at once that all is there: it is put together once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_sent_by_two_at_once_is_one_and_whole() {
+    let all = paper(PART + 1000);
+    for app in each_place().await {
+        let ann = app.sign_up("ann@example.com").await;
+        for turn in 0..3 {
+            let mark = format!("big {turn}");
+            let both = join_all((0..2).map(|_| InParts::begin(&ann, &mark, &all))).await;
+            assert_eq!(both[0].id, both[1].id);
+            let one = &both[0];
+            let parts = join_all([1, 2, 2, 1].map(|number| one.put(number))).await;
+            parts.into_iter().for_each(|part| drop(part.ok()));
+            let said = join_all((0..4).map(|_| one.sent())).await;
+            assert!(said.iter().any(|a| a.status == 200), "{said:?}");
+            for other in said.iter().filter(|a| a.status != 200) {
+                other.refused(409, "file_being_looked_at");
+            }
+            assert_eq!(one.sent().await.status, 200);
+            one.is_kept().await;
+        }
+    }
+}
+
+async fn changed(app: &TestApp, sql: &str) {
+    let db = app.program.cx.write.get().await.unwrap();
+    assert!(db.execute(sql, &[]).await.unwrap() > 0, "{sql}");
+}
+
+/// Whoever was putting it together is gone: nobody comes in between for a while, and then it is done anew.
+#[tokio::test]
+async fn what_nobody_is_at_any_more_is_put_together_by_another() {
+    let all = paper(PART + 1000);
+    for app in each_place().await {
+        let ann = app.sign_up("ann@example.com").await;
+        let one = InParts::begin(&ann, "big", &all).await;
+        one.put(1).await.ok();
+        one.put(2).await.ok();
+        let now = app.now();
+        changed(
+            &app,
+            &format!("UPDATE roka_files.file SET looked_at = '{now}'"),
+        )
+        .await;
+        for no in [one.sent().await, one.put(2).await] {
+            no.refused(409, "file_being_looked_at");
+            assert!(no.headers.contains_key("retry-after"));
+        }
+        assert_eq!(
+            begun(&ann, "big", all.len()).await.ok()["there"],
+            json!([1, 2])
+        );
+        app.later(roka_testing::SignedDuration::from_mins(3));
+        one.sent().await.ok();
+        one.is_kept().await;
+        // It was whole where it is kept, and the program ended before its row said so.
+        let size = all.len();
+        changed(&app, &format!("UPDATE roka_files.file SET said = {size}, mark = 'big', size = NULL, type = '', upload = 'gone'")).await;
+        app.later(roka_testing::SignedDuration::from_mins(3));
+        assert_eq!(begun(&ann, "big", size).await.ok()["there"], json!([1, 2]));
+        assert_eq!(one.sent().await.ok()["type"], "application/pdf");
+        one.is_kept().await;
+    }
+}
+
+/// The bucket let go of the parts, or it is another by now: the file is the same, and all of it is sent again.
+#[tokio::test]
+async fn parts_the_bucket_let_go_of_are_sent_again() {
+    let all = paper(PART + 1000);
+    let [_, app] = each_place().await;
+    let ann = app.sign_up("ann@example.com").await;
+    let one = InParts::begin(&ann, "big", &all).await;
+    one.put(1).await.ok();
+    changed(
+        &app,
+        "UPDATE roka_files.file SET upload = gen_random_uuid()::text",
     )
     .await;
-    let manager = app.sign_up("manager@example.com").await;
-    let put = |bytes: Vec<u8>, name: &'static str| {
-        let manager = &manager;
-        async move {
-            let there = manager
-                .post("/api/files/direct", json!({"name": name}))
-                .await
-                .ok();
-            let put = reqwest::Client::new()
-                .put(there["url"].as_str().unwrap())
-                .body(bytes)
-                .send()
-                .await
-                .unwrap();
-            assert!(put.status().is_success(), "{put:?}");
-            let id = there["id"].as_str().unwrap().to_owned();
-            (
-                id.clone(),
-                manager
-                    .post(&format!("/api/files/{id}/sent"), json!({}))
-                    .await,
-            )
-        }
-    };
-    // Not there yet, it can be said again once it is.
-    let early = manager
-        .post("/api/files/direct", json!({"name": "early.pdf"}))
-        .await
-        .ok();
-    let early = format!("/api/files/{}/sent", early["id"].as_str().unwrap());
-    for _ in 0..2 {
-        let no = manager.post(&early, json!({})).await;
-        no.refused(422, "file_not_sent");
-    }
-    let sent = paper(200_000);
-    let (id, done) = put(sent.clone(), "big.pdf").await;
-    let done = done.ok();
+    let no = one.put(2).await;
+    no.refused(503, "file_not_kept");
+    assert!(no.headers.contains_key("retry-after"));
+    one.put(2).await.ok();
+    let again = begun(&ann, "big", all.len()).await.ok();
     assert_eq!(
-        (done["type"].as_str(), done["size"].as_i64()),
-        (Some("application/pdf"), Some(200_000))
+        (&again["id"], &again["there"]),
+        (&json!(one.id), &json!([2]))
     );
-    let (status, bytes) = manager.bytes(&format!("/api/files/{id}")).await;
-    assert_eq!((status, bytes == sent), (200, true));
-    // Said again, it is what it was found to be.
-    let again = format!("/api/files/{id}/sent");
-    assert_eq!(manager.post(&again, json!({})).await.ok(), done);
-    // What is put to the same address afterwards is not what is kept.
-    let again = manager
-        .post("/api/files/direct", json!({"name": "again.pdf"}))
-        .await
-        .ok();
-    let url = again["url"].as_str().unwrap().to_owned();
-    let again_id = again["id"].as_str().unwrap().to_owned();
-    let small = paper(1000);
-    reqwest::Client::new()
-        .put(&url)
-        .body(small.clone())
-        .send()
-        .await
-        .unwrap();
-    manager
-        .post(&format!("/api/files/{again_id}/sent"), json!({}))
-        .await
-        .ok();
-    reqwest::Client::new()
-        .put(&url)
-        .body(PIXEL.to_vec())
-        .send()
-        .await
-        .unwrap();
-    let (_, kept) = manager.bytes(&format!("/api/files/{again_id}")).await;
-    assert!(kept == small, "what was looked at is what is kept");
-    // A picture is made anew, with a small one; what may not be kept is not, and to say it again finds nothing.
-    let (id, done) = put(PIXEL.to_vec(), "tea.png").await;
-    assert_eq!(done.ok()["width"], 1);
-    let small = manager.bytes(&format!("/api/files/{id}?small")).await;
+    one.put(1).await.ok();
+    one.sent().await.ok();
+    one.is_kept().await;
+}
+
+/// What may not be sent is said before all of it came, where that can be known.
+#[tokio::test]
+async fn what_may_not_be_sent_in_parts_is_said_early() {
+    let settings = [
+        ("APP_REGISTRATION", "open"),
+        ("APP_FILES_LARGEST", "20MB"),
+        ("APP_FILES_LOOSE", "30MB"),
+    ];
+    let app = TestApp::start(shop::app(), &settings).await;
+    let ann = app.sign_up("ann@example.com").await;
+    let no = begun(&ann, "a", (20 << 20) + 1).await;
+    no.refused(413, "file_too_large");
+    begun(&ann, "a", 0).await.refused(422, "input_invalid");
+    // What is still to come counts, as large as it is said to be.
+    let first = begun(&ann, "a", 14 << 20).await.ok();
+    begun(&ann, "b", 14 << 20).await.ok();
+    let no = begun(&ann, "c", 14 << 20).await;
+    no.refused(429, "too_many_loose");
+    let at = format!("/api/files/{}", first["id"].as_str().unwrap());
+    ann.delete(&at).await.ok();
+    begun(&ann, "c", 14 << 20).await.ok();
+
+    let bob = app.sign_up("bob@example.com").await;
+    let words = InParts::begin(&bob, "words", &[b' '; 1000]).await;
+    let no = words.put(1).await;
+    no.refused(422, "file_type_not_allowed");
+    words.put(1).await.refused(404, "not_found");
+    let tea = InParts::begin(&bob, "tea", PIXEL).await;
+    tea.put(1).await.ok();
+    assert_eq!(tea.sent().await.ok()["width"], 1);
+    let small = bob.bytes(&format!("/api/files/{}?small", tea.id)).await;
     assert_eq!(small.0, 200);
-    let (id, done) = put(b"just words".to_vec(), "words.pdf").await;
-    done.refused(422, "file_type_not_allowed");
-    let again = format!("/api/files/{id}/sent");
-    manager
-        .post(&again, json!({}))
-        .await
-        .refused(404, "not_found");
-    // Somebody else cannot say it is sent.
-    let there = manager
-        .post("/api/files/direct", json!({"name": "late.pdf"}))
-        .await
-        .ok();
-    let other = app.sign_up("other@example.com").await;
-    other
-        .post(
-            &format!("/api/files/{}/sent", there["id"].as_str().unwrap()),
-            json!({}),
-        )
-        .await
-        .refused(404, "not_found");
+    for n in 0..20 {
+        begun(&bob, &format!("n{n}"), 10).await.ok();
+    }
+    let no = begun(&bob, "one more", 10).await;
+    no.refused(429, "too_many_unsent");
+    begun(&bob, "n0", 10).await.ok();
+}
+
+/// It is kept over a weekend, and leaves nothing behind when it goes.
+#[tokio::test]
+async fn what_is_never_finished_goes_after_some_days() {
+    let app = shop().await;
+    let ann = app.sign_up("ann@example.com").await;
+    let all = paper(PART + 1000);
+    let one = InParts::begin(&ann, "big", &all).await;
+    one.put(1).await.ok();
+    let count = async || {
+        let all: Vec<i64> = app.sql("SELECT count(*) FROM roka_files.file", &[]).await;
+        (all[0], still_coming(&app).len())
+    };
+    app.later(roka_testing::SignedDuration::from_hours(3 * 24));
+    app.rounds().await;
+    assert_eq!(count().await, (1, 1));
+    app.later(roka_testing::SignedDuration::from_hours(25));
+    app.rounds().await;
+    assert_eq!(count().await, (0, 0));
+    // The same where he lets go of it himself.
+    let ann = app.anyone();
+    let ann = ann
+        .signed_in("ann@example.com", roka_testing::PASSWORD)
+        .await;
+    let one = InParts::begin(&ann, "big", &all).await;
+    one.put(2).await.ok();
+    assert_eq!(count().await, (1, 1));
+    ann.delete(&format!("/api/files/{}", one.id)).await.ok();
+    assert_eq!(count().await, (0, 0));
+}
+
+/// Where browsers reach the bucket the parts go there past the program; what was looked at is what stays.
+#[tokio::test]
+async fn parts_put_into_the_bucket_by_the_sender_are_looked_at_before_the_file_is_kept() {
+    let (at, all) = (bucket(), paper(PART + 1000));
+    let browsers = format!("http://{}", at.split_once('@').unwrap().1);
+    let settings = [
+        ("APP_REGISTRATION", "open"),
+        ("APP_FILES", &*at),
+        ("APP_FILES_BROWSER", &*browsers),
+    ];
+    let app = TestApp::start(shop::app(), &settings).await;
+    let ann = app.sign_up("ann@example.com").await;
+    let http = reqwest::Client::new();
+    let put = async |at: &str, bytes: Vec<u8>| {
+        let put = http.put(at).body(bytes).send().await;
+        put.is_ok_and(|answer| answer.status().is_success())
+    };
+    let addresses = async |one: &InParts<'_>, parts: &[usize]| {
+        let at = format!("/api/files/{}/addresses", one.id);
+        let all = ann.post(&at, json!({"parts": parts})).await.ok();
+        let all = all.as_array().unwrap().iter();
+        all.map(|one| one["url"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        begun(&ann, "big", all.len()).await.ok()["straight"],
+        json!(true)
+    );
+    let one = InParts::begin(&ann, "big", &all).await;
+    let to = addresses(&one, &[1, 2]).await;
+    assert!(put(&to[0], one.part(1)).await);
+    // How much he puts there nobody can say before it is there.
+    assert!(put(&to[1], paper(10)).await);
+    let no = one.sent().await;
+    no.refused(422, "parts_missing");
+    assert_eq!(no.body["about"], json!([2]));
+    assert!(put(&to[1], one.part(2)).await);
+    one.sent().await.ok();
+    one.is_kept().await;
+    assert!(!put(&to[1], one.part(2)).await);
+    one.is_kept().await;
+
+    let words = InParts::begin(&ann, "words", &[b' '; 1000]).await;
+    let to = addresses(&words, &[1]).await;
+    assert!(put(&to[0], words.part(1)).await);
+    words.sent().await.refused(422, "file_type_not_allowed");
+    words.sent().await.refused(404, "not_found");
+    let gone = InParts::begin(&ann, "gone", &all).await;
+    let to = addresses(&gone, &[1]).await;
+    ann.delete(&format!("/api/files/{}", gone.id)).await.ok();
+    assert!(!put(&to[0], gone.part(1)).await);
+
+    let inner = app.again(shop::app(), &[("APP_FILES_BROWSER", "")]).await;
+    let ann = inner.anyone();
+    let ann = ann
+        .signed_in("ann@example.com", roka_testing::PASSWORD)
+        .await;
+    let one = InParts::begin(&ann, "inner", &all).await;
+    let at = format!("/api/files/{}/addresses", one.id);
+    let no = ann.post(&at, json!({"parts": [1]})).await;
+    no.refused(404, "not_found");
 }
 
 /// Whoever sends one hears that it is not kept, and that he may send it again.
@@ -287,36 +557,6 @@ async fn a_file_the_store_does_not_take_is_said_not_to_be_kept() {
     let sent = ann.upload("terms.pdf", paper(300_000)).await;
     sent.refused(503, "file_not_kept");
     assert!(sent.headers.contains_key("retry-after"), "{sent:?}");
-}
-
-/// Said twice at once, as by a double click, one looks at it and the other takes nothing away.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_file_said_twice_at_once_to_be_there_stays_whole() {
-    let settings = [("APP_REGISTRATION", "open"), ("APP_FILES", &*bucket())];
-    let app = TestApp::start(shop::app(), &settings).await;
-    let manager = app.sign_up("manager@example.com").await;
-    let http = reqwest::Client::new();
-    for _ in 0..5 {
-        let there = manager
-            .post("/api/files/direct", json!({"name": "big.pdf"}))
-            .await
-            .ok();
-        let (url, id) = (
-            there["url"].as_str().unwrap(),
-            there["id"].as_str().unwrap(),
-        );
-        let sent = paper(3 << 20);
-        http.put(url).body(sent.clone()).send().await.unwrap();
-        let said = format!("/api/files/{id}/sent");
-        let all = join_all((0..4).map(|_| manager.post(&said, json!({})))).await;
-        assert!(all.iter().any(|a| a.status == 200), "{all:?}");
-        for other in all.iter().filter(|a| a.status != 200) {
-            other.refused(409, "file_being_looked_at");
-        }
-        assert_eq!(manager.post(&said, json!({})).await.status, 200);
-        let (status, kept) = manager.bytes(&format!("/api/files/{id}")).await;
-        assert_eq!((status, kept == sent), (200, true));
-    }
 }
 
 /// Who sends slowly, or nothing at all behind the head, keeps nobody else out: signed in or not.
@@ -459,7 +699,10 @@ async fn a_file_is_read_by_the_rule_of_its_record_and_taken_off_it_is_loose_agai
 /// One person has only so much lying about that nothing uses, and so many on their way at once; what he does not want he lets go of.
 #[tokio::test]
 async fn one_person_does_not_fill_the_disk_nor_take_every_place() {
-    let app = shop::app().files(|files| files.loose = 100_000);
+    let app = shop::app().files(|files| {
+        files.largest = 100_000;
+        files.loose = 100_000;
+    });
     let app = TestApp::start(app, &[("APP_REGISTRATION", "open")]).await;
     let (ann, bob) = (
         app.sign_up("ann@example.com").await,

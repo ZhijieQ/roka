@@ -285,7 +285,7 @@ async fn of_a_step_done_before_the_time_was_kept_nobody_is_told_a_wrong_one() {
     let ((ann, ann_id), (bob, _)) = (banker(&app, "ann").await, banker(&app, "bob").await);
     let at = made(&bob).await;
     // As it was kept then: who, and nothing of when.
-    let before = "INSERT INTO roka.step (kind, record_id, step, account_id) VALUES ('loan', $1, 'approve', $2) RETURNING step";
+    let before = "WITH said AS MATERIALIZED (SELECT roka.step_was_done('loan', $1, 'approve', $2)) SELECT count(*)::text FROM said";
     let id: Uuid = at.rsplit('/').next().unwrap().parse().unwrap();
     let her: Uuid = ann_id.parse().unwrap();
     app.sql::<String>(before, &[&id, &her]).await;
@@ -294,6 +294,39 @@ async fn of_a_step_done_before_the_time_was_kept_nobody_is_told_a_wrong_one() {
     let no = ann.put(&at, json!({"amount": 5})).await;
     no.refused(403, "done_by_the_same");
     bob.put(&at, json!({"amount": 5})).await.ok();
+}
+
+/// What was done before two steps were kept apart is taken from the audit by a migration, and goes along when a step gets another name.
+#[tokio::test]
+async fn who_did_a_step_is_taken_from_the_audit() {
+    let app = TestApp::start(loans(), &[]).await;
+    let ((ann, _), (bob, _)) = (banker(&app, "ann").await, banker(&app, "bob").await);
+    let cat = app.person("cat").await;
+    let until = json!({"until": day(&app, 1)});
+    stands_in(&bob, &cat, &["banker"], until).await;
+    let at = made(&ann).await;
+    ann.put(&at, json!({"amount": 5})).await.ok();
+    let approve = format!("{at}/approve");
+    let told = cat.post(&approve, json!({})).await.ok()["done"].take();
+    assert_eq!(told.as_array().unwrap().len(), 1);
+
+    let gone = "WITH gone AS (DELETE FROM roka.step RETURNING 1) SELECT count(*) FROM gone";
+    app.sql::<i64>(gone, &[]).await;
+    assert_eq!(ann.get(&at).await.ok()["done"], json!([]));
+    let taken = "SELECT roka.steps_from_audit('loan', 'loans.loan.approve', 'approve')";
+    assert_eq!(app.sql::<i64>(taken, &[]).await, [2], "he and who did it");
+    assert_eq!(app.sql::<i64>(taken, &[]).await, [0]);
+    assert_eq!(ann.get(&at).await.ok()["done"], told);
+    let change = json!({"amount": 6});
+    for one in [&bob, &cat] {
+        let no = one.put(&at, change.clone()).await;
+        no.refused(403, "done_by_the_same");
+    }
+
+    let renamed = "SELECT roka.rename_step('loan', 'approve', 'close')";
+    assert_eq!(app.sql::<i64>(renamed, &[]).await, [2]);
+    assert_eq!(bob.get(&at).await.ok()["done"][0]["name"], "close");
+    bob.put(&at, change).await.ok();
 }
 
 #[tokio::test]

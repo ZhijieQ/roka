@@ -7,8 +7,6 @@ pub mod products;
 pub mod stores;
 
 use roka::prelude::*;
-// What makes the features of the libraries the same for every build; nothing of it is called.
-use roka_hack as _;
 
 /// The whole system, for `main` and for the tests.
 pub fn app() -> App {

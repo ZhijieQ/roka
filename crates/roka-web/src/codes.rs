@@ -31,6 +31,8 @@ pub(crate) const GENERAL: &[&str] = &[
     "not_found",
     "not_json",
     "not_signed_in",
+    "old_away",
+    "old_damaged",
     "query_invalid",
     "record_is_old",
     "reference_unknown",
@@ -56,6 +58,7 @@ impl Endpoint {
             self.options
                 .refuses
                 .extend(codes.flat_map(|(_, codes)| codes));
+            self.options.does.push((kind.name, operation));
         }
         let ids = self.described.names.iter();
         self.versioned = !self.reads()

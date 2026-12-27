@@ -25,6 +25,8 @@ pub type Param = Box<dyn ToSql + Sync + Send>;
 pub enum Mode {
     /// For what changes something.
     Write,
+    /// The same by one who sits in the seat of another, in a system for trying: the tables that stay when it is reset refuse it.
+    Seated,
     /// For what only reads: it sees one moment throughout.
     Look,
 }
@@ -128,6 +130,19 @@ impl Batch {
     pub fn back_to(&mut self, (all, after): (usize, usize)) {
         self.all.truncate(all);
         self.after.truncate(after);
+    }
+
+    /// Has those that only read say something else where `says` gives it, of what they say and how many parameters they have: with more
+    /// parameters behind theirs.
+    pub fn reads_instead(&mut self, says: impl Fn(&str, usize) -> Option<(String, Vec<Param>)>) {
+        for one in &mut self.all {
+            if matches!(one.kind, Kind::Read)
+                && let Some((sql, more)) = says(&one.sql, one.with.len())
+            {
+                one.sql = sql.into();
+                one.with.extend(more);
+            }
+        }
     }
 
     /// What each of them says to the database, in their order.
@@ -439,6 +454,7 @@ impl Tx {
     pub fn on(db: Connection, mode: Mode) -> Self {
         let begins = match mode {
             Mode::Write => "BEGIN",
+            Mode::Seated => "BEGIN; SET LOCAL roka.seated = 'yes'",
             Mode::Look => "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY",
         };
         Self {
@@ -482,6 +498,7 @@ impl Tx {
     }
 
     /// What only looks sees the database as it is by the next statement, which begins it anew.
+    #[doc(hidden)]
     pub fn look_anew(&self) {
         let mut state = self.state();
         if state.begun {
@@ -521,6 +538,7 @@ impl Tx {
 
     /// Sends the last of it, has the database look at what it would look at when it is committed, and undoes all: what would have
     /// gone wrong goes wrong here. What was to be done once it is through is not done.
+    #[doc(hidden)]
     pub async fn undo(&self, mut batch: Batch) -> Result<()> {
         batch.say("SET CONSTRAINTS ALL IMMEDIATE");
         self.pass(batch, None, Some("ROLLBACK")).await?;

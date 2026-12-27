@@ -92,6 +92,9 @@ impl Tx {
             Ok(self.with_old::<T>(all))
         };
         let rows = self.kept(&which, sight, "FOR SHARE", columns).await?;
+        if !rows.is_empty() {
+            self.takes(T::NAME, false);
+        }
         all_there(rows.len(), which.named())?;
         for row in &rows {
             self.not_old(row)?;
@@ -224,8 +227,29 @@ impl Tx {
     ) -> Result<Vec<Row>> {
         let rows = self.kept_once(which, sight, lock, &columns).await?;
         let named = which.named().unwrap_or_default();
-        if rows.len() < named && self.context().kinds.may_be_old(T::TABLE) {
-            return self.kept_once(which, sight, lock, &columns).await;
+        if !self.context().kinds.may_be_old(T::TABLE) || !rows.is_empty() && rows.len() >= named {
+            return Ok(rows);
+        }
+        let rows = match named {
+            0 => rows,
+            _ => self.kept_once(which, sight, lock, &columns).await?,
+        };
+        // What lies in a block nobody locks: whoever sees it is told that it is old.
+        let lie = match which.ids() {
+            Some(ids) if rows.len() < named => self.reader.undo(T::TABLE, &ids).await?,
+            Some(_) => false,
+            None => self.undo_those(which).await?,
+        };
+        if lie {
+            let mut params = Params::default();
+            let meant = self.meant(which, sight, &mut params)?;
+            let sql = format!("SELECT count(*) FROM {} WHERE {meant}", T::TABLE);
+            let there: i64 = self
+                .scalar_of(&sql, &params.refs().collect::<Vec<_>>())
+                .await?;
+            if usize::try_from(there).unwrap_or_default() > rows.len() {
+                return Err(record_is_old().into());
+            }
         }
         Ok(rows)
     }
@@ -514,6 +538,7 @@ impl Tx {
             }
         }
         self.mine(T::TABLE, id);
+        self.takes(T::NAME, true);
         let mut changes = self.changes();
         changes.before.insert((T::TABLE, id), before);
         self.opened(&it, id, operation.who.asks(), &mut changes);
@@ -1094,6 +1119,7 @@ impl Tx {
         if ids.is_empty() {
             return Ok(());
         }
+        self.takes(T::NAME, true);
         self.go_with::<T>(&ids).await?;
         let mut params = Params::default();
         let which = format!("id = ANY ({})", params.add(ids.clone()));

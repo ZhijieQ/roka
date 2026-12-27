@@ -18,8 +18,8 @@ use std::{
 use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, civil::Time};
 use roka_core::{
-    Account, CallersOf, Departure, Due, GoesWarm, Id, Leaves, OLD_DATA, Reader, Resource, Result,
-    RoleAt, Round, Secret, Setting, Tx, clear_out,
+    Account, CallersOf, Departure, Due, GoesCold, GoesWarm, Id, Leaves, OLD_DATA, Reader, Resource,
+    Result, RoleAt, Round, Secret, Setting, Tx, clear_out,
 };
 use roka_tasks::Enqueue as _;
 use roka_web::{Module, SIGNED_IN, delete, get, post, put};
@@ -38,6 +38,17 @@ const TOGETHER: usize = 200;
 pub const WARM_AFTER: Setting<Option<i64>> = Setting::new(
     "notices.warm_after_days",
     "Days until notices that were read are put aside",
+    || None,
+)
+.least(1)
+.most(36_500)
+.for_all()
+.in_group(OLD_DATA);
+
+/// After how many days what was put aside of them is pressed; none: it stays as it is.
+pub const COLD_AFTER: Setting<Option<i64>> = Setting::new(
+    "notices.cold_after_days",
+    "Days until notices that were read are pressed",
     || None,
 )
 .least(1)
@@ -270,9 +281,9 @@ pub fn module() -> Module {
         .hears(|tx: Tx, left: Arc<Leaves>| async move {
             if left.how == Departure::Closed {
                 for table in ["choice", "chose", "quiet", "sent", "notice"] {
-                    let sql = format!("DELETE FROM roka_notices.{table} WHERE account_id = $1");
+                    let table = format!("roka_notices.{table}");
                     tx.unchecked("what he was told goes with him, that which is old too")
-                        .execute_on_both_sides(&sql, &[&left.account])
+                        .removes(left.account, &table, "account_id = $1")
                         .await?;
                 }
             }
@@ -291,6 +302,16 @@ pub fn module() -> Module {
                 ),
             )
             .with(&[("roka_notices.sent", "notice_id")]),
+        )
+        .setting(&COLD_AFTER)
+        .cold(GoesCold::rows("notices", "account_id", &COLD_AFTER))
+        .may_be_pressed(
+            "roka_notices.notice",
+            "what was read counts among nothing: only what is unread is counted",
+        )
+        .may_be_pressed(
+            "roka_notices.sent",
+            "it is looked at beside its notice, and counted only while it is new",
         )
         .round(Round::every(
             Duration::from_hours(1),

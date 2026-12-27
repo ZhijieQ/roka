@@ -130,14 +130,16 @@ async fn some(job: &Job, hook: Id<Hook>) -> Result<bool> {
             Some(_) => 1,
             None => TOGETHER,
         };
-        let due: Vec<Due> = db
-            .all(
-                "SELECT d.id, d.change_id, d.kind, d.record_id, d.op, d.version, d.at, d.tries, CASE WHEN d.op = 'delete' THEN a.changes END AS was
+        let sql = "SELECT d.id, d.change_id, d.kind, d.record_id, d.op, d.version, d.at, d.tries, CASE WHEN d.op = 'delete' THEN a.changes END AS was
                  FROM roka_hooks.delivery d LEFT JOIN roka.audit a ON d.op = 'delete' AND a.id = d.change_id
-                 WHERE d.hook_id = $1 AND d.state = 'waiting' AND d.next_at <= $2 ORDER BY d.next_at, d.id LIMIT $3",
-                &[&hook.id, &now, &most],
-            )
-            .await?;
+                 WHERE d.hook_id = $1 AND d.state = 'waiting' AND d.next_at <= $2 ORDER BY d.next_at, d.id LIMIT $3";
+        let mut due: Vec<Due> = db.all(sql, &[&hook.id, &now, &most]).await?;
+        let lacks = |one: &&Due| one.op == "delete" && one.was.is_none();
+        let lack: Vec<Uuid> = due.iter().filter(lacks).map(|one| one.change_id).collect();
+        if !lack.is_empty() {
+            db.undo_lines("audit", &lack).await?;
+            due = db.all(sql, &[&hook.id, &now, &most]).await?;
+        }
         (hook, due)
     };
     let rests = hook.rests_until.filter(|until| *until > now);

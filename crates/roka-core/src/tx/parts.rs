@@ -68,11 +68,13 @@ impl Reader {
         // The records he sees, and beside them the parts of all: those of the others are for nobody.
         let mut params = Params::default();
         let at = params.add(ids.clone());
+        let head = <P::Of as Resource>::TABLE;
         let held: Vec<Uuid> = {
             let held = locked(&self.0.held);
-            let mine = |id: &&Uuid| held.contains(&(<P::Of as Resource>::TABLE, **id));
+            let mine = |id: &&Uuid| held.contains(&(head, **id));
             ids.iter().filter(mine).copied().collect()
         };
+        self.undo(head, &ids).await?;
         let seen = match sight {
             Sight::Whole => "true".to_owned(),
             Sight::His if held.len() == ids.len() => "true".to_owned(),
@@ -85,10 +87,7 @@ impl Reader {
         let mut batch = Batch::default();
         batch.read(
             format!("whose parts are {}", P::TABLE),
-            format!(
-                "SELECT id FROM {} WHERE id = ANY ({at}) AND {seen}",
-                <P::Of as Resource>::TABLE
-            ),
+            format!("SELECT id FROM {head} WHERE id = ANY ({at}) AND {seen}"),
             params.into_vec(),
         );
         batch.read(

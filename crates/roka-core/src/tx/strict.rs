@@ -1,13 +1,25 @@
 //! What is most likely a mistake of who writes a system, and would go wrong in silence: told where it is made, while the system is made
-//! ([`crate::Parts::strict`]). In production nothing of it is looked for.
+//! ([`crate::Parts::strict`]). In production nobody is stopped by it. Two of them are looked for there too, for they cost what
+//! somebody did or let everybody do it, and not every branch is gone through before: those are written down and counted.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    sync::LazyLock,
+};
 
 use anyhow::anyhow;
+use opentelemetry::{KeyValue, global, metrics::Counter};
 use uuid::Uuid;
 
-use super::{Changes, locked, write::sealed_in};
+use super::{Changes, locked, order::Lock, write::sealed_in};
 use crate::{Access, PlaceAt, Reader, Resource, Result, Topic, Tx};
+
+static MISTAKES: LazyLock<Counter<u64>> = LazyLock::new(|| {
+    global::meter("app")
+        .u64_counter("app.records.mistakes")
+        .with_description("Mistakes of the program in what it does with records: what was locked and not saved, what was made where nobody asked whether the caller may; by which, kind of record and operation.")
+        .build()
+});
 
 /// What the names of Roka's own changes begin with, up to the first `/`: nobody says them of his own.
 const OF_ROKA: &[&str] = &["roka.", "cache.", "~"];
@@ -29,6 +41,8 @@ pub(super) struct Looks {
     /// Over which places it was asked whether he may.
     may: Vec<PlaceAt>,
     everywhere: bool,
+    /// What it locked, by kind.
+    pub(super) locks: BTreeSet<Lock>,
 }
 
 /// What a transaction locked and has not done with yet: by table and id, the kind.
@@ -72,6 +86,7 @@ impl Reader {
 
     /// What this answer hangs on, for who gets it again whenever that changes. While the system is made it is an error where that
     /// cannot be all: he would look at what was, and nothing would say so.
+    #[doc(hidden)]
     pub fn hangs_on(&self) -> Result<BTreeSet<Topic>> {
         let watched = self.watched();
         let looks = locked(&self.0.looks);
@@ -100,9 +115,6 @@ impl Reader {
 
     /// It was asked whether he may do something in this place, or everywhere.
     pub(super) fn may_in(&self, at: Option<PlaceAt>) {
-        if !self.strict() {
-            return;
-        }
         let mut looks = locked(&self.0.looks);
         match at {
             Some(at) => looks.may.push(at),
@@ -120,12 +132,13 @@ impl Tx {
     }
     /// The same of many.
     pub fn unchanged_all<T: Resource>(&self, all: &[T]) -> Result<()> {
-        if !self.strict() {
-            return Ok(());
-        }
         let mut changes = self.changes();
         for it in all {
             let id = it.id().unwrap_or_default();
+            if !self.strict() {
+                changes.open.remove(&(T::TABLE, id));
+                continue;
+            }
             // Made here (insert_or_lock gives those too), it is as it was made.
             if changes.created.contains(&(T::TABLE, id)) {
                 continue;
@@ -159,9 +172,6 @@ impl Tx {
 
     /// A record was locked: it is to be done with, and where he may do something to it he may in its places.
     pub(super) fn opened<T: Resource>(&self, it: &T, id: Uuid, asks: bool, changes: &mut Changes) {
-        if !self.strict() {
-            return;
-        }
         if !changes.created.contains(&(T::TABLE, id)) {
             changes.open.insert((T::TABLE, id), T::NAME);
         }
@@ -174,16 +184,37 @@ impl Tx {
         }
     }
 
-    /// What is wrong with the transaction as a whole, asked before it is committed.
-    pub(crate) fn left_open(&self) -> Option<String> {
-        if self.is_broken() || self.first().is_some() {
-            return None;
+    /// A mistake that is there in production too: an error while the system is made, written down and counted where people use it.
+    fn wrong(&self, what: &'static str, kind: &'static str, said: String) -> Result<()> {
+        if self.strict() {
+            return Err(anyhow!(said).into());
         }
-        let changes = self.changes();
-        let ((_, id), kind) = changes.open.first_key_value()?;
-        Some(format!(
+        let action = self.action().to_owned();
+        tracing::error!(kind, action, "{said}");
+        MISTAKES.add(
+            1,
+            &[
+                KeyValue::new("what", what),
+                KeyValue::new("kind", kind),
+                KeyValue::new("action", action),
+            ],
+        );
+        Ok(())
+    }
+
+    /// Nothing that was locked is left as if nobody had thought of it; asked before it is committed.
+    pub(crate) fn left_nothing_open(&self) -> Result<()> {
+        if self.is_broken() || self.first().is_some() {
+            return Ok(());
+        }
+        let open = std::mem::take(&mut self.changes().open);
+        let Some(((_, id), kind)) = open.first_key_value() else {
+            return Ok(());
+        };
+        let said = format!(
             "{kind} {id} is locked and neither saved nor deleted: what was changed of it is lost. tx.save(&mut it), which writes nothing where nothing is another; or tx.unchanged(&it) where it was only to be kept from others"
-        ))
+        );
+        self.wrong("unsaved", kind, said)
     }
 
     /// What of these is made in a place nobody was asked about: everybody could make it there.
@@ -194,7 +225,7 @@ impl Tx {
             .into_iter()
             .filter(|one| one.name != "id")
             .collect();
-        if !self.strict() || places.is_empty() || caller.is_system() || crate::meet::is_telling() {
+        if places.is_empty() || caller.is_system() || crate::meet::is_telling() {
             return Ok(());
         }
         let changes = self.changes();
@@ -236,12 +267,13 @@ impl Tx {
             }
             let kind = T::NAME;
             let place = places.first().map_or("", |one| one.place.name);
-            return Err(anyhow!("a {kind} is made in a {place} without its having been asked whether the caller may make one there, so everybody can: tx.require(PERMISSION, …), or a lock of a record there by a rule that asks for one; or unchecked(\"why\").insert").into());
+            return self.wrong("unasked", kind, format!("a {kind} is made in a {place} without its having been asked whether the caller may make one there, so everybody can: tx.require(PERMISSION, …), or a lock of a record there by a rule that asks for one; or unchecked(\"why\").insert"));
         }
         Ok(())
     }
 
     /// The records this transaction has changed or taken away so far, of whatever kind, but those it made.
+    #[doc(hidden)]
     pub fn changed_so_far(&self) -> Vec<(&'static str, Uuid)> {
         let changes = self.changes();
         let made: HashSet<Uuid> = changes.created.iter().map(|(_, id)| *id).collect();

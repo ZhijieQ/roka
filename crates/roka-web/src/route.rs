@@ -36,6 +36,7 @@ pub(crate) struct Options {
     pub confirmed: bool,
     pub before_second_factor: bool,
     pub while_looking: bool,
+    pub as_himself: bool,
     pub for_guests: bool,
     pub shown_once: bool,
     pub scoped: bool,
@@ -44,6 +45,8 @@ pub(crate) struct Options {
     pub body_limit: usize,
     /// What it is refused with, besides what any route is ([`crate::codes`]).
     pub refuses: Vec<Code>,
+    /// What it does to records, by kind and operation: what its address says, and [`Route::does`].
+    pub does: Vec<(&'static str, String)>,
     pub deprecated: Option<Old>,
     /// It is a tool an AI assistant may be given, and when to use it.
     pub assistants: Option<&'static str>,
@@ -58,6 +61,7 @@ impl Default for Options {
             confirmed: false,
             before_second_factor: false,
             while_looking: false,
+            as_himself: false,
             for_guests: false,
             shown_once: false,
             scoped: false,
@@ -65,6 +69,7 @@ impl Default for Options {
             often: None,
             body_limit: BODY,
             refuses: Vec::new(),
+            does: Vec::new(),
             deprecated: None,
             assistants: None,
         }
@@ -188,6 +193,13 @@ impl Route {
         self.options.while_looking = true;
         self
     }
+    /// Done by who he is himself and by what he may, also while he sits in the seat of another in a system for trying (`caller.seat` says
+    /// whose): what he says of the system is his, whoever he plays.
+    #[must_use]
+    pub fn as_himself(mut self) -> Self {
+        self.options.as_himself = true;
+        self
+    }
     /// Also for guests: accounts that reach the addresses which say this, and no other. Without it a guest is refused where one has to be
     /// signed in, and is nobody where anybody may ask.
     #[must_use]
@@ -251,7 +263,9 @@ impl Route {
     /// route, and need not be said again. Of `/api/orders/{id}/refund` it is known by itself.
     #[must_use]
     pub fn does<T: Resource>(mut self, operation: roka_core::Operation<T>) -> Self {
-        self.options.refuses.extend(operation.codes().1);
+        let (name, codes) = operation.codes();
+        self.options.does.push((T::NAME, name.to_owned()));
+        self.options.refuses.extend(codes);
         self
     }
     /// What has to be filled in for it is asked at its address with `/form` behind it: what there is to choose from, how much at most, what

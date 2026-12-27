@@ -171,10 +171,10 @@ struct Stands {
 impl Rounds {
     /// All there are, the next first.
     pub(crate) async fn seen(&self, db: &Reader) -> Result<Vec<Seen>> {
-        let names: Vec<&str> = self.0.iter().map(|round| round.name).collect();
+        let names: Vec<&str> = self.all.iter().map(|round| round.name).collect();
         let sql = "SELECT name, due, at, until IS NOT NULL AND until > $2 AS doing, went, took, since, tries, failed, away, paused_at, paused_by, paused_why FROM roka.round WHERE name = ANY ($1) ORDER BY at, name";
         let rows: Vec<Row> = db.all(sql, &[&names, &db.now()]).await?;
-        let of = |name: &str| self.0.iter().find(|round| round.name == name);
+        let of = |name: &str| self.all.iter().find(|round| round.name == name);
         let all = rows.into_iter();
         Ok(all
             .filter_map(|row| Some(seen(of(&row.name)?, row)))
@@ -183,7 +183,7 @@ impl Rounds {
 
     /// Changes one of them, with why, in the audit. It is no more done while it is done already, nor while it waits.
     pub(crate) async fn change(&self, tx: &Tx, name: &str, does: Does, why: &str) -> Result<()> {
-        let round = self.0.iter().find(|round| round.name == name);
+        let round = self.all.iter().find(|round| round.name == name);
         let round = round.ok_or_else(Refusal::not_found)?;
         let now = tx.now();
         let sql = "SELECT due, until IS NOT NULL AND until > $2 AS doing, paused_at IS NOT NULL AS paused FROM roka.round WHERE name = $1 FOR UPDATE";

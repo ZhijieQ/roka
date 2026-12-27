@@ -2488,7 +2488,6 @@ name = "readings"
 version = "0.1.0"
 dependencies = [
  "roka",
- "roka-hack",
  "serde",
  "tokio",
 ]
@@ -2711,6 +2710,7 @@ dependencies = [
  "futures-util",
  "hex",
  "jiff",
+ "opentelemetry",
  "roka-database",
  "roka-guard",
  "roka-macros",
@@ -2723,6 +2723,7 @@ dependencies = [
  "tokio-postgres",
  "tracing",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
@@ -2758,8 +2759,12 @@ dependencies = [
  "roka-calls",
  "roka-core",
  "roka-database",
+ "roka-notices",
+ "roka-permissions",
+ "roka-tasks",
  "roka-values",
  "roka-web",
+ "roka-words",
  "rustix",
  "rusty-s3",
  "serde",
@@ -2838,6 +2843,9 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+ "zstd",
+ "zstd-safe",
+ "zstd-sys",
 ]
 
 [[package]]
@@ -3523,7 +3531,6 @@ name = "shop"
 version = "0.1.0"
 dependencies = [
  "roka",
- "roka-hack",
  "roka-testing",
  "serde",
  "tempfile",

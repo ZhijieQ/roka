@@ -280,11 +280,11 @@ fn one_whose_sql_does_not_say_what_it_looks_at_is_none() {
 #[tokio::test]
 async fn by_a_field_not_everybody_sees_each_finds_what_he_sees() {
     let dear = open().and(Ticket::cost.more_than(5));
-    let listing = listing().filter(Ticket::cost).sort(Ticket::cost).view(
-        "dear",
-        dear,
-        [Ticket::opened_at.up()],
-    );
+    let listing = listing()
+        .filter(Ticket::cost)
+        .sort(Ticket::cost)
+        .sort_by([Ticket::state.up(), Ticket::cost.up()])
+        .view("dear", dear, [Ticket::opened_at.up()]);
     let app = TestApp::start(holding(listing), &[]).await;
     let [ann, _, cid] = some(&app).await;
     let cost = "UPDATE through.ticket SET cost = n FROM (VALUES ('a', 3), ('b', 8), ('c', 9), ('d', 4)) v (t, n) WHERE title = t RETURNING 1";
@@ -329,4 +329,12 @@ async fn by_a_field_not_everybody_sees_each_finds_what_he_sees() {
         }
         assert_eq!(found.join(" "), all, "{asked}");
     }
+
+    // From a value of the first field on, where it is the second that not everybody sees.
+    let by_both = "/api/tickets?sort=state,cost&limit=50";
+    let all = cid.get(by_both).await.ok();
+    let part = cid.get(&format!("{by_both}&around=open")).await.ok();
+    assert_eq!(titles(&part), titles(&all));
+    let done = titles(&all).len() - there(&cid, "state=open").await.split(' ').count();
+    assert_eq!(part["at"], done);
 }

@@ -33,8 +33,10 @@ pub struct Parts {
     pub reports: Option<(Pool, std::time::Duration)>,
     pub clock: Clock,
     /// It is not in production: what is most likely a mistake of who wrote the system is told where it is made, at the cost of looking
-    /// for it. In production nothing is looked for, and it goes on as ever.
+    /// for it. In production it goes on as ever, and the worst of them are written into the log.
     pub strict: bool,
+    /// Whether it is for trying ([`crate::System`]).
+    pub system: crate::System,
     /// Whose calendar days and times of the day are of: APP_TIME_ZONE.
     pub zone: jiff::tz::TimeZone,
     /// Seal and sign.
@@ -46,6 +48,8 @@ pub struct Parts {
     pub woken: watch::Sender<u64>,
     /// The kinds of records that something else points to by name: files, shares.
     pub kinds: Arc<Kinds>,
+    /// What of what is old was read last out of its blocks.
+    pub blocks: crate::Blocks,
 }
 
 /// A kind of record, with the question whether somebody sees one of them.
@@ -91,6 +95,8 @@ pub struct Kind {
     pub forget: fn(crate::Tx, Id<crate::Account>) -> BoxFuture<'static, Result<u64>>,
     /// What can be done with one, each with what it is refused with where that does not hold ([`crate::Operation::when`]).
     pub operations: fn() -> Vec<(&'static str, Vec<Code>)>,
+    /// Those of them that have to have an address ([`crate::Operation::unaddressed`]).
+    pub addressed: fn() -> Vec<&'static str>,
     /// SQL of what the caller may see of it, each column with this before it.
     pub visible: fn(&Reader, &str, &mut crate::Params) -> String,
     /// It has something it is called by where another names it ([`Resource::label`]).
@@ -109,8 +115,7 @@ pub struct Kind {
     pub seen_by: fn() -> (BTreeSet<&'static str>, BTreeSet<&'static str>),
     pub history_by: fn() -> Option<(BTreeSet<&'static str>, BTreeSet<&'static str>)>,
     /// What was done to one, for whom its kind lets see it ([`Resource::history`]).
-    pub history:
-        fn(Reader, Uuid, crate::PartOfHistory) -> BoxFuture<'static, Result<crate::History>>,
+    pub history: fn(Reader, Uuid, crate::PartAsked) -> BoxFuture<'static, Result<crate::History>>,
     /// What is wrong with how its rule was made ([`crate::Rule::broken`]), or with its operations: the program does not start with it.
     pub broken: fn() -> Option<String>,
 }
@@ -166,6 +171,12 @@ impl Kind {
                 T::operations()
                     .iter()
                     .map(crate::Operation::codes)
+                    .collect()
+            },
+            addressed: || {
+                let all = T::operations().into_iter();
+                all.filter(|one| !one.unaddressed)
+                    .map(|one| one.name())
                     .collect()
             },
             visible: |db, prefix, params| db.rule_at(&T::visible(), prefix, params),
@@ -324,6 +335,8 @@ pub struct Kinds {
     along: Vec<Along>,
     with: Vec<GoesWith>,
     warm: Vec<crate::GoesWarm>,
+    pub(crate) cold: Vec<crate::GoesCold>,
+    pub(crate) pressed: Vec<crate::MayBePressed>,
     /// The tables of which some rows may be old.
     warm_tables: std::sync::OnceLock<std::collections::HashSet<String>>,
     keeps_hot: Vec<&'static str>,
@@ -474,15 +487,27 @@ impl Kinds {
 
 /// The parts of a running system, held by everything that works in it.
 #[derive(Clone)]
-pub struct Context(Arc<Parts>);
+pub struct Context(Arc<Whole>);
+
+struct Whole {
+    parts: Parts,
+    order: crate::tx::Order,
+}
 
 impl Context {
     pub fn new(parts: Parts) -> Self {
-        Self(Arc::new(parts))
+        Self(Arc::new(Whole {
+            parts,
+            order: crate::tx::Order::default(),
+        }))
+    }
+    /// In which order its kinds are locked, as it was met.
+    pub(crate) fn order(&self) -> &crate::tx::Order {
+        &self.0.order
     }
     /// The one time the whole system goes by.
     pub fn now(&self) -> Timestamp {
-        self.0.clock.now()
+        self.clock.now()
     }
     /// Something is there to be done in the background: this instance knows at once, the others with what has changed. Only for
     /// what is committed ([`crate::Tx::wakes`]). Within a transaction a NOTIFY would have each wait for the one before it.
@@ -492,13 +517,13 @@ impl Context {
     }
     /// Something the system was given at the start, by its type.
     pub fn shared<T: Send + Sync + 'static>(&self) -> Result<Arc<T>> {
-        self.0.shared.get()
+        self.shared.get()
     }
 }
 impl Deref for Context {
     type Target = Parts;
     fn deref(&self) -> &Parts {
-        &self.0
+        &self.0.parts
     }
 }
 

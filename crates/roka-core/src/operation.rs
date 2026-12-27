@@ -69,6 +69,8 @@ pub struct Operation<T> {
     pub(crate) undoes: Vec<&'static str>,
     /// The types of the files that are put to the record by it.
     pub(crate) files: Option<&'static [&'static str]>,
+    /// No address does it.
+    pub(crate) unaddressed: bool,
     /// What is wrong with how it was said.
     wrong: Option<&'static str>,
 }
@@ -169,6 +171,14 @@ impl<T> Operation<T> {
         self.files = Some(types);
         self
     }
+    /// No address of the system does it: other code does, by [`crate::Tx::lock`], or an address that Roka does not know the inside of
+    /// ([axum](https://docs.rs/axum)'s own). Without it an operation that no route does is a mistake, for a page would show a button that
+    /// leads nowhere: the log says so in development, `check` refuses it, and in production the program does not start.
+    #[must_use]
+    pub fn unaddressed(mut self) -> Self {
+        self.unaddressed = true;
+        self
+    }
     pub fn name(&self) -> &'static str {
         self.name
     }
@@ -252,7 +262,7 @@ impl<T> Operation<T> {
         }
         let mut can = furthest(each);
         if let (Some(can), Some(types)) = (&mut can, self.files) {
-            let largest = db.shared::<LargestFile>()?.0;
+            let largest = db.shared::<LargestFile>()?.of(types);
             can.takes = Some(Takes { types, largest });
         }
         Ok(can)
@@ -349,6 +359,7 @@ impl<T> From<Rule<T>> for Operation<T> {
             signed: false,
             undoes: Vec::new(),
             files: None,
+            unaddressed: false,
             wrong: None,
         }
     }
@@ -391,11 +402,25 @@ pub struct Takes {
     pub largest: usize,
 }
 
-/// How many bytes a file may have that is sent to the program, as whoever keeps them says.
-pub struct LargestFile(pub usize);
+/// How many bytes a file may have, as whoever keeps them says: any, and those of these types that may have less.
+pub struct LargestFile {
+    pub any: usize,
+    pub less: Vec<(&'static str, usize)>,
+}
+impl LargestFile {
+    /// The most one of any of these types may have.
+    fn of(&self, types: &[&str]) -> usize {
+        let each = types.iter().map(|kind| {
+            let less = self.less.iter().find(|(name, _)| name == kind);
+            less.map_or(self.any, |(_, most)| *most)
+        });
+        each.max().unwrap_or(self.any)
+    }
+}
+
 /// With what putting files to a record is refused, or taking them away: for a route that does so by hand, or writes a record with a field
 /// that names a file. An operation that takes files ([`Operation::takes_files`]) says it by itself.
-pub const ATTACHING: &[&str] = &["file_type_not_allowed", "file_unknown"];
+pub const ATTACHING: &[&str] = &["file_has_virus", "file_type_not_allowed", "file_unknown"];
 
 impl Schema for Can {
     fn schema() -> Json {
@@ -601,7 +626,7 @@ impl Reader {
             T::TABLE
         );
         let with: Vec<_> = params.refs().collect();
-        let rows = self.rows_of(&sql, &with).await?;
+        let rows = self.rows_about(T::TABLE, &[id.into()], &sql, &with).await?;
         let Some(row) = rows.first() else {
             return Ok(None);
         };
@@ -640,7 +665,7 @@ impl Reader {
             return Ok(HashMap::new());
         }
         let mut params = Params::default();
-        let these = params.add(ids);
+        let these = params.add(ids.clone());
         let visible = self.rule(&T::visible(), &mut params);
         let mut operations = T::operations();
         operations.retain(|one| names.contains(&one.name));
@@ -660,7 +685,7 @@ impl Reader {
         );
         let with: Vec<_> = params.refs().collect();
         let mut each = HashMap::new();
-        for row in self.rows_of(&sql, &with).await? {
+        for row in self.rows_about(T::TABLE, &ids, &sql, &with).await? {
             let mut can = Vec::new();
             for (nth, one) in operations.iter().enumerate() {
                 can.extend(one.stands(self, &row, &format!("{nth} "), false)?);
@@ -697,9 +722,8 @@ impl Reader {
             columns.join(", "),
             T::TABLE
         );
-        let rows = self
-            .rows_of(&sql, &params.refs().collect::<Vec<_>>())
-            .await?;
+        let with: Vec<_> = params.refs().collect();
+        let rows = self.rows_about(T::TABLE, &[id.into()], &sql, &with).await?;
         let row = rows.first().ok_or_else(Refusal::not_found)?;
         let can = operation.stands(self, row, "", true)?;
         let can = can.ok_or_else(|| self.lacking(&operation.who))?;

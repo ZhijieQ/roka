@@ -42,10 +42,10 @@ Roka does so with the audit (`audit.warm_after_days`), what people were told and
 | `can` of an opened record | what could be done to it, each with `record_is_old` |
 | `tx.lock`, `save`, `delete`, `attach`, a part or a record put under it | 422 `record_is_old` |
 | a new record that names it, by a foreign key | 422 `reference_unknown` |
-| a `Listing` | left out, unless it is searched, or asked with `old=true`; `old` of the answer says before when there are some, and which of the rows are |
+| a `Listing` | by the time that is asked for: where a date narrows it, what is old is there too, and else it is left out and `old` of the answer says that there is some ([calling](calling.md)). What is named by its id, or searched for by the whole of its number, is always there. From a day on, both ways (`around`), what is old stands among the rest in its place |
 | a statement of one's own that reads | there: sums and reports go on being right, and nothing has to be written for it |
 | a statement of one's own that changes | the program's mistake (500), and nothing of it is done; with `hot_side("shop.orders")` in place of the table it leaves the old alone |
-| `tx.unchecked("why").execute_on_both_sides(…)` | changes what is old too: only for what is personal of somebody who goes, in a table where `#[record(personal)]` does not reach it |
+| `tx.unchecked("why").empties(account, "shop.remark", "by_id = $1", &[("words", "''")])`, `.removes(account, table, is)` | takes somebody who goes out of a table, out of what is old and what is pressed too: only where `#[record(personal)]` does not reach it |
 
 `roka::core::hot_side(table)` is the one way to say "without what is old", so that whoever wants to know what leaves it out finds all of it by that name.
 
@@ -74,9 +74,10 @@ What was moved leaves its room to the table it was in, and the disk has none mor
 
 ## Its files
 
-They stay where all are, unless `APP_FILES_COLD` names a second place, said as `APP_FILES` is: a cheaper disk, or a bucket. Then they go there after their record, and come back after it. One goes at a time: written
+They stay where all are, unless `APP_FILES_COLD` names a second place, said as `APP_FILES` is: a cheaper disk, or a bucket. Then they go there once their record is so old that it would be pressed
+([what is older still](cold.md)), where it is registered for that, and come back once it is brought back. One goes at a time: written
 there, read again whole and compared, and taken away here only a round later, once it is still there. They are given to people as ever, from where they are. Where the second place does not answer, or is not the disk it was,
-nothing is moved, and those that are there are a 503 `file_away` until it is back; `GET /api/old` says so.
+nothing is moved, and those that are there are a 503 `file_away` until it is back; `GET /api/old` says so. What is pressed goes to the same place, [in packs](cold.md#in-a-cheaper-place).
 
 ## Migrations
 

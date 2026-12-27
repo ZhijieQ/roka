@@ -7,8 +7,8 @@ use serde_json::{Value as Json, json};
 use uuid::Uuid;
 
 use super::{
-    InList, LAST_OLD, ListQuery, Listing, OldInList, Params, Reader, Refusal, Resource, Result,
-    Schema, Side, Wanted, sees,
+    InList, ListQuery, Listing, Look, OldInList, Params, Reader, Refusal, Resource, Result, Schema,
+    Side, Wanted, sees,
 };
 use crate::label::shown;
 
@@ -69,35 +69,43 @@ impl Reader {
         };
         self.begun(how)?;
         // What is old is in no group.
-        let side = match self.side(&asked)? {
-            Side::OfNone => Side::OfNone,
-            Side::Hot | Side::Both => Side::Hot,
+        let side = self.side(how, &asked).await?;
+        let kind = match side.goes {
+            true => Some(T::NAME.to_owned()),
+            false => side.asks.or(side.of),
+        };
+        let side = Side {
+            goes: side.goes,
+            asks: kind.filter(|_| asked.can.is_empty()),
+            ..Side::default()
         };
         let list = self.name_of::<T>(query);
-        let mut params = Params::default();
-        let wanted = self.wanted(how, &asked, &mut params)?;
-        let his = sees::<T>(self, by.name, &mut params);
-        let seen = by.seen(self, (T::TABLE, his), &mut params)?;
-        let begins = match asked.cursor.take() {
+        let last = match asked.cursor.take() {
             None => None,
             Some(cursor) => {
                 let last = self.last_of(&cursor, &list);
-                let last = last.ok_or_else(|| Refusal::new(400, "cursor_invalid"))?;
-                Some(params.add(last.id))
+                Some(last.ok_or_else(|| Refusal::new(400, "cursor_invalid"))?.id)
             }
         };
-        let (size, each) = (params.add(asked.size), params.add(each));
-        let columns = crate::field::select::<T>(self, &mut params, false, false);
-        let sql = Walk {
-            from: &side.from::<T>(),
-            wanted: &wanted,
-            column: by.name,
-            seen: seen.as_deref(),
-            begins: begins.as_deref(),
-        }
-        .sql(&columns, &asked.order.sql(), &size, &each);
-        let with: Vec<_> = params.refs().collect();
-        let rows = self.rows_of(&sql, &with).await?;
+        let make = |_: Look| -> Result<(String, Params)> {
+            let mut params = Params::default();
+            let wanted = self.wanted(how, &asked, &mut params)?;
+            let his = sees::<T>(self, by.name, &mut params);
+            let seen = by.seen(self, (T::TABLE, his), &mut params)?;
+            let begins = last.map(|last| params.add(last));
+            let (size, each) = (params.add(asked.size), params.add(each));
+            let columns = crate::field::select::<T>(self, &mut params, false, false);
+            let sql = Walk {
+                from: &side.from::<T>(),
+                wanted: &wanted,
+                column: by.name,
+                seen: seen.as_deref(),
+                begins: begins.as_deref(),
+            }
+            .sql(&columns, &asked.order.sql(), &size, &each);
+            Ok((sql, params))
+        };
+        let (there, rows) = self.beside(&side, make).await?;
         let more = match rows.first() {
             Some(row) => row.try_get::<_, i64>("its found")? > asked.size,
             None => false,
@@ -129,14 +137,10 @@ impl Reader {
         };
         let mut groups: Vec<_> = groups.into_iter().map(|(_, group)| group).collect();
         self.name_groups(by.names, &mut groups).await?;
-        let last = match side {
-            Side::OfNone => None,
-            Side::Hot | Side::Both => self.scalar_of(LAST_OLD, &[&T::NAME]).await?,
-        };
         Ok(Some(Groups {
             groups: self.with_can(how, asked.tells_can, groups).await?,
             next_cursor,
-            old: side.old::<T>(last, &[], &[])?,
+            old: side.old(there)?.if_any(),
         }))
     }
 

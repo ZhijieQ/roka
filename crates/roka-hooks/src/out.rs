@@ -8,8 +8,8 @@ use std::sync::Arc;
 use jiff::{SignedDuration, Timestamp};
 use roka_calls::{Outgoing, Refused};
 use roka_core::{
-    Account, Action, Caller, CallersOf, Choice, Context, Due, Fault, Id, Pass, PassKind, Passes,
-    Reader, Record, Refusal, Result, Schema, Tx, changed, refuse,
+    Account, Action, Caller, CallersOf, Choice, Context, Cut, Due, Fault, Id, PartAsked, Pass,
+    PassKind, Passes, Reader, Record, Refusal, Result, RowsOf, Schema, Tx, changed, refuse,
 };
 use roka_guard::{Place, Purpose};
 use roka_tasks::Enqueue as _;
@@ -331,24 +331,23 @@ pub(crate) struct DeliverySeen {
     sent_at: Option<Timestamp>,
 }
 
-#[derive(Deserialize, Schema)]
-pub(crate) struct Before {
-    /// The last of the page before: older than it.
-    before: Option<Id<Delivery>>,
-}
-
-/// The newest first, fifty at a time.
+/// The newest first.
 pub(crate) async fn deliveries(
     db: Reader,
     Path(id): Path<Id<Hook>>,
-    Query(page): Query<Before>,
-) -> Result<Json<Vec<DeliverySeen>>> {
+    Query(part): Query<PartAsked>,
+) -> Result<Json<Cut<DeliverySeen>>> {
     db.require_everywhere(MANAGE)?;
-    Ok(Json(db.all(
-        "SELECT id, kind, record_id, op, version, at, state, tries, status, error, sent_at FROM roka_hooks.delivery WHERE hook_id = $1 AND ($2::uuid IS NULL OR id < $2) ORDER BY id DESC LIMIT 50",
-        &[&id, &page.before],
-    )
-    .await?))
+    let rows = RowsOf {
+        list: &format!("deliveries {id}"),
+        kind: crate::DELIVERED,
+        of: Some(id.uuid()),
+        sql: "SELECT id, kind, record_id, op, version, at, state, tries, status, error, sent_at FROM roka_hooks.delivery WHERE hook_id = $1",
+        with: &[&id],
+    };
+    db.part_of(rows, &part, |one: &DeliverySeen| one.id.uuid())
+        .await
+        .map(Json)
 }
 
 /// Sends one again, however it went: the other side lost it, or it failed and the fault is mended.
@@ -494,15 +493,19 @@ async fn tail_some(tx: &Tx, xmin: &str) -> Result<bool> {
             told.hook.push(hook.id.uuid());
             told.change.push(one.id);
             told.version.push(version);
+            told.kind.push(one.kind.clone());
+            told.record.push(one.record_id);
+            told.op.push(one.op.clone());
+            told.at.push(one.at);
         }
     }
     if !told.id.is_empty() {
         tx.execute(
             "INSERT INTO roka_hooks.delivery (id, hook_id, change_id, kind, record_id, op, version, at, state, next_at)
-             SELECT t.id, h.id, a.id, a.kind, a.record_id, a.op, t.version, a.at, CASE WHEN h.on_since IS NULL THEN 'held' ELSE 'waiting' END, $5
-             FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[]) AS t (id, hook_id, change_id, version)
-             JOIN roka.audit a ON a.id = t.change_id JOIN roka_hooks.hook h ON h.id = t.hook_id ON CONFLICT DO NOTHING",
-            &[&told.id, &told.hook, &told.change, &told.version, &tx.now()],
+             SELECT t.id, h.id, t.change_id, t.kind, t.record_id, t.op, t.version, t.at, CASE WHEN h.on_since IS NULL THEN 'held' ELSE 'waiting' END, $5
+             FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[], $6::text[], $7::uuid[], $8::text[], $9::timestamptz[]) AS t (id, hook_id, change_id, version, kind, record_id, op, at)
+             JOIN roka_hooks.hook h ON h.id = t.hook_id ON CONFLICT DO NOTHING",
+            &[&told.id, &told.hook, &told.change, &told.version, &tx.now(), &told.kind, &told.record, &told.op, &told.at],
         )
         .await?;
     }
@@ -532,7 +535,9 @@ pub async fn after_a_copy(cx: &Context) -> Result<()> {
              last AS (SELECT xid, id FROM roka.audit WHERE op IS NOT NULL ORDER BY xid DESC, id DESC LIMIT 1),
              rest AS MATERIALIZED (SELECT a.id FROM c JOIN roka.audit a ON a.op IS NOT NULL AND (a.xid, a.id) > (c.xid, c.change_id)),
              first AS (SELECT id FROM rest ORDER BY id LIMIT 1),
-             done AS (SELECT a.id FROM roka.audit a WHERE NOT EXISTS (SELECT FROM first) OR a.id < (SELECT id FROM first) ORDER BY a.id DESC LIMIT 1)
+             done AS (SELECT id FROM (
+               (SELECT a.id FROM roka.audit a WHERE NOT EXISTS (SELECT FROM first) OR a.id < (SELECT id FROM first) ORDER BY a.id DESC LIMIT 1)
+               UNION ALL (SELECT high FROM roka_cold.block WHERE kind = 'audit' AND (NOT EXISTS (SELECT FROM first) OR high < (SELECT id FROM first)) ORDER BY high DESC LIMIT 1)) d (id) ORDER BY id DESC LIMIT 1)
              UPDATE roka_hooks.cursor SET
                xid = CASE WHEN last.xid < here.xid THEN last.xid ELSE '0' END,
                change_id = coalesce(CASE WHEN last.xid < here.xid THEN last.id ELSE (SELECT id FROM done) END, '00000000-0000-0000-0000-000000000000')
@@ -552,6 +557,10 @@ struct Told {
     hook: Vec<Uuid>,
     change: Vec<Uuid>,
     version: Vec<Option<i64>>,
+    kind: Vec<String>,
+    record: Vec<Uuid>,
+    op: Vec<String>,
+    at: Vec<Timestamp>,
 }
 
 /// The version a record came to, where it has one: what the audit says its version became, or was when it went.

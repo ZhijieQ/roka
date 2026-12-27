@@ -344,7 +344,7 @@ mod boxes {
             anyone()
         }
         fn operations() -> Vec<Operation<Self>> {
-            vec![Operation::new("open", anyone())]
+            vec![Operation::new("open", anyone()).unaddressed()]
         }
     }
 
@@ -360,8 +360,8 @@ mod boxes {
         }
         fn operations() -> Vec<Operation<Self>> {
             vec![
-                Operation::new("open", anyone()),
-                Operation::new("open", nobody()),
+                Operation::new("open", anyone()).unaddressed(),
+                Operation::new("open", nobody()).unaddressed(),
             ]
         }
     }

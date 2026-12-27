@@ -6,7 +6,6 @@ use std::{collections::BTreeMap, sync::Arc};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use crate::{
@@ -130,6 +129,10 @@ pub struct WarmLink {
     pub via: Option<String>,
     pub among: Option<Vec<String>>,
     pub moment: Option<String>,
+    /// Its rows are pressed once they are older still.
+    pub cold: bool,
+    pub usual: Option<String>,
+    pub by: Option<String>,
 }
 
 impl Kinds {
@@ -148,6 +151,9 @@ impl Kinds {
                 via: None,
                 among: among(one.among),
                 moment: Some(one.moment.to_owned()),
+                cold: false,
+                usual: None,
+                by: None,
             }];
             let mut add = |under: i32, table: &str, via: &str, of: Option<(&str, &str)>| {
                 let nth = i32::try_from(links.len()).unwrap_or(i32::MAX);
@@ -159,6 +165,9 @@ impl Kinds {
                     via: Some(via.to_owned()),
                     among: among(of),
                     moment: None,
+                    cold: false,
+                    usual: None,
+                    by: None,
                 });
                 nth
             };
@@ -180,6 +189,7 @@ impl Kinds {
             }
             all.append(&mut links);
         }
+        self.with_cold(&mut all);
         all.sort();
         all
     }
@@ -399,12 +409,14 @@ impl GoesWarm {
 
 impl Reader {
     /// The kinds of which something is old, in this database.
+    #[doc(hidden)]
     pub async fn have_old(&self) -> Result<Vec<HasOld>> {
         let sql = "SELECT kind, \"table\" AS beside, moment FROM roka.warm_link WHERE nth = 0 AND to_regclass(roka.warm_of(\"table\")) IS NOT NULL ORDER BY kind";
         self.all(sql, &[]).await
     }
 
     /// How many rows a table has beside what is old; counted no further than one more than `most`.
+    #[doc(hidden)]
     pub async fn count_not_old(&self, table: &str, most: i64) -> Result<i64> {
         let sql = format!(
             "SELECT count(*) FROM (SELECT FROM {} LIMIT {}) AS counted",
@@ -415,6 +427,7 @@ impl Reader {
     }
 
     /// How many of a kind are old: all, or those done with since then; counted no further than one more than `most`.
+    #[doc(hidden)]
     pub async fn count_old(&self, of: &HasOld, since: Option<Timestamp>, most: i64) -> Result<i64> {
         let sql = format!(
             "SELECT count(*) FROM (SELECT FROM {} WHERE $1::timestamptz IS NULL OR {} >= $1 LIMIT {}) AS counted",
@@ -426,6 +439,7 @@ impl Reader {
     }
 
     /// The next of a kind that are to come back: all, or those done with since then.
+    #[doc(hidden)]
     pub async fn next_to_come_back(
         &self,
         of: &HasOld,
@@ -442,6 +456,15 @@ impl Reader {
         let rows = self.rows_of(&sql, &[&since]).await?;
         let ids = rows.iter().map(|row| row.try_get(0));
         Ok(ids.collect::<Result<_, _>>()?)
+    }
+
+    /// How many of a kind lie in blocks, and how many are not pressed because what came out was not what went in.
+    #[doc(hidden)]
+    pub async fn count_pressed(&self, kind: &str) -> Result<(i64, i64)> {
+        let sql = "SELECT coalesce((SELECT sum(b.records)::bigint - (SELECT count(*) FROM roka_cold.void v JOIN roka_cold.block o ON o.id = v.block WHERE o.kind = $1) FROM roka_cold.block b WHERE b.kind = $1), 0), (SELECT count(*) FROM roka_cold.stays s WHERE s.kind = $1)";
+        let rows = self.rows_of(sql, &[&kind]).await?;
+        let row = rows.first().ok_or_else(Refusal::not_found)?;
+        Ok((row.try_get(0)?, row.try_get(1)?))
     }
 
     /// Since when one of a kind has been old, and whether the caller may bring it back.
@@ -466,12 +489,14 @@ const DEEPEST: usize = 20;
 impl Tx {
     /// Brings back some of a kind with all that is theirs, and before them what they point to that is old too; how many records.
     /// Kept: from now on it is counted anew how long they are done with.
+    #[doc(hidden)]
     pub async fn bring_back(&self, kind: &str, ids: Vec<Uuid>, kept: bool) -> Result<i64> {
         self.has_the_turn(true).await?;
         let mut layers = vec![BTreeMap::from([(kind.to_owned(), ids)])];
         while let Some(last) = layers.last() {
             let mut next: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
             for (kind, ids) in last {
+                self.out_of_blocks(kind, ids).await?;
                 let sql = "SELECT needed_kind, id FROM roka.warm_needed($1, $2)";
                 let needed: Vec<Needed> = self.all(sql, &[kind, ids]).await?;
                 for one in needed {
@@ -512,10 +537,11 @@ impl Tx {
 
     /// From here until this is over nothing is put aside or brought back, so that what follows meets each row where it is. Before all
     /// else: a row that is waited for while it moves is found on neither side.
+    #[doc(hidden)]
     pub async fn nothing_moves(&self) -> Result<()> {
         self.has_the_turn(false).await
     }
-    async fn has_the_turn(&self, moves: bool) -> Result<()> {
+    pub(crate) async fn has_the_turn(&self, moves: bool) -> Result<()> {
         let sql = if moves {
             "SELECT pg_advisory_xact_lock(hashtextextended('roka.old', 0))"
         } else {
@@ -523,19 +549,6 @@ impl Tx {
         };
         self.rows_of(sql, &[]).await?;
         Ok(())
-    }
-
-    pub(crate) async fn execute_on_both_sides(
-        &self,
-        sql: &str,
-        with: &[&(dyn ToSql + Sync)],
-    ) -> Result<u64> {
-        self.nothing_moves().await?;
-        let says = "SELECT set_config('roka.old', $1, true)";
-        self.rows_of(says, &[&"forgets"]).await?;
-        let changed = self.execute_of(sql, with).await?;
-        self.rows_of(says, &[&""]).await?;
-        Ok(changed)
     }
 
     /// The records of a kind that something is put under are none that is old, and stay so until this is over.
@@ -555,9 +568,10 @@ impl Tx {
             "SELECT EXISTS (SELECT FROM {table} WHERE id = ANY ($1) AND {})",
             is_old(table)
         );
-        match self.scalar_of::<bool>(&sql, &[&ids]).await? {
-            true => Err(record_is_old().into()),
-            false => Ok(()),
+        let old = self.rows_about(table, &ids, &sql, &[&ids]).await?;
+        match old.first().map(|row| row.try_get(0)).transpose()? {
+            Some(true) => Err(record_is_old().into()),
+            Some(false) | None => Ok(()),
         }
     }
 }

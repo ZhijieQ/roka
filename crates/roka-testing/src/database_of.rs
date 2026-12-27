@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, thread::JoinHandle};
 
-use roka::App;
+use roka::{App, core::System};
 use sha2::{Digest, Sha256};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -34,8 +34,8 @@ async fn at_server() -> Client {
 }
 
 /// A new database with all tables of the system.
-pub(crate) async fn new(app: &App) -> String {
-    copy(&pattern(app).await).await
+pub(crate) async fn new(app: &App, system: System) -> String {
+    copy(&pattern(app, system).await).await
 }
 
 /// A new database with all that is in another, which nobody is on.
@@ -75,23 +75,10 @@ pub async fn migrations_block_nobody(app: &App, released: &[&str]) {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// The database all copies are made of; it is called after what the migrations say.
-async fn pattern(app: &App) -> String {
-    let mut hash = Sha256::new();
-    hash.update(roka_database::KEPT);
-    for set in app.tables().sets() {
-        for file in set.files {
-            hash.update(format!(
-                "{} {} {}\n{}",
-                set.name,
-                file.name,
-                file.sql.len(),
-                file.sql
-            ));
-        }
-    }
-    hash.update(serde_json::to_vec(&app.goes_warm().warm_links()).unwrap());
-    let name = format!("roka_{}", hex::encode(&hash.finalize()[..8]));
+/// The database all copies are made of; it is called after all that is put into it.
+async fn pattern(app: &App, system: System) -> String {
+    let hash = Sha256::digest(app.tables().fingerprint(system));
+    let name = format!("roka_{}", hex::encode(&hash[..8]));
     let db = at_server().await;
     // Tests of several programs run side by side: one makes it, the others wait. The lock goes with the connection.
     db.execute("SELECT pg_advisory_lock($1)", &[&720_261_216_i64])
@@ -116,7 +103,7 @@ async fn pattern(app: &App) -> String {
     )
     .await
     .unwrap();
-    app.tables().migrate(&owner, &runs).await.unwrap();
+    app.tables().migrate(&owner, &runs, system).await.unwrap();
     // Whoever migrated has only just gone.
     db.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",

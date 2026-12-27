@@ -8,13 +8,13 @@ pub mod beside;
 mod elsewhere;
 mod factor;
 mod factors;
+mod kept;
 mod keys;
 mod links;
 mod looking;
 mod mailed;
 mod manage;
 mod message;
-mod pair;
 #[cfg(feature = "passkeys")]
 mod passkeys;
 mod password;
@@ -43,7 +43,7 @@ pub use roka_core::{Departure, Leaves, Returns, Verified};
 #[cfg(feature = "oidc")]
 pub use roka_oidc::{Oidc, Settings as OidcSettings};
 #[doc(hidden)]
-pub use seeds::{seeded, stand_in, stood_in};
+pub use seeds::{is_made_up, make_up, stand_in, stood_in};
 pub use sessions::{Session, digest};
 pub use set_right::{LoginKind, SetRight};
 pub use texts::{Reach, Texts, number_of_account};
@@ -217,8 +217,8 @@ pub const ADDING: &[&str] = &[
     "no_way_to_send",
     "username_invalid",
 ];
-/// The same for a guest, where a username and a password are given.
-pub const ADDING_A_GUEST: &[&str] = &[
+/// The same where a username and a password are given: of a guest, and of a person in a system for trying.
+pub const ADDING_WITH_A_PASSWORD: &[&str] = &[
     "login_taken",
     "password_known",
     "password_too_easy",
@@ -317,6 +317,7 @@ pub fn module() -> Module {
             passkeys::confirm_begin,
         )
         .for_guests()
+        .as_himself()
         .refuses(&["no_passkey", "passkeys_unavailable"])
         .repeatable("asks a passkey anew")
         .before_second_factor(),
@@ -326,6 +327,7 @@ pub fn module() -> Module {
             passkeys::confirm_finish,
         )
         .for_guests()
+        .as_himself()
         .refuses(&[
             "login_failed",
             "passkey_not_asked",
@@ -374,6 +376,7 @@ pub fn module() -> Module {
             .repeatable("a session that is over stays over"),
         post("/api/auth/confirm", SIGNED_IN, signing_in::confirm)
             .for_guests()
+            .as_himself()
             .refuses(&["code_required", "code_wrong", "login_failed"])
             .before_second_factor()
             .repeatable("he shows once more that it is he"),
@@ -432,6 +435,16 @@ pub fn module() -> Module {
         put("/api/me/time-zone", SIGNED_IN, manage::in_zone)
             .for_guests()
             .refuses(&["zone_unknown"]),
+        get("/api/me/kept", SIGNED_IN, kept::all)
+            .for_guests()
+            .as_himself(),
+        put("/api/me/kept", SIGNED_IN, kept::keep)
+            .for_guests()
+            .while_looking()
+            .as_himself()
+            .refuses(&["kept_of_another", "kept_too_large"])
+            .unaudited("how his pages look to him is nobody's business")
+            .repeatable("the same is kept again"),
         get("/api/me/sessions", SIGNED_IN, keys::sessions_of_mine).for_guests(),
         delete("/api/me/sessions", SIGNED_IN, keys::end_others)
             .for_guests()
@@ -493,34 +506,10 @@ pub fn module() -> Module {
             .for_guests()
             .refuses(&["last_second_factor"])
             .confirmed(),
-        get("/api/me/pair", SIGNED_IN, pair::mine).for_guests(),
-        post("/api/me/pair", SIGNED_IN, pair::tie)
-            .refuses(&[
-                "code_required",
-                "code_wrong",
-                "login_failed",
-                "paired_already",
-            ])
-            .repeatable("the two are tied once")
-            .confirmed()
-            .named("pair"),
-        delete("/api/me/pair", SIGNED_IN, pair::untie_mine)
-            .refuses(&["not_paired"])
-            .confirmed()
-            .named("untie_mine"),
-        post("/api/me/pair/switch", SIGNED_IN, pair::switch)
-            .refuses(&["not_paired", "pair_shut", "sign_in_as_him"])
-            .repeatable("whoever is that one already stays it")
-            .named("switch")
-            .for_guests(),
-        delete("/api/accounts/{id}/pair", MANAGE_ACCOUNTS, pair::untie)
-            .refuses(&["not_paired"])
-            .confirmed()
-            .named("untie"),
         put(
             "/api/accounts/{id}/password",
             MANAGE_ACCOUNTS,
-            pair::give_password,
+            manage::give_password,
         )
         .refuses(&[
             "account_shut",
@@ -541,7 +530,7 @@ pub fn module() -> Module {
                 "login_missing",
                 "password_of_guest",
             ])
-            .refuses(ADDING_A_GUEST)
+            .refuses(ADDING_WITH_A_PASSWORD)
             .confirmed()
             .shown_once(),
         post(

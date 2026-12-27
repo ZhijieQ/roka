@@ -6,7 +6,7 @@ It is written by itself. What code adds:
 
 | Say | By |
 | --- | --- |
-| a few words beside it (everybody who sees the history sees them) | `tx.note("reason", reason)` |
+| a few words beside it (everybody who sees the history sees them) | `tx.note("reason", reason)`; where there may be several of it, `tx.note_one_of("role", role)`: a list under that name |
 | what it is about, where no record is changed: what is no `Resource`, or one left as it is | `tx.about("kind", id)` |
 | who sees what was done with a record | `Resource::history`: `Some(may(VIEW))`; without it nobody |
 | lines of another kind with the same id that belong to it | `Resource::history_with` |

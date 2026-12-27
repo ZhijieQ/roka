@@ -6,7 +6,10 @@ use roka_database::Batch;
 use tokio_postgres::types::FromSql;
 
 use super::{Asking, write::Key};
-use crate::{Id, Part, Reader, Record, Refusal, Resource, Result, Tx, Which, anyone, which::Sight};
+use crate::{
+    Account, Id, Part, Reader, Record, Refusal, Resource, Result, Tx, Which, anyone, cold::His,
+    which::Sight,
+};
 
 /// Everything there is, whoever the caller: [`Reader::unchecked`]. Records are found, counted and locked as ever, but all of
 /// them and each whole; and statements of one's own may be over the tables of a [`Resource`].
@@ -128,9 +131,35 @@ impl Unchecked<'_, Tx> {
     pub async fn execute(&self, sql: &str, with: Asking<'_>) -> Result<u64> {
         self.db.execute_of(sql, with).await
     }
-    /// The same, that changes what is old too, which nothing else does: only for what is personal of somebody who goes.
-    pub async fn execute_on_both_sides(&self, sql: &str, with: Asking<'_>) -> Result<u64> {
-        self.db.execute_on_both_sides(sql, with).await
+    /// Empties what a table says of somebody who goes, in what is old too, which nothing else changes: `is` says which rows are his, he
+    /// being `$1`, and `sets` what stands in each column from then on, an expression over the row as it is.
+    pub async fn empties(
+        &self,
+        account: Id<Account>,
+        table: &str,
+        is: &str,
+        sets: &[(&str, &str)],
+    ) -> Result<u64> {
+        let sets = sets.iter();
+        let his = His {
+            table: table.to_owned(),
+            is: is.to_owned(),
+            sets: Some(
+                sets.map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                    .collect(),
+            ),
+            ..His::default()
+        };
+        self.db.forgets(&his, account).await
+    }
+    /// The same, where his rows go altogether.
+    pub async fn removes(&self, account: Id<Account>, table: &str, is: &str) -> Result<u64> {
+        let his = His {
+            table: table.to_owned(),
+            is: is.to_owned(),
+            ..His::default()
+        };
+        self.db.forgets(&his, account).await
     }
     /// Statements that are sent with the commit, as [`Tx::with_commit`].
     pub fn with_commit(&self, add: impl FnOnce(&mut Batch)) {

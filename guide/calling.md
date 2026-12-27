@@ -106,7 +106,7 @@ By `page`; on and on by `cursor`; both ways from a place by `around`; in groups 
 | --- | --- |
 | `page=2&page_size=50` | pages from 1 on, for people; `total` with the first and with `count=true`, no further than 10000 (`total_is_capped`) |
 | `limit=100`, then `cursor=…` | on and on, for programs: `next_cursor` is left out at the end; good for an hour, for the same question |
-| `limit=50&around=…` | what is before and behind a place, in the same order: the id of one of them, 404 where it is not among what he sees and asked for; or a value of the first field it is ordered by, written as that field is narrowed, of the newest first the moment one was made. `at` is which of `data` it is, for a value the first there or behind it. `prev_cursor` and `next_cursor` go on from either end, each its own way. Of a day give its beginning, and its end where the largest come first |
+| `limit=50&around=…` | what is before and behind a place, in the same order: the id of one of them, 404 where it is not among what he sees and asked for; or a value of the first field it is ordered by, written as that field is narrowed, of the newest first the moment one was made. `at` is which of `data` it is, for a value the first there or behind it. `prev_cursor` and `next_cursor` go on from either end, each its own way. Of a day give its beginning, and its end where the largest come first. From a date, a moment, or one that is old, in an order by a date that all of them have, what is old stands in its place among the rest; from any other place only what the time asked for says |
 | `group=customer_id&each=5&limit=20` | where the description has it: 20 groups of what has that field the same, the one with the newest first, each with its first 5 in the order asked for and how many there are, to 1000. `value` is null of those without one. `cursor=…` for other groups; one group is read on as the list narrowed by its value. No more than 200 in all |
 | `sort=-placed_at` | one field, with a minus the largest first; without it the newest first |
 | `sort=status,-placed_at` | by one and then by the next: only as the description names it (`enum`) |
@@ -118,11 +118,22 @@ By `page`; on and on by `cursor`; both ways from a place by `around`; in groups 
 | `placed_at=2027-01-01T00:00:00Z..2027-01-01T23:59:59.999999Z` | a moment is written whole: a day has no beginning without a time zone, so whoever asks works out both ends |
 | `total=EUR:1200..EUR:5000`, `weight=kg:1.5..` | an amount in the smallest unit behind its currency, a quantity behind its unit |
 | `id=…,…` | those of these ids, in every list |
-| `old=true` | what is old too, in the same order. Without it `old` of the answer has `before`: there are some that were done with before that moment, and are not listed; `old.ids` are those of the rows that are old. Where `search` or `id` is asked, they are there anyway |
+| a date, `placed_at=2026-01-01..` | what is old too, as far as it lies within: there is no other way to ask for it, and none is needed. First comes what is not pressed, in the order asked for; behind it what is, a block at a time, those with the latest dates first, each in that order. `id` finds a record wherever it is, and `search` one by the whole of its number |
 | `can=approve,pay` | those the caller can do one of these with now: what waits for him |
 | `tells=can` | each row says beside its fields what he can do with it now, `can`, as when it is opened: only what `can=` may ask for. Not in a file |
 | `view=waiting` | those the system calls so, in the order it gives them unless `sort` says another; one of the names the description has (`enum`) |
 | the header `Accept: text/csv`, without a page or a limit | where the description has it, all of them as a file (CSV); `columns=status:State,placed_at` says which columns and what they are called |
+
+`old` of an answer says what of the list is old. It is left out where there is nothing older, or all of it is here and none of that is old.
+
+| `old` | |
+| --- | --- |
+| `listed` | `false`: no time was asked for, and there is older that is not here |
+| `reached` | all that is later than this moment is here; there may be older, and it goes on. Until then a total is "at least" |
+| `next_cursor` | only of a list by pages: ask the same with this `cursor`, and `limit`, for what is behind the last page. A list that is read on and on has it in its own `next_cursor`, and nothing is to be done |
+| `ids` | which of the rows are old |
+
+A part in which nothing was found may still have a `next_cursor`: no more than a hundred blocks are looked through in one request.
 
 A field that names another record is `{"id": "…", "label": "…"}` where the description says so (a type ending in `Ref`), and `null` where nothing is named or the caller does
 not see it; it is narrowed by the id, and sent as the id.
@@ -168,7 +179,8 @@ the description says which, `x-values`. `others`: why not by the rights of those
 | 429 | `too_many_requests`, `too_many_attempts`, `letter_just_sent` | |
 | 429 | `too_many_live` | only in the event `end`: he had more sent live than he may, and this was the oldest |
 | 500 | none, but `trace` | the program's mistake: the log has it under that number. In development `cause` says it at once: each layer of the error, and the statement the database refused, without what was given to it |
-| 503 | `file_away` | the place where this file is kept does not answer, of an old record: later, or whoever runs the system is told |
+| 503 | `old_away`, `old_damaged` | what is asked for lies in a block that is not to be had just now, or is broken: it is there all the same |
+| 503 | `file_away` | the place where this file is kept does not answer: the file is still there, ask again after what `Retry-After` says. One that is lost is a 500 |
 | 503 | `file_not_kept` | the place files are kept in did not take this one: nothing of it is there; send it again, after what `Retry-After` says |
 | 503 | `busy`, `took_too_long`, `database_away`, `not_ready` | again later, with the same key |
 
@@ -186,7 +198,7 @@ Why it is `not_allowed`, by its `reason`:
 | `holds_more` | who he does it to holds more than he | who holds as much does it |
 | `only_looking` | he sees the system as somebody else, and changes nothing | to look no more |
 | `guests_not_here` | it is not for guests | to sign in as who he is besides, if he is |
-| `switched` | he goes on as the guest he is tied to, and what he asks changes how that one signs in | to sign in as the guest himself |
+| `seated` | he sits in the seat of somebody who is made up, and what he asks changes what stays when the system is reset | to be himself again (`POST /api/seats/leave`) |
 | `assistants_use_tools` | an assistant asks an address that is no tool | the tool |
 
 Roka's own addresses refuse with these besides, 422 where nothing is said:
@@ -195,18 +207,20 @@ Roka's own addresses refuse with these besides, 422 where nothing is said:
 | --- | --- |
 | an account | `login_missing`, `username_invalid`, `email_invalid`, `address_taken`, `login_taken` (409; 422 where one who is gone had it), `account_unknown`, `account_shut`, `no_email`, `not_a_program`, `registration_closed` (403) |
 | a password, a code, a passkey | `password_too_short`, `password_too_long`, `password_too_easy`, `password_known` (one of the hundred thousand most used), `code_wrong` (401 at the login), `passkey_invalid`, `passkey_not_asked`, `passkey_there_already`, `too_many_passkeys`, `passkeys_unavailable` (503), `no_passkey`, `shows_nothing_anew`, `factor_not_begun` (409), `last_second_factor`, `last_way_in`, `link_void`, `link_outgrown` (whoever gave the link holds less by now than the account) |
-| a guest | `guest_by_username`, `password_of_guest`, `not_a_guest`, `paired_already` (409), `not_paired`, `pair_shut`, `sign_in_as_him` |
+| a guest | `guest_by_username`, `password_of_guest`, `not_a_guest` |
+| a system for trying | `not_a_seat`, `not_a_session`, `account_shut`, `reset_under_way` (409) |
 | looking as another | `is_himself`, `account_shut`, `not_a_person`, `not_looking` |
+| what pages remember for him | `kept_of_another` (409), `kept_too_large` |
 | a key of one's own | `too_many_keys`, `own_keys_off` (403) |
 | a link to sign in by | `link_void`, `code_required` and `code_wrong` (401), `letter_just_sent` (429), `mail_sign_in_off` (403) |
 | a telephone number | `number_invalid`, `number_not_reached`, `no_number` (404), `text_sign_in_off` (403), `no_way_to_send` (501) |
 | signing in elsewhere | `login_over` (400), `not_known_here`, `sign_in_here_first`, `somebody_else` (403), `tied_already` |
 | roles, grants, shares, standing in | `held_already`, `role_not_held`, `role_not_to_stand_in`, `stands_in_for_himself`, `role_unknown`, `role_exists` (409), `role_name_invalid`, `role_not_for_place`, `permission_unknown`, `permissions_missing`, `place_unknown`, `place_missing`, `place_not_wanted`, `administrator_stays`, `last_administrator`, `kind_not_shareable`, `until_has_passed`, `until_too_late`, `at_is_to_come` |
 | settings, notices, language | `setting_does_not_fit`, `setting_is_for_all`, `hours_invalid`, `range_invalid`, `kind_unknown`, `channel_unknown`, `quiet_empty`, `language_unknown`, `zone_unknown` |
-| files | `file_unknown`, `file_too_large` (413), `file_type_not_allowed`, `file_not_sent`, `file_being_looked_at` (409), `picture_unreadable`, `upload_broken`, `too_many_unsent`, `too_many_loose`, `too_many_at_once` (429), `direct_upload_unavailable` (503), `file_not_kept` (503) |
-| what a letter takes along, a file that is made | `mail_invalid`, `mail_too_large`, `mail_file_gone`, `file_type_not_kept` |
+| files | `file_unknown`, `file_too_large` (413), `file_type_not_allowed`, `file_has_virus` (422 as it is sent or put on a record, 409 as it is asked for), `file_not_checked_yet` and `file_not_checked` (409), `file_not_held`, `scanner_not_set`, `file_being_looked_at` (409), `picture_unreadable`, `upload_broken`, `part_unknown`, `parts_missing` (`about` has which), `too_many_unsent`, `too_many_loose`, `too_many_at_once` (429), `file_not_kept` (503) |
+| what a letter takes along, a file that is made | `mail_invalid`, `mail_too_large`, `mail_file_gone`, `mail_file_held`, `file_type_not_kept` |
 | changes, webhooks, what others send | `kind_unknown`, `after_invalid`, `delivery_waiting`, `source_unknown`, `not_stuck`, `event_unknown`, `body_invalid`, `not_from_there` (401) |
 | what a task does (`tasks`), a message of a stream | `scratch_full`: what it puts by for the while is more than it said; `key_not_words` |
-| what is old | `record_is_not_old`, `old_is_on`, `room_too_small` (`values` have `needed` and `left`, in bytes) |
+| what is old | `record_is_not_old`, `old_is_on` (also of `POST /api/old/unpack-all`, by `cold.on`), `room_too_small` (`values` have `needed` and `left`, in bytes) |
 | what the clock does | `round_paused`, `round_under_way`, `round_not_due` |
 | assistants | `client_unknown`, `redirect_unknown`, `challenge_method_unknown`; `not_waiting`, `tool_gone` where he says yes to a change that waited |

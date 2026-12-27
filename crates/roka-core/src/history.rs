@@ -6,24 +6,9 @@ use serde_json::{Map, Value as Json, json};
 use uuid::Uuid;
 
 use crate::{
-    Account, Id, Params, Pointer, Reader, Refusal, Resource, Result, Schema,
-    label::shown,
-    listing::{Both, behind, wrong},
-    tx::PARTS,
+    Account, Id, Params, PartAsked, Pointer, Reader, Reads, Refusal, Resource, Result, Schema,
+    label::shown, part::Cut, tx::PARTS,
 };
-
-/// How many there are at a time where nothing is said, and at most.
-const PAGE: usize = 50;
-const MOST: usize = 200;
-
-/// Which part of it is asked for, as of a list that is read on and on: so many, behind a cursor or on both sides of a place.
-#[derive(Debug, Default)]
-pub struct PartOfHistory {
-    pub limit: Option<u16>,
-    pub cursor: Option<String>,
-    /// The id of one of them, or a moment.
-    pub around: Option<String>,
-}
 
 /// Something that was done to a record.
 #[derive(Debug, Serialize)]
@@ -150,7 +135,7 @@ impl Reader {
     pub(crate) async fn history_of<T: Resource>(
         &self,
         id: Id<T>,
-        asked: PartOfHistory,
+        asked: PartAsked,
     ) -> Result<History> {
         self.known::<T>()?;
         let who = T::history().ok_or_else(Refusal::not_found)?;
@@ -172,7 +157,8 @@ impl Reader {
             T::TABLE
         );
         let with: Vec<_> = params.refs().collect();
-        let rows = self.rows_of(&sql, &with).await?;
+        let rows = self.rows_about(T::TABLE, &[id.into()], &sql, &with).await?;
+        self.undo_rows("audit", id.into()).await?;
         let row = rows.first().ok_or_else(Refusal::not_found)?;
         if !row.try_get::<_, bool>(0)? {
             return Err(self.lacking(&who).into());
@@ -193,10 +179,10 @@ impl Reader {
             .chain(theirs.map(|(kind, does)| (*kind, Some(*does))))
             .collect();
         // Each kind by its index, and no more of it than is asked for.
-        let part = |back: bool, most: usize, from: Uuid| {
+        let sql_of = |Reads { newer, from, most }| {
             let mut params = Params::default();
             let (of, from) = (params.add(id), params.add(from));
-            let (how, way) = if back { (">=", "") } else { ("<", " DESC") };
+            let (how, way) = if newer { (">=", "") } else { ("<", " DESC") };
             let each = kinds.iter().map(|(kind, does)| {
                 let kind = params.add(*kind);
                 let these = match does {
@@ -215,57 +201,20 @@ impl Reader {
             (sql, params)
         };
         let list = format!("history {} {id}", T::NAME);
-        let size = asked.limit.map_or(PAGE, usize::from).min(MOST);
-        let read = async |back: bool, most: usize, from: Uuid| {
-            let (sql, params) = part(back, most, from);
+        let begins = self.begins_at(&list, &asked)?;
+        let mut came = Vec::new();
+        for reads in begins.reads() {
+            let (sql, params) = sql_of(reads);
             let with: Vec<_> = params.refs().collect();
-            self.rows_of(&sql, &with).await
-        };
-        let id_of = |row: &tokio_postgres::Row| row.try_get::<_, Uuid>("id");
-        let (rows, at, before, behind) = match (&asked.around, &asked.cursor) {
-            (Some(_), Some(_)) => return Err(wrong("cursor")),
-            (Some(place), None) => {
-                let one = place.parse::<Uuid>().ok();
-                // What is there is the first of what comes behind the id above it.
-                let from = one.map(|id| Uuid::from_u128(id.as_u128().saturating_add(1)));
-                let from = from.or_else(|| behind(place));
-                let from = from.ok_or_else(|| wrong("around"))?;
-                let on = read(false, size + 1, from).await?;
-                if let Some(one) = one
-                    && on.first().map(id_of).transpose()? != Some(one)
-                {
-                    return Err(Refusal::not_found().into());
-                }
-                let both = Both::of(read(true, size + 1, from).await?, on, size);
-                (both.all, Some(both.at), both.more_before, both.more_behind)
-            }
-            (None, cursor) => {
-                let from = match cursor {
-                    None => Some((Uuid::max(), false)),
-                    Some(cursor) => self.came_from(&list, cursor),
-                };
-                let (from, back) = from.ok_or_else(|| Refusal::new(400, "cursor_invalid"))?;
-                let from = if back {
-                    Uuid::from_u128(from.as_u128().saturating_add(1))
-                } else {
-                    from
-                };
-                let mut rows = read(back, size + 1, from).await?;
-                let more = rows.len() > size;
-                rows.truncate(size);
-                if back {
-                    rows.reverse();
-                }
-                (rows, None, more && back, more && !back)
-            }
-        };
-        let to = |row: Option<&tokio_postgres::Row>, more: bool, back: bool| {
-            let row = row.filter(|_| more);
-            row.map(|row| self.goes_on_at(&list, id_of(row)?, back))
-                .transpose()
-        };
-        let prev_cursor = to(rows.first(), before, true)?;
-        let next_cursor = to(rows.last(), behind, false)?;
+            came.push((self.rows_of(&sql, &with).await?, None));
+        }
+        let id_of = |row: &tokio_postgres::Row| Ok(row.try_get("id")?);
+        let Cut {
+            data: rows,
+            at,
+            prev_cursor,
+            next_cursor,
+        } = self.cut(&list, begins, came, id_of)?;
         let mut data = rows
             .iter()
             .map(|row| {

@@ -407,6 +407,7 @@ pub(crate) fn read_labels(
 
 impl Reader {
     /// The answer with what each record it names is called, all asked for in one trip; one that names none needs none.
+    #[doc(hidden)]
     pub async fn labelled(&self, written: Written) -> Result<Vec<u8>> {
         let Written { json, refs } = written;
         if refs.is_empty() {
@@ -429,12 +430,29 @@ impl Reader {
         &self,
         named: impl IntoIterator<Item = (&'static str, Uuid)>,
     ) -> Result<Labels> {
-        let mut batch = roka_database::Batch::default();
-        let types = self.ask_labels(named, &mut batch)?;
-        if types.is_empty() {
+        let mut by_type: BTreeMap<&'static str, Vec<Uuid>> = BTreeMap::new();
+        for (of, id) in named {
+            by_type.entry(of).or_default().push(id);
+        }
+        let mut these = Vec::new();
+        for (of, ids) in &by_type {
+            these.push((self.kind_named(of)?.table, ids.as_slice()));
+        }
+        if these.is_empty() {
             return Ok(Labels::new());
         }
-        read_labels(types, self.send_batch(batch).await?)
+        let all = || {
+            by_type
+                .iter()
+                .flat_map(|(of, ids)| ids.iter().map(|id| (*of, *id)))
+        };
+        let ask = || {
+            let mut batch = roka_database::Batch::default();
+            self.ask_labels(all(), &mut batch)?;
+            Ok(batch)
+        };
+        let got = self.all_about(&these, ask).await?;
+        read_labels(by_type.keys().copied().collect(), got)
     }
 
     /// What these are called now, each by its kind and id: none where it is gone, or is called nothing. For words that somebody is told
@@ -455,9 +473,9 @@ impl Reader {
             };
             self.watch_table(kind.table);
             let mut params = Params::default();
-            let sql = (kind.called)(ids, &mut params);
+            let sql = (kind.called)(ids.clone(), &mut params);
             let with: Vec<_> = params.refs().collect();
-            for row in self.rows_of(&sql, &with).await? {
+            for row in self.rows_about(kind.table, &ids, &sql, &with).await? {
                 if let (id, Some(label)) = (row.try_get(0)?, row.try_get(1)?) {
                     all.insert((name.clone(), id), label);
                 }

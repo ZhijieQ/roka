@@ -1,6 +1,6 @@
 //! Seals anew by the first key what an older one sealed: the second step of changing keys.
 
-use roka_core::Context;
+use roka_core::{Behind, Context, Error};
 use roka_database::{Ask, Batch, Got, Mode, Param, Tx};
 use roka_guard::{MARK, Place};
 use uuid::Uuid;
@@ -26,16 +26,38 @@ impl Program {
             let done = rewrap(&self.cx, &place).await?;
             all.push((place, done));
         }
+        // What is pressed is written anew a block at a time; one in which something stays shut is not begun again.
+        let mut left: Vec<i64> = Vec::new();
+        while let Some((id, block)) = Behind::Keys
+            .write_next(&self.cx, &left)
+            .await
+            .map_err(Error::into_anyhow)?
+        {
+            for (place, done) in &mut all {
+                let its = block.done.iter().filter(|(at, _)| at == place);
+                done.rows += its.map(|(_, n)| n).sum::<u64>();
+                let shut = block.shut.iter().filter(|(at, _)| at == place);
+                done.shut.extend(shut.map(|(_, id)| *id));
+            }
+            if !block.shut.is_empty() {
+                tracing::error!(
+                    block = id,
+                    "something in a block is sealed by no key there is"
+                );
+                left.push(id);
+            }
+        }
         Ok(all)
     }
 
-    /// How many values are sealed by another key than the first.
-    pub async fn sealed_by_older(&self) -> anyhow::Result<i64> {
+    /// How many values are sealed by another key than the first, and how many blocks have any in them.
+    pub async fn sealed_by_older(&self) -> anyhow::Result<(i64, i64)> {
         let mut older = 0;
         for place in self.cx.keys.places() {
             older += sealed_by_older(&self.cx, &place).await?;
         }
-        Ok(older)
+        let behind = Behind::Keys.count(&self.cx).await;
+        Ok((older, behind.map_err(Error::into_anyhow)?))
     }
 }
 

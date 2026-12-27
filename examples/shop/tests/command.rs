@@ -7,6 +7,7 @@
 
 use std::process::{Command, Output};
 
+use roka::core::{Said, Topic};
 use roka_testing::TestApp;
 
 fn shop(app: &TestApp, words: &[&str]) -> Output {
@@ -24,14 +25,25 @@ fn shop(app: &TestApp, words: &[&str]) -> Output {
 
 #[tokio::test]
 async fn a_new_database_is_filled_by_the_command() {
-    let app = TestApp::start(shop::app(), &[]).await;
+    let app = TestApp::start(shop::app(), &[("APP_SYSTEM", "develop")]).await;
+    let mut heard = app.context().events.listen();
     let filled = shop(&app, &["seed", "demo"]);
+    // Whoever has the pages open hears of it, though the command has ended.
+    let orders = std::collections::BTreeSet::from([Topic::new("order")]);
+    let told = async {
+        while !matches!(heard.recv().await.unwrap(), Said::Changed(of) if !of.is_disjoint(&orders))
+        {
+        }
+    };
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), told).await;
+    told.expect("nobody is told of what a command did");
     let said = String::from_utf8_lossy(&filled.stdout).into_owned();
     let wrong = String::from_utf8_lossy(&filled.stderr).into_owned();
     assert!(filled.status.success(), "{said}{wrong}");
     let password = said.trim().rsplit(' ').next().unwrap();
-    let bob = app.anyone().signed_in("bob@example.com", password).await;
-    let orders = bob.get("/api/orders?count=1").await.ok();
+    // Those who are made up sign in nowhere: whoever tries it is the administrator, and sits in their seats.
+    let admin = app.anyone().signed_in("admin", password).await;
+    let orders = admin.get("/api/orders?count=1").await.ok();
     assert_eq!(orders["total"], 24, "{orders}");
 
     let again = shop(&app, &["seed", "demo"]);

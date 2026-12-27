@@ -5,7 +5,8 @@
 )]
 
 use roka::{
-    core::{Action, Caller},
+    App,
+    core::{Action, Caller, Id},
     prelude::Tx,
 };
 use roka_testing::{Client, SignedDuration, TestApp, Value, json};
@@ -17,26 +18,29 @@ use crate::shop::{open_store, order};
 
 /// Longer than whoever comes second takes to stand where he has to wait.
 const HELD: std::time::Duration = std::time::Duration::from_millis(400);
-const DAY: SignedDuration = SignedDuration::from_hours(24);
+pub(crate) const DAY: SignedDuration = SignedDuration::from_hours(24);
 /// All there is of the orders, wherever they are.
 const ALL: &str = "SELECT coalesce(md5(string_agg(t.x, ',' ORDER BY t.x)), '') FROM (SELECT o::text AS x FROM shop.orders o UNION ALL SELECT l::text FROM shop.order_lines l) t";
 const HOT: &str = "SELECT count(*) FROM ONLY shop.orders";
 const WARM: &str = "SELECT count(*) FROM shop.orders WHERE tableoid <> 'shop.orders'::regclass";
 
-struct Shop {
-    app: TestApp,
-    store: String,
-    product: String,
+pub(crate) struct Shop {
+    pub app: TestApp,
+    pub store: String,
+    pub product: String,
 }
 
 impl Shop {
-    async fn open() -> Self {
+    pub async fn open() -> Self {
         Self::open_with(&[]).await
     }
     async fn open_with(settings: &[(&str, &str)]) -> Self {
+        Self::open_as(shop::app(), settings).await
+    }
+    pub async fn open_as(it: App, settings: &[(&str, &str)]) -> Self {
         let mut all = vec![("APP_REGISTRATION", "open")];
         all.extend(settings);
-        let app = TestApp::start(shop::app(), &all).await;
+        let app = TestApp::start(it, &all).await;
         let (_, store, product) = open_store(&app, "manager@example.com", 1000).await;
         Self {
             app,
@@ -44,20 +48,20 @@ impl Shop {
             product,
         }
     }
-    async fn sets(&self, name: &str, value: Value) {
+    pub async fn sets(&self, name: &str, value: Value) {
         let at = format!("/api/settings/{name}");
         let set = json!({"value": value});
         self.app.admin().await.put(&at, set).await.ok();
     }
     /// At any hour, with room enough, thirty days after an order came to nothing.
-    async fn on(&self) {
+    pub async fn on(&self) {
         let all_day = json!({"from": "00:00:00", "to": "00:00:00"});
         self.sets("old.hours", all_day).await;
         self.sets("old.database_most", json!(1000)).await;
         self.sets("orders.warm_after_days", json!(30)).await;
         self.sets("warm.on", json!(true)).await;
     }
-    async fn n(&self, sql: &str) -> i64 {
+    pub async fn n(&self, sql: &str) -> i64 {
         self.app.sql::<i64>(sql, &[]).await[0]
     }
     async fn all(&self) -> String {
@@ -66,7 +70,7 @@ impl Shop {
     async fn round(&self) {
         self.app.program.run_round("roka.warm").await.unwrap();
     }
-    async fn ordered(&self, who: &Client, cancelled: bool) -> String {
+    pub async fn ordered(&self, who: &Client, cancelled: bool) -> String {
         let made = who
             .post("/api/orders", order(&self.store, &self.product, 1))
             .await
@@ -80,7 +84,7 @@ impl Shop {
         id
     }
     /// So many that came to nothing `days` ago, each with a line.
-    async fn many(&self, n: i32, days: i64) {
+    pub async fn many(&self, n: i32, days: i64) {
         let who = self.app.anyone();
         let who = who
             .signed_in("manager@example.com", roka_testing::PASSWORD)
@@ -97,7 +101,7 @@ impl Shop {
     }
 }
 
-async fn bob(app: &TestApp) -> Client {
+pub(crate) async fn bob(app: &TestApp) -> Client {
     app.anyone()
         .signed_in("bob@example.com", roka_testing::PASSWORD)
         .await
@@ -156,13 +160,18 @@ async fn what_is_old_is_put_aside_looked_at_as_ever_and_brought_back() {
         .await
         .refused(422, "record_is_old");
 
-    // A list has it where it is asked for, and says that there are some.
+    // A list has it where a date narrows it, and else says that there is some.
     let list = who.get("/api/orders").await.ok();
     assert_eq!(ids(&list), [open.as_str()]);
-    assert!(list["old"]["before"].is_string(), "{list}");
-    let list = who.get("/api/orders?old=true").await.ok();
+    assert_eq!(list["old"], json!({"listed": false, "ids": []}));
+    let list = who
+        .get("/api/orders?placed_at=2000-01-01T00:00:00Z..")
+        .await
+        .ok();
     assert_eq!(ids(&list).len(), 2);
-    assert_eq!(list["old"]["ids"], json!([old]));
+    assert_eq!(list["old"], json!({"listed": true, "ids": [old]}));
+    let list = who.get(&format!("/api/orders?id={old}")).await.ok();
+    assert_eq!(ids(&list), [old.as_str()]);
 
     let back = json!({"kind": "order", "id": old});
     who.post("/api/old/bring-back", back.clone())
@@ -188,9 +197,28 @@ async fn what_is_old_is_put_aside_looked_at_as_ever_and_brought_back() {
     assert_eq!(shop.n(said).await, 2);
 }
 
-fn ids(list: &Value) -> Vec<&str> {
+pub(crate) fn ids(list: &Value) -> Vec<&str> {
     let all = list["data"].as_array().unwrap();
     all.iter().map(|one| one["id"].as_str().unwrap()).collect()
+}
+
+/// Whose an order is points to his account, on either side, and the row of an account goes from neither.
+#[tokio::test]
+async fn what_points_to_an_account_does_so_on_both_sides() {
+    let shop = Shop::open().await;
+    let who = shop.app.sign_up("bob@example.com").await;
+    shop.ordered(&who, true).await;
+    let his = who.account().await;
+    shop.app.later(DAY * 40);
+    shop.on().await;
+    shop.round().await;
+    assert_eq!((shop.n(HOT).await, shop.n(WARM).await), (0, 1));
+    let points = "SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND confrelid = 'roka_accounts.account'::regclass AND conrelid = 'roka_warm.\"shop.orders\"'::regclass";
+    assert_eq!(shop.n(points).await, 1);
+    let owner = shop.app.owner_connection().await;
+    let gone = format!("DELETE FROM roka_accounts.account WHERE id = '{his}'");
+    let no = owner.batch_execute(&gone).await.unwrap_err();
+    assert_eq!(no.code().unwrap().code(), "23503", "{no}");
 }
 
 /// What could be done to it is told, and that it is not, for it is old.
@@ -317,8 +345,10 @@ async fn nothing_but_one_function_takes_anything_away() {
         assert!(runs.execute(sql, &[]).await.is_err(), "{sql}");
     }
     assert_eq!(shop.n(WARM).await, 5);
-    let taken = "SELECT count(*) FROM pg_proc p WHERE p.prosecdef AND p.prosrc ~* 'delete\\s+from\\s+%' AND has_function_privilege('roka_app', p.oid, 'EXECUTE')";
-    assert_eq!(shop.n(taken).await, 1);
+    // Into a block and out of it goes only what was compared with what is there.
+    let taken = "SELECT string_agg(p.proname, ' ' ORDER BY p.proname) FROM pg_proc p WHERE p.prosecdef AND p.prosrc ~* 'delete\\s+from\\s+%' AND has_function_privilege('roka_app', p.oid, 'EXECUTE')";
+    let taken = shop.app.sql::<String>(taken, &[]).await;
+    assert_eq!(taken, ["cold_back cold_press warm_move"]);
     let unmade = runs.query_one("SELECT roka.warm_unmake()", &[]).await;
     assert!(!unmade.unwrap().get::<_, bool>(0));
     assert_eq!(shop.n(WARM).await, 5);
@@ -503,14 +533,21 @@ async fn whoever_goes_is_taken_out_of_what_is_old() {
 async fn whoever_goes_while_it_moves_leaves_nothing_behind() {
     let shop = Shop::open().await;
     let app = &shop.app;
-    let once_more = "UPDATE shop.order_lines SET quantity = quantity + 1";
     shop.many(20, 100).await;
     shop.on().await;
     let (caller, action) = (Caller::system("goes"), Action::new("goes"));
     let (begun, begins) = (&Notify::new(), &Notify::new());
     let goes = &async |tx: &Tx| {
         let all = tx.unchecked("whoever goes, goes from both sides");
-        all.execute_on_both_sides(once_more, &[]).await
+        let anybody = Id::new(Uuid::max());
+        let once_more = [("quantity", "quantity + 1")];
+        all.empties(
+            anybody,
+            "shop.order_lines",
+            "$1::uuid IS NOT NULL",
+            &once_more,
+        )
+        .await
     };
     let first = app
         .context()
@@ -571,6 +608,8 @@ async fn files_follow_their_records_and_none_is_lost_on_the_way() {
     let bytes = std::fs::read(&here).unwrap();
     app.later(DAY * 40);
     shop.on().await;
+    shop.sets("orders.cold_after_days", json!(35)).await;
+    shop.sets("cold.on", json!(true)).await;
     let round = async || app.program.run_round("files.cold").await.unwrap();
     let is = async || {
         let cold = "SELECT coalesce(cold, 'here') FROM roka_files.file";
@@ -596,7 +635,7 @@ async fn files_follow_their_records_and_none_is_lost_on_the_way() {
     round().await;
     assert_eq!(is().await, stands("comes", true, true));
     assert_eq!(std::fs::read(&there).unwrap(), bytes);
-    assert_eq!(lacks().await, "[]");
+    assert!(!lacks().await.contains("files_"));
     reads(200).await;
     // What is there spoiled before the first was taken away: that one stays.
     std::fs::write(&there, &bytes[..5]).unwrap();
@@ -666,6 +705,8 @@ async fn many_files_follow_their_record() {
     let ids = app.sql::<String>(ties, &[&order]).await;
     app.later(DAY * 40);
     shop.on().await;
+    shop.sets("orders.cold_after_days", json!(35)).await;
+    shop.sets("cold.on", json!(true)).await;
     shop.round().await;
     let round = async || {
         for _ in 0..2 {

@@ -124,11 +124,6 @@ impl Partners {
     }
 
     pub(crate) fn of(partners: &[Partner], settings: &Settings) -> anyhow::Result<Self> {
-        let mut names = std::collections::BTreeSet::new();
-        for partner in partners {
-            let new = names.insert(partner.name);
-            anyhow::ensure!(new, "the partner {} is put in twice", partner.name);
-        }
         let made = |p: &Partner| Made {
             at: [("", p.address)]
                 .iter()

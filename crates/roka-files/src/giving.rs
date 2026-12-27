@@ -7,12 +7,16 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use roka_core::{Account, Context, Id, Reader, Record, Refusal, Resource, Result, Topic};
+use jiff::Timestamp;
+use roka_core::{Account, Context, Id, Reader, Record, Refusal, Resource, Result, Topic, refuse};
 use roka_web::{Path, Problem, Query, Visit};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::{Coming, File, Files, called, small};
+use crate::{
+    Coming, File, Files, called, small,
+    virus::{AsKept, Held, HeldAs, not_yet},
+};
 
 /// What a browser is given to show (`inline`); all else it is given to save (`attachment`), and never to guess at (`nosniff`, on
 /// every answer).
@@ -37,13 +41,16 @@ struct Found {
     kind: Option<String>,
     record_id: Option<Uuid>,
     is_cold: bool,
+    held: Option<HeldAs>,
+    held_by: Option<String>,
+    emptied_at: Option<Timestamp>,
 }
 
 /// The one who asks may have it: he sees the record the file belongs to, or, before it belongs to one, sent it himself. To all
 /// others it is not there.
-async fn found(db: &Reader, id: Id<File>) -> Result<Found> {
-    let sql = "SELECT name, type, size, width, height, small, sent_by, kind, record_id, coalesce(cold IN ('comes', 'there'), false) AS is_cold FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
-    let found: Found = db.one(sql, &[&id]).await?;
+async fn found(db: &Reader, id: Id<File>) -> Result<(Found, Option<Held>)> {
+    let sql = "SELECT name, type, size, width, height, small, sent_by, kind, record_id, coalesce(cold IN ('comes', 'there'), false) AS is_cold, held, held_by, emptied_at FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
+    let mut found: Found = db.one(sql, &[&id]).await?;
     let sees = match (&found.kind, found.record_id) {
         (Some(kind), Some(record)) => match db.context().kinds.get(kind) {
             Some(kind) if kind.for_guests || !db.caller().guest => {
@@ -53,17 +60,23 @@ async fn found(db: &Reader, id: Id<File>) -> Result<Found> {
         },
         _ => db.caller().account == Some(found.sent_by),
     };
-    if sees {
-        Ok(found)
-    } else {
-        Err(Refusal::not_found().into())
+    if !sees {
+        return Err(Refusal::not_found().into());
     }
+    let kept = AsKept {
+        is: found.held,
+        what: found.held_by.take(),
+        gone_at: found.emptied_at,
+    };
+    let held = db.shared::<Files>()?.held(db, kept).await?;
+    Ok((found, held))
 }
 
 /// The files of the records one sees.
 pub trait Kept {
     /// What is known of a file, by the rule it is downloaded by: `not_found` for who may not have it. Its bytes come by [`read`],
-    /// once this has been let go of: no connection to the database is held while the store is waited for.
+    /// once this has been let go of: no connection to the database is held while the store is waited for. One that did not pass
+    /// the check for viruses, or not yet, is given with why ([`File::held`]), and its bytes are not to be had.
     fn file(&self, id: Id<File>) -> impl Future<Output = Result<File>> + Send;
 
     /// The files each of these records has, the one sent first in front; none of a record the caller does not see.
@@ -75,7 +88,7 @@ pub trait Kept {
 
 impl Kept for Reader {
     async fn file(&self, id: Id<File>) -> Result<File> {
-        let found = found(self, id).await?;
+        let (found, held) = found(self, id).await?;
         Ok(File {
             id,
             name: found.name,
@@ -83,6 +96,7 @@ impl Kept for Reader {
             size: Some(found.size),
             width: found.width,
             height: found.height,
+            held,
         })
     }
 
@@ -92,9 +106,15 @@ impl Kept for Reader {
         }
         let ids = records.iter().map(|id| id.uuid()).collect();
         let seen = self.which_visible::<T>(ids).await?;
-        let sql = "SELECT record_id, id, name, type, size, width, height FROM roka_files.file WHERE kind = $1 AND record_id = ANY ($2) ORDER BY sent_at, id";
+        let sql = "SELECT record_id, id, name, type, size, width, height, held, held_by, emptied_at FROM roka_files.file WHERE kind = $1 AND record_id = ANY ($2) ORDER BY sent_at, id";
+        let files: Arc<Files> = self.shared()?;
         let mut all = BTreeMap::<_, Vec<_>>::new();
         for one in self.all::<Of>(sql, &[&T::NAME, &seen]).await? {
+            let kept = AsKept {
+                is: one.held,
+                what: one.held_by,
+                gone_at: one.emptied_at,
+            };
             let file = File {
                 id: one.id,
                 name: one.name,
@@ -102,6 +122,7 @@ impl Kept for Reader {
                 size: Some(one.size),
                 width: one.width,
                 height: one.height,
+                held: files.held(self, kept).await?,
             };
             all.entry(Id::new(one.record_id)).or_default().push(file);
         }
@@ -119,6 +140,9 @@ struct Of {
     size: i64,
     width: Option<i32>,
     height: Option<i32>,
+    held: Option<HeldAs>,
+    held_by: Option<String>,
+    emptied_at: Option<Timestamp>,
 }
 
 #[derive(Deserialize)]
@@ -161,8 +185,11 @@ pub(crate) async fn download(
 async fn give(visit: &Visit, id: Id<File>, which: Which, asked: &HeaderMap) -> Result<Given> {
     let said = |name| asked.get(name).and_then(|v: &HeaderValue| v.to_str().ok());
     let db = visit.reader().await?;
-    let found = found(&db, id).await?;
+    let (found, held) = found(&db, id).await?;
     drop(db); // the store may take its time
+    if let Some(held) = held {
+        return Err(held.refusal().into());
+    }
     let files: Arc<Files> = visit.context().shared()?;
     let size = found.size.unsigned_abs();
     let (name, kind, at, long, range) = match which.small {
@@ -261,17 +288,35 @@ impl Given {
 
 /// A file as it is kept, for what the system itself does with it (it goes on to another system, it is read by a task): what is
 /// known of it, and its bytes as they come. Nobody is asked who may see it; whoever gives them to a person asks for the record
-/// first. One that is not there, or not whole, is `not_found`.
+/// first. One that is not there, or not whole, is `not_found`. One that still waits to be checked for viruses puts the task off, which is
+/// no try; one that did not pass is `file_held`.
 pub async fn read(cx: &Context, id: Id<File>) -> Result<(File, Coming)> {
     let files: Arc<Files> = cx.shared()?;
     let caller = roka_core::Caller::system("files.read");
-    let known = cx
-        .transaction(&caller, &roka_core::Action::new("files.read"), |tx| async move {
-            let sql = "SELECT id, name, type, size, width, height, coalesce(cold IN ('comes', 'there'), false) AS is_cold FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
-            tx.maybe::<Known>(sql, &[&id]).await
+    let kept = files.clone();
+    let (known, held) = cx
+        .transaction(&caller, &roka_core::Action::new("files.read"), |tx| {
+            let files = kept.clone();
+            async move {
+                let sql = "SELECT id, name, type, size, width, height, coalesce(cold IN ('comes', 'there'), false) AS is_cold, held, held_by, emptied_at FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
+                let Some(mut known) = tx.maybe::<Known>(sql, &[&id]).await? else {
+                    return Err(Refusal::not_found().into());
+                };
+                let kept = AsKept {
+                    is: known.held,
+                    what: known.held_by.take(),
+                    gone_at: known.emptied_at,
+                };
+                let held = files.held(&tx, kept).await?;
+                Ok((known, held))
+            }
         })
-        .await?
-        .ok_or_else(Refusal::not_found)?;
+        .await?;
+    match held.map(|held| held.is) {
+        None => {}
+        Some(HeldAs::Checking) => return Err(not_yet()),
+        Some(HeldAs::Virus | HeldAs::NotChecked) => return Err(refuse("file_held")),
+    }
     let coming = files.coming(&id.to_string(), known.is_cold, None).await?;
     let known = File {
         id: known.id,
@@ -280,6 +325,7 @@ pub async fn read(cx: &Context, id: Id<File>) -> Result<(File, Coming)> {
         size: Some(known.size),
         width: known.width,
         height: known.height,
+        held: None,
     };
     Ok((known, coming))
 }
@@ -293,6 +339,9 @@ struct Known {
     width: Option<i32>,
     height: Option<i32>,
     is_cold: bool,
+    held: Option<HeldAs>,
+    held_by: Option<String>,
+    emptied_at: Option<Timestamp>,
 }
 
 /// What part of a file is asked for (`Range: bytes=…`).

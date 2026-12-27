@@ -59,7 +59,12 @@ impl Reader {
             }
         }
         if asked.is_empty() {
-            return self.rows(sql, with).await;
+            let kind = kinds.first().filter(|_| kinds.len() == 1);
+            let kind = kind.and_then(|name| self.context().kinds.get(name));
+            return match (kind, &ids) {
+                (Some(kind), Some(ids)) => self.rows_about(kind.table, ids, sql, with).await,
+                _ => self.rows(sql, with).await,
+            };
         }
         let ask = Ask {
             sql,

@@ -24,6 +24,7 @@ pub const MOST_ITEMS: Setting<i32> = Setting::new("orders.most_items", "Most ite
 | whether a day is worked; the nth working day after one | `db.is_working(day, place)`, `db.working_days_after(day, n, place)` |
 | how many days are worked from one to another, both counted | `db.calendar(place)` once, then `days(first, last)` |
 | the moment so much work was done since another | `db.working_hours_after(moment, SignedDuration::from_hours(4), place)`: nights, days off and pauses at noon do not count |
+| what day it is for whoever asks | `db.zone_here()`: that of the place he belongs to, else what his browser said, else `APP_TIME_ZONE` |
 | more than one thing, or many | `db.calendar(place)` once, then `works`, `after`, `days_after` (the same time so many working days on), `hours_after`, and back from a moment `before`, `days_before` (when to remind of what ends then), `hours_before`; `worked_between`, `is_open`, `there` (day and time by the clock there), `zone` |
 
 `place` is `Some(SITE.at(id))`, or `None` for what counts for all. The people who run the system set the week (`work_days.week`), the hours (`work_days.hours`) and

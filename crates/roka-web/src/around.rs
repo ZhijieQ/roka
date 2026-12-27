@@ -200,7 +200,16 @@ const OF_DATA: &str =
 /// A PDF is shown within one of our own pages: in it is nothing that could be pressed for somebody.
 const OF_PDFS: &str =
     "default-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
-pub(crate) const OF_PAGES: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const OF_PAGES: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+/// The policy of the pages, which may also send to these origins.
+pub(crate) fn of_pages(send_to: &[String]) -> Result<HeaderValue, header::InvalidHeaderValue> {
+    let own = "connect-src 'self'";
+    let all = send_to
+        .iter()
+        .fold(own.to_owned(), |all, one| all + " " + one);
+    HeaderValue::from_str(&OF_PAGES.replace(own, &all))
+}
 
 /// The headers of every answer. What a handler has set itself stays. That something is still what he has says nothing of what may be done
 /// with it: a browser would put that over what came with it, and refuse a page of ours the PDF it showed before.

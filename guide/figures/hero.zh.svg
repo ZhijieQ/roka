@@ -6,7 +6,7 @@
 <rect x="762" y="52" width="386" height="226" rx="18" fill="#0b1020" fill-opacity=".42" stroke="#fff" stroke-opacity=".25"/>
 <text x="792" y="112" font-size="50" font-weight="800" fill="#fff" fill-opacity="1" xml:space="preserve">61</text>
 <text x="792" y="140" font-size="18" font-weight="500" fill="#fff" fill-opacity="0.8" xml:space="preserve">行 Rust，你写的</text>
-<text x="792" y="212" font-size="50" font-weight="800" fill="#fff" fill-opacity="1" xml:space="preserve">140</text>
+<text x="792" y="212" font-size="50" font-weight="800" fill="#fff" fill-opacity="1" xml:space="preserve">100+</text>
 <text x="792" y="240" font-size="18" font-weight="500" fill="#fff" fill-opacity="0.8" xml:space="preserve">个接口</text>
 <text x="978" y="101" font-size="16.5" font-weight="550" fill="#fff" fill-opacity="0.95" xml:space="preserve">登录、通行密钥</text>
 <path transform="translate(950 86) scale(.75)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#a7f3d0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>

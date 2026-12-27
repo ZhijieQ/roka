@@ -152,6 +152,7 @@ impl Endpoint {
             options: Options {
                 live: true,
                 before_second_factor: self.options.before_second_factor,
+                as_himself: self.options.as_himself,
                 ..Options::default()
             },
             described: Described {

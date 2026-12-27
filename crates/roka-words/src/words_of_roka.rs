@@ -231,6 +231,34 @@ pub(crate) const ENGLISH: &[(&str, &str)] = &[
         "{by} sees the system as {as} does until {until}: {why}",
     ),
     (
+        "roka.old.pack_wrong",
+        "{n} packs of old data are missing in their cheaper place, or damaged. What is in them cannot be opened until a backup has put them right.",
+    ),
+    (
+        "roka.files.virus_found",
+        "{file} has a virus ({virus}). Nobody can open it.",
+    ),
+    (
+        "roka.files.virus_found_late",
+        "{file} has a virus ({virus}), and could be opened from {from} to {to}. Nobody can open it any more. Whoever opened it should have their computer checked.",
+    ),
+    (
+        "roka.files.scanner_wrong",
+        "Files are not checked for viruses: ClamAV does not answer. What is sent meanwhile waits, and cannot be opened.",
+    ),
+    (
+        "roka.files.scanner_no_signatures",
+        "Files are not checked for viruses: ClamAV has no virus signatures. What is sent meanwhile waits, and cannot be opened.",
+    ),
+    (
+        "roka.files.scanner_limits_not_said",
+        "Files are not checked for viruses: ClamAV does not say what it left out, for want of AlertExceedsMax yes in clamd.conf. What is sent meanwhile waits, and cannot be opened.",
+    ),
+    (
+        "roka.files.signatures_old",
+        "ClamAV has had no new virus signatures for {n} days: newer viruses are not found.",
+    ),
+    (
         "roka.hooks.stopped",
         "A webhook has failed for three days on end and is stopped. What changes meanwhile waits for it, and goes once it is on again.",
     ),
@@ -464,6 +492,34 @@ pub(crate) const CHINESE: &[(&str, &str)] = &[
     (
         "roka.accounts.looks",
         "{by} 正以 {as} 的身份看这个系统，到 {until} 为止。原因：{why}",
+    ),
+    (
+        "roka.old.pack_wrong",
+        "放在便宜那一处的旧数据，有 {n} 包少了或坏了。里面的暂时打不开，要从备份取回来。",
+    ),
+    (
+        "roka.files.virus_found",
+        "{file} 查出了病毒（{virus}），谁都打不开它。",
+    ),
+    (
+        "roka.files.virus_found_late",
+        "{file} 查出了病毒（{virus}）。{from} 到 {to} 之间它能打开，现在谁都打不开了。这段时间打开过它的，电脑要查一遍。",
+    ),
+    (
+        "roka.files.scanner_wrong",
+        "没法给文件查病毒：ClamAV 没有回答。这期间传来的先等着，查完才能打开。",
+    ),
+    (
+        "roka.files.scanner_no_signatures",
+        "没法给文件查病毒：ClamAV 没有病毒库。这期间传来的先等着，查完才能打开。",
+    ),
+    (
+        "roka.files.scanner_limits_not_said",
+        "没法给文件查病毒：ClamAV 没查完的不说，clamd.conf 里要写 AlertExceedsMax yes。这期间传来的先等着，查完才能打开。",
+    ),
+    (
+        "roka.files.signatures_old",
+        "ClamAV 的病毒库已经 {n} 天没更新，新出的病毒查不出来。",
     ),
     (
         "roka.hooks.stopped",

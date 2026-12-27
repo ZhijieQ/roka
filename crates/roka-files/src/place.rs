@@ -1,18 +1,22 @@
 //! Where the bytes are: a folder, or a bucket of a store that speaks as S3 does.
 
-use std::{os::unix::fs::MetadataExt, path::PathBuf, time::Duration};
+use std::{
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, anyhow, bail, ensure};
 use bytes::{Bytes, BytesMut};
 use roka_calls::{No, Side};
 type Result<T> = anyhow::Result<T>;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream::BoxStream};
 use reqwest::{Method, Response, StatusCode};
 use rusty_s3::{
-    S3Action,
+    Bucket, S3Action,
     actions::{
-        AbortMultipartUpload, CompleteMultipartUpload, CreateMultipartUpload, DeleteObject,
-        GetObject, ListObjectsV2, PutObject, UploadPart, list_objects_v2::ListObjectsV2Response,
+        CompleteMultipartUpload, DeleteObject, GetObject, ListObjectsV2, PutObject,
+        list_objects_v2::ListObjectsV2Response,
     },
 };
 use tokio::{
@@ -25,6 +29,7 @@ use url::Url;
 use crate::{
     address::{self, Address},
     answers,
+    parts::NoSuchUpload,
 };
 
 /// The bytes of a file as they come.
@@ -47,8 +52,16 @@ pub(crate) struct Lies {
 pub struct Store {
     pub(crate) of: Address,
     pub(crate) http: reqwest::Client,
+    pub(crate) browsers: Option<Browsers>,
     side: Side,
     by_itself: Side,
+}
+
+/// Where browsers reach the bucket.
+pub(crate) struct Browsers {
+    pub(crate) at: Bucket,
+    /// What a page has to be let connect to.
+    pub(crate) origin: String,
 }
 
 /// A file is sent on in parts of this size (the least a store takes is 5 MiB): no more of it is in memory at once.
@@ -57,7 +70,7 @@ pub(crate) const PART: usize = 8 << 20;
 /// fit in those of one size (80 GB) is a copy of a large database.
 const LARGER_AFTER: usize = 2000;
 /// What is not whole yet is in a folder of its own beside the others.
-const COMING: &str = ".coming";
+pub(crate) const COMING: &str = ".coming";
 /// Says what a store is to copy, instead of being sent it.
 const COPY_SOURCE: &str = "x-amz-copy-source";
 /// How long an address made for one call is good.
@@ -66,8 +79,9 @@ pub(crate) const GOOD: Duration = Duration::from_mins(5);
 const WITHIN: Duration = Duration::from_mins(1);
 /// How long a store may take to copy, or to put parts together: it does so by itself, some gigabytes at that.
 const BY_ITSELF: Duration = Duration::from_mins(10);
-/// The most a store takes in one go, by a sender or as a copy.
-pub(crate) const MOST_IN_ONE: usize = 5 << 30;
+/// What is not whole after so long comes no more. A file that is sent in parts has less time than that ([`crate::unfinished`]).
+const NEVER: Duration = Duration::from_hours(24);
+const NEVER_IN_PARTS: Duration = Duration::from_hours(5 * 24);
 
 impl Place {
     /// A folder, such as `/var/lib/app/files`, which has to be there; or a bucket, which has to be there too, by the address its store
@@ -103,6 +117,7 @@ impl Place {
         Ok(Self::Store(Box::new(Store {
             of,
             http,
+            browsers: None,
             side: Side::new("files", WITHIN),
             by_itself: Side::new("files", BY_ITSELF),
         })))
@@ -112,19 +127,14 @@ impl Place {
     pub async fn put(
         &self,
         name: &str,
-        mut sent: impl Stream<Item = Result<Bytes>> + Unpin,
+        sent: impl Stream<Item = Result<Bytes>> + Unpin,
     ) -> Result<()> {
         match self {
             Self::Folder(folder) => {
                 // Under a name of its own until it is whole; it goes if it never is.
                 let coming = folder.join(COMING);
                 fs::create_dir_all(&coming).await.context("files: write")?;
-                let part = tempfile::NamedTempFile::new_in(coming).context("files: write")?;
-                let mut to = fs::File::from_std(part.reopen().context("files: write")?);
-                while let Some(some) = sent.next().await {
-                    to.write_all(&some?).await.context("files: write")?;
-                }
-                to.sync_all().await.context("files: write")?;
+                let part = written(&coming, sent).await?;
                 part.persist(folder.join(name)).context("files: write")?;
                 let folder = fs::File::open(folder).await.context("files: write")?;
                 folder.sync_all().await.context("files: write")?;
@@ -185,19 +195,45 @@ impl Place {
         }
     }
 
-    /// An address the sender puts the bytes to himself, good for so long: of a bucket only.
-    pub fn put_by_sender(&self, name: &str, good: Duration) -> Option<Url> {
-        match self {
-            Self::Folder(_) => None,
-            Self::Store(store) => {
-                Some(PutObject::new(&store.of.at, Some(&store.of.keys), name).sign(good))
-            }
-        }
+    /// Where browsers reach the same bucket (`https://files.example.com/bucket`, with no key in it): they put the parts of large files
+    /// there themselves, past the program.
+    pub fn reached_by_browsers_at(&mut self, said: &str) -> anyhow::Result<()> {
+        let Self::Store(store) = self else {
+            bail!("files: browsers reach a bucket, and no folder");
+        };
+        let mut at = Url::parse(said).map_err(|_| {
+            anyhow!("files: not an address such as https://files.example.com/bucket")
+        })?;
+        ensure!(
+            at.username().is_empty() && at.password().is_none(),
+            "files: this address is given to browsers: it has no KEY and no SECRET"
+        );
+        let _ = (at.set_username("KEY"), at.set_password(Some("SECRET")));
+        let of = address::read(at.as_str()).context("files: written without KEY:SECRET@")?;
+        ensure!(
+            of.name == store.of.name,
+            "files: browsers are sent to the bucket {}, and the files are in {}",
+            of.name,
+            store.of.name
+        );
+        let (theirs, ours) = (of.at.region(), store.of.at.region());
+        ensure!(
+            theirs == ours,
+            "files: the region of the bucket is {ours}, and by this address {theirs}: write ?region={ours} behind it"
+        );
+        store.browsers = Some(Browsers {
+            origin: of.at.object_url("a").origin().ascii_serialization(),
+            at: of.at,
+        });
+        Ok(())
     }
 
-    /// Whether senders put to it themselves ([`Self::put_by_sender`]).
-    pub fn is_put_to(&self) -> bool {
-        matches!(self, Self::Store(_))
+    /// The origin browsers put parts to, where they do ([`Self::reached_by_browsers_at`]).
+    pub fn put_to_by_browsers(&self) -> Option<&str> {
+        match self {
+            Self::Folder(_) => None,
+            Self::Store(store) => Some(&store.browsers.as_ref()?.origin),
+        }
     }
 
     /// Whether the folder is there; of a bucket it shows only when something is asked of it.
@@ -222,6 +258,16 @@ impl Place {
             .into_iter()
             .find(|(n, _)| n == name)
             .map(|(_, size)| size))
+    }
+
+    /// Of one that could not be read: this place answers, and does not have it whole. A store that has it and did not give it is only
+    /// busy.
+    pub(crate) async fn has_lost(&self, name: &str) -> bool {
+        match (self, self.size(name).await) {
+            (Self::Folder(_), Ok(_)) => self.is_there(),
+            (Self::Store(_), Ok(there)) => there.is_none(),
+            (_, Err(_)) => false,
+        }
     }
 
     /// Removes it; one that is not there is removed.
@@ -325,8 +371,7 @@ impl Place {
         disk(self).is_some_and(|here| disk(other) == Some(here))
     }
 
-    /// Throws away what was coming more than a day ago and never came whole, as the program was ended in the middle. A store
-    /// does that by itself.
+    /// Throws away what was coming long ago and never came whole, as the program was ended in the middle. A store does that by itself.
     pub async fn sweep(&self) -> anyhow::Result<()> {
         let Self::Folder(folder) = self else {
             return Ok(());
@@ -336,13 +381,21 @@ impl Place {
             there => there.context("files: sweep")?,
         };
         while let Some(one) = there.next_entry().await.context("files: sweep")? {
-            let old = async {
-                let at = one.metadata().await?.modified()?;
-                std::io::Result::Ok(at.elapsed().is_ok_and(|age| age > Duration::from_hours(24)))
+            let Ok(about) = one.metadata().await else {
+                continue;
             };
-            if old.await.unwrap_or(false) {
-                fs::remove_file(one.path()).await.context("files: sweep")?;
+            let parts = about.is_dir();
+            let most = if parts { NEVER_IN_PARTS } else { NEVER };
+            let age = about.modified().ok().and_then(|at| at.elapsed().ok());
+            if age.is_none_or(|age| age <= most) {
+                continue;
             }
+            if parts {
+                fs::remove_dir_all(one.path()).await
+            } else {
+                fs::remove_file(one.path()).await
+            }
+            .context("files: sweep")?;
         }
         Ok(())
     }
@@ -431,19 +484,13 @@ impl Store {
             self.ask(Method::PUT, &at, Some(first), 3).await?;
             return Ok(());
         }
-        let at = CreateMultipartUpload::new(&self.of.at, Some(&self.of.keys), name).sign(GOOD);
-        let begun = self.ask(Method::POST, &at, None, 3).await?;
-        let begun = begun.text().await.context("files: begin")?;
-        let begun = CreateMultipartUpload::parse_response(&answers::as_amazon(&begun))
-            .context("files: begin")?;
-        let upload = begun.upload_id();
+        let upload = &self.begin(name).await?;
         let done = self.parts(name, upload, first, sent).await;
-        if done.is_err() {
-            let at = AbortMultipartUpload::new(&self.of.at, Some(&self.of.keys), name, upload);
-            // Where this fails too, the store lets go of it some time: it is set up so.
-            if let Err(error) = self.ask(Method::DELETE, &at.sign(GOOD), None, 3).await {
-                tracing::warn!(%error, "what came in parts and not whole is still in the store");
-            }
+        // Where this fails too, the store lets go of it some time: it is set up so.
+        if done.is_err()
+            && let Err(error) = self.give_up(name, upload).await
+        {
+            tracing::warn!(%error, "what came in parts and not whole is still in the store");
         }
         done
     }
@@ -481,16 +528,19 @@ impl Store {
         let mut tags = Vec::new();
         while !next.is_empty() {
             let n = u16::try_from(tags.len() + 1).context("files: too many parts")?;
-            let at = UploadPart::new(&self.of.at, Some(&self.of.keys), name, n, upload).sign(GOOD);
-            let put = self.ask(Method::PUT, &at, Some(next), 3).await?;
-            let tag = put.headers().get(reqwest::header::ETAG);
-            let tag = tag
-                .and_then(|t| t.to_str().ok())
-                .context("files: a part without a mark")?;
-            tags.push(tag.to_owned());
+            tags.push(self.put_part(name, upload, n, next).await?);
             next = part(&mut sent, self.part_after(tags.len())).await?;
         }
-        let tags = tags.iter().map(String::as_str);
+        self.together(name, upload, tags.iter().map(String::as_str))
+            .await
+    }
+
+    pub(crate) async fn together<'a>(
+        &'a self,
+        name: &'a str,
+        upload: &'a str,
+        tags: impl Iterator<Item = &'a str> + Clone,
+    ) -> Result<()> {
         let whole =
             CompleteMultipartUpload::new(&self.of.at, Some(&self.of.keys), name, upload, tags);
         let (at, body) = (whole.sign(GOOD), whole.body());
@@ -579,7 +629,15 @@ impl Store {
         let again =
             |failed: &roka_calls::Failed<String>| !matches!(failed, roka_calls::Failed::Refused(_));
         let got = side.retry(None, tries, again, made).await;
-        got.map_err(|failed| anyhow!("files: {how} in the store: {failed}"))
+        got.map_err(|failed| {
+            let told = format!("files: {how} in the store: {failed}");
+            if let roka_calls::Failed::Refused(said) = failed
+                && said.contains("NoSuchUpload")
+            {
+                return anyhow::Error::new(NoSuchUpload).context(told);
+            }
+            anyhow!(told)
+        })
     }
 }
 
@@ -590,8 +648,22 @@ fn coming(got: Response) -> Coming {
         .boxed()
 }
 
+/// Writes what comes to the disk, beside the others and under a name of its own; it goes if it never comes to its end.
+pub(crate) async fn written(
+    beside: &Path,
+    mut sent: impl Stream<Item = Result<Bytes>> + Unpin,
+) -> Result<tempfile::NamedTempFile> {
+    let one = tempfile::NamedTempFile::new_in(beside).context("files: write")?;
+    let mut to = fs::File::from_std(one.reopen().context("files: write")?);
+    while let Some(some) = sent.next().await {
+        to.write_all(&some?).await.context("files: write")?;
+    }
+    to.sync_all().await.context("files: write")?;
+    Ok(one)
+}
+
 /// As much as makes a part, less only at the end.
-async fn part(
+pub(crate) async fn part(
     sent: &mut (impl Stream<Item = Result<Bytes>> + Unpin),
     size: usize,
 ) -> Result<Bytes> {

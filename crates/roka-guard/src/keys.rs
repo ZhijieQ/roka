@@ -198,6 +198,10 @@ impl Keys {
             .first()
             .map_or_else(Vec::new, |one| head(&one.name))
     }
+    /// The name of the key that sealed something; none where it is not sealed.
+    pub fn sealed_by(sealed: &[u8]) -> Option<&str> {
+        parted(sealed).map(|(name, _)| name)
+    }
     /// Whether there is a key of this name.
     pub fn has(&self, name: &str) -> bool {
         self.all.iter().any(|one| one.name == name)

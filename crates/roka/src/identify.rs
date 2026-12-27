@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use roka_accounts::{Accounts, digest};
-use roka_core::{Caller, Context, Origin, Result, Way};
+use roka_accounts::{Accounts, Session, digest};
+use roka_core::{Caller, Context, Held, Origin, Refusal, Result, Way};
 use roka_database::Batch;
 use roka_permissions::Permissions;
 use roka_web::{Identify, Proof};
@@ -20,23 +20,39 @@ impl Identify for Identifier {
         proof: Proof<'a>,
         origin: Origin,
         seen: bool,
+        himself: bool,
     ) -> BoxFuture<'a, Result<Caller>> {
         Box::pin(async move {
             let (secret, bearer) = match proof {
                 Proof::Cookie(secret) => (secret, false),
                 Proof::Bearer(secret) => (secret, true),
             };
+            // Nobody sits in the seat of another in the real system, whatever a session says.
+            let himself = himself || !cx.system.is_develop();
+            let shown = (secret, bearer);
             let mut former = false;
-            let mut row = self.row(cx, (secret, bearer), former).await?;
+            let mut row = self.row(cx, shown, (former, himself)).await?;
             if row.is_none() {
                 former = true;
-                row = self.row(cx, (secret, bearer), former).await?;
+                row = self.row(cx, shown, (former, himself)).await?;
             }
-            let session = self.accounts.found(row.as_ref())?;
-            let Some(row) = row else {
-                return Err(roka_core::Refusal::not_signed_in().into());
-            };
-            let mut held = self.permissions.held_in(&cx.write, &row, 12).await?;
+            let (mut session, mut held) = self.read(cx, row).await?;
+            if session.seat.is_some() {
+                // Whether he may is asked of him, and not of whom he sits as: he is himself again at once where he may not any more.
+                let own = if himself {
+                    None
+                } else {
+                    let row = self.row(cx, shown, (former, true)).await?;
+                    Some(self.read(cx, row).await?)
+                };
+                let his = own.as_ref().map_or(&held, |(_, held)| held);
+                if !cx.system.is_develop() || !his.reach(crate::seats::TRY_OUT.name).everything {
+                    if let Some(own) = own {
+                        (session, held) = own;
+                    }
+                    session.seat = None;
+                }
+            }
             // Whatever stands there for him, a guest holds nothing.
             if session.guest {
                 held = roka_core::Held::default();
@@ -49,7 +65,8 @@ impl Identify for Identifier {
             }
             let (is_key, program) = (session.key.is_some(), session.program);
             let assistant = session.tools.is_some();
-            // What is done for him in turn is not done for another as well: of three nobody could say who let it be done.
+            // What is done for him in turn is not done for another as well: of three nobody could say who let it be done, and no
+            // more than two are written down.
             if program || is_key || assistant || session.looker.is_some() {
                 held = held.by_himself();
             }
@@ -70,29 +87,39 @@ impl Identify for Identifier {
                 cause: String::new(),
                 second_factor_missing: session.wants_second,
                 acting: session.looker,
+                seat: session.seat,
                 language: session.language,
                 tools: session.tools,
                 former,
                 shut: false,
                 guest: session.guest,
-                switched: session.switched,
             })
         })
     }
 }
 
 impl Identifier {
+    async fn read(
+        &self,
+        cx: &Context,
+        row: Option<tokio_postgres::Row>,
+    ) -> Result<(Session, Held)> {
+        let session = self.accounts.found(row.as_ref())?;
+        let row = row.ok_or_else(Refusal::not_signed_in)?;
+        let held = self.permissions.held_in(&cx.write, &row, 12).await?;
+        Ok((session, held))
+    }
+
     /// Who he is and what he holds, in one statement: the session is looked up once.
     async fn row(
         &self,
         cx: &Context,
         shown: (&str, bool),
-        former: bool,
+        how: (bool, bool),
     ) -> Result<Option<tokio_postgres::Row>> {
         let mut batch = Batch::default();
         let holds = Permissions::columns("s.account_id", "$3");
-        self.accounts
-            .ask(&mut batch, shown, former, cx.now(), &holds);
+        self.accounts.ask(&mut batch, shown, how, cx.now(), &holds);
         // Not a copy that follows the database: a session that was just begun is not there yet.
         let db = cx.write.get().await?;
         let got = batch.alone(&db).await?.into_iter().next();

@@ -29,6 +29,8 @@ pub struct Brought {
     pub places: Vec<(Place, Option<roka_core::Tree>)>,
     /// SQL that gives the zone of the place an account belongs to.
     pub zone_by: Option<&'static str>,
+    /// What those who are made up are called, and where they belong.
+    pub seats_by: Option<&'static str>,
     /// For a kind of place, SQL that gives the zone of one of it.
     pub place_zones: Vec<(Place, &'static str)>,
     pub tasks: Vec<fn(&mut Queue) -> Result<(), String>>,
@@ -49,6 +51,11 @@ pub struct Brought {
     pub settings: Vec<&'static dyn roka_core::AnySetting>,
     /// Of what kinds what is old is put aside.
     pub warm: Vec<roka_core::GoesWarm>,
+    /// Of which of them what was put aside is pressed, and what of it may be.
+    pub cold: Vec<roka_core::GoesCold>,
+    pub pressed: Vec<roka_core::MayBePressed>,
+    /// The tables that stay when a system for trying is reset.
+    pub keeps: Vec<&'static str>,
     /// What lets somebody change them; none: `settings.manage`.
     pub settings_by: Option<Permission>,
     /// Those that are read for everything at once, though a place could have its own.
@@ -84,6 +91,8 @@ pub struct Plain {
     pub scoped: bool,
     /// Also for guests.
     pub for_guests: bool,
+    /// By who one is himself, also while he sits in the seat of another ([`crate::Route::as_himself`]).
+    pub as_himself: bool,
 }
 
 /// A type of files, and how one is told to be of it: by what it is, never by its name.
@@ -235,6 +244,7 @@ impl Module {
             challenge: None,
             scoped: false,
             for_guests: false,
+            as_himself: false,
         });
         self
     }
@@ -249,6 +259,21 @@ impl Module {
             challenge: None,
             scoped: false,
             for_guests: true,
+            as_himself: false,
+        });
+        self
+    }
+
+    /// The same, asked by who one is himself also while he sits in the seat of another ([`crate::Route::as_himself`]).
+    #[must_use]
+    pub fn axum_as_himself(mut self, access: impl Into<Access>, router: Router) -> Self {
+        self.0.routers.push(Plain {
+            access: access.into(),
+            router,
+            challenge: None,
+            scoped: false,
+            for_guests: false,
+            as_himself: true,
         });
         self
     }
@@ -264,6 +289,7 @@ impl Module {
             challenge: None,
             scoped: true,
             for_guests: false,
+            as_himself: false,
         });
         self
     }
@@ -283,6 +309,7 @@ impl Module {
             challenge: Some(challenge),
             scoped: false,
             for_guests: false,
+            as_himself: false,
         });
         self
     }
@@ -469,6 +496,15 @@ impl Module {
         self
     }
 
+    /// What those are called in whose seats one may sit in a system for trying, and where they belong. `sql` gives for the accounts `$1`
+    /// their `account_id`, `name` and `place`, which may be null (`SELECT p.id AS account_id, p.name, u.name AS place FROM
+    /// person p LEFT JOIN unit u ON u.id = p.unit_id WHERE p.id = ANY ($1)`). Whoever is not among them goes by what he signs in with.
+    #[must_use]
+    pub fn seats_by(mut self, sql: &'static str) -> Self {
+        self.0.seats_by = Some(sql);
+        self
+    }
+
     /// By which clock the working hours and days of the places of a kind go (`db.calendar(SITE.at(id))`): `sql` gives the name of the
     /// zone of the place `$1`, and nothing for one that has none, which goes by the nearest it is within that has, else by the
     /// deployment's (`SELECT time_zone FROM site WHERE id = $1`).
@@ -570,6 +606,39 @@ impl Module {
     #[must_use]
     pub fn warm(mut self, it: roka_core::GoesWarm) -> Self {
         self.0.warm.push(it);
+        self
+    }
+    /// What was put aside of a kind may be pressed, once it is older still: found, seen and read as ever, in a fraction of the room.
+    /// `usual` is the date by which its records are mostly looked for: those near each other lie together. What of it is pressed is said
+    /// table by table ([`Module::may_be_pressed`]); where its own is not, the record stays as it is, and only what is said goes. Whether
+    /// it is done at all whoever looks after the system says (`cold.on`).
+    #[must_use]
+    pub fn goes_cold<T: Resource, V: roka_core::Field>(
+        self,
+        usual: roka_core::Column<T, V>,
+        days: &'static roka_core::Setting<Option<i64>>,
+    ) -> Self {
+        self.cold(roka_core::GoesCold::of(usual, days))
+    }
+    /// The same of a table that is no record's.
+    #[must_use]
+    pub fn cold(mut self, it: roka_core::GoesCold) -> Self {
+        self.0.cold.push(it);
+        self
+    }
+    /// These tables, or sequences, are not emptied when a system for trying is reset (`APP_SYSTEM=develop`), and whoever sits there in the
+    /// seat of somebody who is made up does not change them: what says who is there and how the system is set, not what was done in it.
+    /// All others of the module are. What stays points to nothing that goes; else the program does not start there.
+    #[must_use]
+    pub fn keeps(mut self, tables: &[&'static str]) -> Self {
+        self.0.keeps.extend_from_slice(tables);
+        self
+    }
+    /// The rows of this table may be pressed with the record they are of. `why` says why nobody counts by what is old in it: a sum, a
+    /// report, whether there ever was one. A statement of one's own over it does not find what was pressed.
+    #[must_use]
+    pub fn may_be_pressed(mut self, table: &'static str, why: &'static str) -> Self {
+        self.0.pressed.push(roka_core::MayBePressed { table, why });
         self
     }
 

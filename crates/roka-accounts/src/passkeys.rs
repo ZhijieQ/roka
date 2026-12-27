@@ -460,7 +460,6 @@ pub(crate) async fn sign_in_finish(visit: Visit, Json(input): Json<Answered>) ->
 /// Asks his passkeys to show anew that it is he: those he has, whether or not his device can tell which they are.
 pub(crate) async fn confirm_begin(visit: Visit) -> Result<Json<Asked>> {
     let accounts: Arc<Accounts> = visit.context().shared()?;
-    visit.caller().is_here_himself()?;
     let me = visit.caller().account()?;
     let keys = keys_of(&visit.reader().await?, me).await?;
     check(!keys.is_empty(), "no_passkey")?;
@@ -478,7 +477,6 @@ pub(crate) async fn confirm_finish(visit: Visit, Json(input): Json<Answered>) ->
     let accounts: Arc<Accounts> = visit.context().shared()?;
     let site = site(&accounts)?;
     let caller = visit.caller();
-    caller.is_here_himself()?;
     let me = caller.account()?;
     let session = caller.session.as_deref();
     let session = session.ok_or_else(Refusal::not_signed_in)?;

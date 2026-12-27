@@ -201,7 +201,9 @@ fn refunding() -> Operation<Order> {
 - Two of them that one person does not both do with the same record are said by `Resource::apart` ([two steps by two people](rights.md#two-steps-by-two-people)).
 - `Resource::operations` names them all, and a lock for one it does not name is an error while the system is made; `db.open(id)` gives an `Opened<Order>`: beside the fields of the record
   `"can": [{"name": "cancel"}, {"name": "refund", "code": "order_not_paid"}]`. With a code, and its `values`, it cannot be done yet; what is not named is not for him; `without` names fields that are not.
-  An act answers with `tx.open(id)`: that has `by` as well ([by which grant](rights.md#by-which-grant-and-on-which-day)).
+  An act answers with `tx.open(id)`: that has `by` as well ([by which grant](rights.md#by-which-grant-and-on-which-day)). What may be out of his sight by then: `tx.open_maybe(id)`.
+- Each of them has an address, else a page would show a button that leads nowhere: in development the log says so and what to write, `check` refuses it, and in production the program does not start. It is the one of `operation(…)`, any whose last part is its name, or a route that says
+  `.does(refunding())`; where only code does it, or a router of your own, the operation says `.unaddressed()`.
 
 ## Lists
 

@@ -34,11 +34,8 @@ holds `accounts.manage` gives him (`POST /api/accounts {"kind": "guest", "userna
 - Files: he opens what he sent himself, and what is attached to a record of a kind that says `const FOR_GUESTS: bool = true` and that he sees.
 - No second factor is asked of him where the system asks one of all; one he set up himself is.
 
-Who has an account of his own later ties the two: signed in as the person, by showing what the guest signs in by (`POST /api/me/pair`). From then on he goes on as the
-guest and back without signing in anew (`POST /api/me/pair/switch {"to": "guest"}`), always in the session of the person. A session that began as the guest never
-becomes the person's: he signs in as any person does, second factor and all (`sign_in_as_him`). Shut one, and the other goes on; the one who manages accounts takes them
-apart by `DELETE /api/accounts/{id}/pair`. While he goes on as the guest `db.account()?` is the guest and `db.caller().switched` is set: nothing that wants
-`.confirmed()` is done then (`switched`).
+Somebody who tries a system for trying needs no such account: he is a person there, may be handed a password as well, and sits in the seats of those who are made up
+([a system for trying](develop.md)).
 
 ## Other ways in
 
@@ -48,6 +45,18 @@ apart by `DELETE /api/accounts/{id}/pair`. While he goes on as the guest `db.acc
 - Links by something else than mail: `App::deliver(Arc::new(…))`; the link of a `Message` is a `Secret`: hand it to a task as it is, and open it with
   `cx.reveal(&link)?` where it goes out.
 - Codes to telephones: a `Channel` that `texts()` ([traces](traces.md)); `roka::accounts::number_of_account(cx, account)` gives a number to a channel.
+
+## What pages remember for him
+
+How it all looks to somebody, which of two views he has a list in: small things of his pages that are to be there at any computer.
+
+- `GET /api/me/kept` gives all of it, `{"of": "…", "values": {"dress": {"style": "ink"}, "ways/orders": "table"}}`. The names and what is in
+  them are the pages' own; Roka looks at neither.
+- `PUT /api/me/kept {"of": "…", "values": {"ways/orders": null}}` with those that are another now; `null` takes one away, what is not named stays. `of` is what the answer said: a
+  409 `kept_of_another` where somebody else has signed in there since.
+- It is his own where he looks as another too, or sits in the seat of one, and can be changed then. It stays when a system for trying is emptied.
+- A name has up to 100 bytes, one of them 16 KB, an account 200 of them and 256 KB; beyond that a 422 `kept_too_large`, and nothing of what was sent is kept.
+- Nobody else sees it, it is in no list and not in the audit: what others work with is a record.
 
 ## Keys of it that others have
 

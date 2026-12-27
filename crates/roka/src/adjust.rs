@@ -7,8 +7,8 @@ use std::{
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, AnySetting, Choice, Fault, Id, Permission, Reader, Record, Refusal, Result,
-    SETTINGS_CHANGED, Schema, Topic, Tx, Usual, Values, refuse,
+    Account, AnySetting, Choice, Cut, Fault, Id, PartAsked, Permission, Reader, Record, Refusal,
+    Result, RowsOf, SETTINGS_CHANGED, Schema, Topic, Tx, Usual, Values, refuse,
 };
 use roka_web::{Json, Module, Path, Query, SIGNED_IN, delete, get, put};
 use serde::{Deserialize, Serialize};
@@ -206,28 +206,11 @@ struct Changed {
     became: Value,
 }
 
-#[derive(Serialize, Schema)]
-#[schema(name = "SettingChanges")]
-struct ChangesPage {
-    data: Vec<Changed>,
-    /// The `after` of the next page; left out at the end.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next: Option<Uuid>,
-}
-
-#[derive(Deserialize, Schema)]
-struct After {
-    /// The `next` of the page before.
-    after: Option<Uuid>,
-}
-
-const PAGE: usize = 100;
-
 async fn changes(
     db: Reader,
     Path(name): Path<String>,
-    Query(After { after }): Query<After>,
-) -> Result<Json<ChangesPage>> {
+    Query(part): Query<PartAsked>,
+) -> Result<Json<Cut<Changed>>> {
     let by = known(&db, &name)?.by;
     db.require_anywhere(by)?;
     let reached = Reached::of(&db, by).await?;
@@ -236,34 +219,29 @@ async fn changes(
         .iter()
         .flat_map(|(kind, ids)| ids.iter().map(move |id| (kind.as_str(), *id)))
         .unzip();
-    let sql = format!(
-        "SELECT * FROM (SELECT h.id, h.at, h.account_id, h.acting_id, h.way, h.detail #>> '{{setting,place_kind}}' AS place_kind, (h.detail #>> '{{setting,place_id}}')::uuid AS place_id,
-           h.detail #> '{{setting,was}}' AS was, h.detail #> '{{setting,became}}' AS became
-         FROM roka.audit h WHERE h.action = ANY ($1) AND h.outcome = 'done' AND h.detail #>> '{{setting,name}}' = $2 AND ($3::uuid IS NULL OR h.id < $3)) h
-         WHERE $4 OR place_id IS NULL OR (place_kind, place_id) IN (SELECT * FROM unnest($5::text[], $6::uuid[])) ORDER BY id DESC LIMIT {}",
-        PAGE + 1
-    );
     let actions = [
         "settings.put_settings_name",
         "settings.delete_settings_name",
     ];
-    let mut data: Vec<Changed> = db
-        .all(
-            &sql,
-            &[
-                &actions.as_slice(),
-                &name,
-                &after,
-                &reached.everything,
-                &kinds,
-                &ids,
-            ],
-        )
-        .await?;
-    let more = data.len() > PAGE;
-    data.truncate(PAGE);
-    let next = data.last().filter(|_| more).map(|one| one.id);
-    Ok(Json(ChangesPage { data, next }))
+    let rows = RowsOf {
+        list: &format!("changes of {name}"),
+        kind: "audit",
+        of: None,
+        sql: "SELECT * FROM (SELECT h.id, h.at, h.account_id, h.acting_id, h.way, h.detail #>> '{setting,place_kind}' AS place_kind, (h.detail #>> '{setting,place_id}')::uuid AS place_id,
+           h.detail #> '{setting,was}' AS was, h.detail #> '{setting,became}' AS became
+         FROM roka.audit h WHERE h.action = ANY ($1) AND h.outcome = 'done' AND h.detail #>> '{setting,name}' = $2) h
+         WHERE $3 OR place_id IS NULL OR (place_kind, place_id) IN (SELECT * FROM unnest($4::text[], $5::uuid[]))",
+        with: &[
+            &actions.as_slice(),
+            &name,
+            &reached.everything,
+            &kinds,
+            &ids,
+        ],
+    };
+    db.part_of(rows, &part, |one: &Changed| one.id)
+        .await
+        .map(Json)
 }
 
 #[derive(Deserialize, Schema)]

@@ -87,7 +87,7 @@ impl Resource for Gift {
 fn getting() -> Operation<Gift> {
     let another_s = may(PASS).and(not(owned()));
     let his = along_only(Gift::wish_id, another_s).and(may_anywhere(OPEN));
-    Operation::new("get", his)
+    Operation::new("get", his).unaddressed()
 }
 
 async fn pass(tx: Tx, Path(id): Path<Id<Wish>>) -> Result<()> {

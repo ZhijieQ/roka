@@ -75,14 +75,18 @@ impl Resource for Goods {
     }
 }
 fn selling() -> Operation<Goods> {
-    Operation::new("sell", may(KEEP)).when(Goods::state.is(State::Open), "not_open")
+    Operation::new("sell", may(KEEP))
+        .when(Goods::state.is(State::Open), "not_open")
+        .unaddressed()
 }
 fn buying() -> Operation<Goods> {
-    Operation::new("buy", may(BUY))
+    Operation::new("buy", may(BUY)).unaddressed()
 }
 fn parting() -> Operation<Goods> {
     let whole = not(having(Lot::maker.is("sold")));
-    Operation::new("part", may(KEEP)).when(whole, "sold_already")
+    Operation::new("part", may(KEEP))
+        .when(whole, "sold_already")
+        .unaddressed()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Schema, Record)]

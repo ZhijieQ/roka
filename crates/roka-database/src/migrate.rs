@@ -3,6 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::future::BoxFuture;
 use tokio_postgres::{GenericClient, error::SqlState};
 
 use crate::{Doing, Error, Result, open};
@@ -24,6 +25,18 @@ pub struct Set {
 /// The first line of a file whose statements cannot run in a transaction (an index made CONCURRENTLY). It has one
 /// statement and is written so that it can be run again: breaking off in it leaves no record that it ran.
 const ALONE: &str = "-- no transaction";
+
+/// Looks at what the files do while they run.
+pub trait Watches: Sync {
+    /// Before the first of those that have not run.
+    fn before<'a>(&'a self, db: &'a tokio_postgres::Client) -> BoxFuture<'a, Result<()>>;
+    /// Behind each that runs in a transaction, in the same: with an error nothing of the file is done.
+    fn ran<'a>(
+        &'a self,
+        db: &'a tokio_postgres::Transaction<'a>,
+        sql: &'a str,
+    ) -> BoxFuture<'a, Result<()>>;
+}
 
 /// The oldest PostgreSQL the statements of Roka are written for.
 const OLDEST: i32 = 16;
@@ -57,7 +70,16 @@ pub const KEPT: &str = "SET client_min_messages = warning;
 /// Runs what has not run yet, each file in a transaction with the record that it ran. Two programs doing so at once take
 /// turns. While the program goes on beside it, a file that finds a table in use lets go of all it holds and is run again. `runs` are the logins of the running program: they may read how far the migrations are.
 pub async fn migrate(url: &str, sets: &[Set], runs: &[&str]) -> Result<()> {
-    all_through(url, sets, runs, None).await
+    all_through(url, sets, runs, None, None).await
+}
+/// The same, and somebody looks at what each file does before it is committed.
+pub async fn migrate_watched(
+    url: &str,
+    sets: &[Set],
+    runs: &[&str],
+    watches: &dyn Watches,
+) -> Result<()> {
+    all_through(url, sets, runs, None, Some(watches)).await
 }
 
 /// Runs them all on an empty database, and says which of them would hold up whoever works with a table that is there already and
@@ -82,7 +104,7 @@ pub async fn what_blocks(url: &str, sets: &[Set], released: &[&str]) -> Result<V
         released: known,
         found: Vec::new(),
     };
-    all_through(url, sets, &[], Some(&mut watch)).await?;
+    all_through(url, sets, &[], Some(&mut watch), None).await?;
     Ok(watch.found)
 }
 
@@ -97,6 +119,7 @@ async fn all_through(
     sets: &[Set],
     runs: &[&str],
     mut watch: Option<&mut Watch<'_>>,
+    watches: Option<&dyn Watches>,
 ) -> Result<()> {
     let mut db = open::single(url).await?;
     new_enough(&db).await?;
@@ -116,7 +139,11 @@ async fn all_through(
         tokio::time::sleep(TURNS).await;
     }
     db.batch_execute(KEPT).await.doing(doing)?;
-    for (set, file) in pending(&db, sets).await? {
+    let pending = pending(&db, sets).await?;
+    if let Some(watches) = watches.filter(|_| !pending.is_empty()) {
+        watches.before(&db).await?;
+    }
+    for (set, file) in pending {
         let what = || format!("migrate {}/{}", set.name, file.name);
         if file.sql.lines().next().map(str::trim_end) == Some(ALONE) {
             without_broken(&db, file).await.doing(what)?;
@@ -135,10 +162,7 @@ async fn all_through(
                 _ => None,
             };
             let begun = Instant::now();
-            while !ran_through(&mut db, set, file, found.as_deref_mut())
-                .await
-                .doing(what)?
-            {
+            while !ran_through(&mut db, set, file, found.as_deref_mut(), watches).await? {
                 if begun.elapsed() > GIVEN_UP {
                     return Err(Error::Wrong(format!(
                         "migrate {}/{}: a table it changes was in use all the time; nothing of the file is done, run it again",
@@ -195,27 +219,41 @@ async fn ran_through(
     set: &Set,
     file: &File,
     found: Option<&mut Vec<String>>,
-) -> std::result::Result<bool, tokio_postgres::Error> {
-    let tx = db.transaction().await?;
+    watches: Option<&dyn Watches>,
+) -> Result<bool> {
+    let doing = || format!("migrate {}/{}", set.name, file.name);
+    let tx = db.transaction().await.doing(doing)?;
     let ran = async {
-        tx.batch_execute(WAITS).await?;
+        tx.batch_execute(WAITS).await.doing(doing)?;
         if let Some(found) = found {
-            let before = tables(&tx).await?;
-            tx.batch_execute(file.sql).await?;
-            let after = tables(&tx).await?;
+            let before = tables(&tx).await.doing(doing)?;
+            tx.batch_execute(file.sql).await.doing(doing)?;
+            let after = tables(&tx).await.doing(doing)?;
             let told = blocked(&before, &after, file.sql);
             found.extend(told.map(|why| format!("{}/{}: {why}", set.name, file.name)));
         } else {
-            tx.batch_execute(file.sql).await?;
+            tx.batch_execute(file.sql).await.doing(doing)?;
         }
-        record(&tx, set, file).await
+        if let Some(watches) = watches {
+            watches.ran(&tx, file.sql).await.map_err(|error| {
+                if let Error::Wrong(why) = error {
+                    return Error::Wrong(format!("{}: {why}", doing()));
+                }
+                error
+            })?;
+        }
+        record(&tx, set, file).await.doing(doing).map(drop)
     };
     match ran.await {
-        Ok(_) => tx.commit().await.map(|()| true),
-        Err(e) if e.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
-            tx.rollback().await.map(|()| false)
+        Ok(()) => tx.commit().await.doing(doing).map(|()| true),
+        Err(error)
+            if error
+                .db()
+                .is_some_and(|db| *db.code() == SqlState::LOCK_NOT_AVAILABLE) =>
+        {
+            tx.rollback().await.doing(doing).map(|()| false)
         }
-        Err(e) => Err(e),
+        Err(error) => Err(error),
     }
 }
 

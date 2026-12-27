@@ -31,7 +31,7 @@ impl Tx {
             .extend(new.map(|one| Comes { to: record, ..one }));
     }
 
-    pub(super) async fn have_moved(&self, moves: Moves) -> Result<()> {
+    pub(crate) async fn have_moved(&self, moves: Moves) -> Result<()> {
         if moves.comes.is_empty() && moves.goes.is_empty() {
             return Ok(());
         }

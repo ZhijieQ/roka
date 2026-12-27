@@ -7,24 +7,32 @@ extern crate roka_core as roka;
 mod address;
 mod answers;
 pub mod beside;
+mod clamd;
 mod cleaning;
 pub mod cold;
 mod giving;
+mod held;
 mod kind;
 mod made;
 pub mod moving;
+pub mod packs;
+mod parts;
 mod photo;
 mod place;
 mod room;
 mod scaling;
 mod sending;
 mod trying;
+mod unfinished;
+mod virus;
 
 pub use giving::{Kept, read};
+pub use held::prove_clamav;
 pub use kind::{DOCM, DOCX, PPTM, PPTX, XLSM, XLSX, macros, office};
-pub use made::{keep, pages, whole};
+pub use made::{fetched, keep, pages, whole};
 pub use photo::Photos;
 pub use place::{Coming, Place};
+pub use virus::{Held, HeldAs, LOOK_AFTER};
 
 use std::{
     sync::{Arc, atomic::AtomicBool},
@@ -32,17 +40,19 @@ use std::{
 };
 
 use axum::{Json, Router, routing};
+use clamd::Clamd;
 use kind::{Kinds, Seen};
 use roka_core::{Id, Moves, Reader, Record, Refusal, Resource, Result, Round, Schema, Tx, refuse};
 pub use roka_web::{FileType, Told};
-use roka_web::{Module, PUBLIC, SIGNED_IN, delete, get, post};
+use roka_web::{Module, PUBLIC, SIGNED_IN, delete, get, post, put};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
+use virus::has_virus;
 
 /// What is known of one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Schema, Record)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Schema)]
 #[schema(name = "KeptFile")]
 pub struct File {
     pub id: Id<File>,
@@ -52,7 +62,13 @@ pub struct File {
     /// Of a picture, in pixels.
     pub width: Option<i32>,
     pub height: Option<i32>,
+    /// Why nobody has its content, or not yet; left out where whoever sees it has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<Held>,
 }
+
+/// How soon to come again where the place files are kept in did not answer.
+const TRY_AGAIN: Duration = Duration::from_secs(5);
 
 /// Where files are kept, and what is taken.
 pub struct Files {
@@ -60,21 +76,22 @@ pub struct Files {
     cold: Option<Place>,
     was: Option<Place>,
     cold_was: Option<Place>,
+    clamd: Option<Clamd>,
     /// What is said of where files are was held against where they are, since the program began.
     compared: AtomicBool,
-    /// The most bytes one may have that is sent through the program.
+    /// The most bytes one may have; what is larger than [`Files::in_one`] comes in parts.
     pub largest: usize,
-    /// The most one may have that its sender puts straight into the bucket.
-    pub largest_direct: usize,
+    /// The most one may have that is sent in one go, and any picture.
+    pub largest_in_one: usize,
     /// The types that are taken: all a system has a use for, of those a file is told to be ([`Files::told`]). Those of its modules
     /// (`Module::files`) are among them. What one record takes less of, its handler says ([`Attach`]).
     pub types: Vec<&'static str>,
     kinds: Kinds,
     /// How pictures are kept; none: as they are sent, with all they say of where they were taken, and without a small one.
     pub photos: Option<Photos>,
-    /// The most bytes one person may have here that no record has yet; those he put straight into the bucket himself count apart.
+    /// The most bytes one person may have here that no record has yet, and what a guest may.
     pub loose: usize,
-    pub loose_direct: usize,
+    pub loose_of_guests: usize,
     /// Pictures are worked on two at once, and all of them share so many megabytes.
     at_once: Semaphore,
     memory: Semaphore,
@@ -89,14 +106,15 @@ impl Files {
             cold: None,
             was: None,
             cold_was: None,
+            clamd: None,
             compared: AtomicBool::new(false),
-            largest: 15 << 20,
-            largest_direct: 1 << 30,
+            largest: 1 << 30,
+            largest_in_one: 15 << 20,
             types: vec!["image/jpeg", "image/png", "image/webp", "application/pdf"],
             kinds: Kinds::new(),
             photos: Some(Photos::default()),
-            loose: 200 << 20,
-            loose_direct: 5 << 30,
+            loose: 5 << 30,
+            loose_of_guests: 200 << 20,
             at_once: Semaphore::new(2),
             memory: Semaphore::new(photo::MEMORY as usize),
             room: room::Room::default(),
@@ -104,6 +122,25 @@ impl Files {
     }
     pub fn place(&self) -> &Place {
         &self.place
+    }
+    /// Where browsers reach the bucket, to put the parts of large files there themselves (APP_FILES_BROWSER).
+    pub fn set_browser(&mut self, at: &str) -> anyhow::Result<()> {
+        self.place.reached_by_browsers_at(at)
+    }
+    /// The most one may have that is sent in one go, and any picture.
+    pub fn in_one(&self) -> usize {
+        self.largest_in_one.min(self.largest)
+    }
+    /// How large one may be, by its type.
+    pub fn most(&self) -> roka_core::LargestFile {
+        let pictures = self
+            .types
+            .iter()
+            .filter(|kind| self.photos.is_some() && photo::format(kind).is_some());
+        roka_core::LargestFile {
+            any: self.largest,
+            less: pictures.map(|kind| (*kind, self.in_one())).collect(),
+        }
     }
     /// Takes these too: a module knows them.
     pub fn add(&mut self, types: &[FileType]) {
@@ -114,14 +151,21 @@ impl Files {
     pub fn told(&self) -> Vec<&'static str> {
         self.kinds.names()
     }
-    /// What is wrong with the types to be taken: one that no file is ever told to be would never be taken, and one that a page would
+    /// What is wrong with what is to be taken: a size that does not fit in the parts a store takes, or in what one may have here; a type that no file is ever told to be would never be taken, and one that a page would
     /// run is not to be, for a file is given on the system's own address.
     pub fn unfit(&self) -> Option<String> {
-        if self.place.is_put_to() && self.largest_direct > place::MOST_IN_ONE {
-            let most = place::MOST_IN_ONE;
+        let most = parts::MOST * place::PART as u64;
+        if self.largest as u64 > most {
             return Some(format!(
-                "files.largest_direct is {}: a bucket takes no more than {most} bytes in one go",
-                self.largest_direct
+                "files.largest (APP_FILES_LARGEST) is {}: no file comes in more than {} parts, {most} bytes",
+                self.largest,
+                parts::MOST
+            ));
+        }
+        if self.loose < self.largest {
+            return Some(format!(
+                "files.loose (APP_FILES_LOOSE) is {} and files.largest (APP_FILES_LARGEST) {}: nobody could send one so large",
+                self.loose, self.largest
             ));
         }
         let told = self.told();
@@ -164,14 +208,17 @@ impl Files {
     }
 }
 
-/// The routes: sending one (`POST /api/files?name=…`, the bytes as the body), and having it (`GET /api/files/{id}`, `?small` for the
-/// small one of a picture).
-pub fn module() -> Module {
+/// The routes: sending one (`POST /api/files?name=…`, the bytes as the body; a large one in parts from `POST /api/files/unfinished` on),
+/// and having it (`GET /api/files/{id}`, `?small` for the
+/// small one of a picture). Those for whoever looks after what did not pass the check for viruses are there where nothing is checked
+/// too (`scans`: [`Files::scans`]): what was found before stays.
+pub fn module(scans: bool) -> Module {
     let download = Router::new().route("/api/files/{id}", routing::get(giving::download));
-    Module::new("files")
+    let module = Module::new("files")
         .routes([
             post("/api/files", SIGNED_IN, sending::upload)
                 .refuses(&[
+                    "file_has_virus",
                     "file_not_kept",
                     "file_too_large",
                     "file_type_not_allowed",
@@ -186,36 +233,65 @@ pub fn module() -> Module {
                 // Of a guest it is his alone until a record that is for guests has it: he attaches it nowhere else.
                 .for_guests(),
             get("/api/files/types", SIGNED_IN, types).for_guests(),
-            post("/api/files/direct", SIGNED_IN, sending::direct)
+            get("/api/files/unfinished", SIGNED_IN, unfinished::unfinished)
+                .refuses(&["file_not_kept"]),
+            post("/api/files/unfinished", SIGNED_IN, unfinished::begin)
                 .refuses(&[
-                    "direct_upload_unavailable",
+                    "file_not_kept",
                     "file_too_large",
-                    "file_type_not_allowed",
                     "too_many_loose",
                     "too_many_unsent",
                 ])
-                .repeatable(
-                    "another address for another file, and what is not attached goes within a day",
-                ),
-            post("/api/files/{id}/sent", SIGNED_IN, sending::sent)
+                .repeatable("the same mark and size go on with the same file"),
+            put("/api/files/{id}/parts/{number}", SIGNED_IN, unfinished::part)
                 .refuses(&[
                     "file_being_looked_at",
                     "file_not_kept",
-                    "file_not_sent",
-                    "file_too_large",
                     "file_type_not_allowed",
-                    "picture_unreadable",
+                    "part_unknown",
+                    "too_many_at_once",
                     "upload_broken",
                 ])
+                .repeatable("a part sent twice is kept once"),
+            post("/api/files/{id}/addresses", SIGNED_IN, unfinished::addresses)
+                .refuses(&["file_being_looked_at", "file_not_kept", "part_unknown"])
+                .repeatable("only addresses are given out"),
+            post("/api/files/{id}/sent", SIGNED_IN, unfinished::sent)
+                .refuses(&[
+                    "file_being_looked_at",
+                    "file_has_virus",
+                    "file_not_kept",
+                    "file_too_large",
+                    "file_type_not_allowed",
+                    "parts_missing",
+                    "picture_unreadable",
+                ])
                 .repeatable("what is looked at once is not looked at again"),
+            get("/api/files/{id}/known", SIGNED_IN, held::known)
+                .live()
+                .for_guests(),
             delete("/api/files/{id}", SIGNED_IN, sending::let_go).for_guests(),
+            get("/api/files/held", LOOK_AFTER, held::list).live(),
+            get("/api/files/checking", LOOK_AFTER, held::stands).live(),
+            post("/api/files/held/give", LOOK_AFTER, held::give)
+                .named("give")
+                .confirmed()
+                .refuses(held::REFUSED),
+            post("/api/files/held/take-away", LOOK_AFTER, held::take_away)
+                .named("take_away")
+                .confirmed()
+                .refuses(held::REFUSED)
+                .repeatable("what is gone already is refused, and nothing else goes"),
+            post("/api/files/held/check-again", LOOK_AFTER, held::check_again)
+                .named("check_again")
+                .refuses(held::REFUSED_AGAIN),
         ])
         .axum_for_guests(PUBLIC, download)
         .describes(
             "GET /api/files/{id}",
             serde_json::json!({
                 "operationId": "files.download",
-                "description": "The bytes of a file, for whoever sees the record it belongs to: with its name in Content-Disposition. A part of it is had by Range.",
+                "description": "The bytes of a file, for whoever sees the record it belongs to: with its name in Content-Disposition. A part of it is had by Range. 409 where it did not pass the check for viruses (file_has_virus, file_not_checked), or not yet (file_not_checked_yet).",
                 "x-for-guests": true,
                 "parameters": [
                     {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
@@ -232,6 +308,21 @@ pub fn module() -> Module {
             "files.clean",
             cleaning::clean_up,
         ))
+        .setting(&virus::GIVE_UNCHECKED)
+        .setting(&virus::VIRUS_KEPT)
+        .setting(&virus::SIGNATURES_OLD)
+        .settings_by(LOOK_AFTER)
+        .notices(&[virus::FOUND, virus::WRONG])
+        .task::<virus::Check>()
+        .check("files", async |cx| held::told(&cx).await);
+    if !scans {
+        return module;
+    }
+    module.round(Round::every(
+        Duration::from_mins(1),
+        "files.checks",
+        virus::checks,
+    ))
 }
 
 /// The types that are taken: a page says them before one is chosen, and not only once it was the wrong one.
@@ -258,15 +349,10 @@ fn small(id: Uuid) -> String {
     format!("{id}.small")
 }
 
-/// Where one puts a file himself, before it is looked at.
-fn coming(id: Uuid) -> String {
-    format!("direct-{id}")
-}
-
 /// Ties files to a record and takes them off it, in the transaction that has the record: where it may have several. One that a
 /// field of the record names comes and goes with the field, and needs neither.
 pub trait Attach {
-    /// Only what he sent himself, that is whole and nothing has yet, and of the types the operation says that the record was locked for
+    /// Only what he sent himself, that is whole and nothing has yet, that has no virus as far as is known, and of the types the operation says that the record was locked for
     /// ([`roka_core::Operation::takes_files`]). The history of the record tells of it.
     fn attach<T: Resource>(
         &self,
@@ -305,6 +391,9 @@ impl Attach for Tx {
         let found = tie(self, T::NAME, &all).await?;
         if found.len() != files.len() {
             return Err(refuse("file_unknown"));
+        }
+        if let Some(one) = found.iter().find(|f| f.has_virus) {
+            return Err(has_virus(one.held_by.clone().unwrap_or_default()));
         }
         if let Some(allowed) = types
             && found.iter().any(|f| !allowed.contains(&f.r#type.as_str()))
@@ -356,6 +445,9 @@ struct Typed {
     r#type: String,
     /// The record did not have it before.
     comes: bool,
+    /// It comes, and has a virus.
+    has_virus: bool,
+    held_by: Option<String>,
 }
 impl Typed {
     fn told(&self) -> Value {
@@ -367,14 +459,16 @@ impl Typed {
 /// already. Of those that are nobody's, whoever sent one ties it; the system (a task that made it) only what it kept itself, never
 /// what somebody sent.
 async fn tie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<Vec<Typed>> {
-    let by = if tx.caller().is_system() {
+    let by: Option<Vec<_>> = if tx.caller().is_system() {
         None
     } else {
-        Some(tx.account()?)
+        // What he says as himself while he sits in the seat of another has a picture that was sent from there.
+        let sent = [Some(tx.account()?), tx.caller().seat];
+        Some(sent.into_iter().flatten().collect())
     };
     let (records, files): (Vec<Uuid>, Vec<Uuid>) = all.iter().copied().unzip();
     tx.all(
-        "UPDATE roka_files.file f SET kind = $3, record_id = t.record FROM unnest($4::uuid[], $1::uuid[]) AS t (record, file) WHERE f.id = t.file AND ((f.kind, f.record_id) = ($3, t.record) OR (f.record_id IS NULL AND (($2::uuid IS NULL AND f.kept) OR f.sent_by = $2))) AND f.size IS NOT NULL AND NOT f.goes RETURNING t.record AS of, f.id, f.name, f.type, old.record_id IS NULL AS comes",
+        "UPDATE roka_files.file f SET kind = $3, record_id = t.record FROM unnest($4::uuid[], $1::uuid[]) AS t (record, file) WHERE f.id = t.file AND ((f.kind, f.record_id) = ($3, t.record) OR (f.record_id IS NULL AND (f.emptied_at IS NULL OR f.held = 'virus') AND (($2::uuid[] IS NULL AND f.kept) OR f.sent_by = ANY ($2)))) AND f.size IS NOT NULL AND NOT f.goes RETURNING t.record AS of, f.id, f.name, f.type, old.record_id IS NULL AS comes, old.record_id IS NULL AND f.held IS NOT DISTINCT FROM 'virus' AS has_virus, f.held_by",
         &[&files, &by, &kind, &records],
     )
     .await
@@ -384,7 +478,7 @@ async fn tie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<Vec<Typed>> {
 async fn untie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<Vec<Typed>> {
     let (records, files): (Vec<Uuid>, Vec<Uuid>) = all.iter().copied().unzip();
     tx.all(
-        "UPDATE roka_files.file f SET kind = NULL, record_id = NULL, sent_at = $4 FROM unnest($3::uuid[], $1::uuid[]) AS t (record, file) WHERE f.id = t.file AND (f.kind, f.record_id) = ($2, t.record) RETURNING t.record AS of, f.id, f.name, f.type, false AS comes",
+        "UPDATE roka_files.file f SET kind = NULL, record_id = NULL, sent_at = $4 FROM unnest($3::uuid[], $1::uuid[]) AS t (record, file) WHERE f.id = t.file AND (f.kind, f.record_id) = ($2, t.record) RETURNING t.record AS of, f.id, f.name, f.type, false AS comes, false AS has_virus, f.held_by",
         &[&files, &kind, &records, &tx.now()],
     )
     .await
@@ -415,6 +509,10 @@ async fn have_moved(tx: &Tx, moves: Moves) -> Result<()> {
         else {
             return Err(Refusal::new(422, "file_unknown").at_field(one.field).into());
         };
+        if file.has_virus {
+            let no = Refusal::new(422, "file_has_virus");
+            return Err(no.at_field(one.field).into());
+        }
         if one
             .types
             .is_some_and(|all| !all.contains(&file.r#type.as_str()))
@@ -457,15 +555,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_bucket_takes_no_more_than_it_can_in_one_go() {
-        let mut files = Files::open("http://key:secret@127.0.0.1:9/files").unwrap();
-        assert_eq!(files.unfit(), None);
-        files.largest_direct = place::MOST_IN_ONE + 1;
-        assert!(files.unfit().is_some());
-        // Nobody puts anything straight into a folder.
+    fn what_could_never_be_sent_is_not_to_be_taken() {
         let mut files = Files::open(".").unwrap();
-        files.largest_direct = place::MOST_IN_ONE + 1;
         assert_eq!(files.unfit(), None);
+        files.loose = files.largest - 1;
+        assert!(files.unfit().unwrap().contains("APP_FILES_LOOSE"));
+        files.loose = usize::MAX;
+        files.largest = 100 << 30;
+        assert!(files.unfit().unwrap().contains("APP_FILES_LARGEST"));
+    }
+
+    #[test]
+    fn browsers_are_sent_to_the_same_bucket_and_told_no_key() {
+        let open = || Files::open("https://key:secret@s3.inner.example/files?region=eu").unwrap();
+        let mut files = open();
+        assert_eq!(files.place().put_to_by_browsers(), None);
+        files
+            .set_browser("https://files.example.com:8443/files?region=eu")
+            .unwrap();
+        assert_eq!(
+            files.place().put_to_by_browsers(),
+            Some("https://files.example.com:8443")
+        );
+        files
+            .set_browser("https://files.example.com?bucket=files&region=eu")
+            .unwrap();
+        for (at, wrong) in [
+            ("https://a:b@files.example.com/files?region=eu", "no KEY"),
+            ("https://files.example.com/others?region=eu", "others"),
+            ("https://files.example.com/files", "?region=eu"),
+            ("files.example.com/files", "not an address"),
+        ] {
+            let no = format!("{:#}", open().set_browser(at).unwrap_err());
+            assert!(no.contains(wrong), "{no}");
+        }
+        assert!(
+            Files::open(".")
+                .unwrap()
+                .set_browser("https://files.example.com/files")
+                .is_err()
+        );
     }
 
     #[test]

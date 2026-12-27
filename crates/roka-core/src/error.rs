@@ -397,6 +397,7 @@ impl Error {
             // Two that may not be beside each other (a room twice at the same time): `EXCLUDE USING gist (…)`.
             "23P01" => Some(Refusal::conflict("already_exists")),
             "23503" => Some(Refusal::new(422, "reference_unknown")),
+            crate::SEATED => Some(crate::caller::seated()),
             "22021" | "22P05" => Some(Refusal::new(422, "input_invalid")),
             _ => None,
         }

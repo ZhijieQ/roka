@@ -402,6 +402,37 @@ async fn a_round_is_done_by_one_instance() {
     assert_eq!(seen.rounds.load(SeqCst), 2);
 }
 
+/// What a system has done by the clock may last: what Roka does so goes on beside it.
+#[tokio::test]
+async fn the_rounds_of_a_system_do_not_keep_rokas_waiting() {
+    let begun = Arc::new(Semaphore::new(0));
+    let lasts = ["a.1", "a.2", "a.3", "a.4"].map(|name| {
+        let begun = begun.clone();
+        Round::every(Duration::from_hours(3), name, move |_| {
+            let begun = begun.clone();
+            async move {
+                begun.add_permits(1);
+                std::future::pending::<Result<()>>().await
+            }
+        })
+    });
+    let module = lasts.into_iter().fold(Module::new("a"), Module::round);
+    let app = App::new("queue", "0.1.0").module(module);
+    let set = [("APP_LISTEN", "127.0.0.1:0"), ("APP_DOES", "rounds")];
+    let app = TestApp::start(app, &set).await;
+    let others = async {
+        begun.acquire_many(4).await.unwrap().forget();
+        let went = "SELECT count(*) FROM roka.round WHERE went IS NOT NULL";
+        while app.sql::<i64>(went, &[]).await == [0] {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        ended = app.program.serve(std::future::pending()) => ended.unwrap(),
+        () = soon("Roka's own", others) => {}
+    }
+}
+
 /// Looking again and again leaves nothing behind where there is nothing to do.
 #[tokio::test]
 async fn what_changes_nothing_is_not_in_the_audit() {

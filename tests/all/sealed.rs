@@ -74,6 +74,14 @@ fn app() -> App {
         )
 }
 
+/// Nothing in a block is found by its mark, so it does not go into one.
+#[tokio::test]
+#[should_panic(expected = "is looked for by its sealed passport")]
+async fn what_is_found_by_a_mark_is_not_pressed() {
+    let pressed = Module::new("pressed").may_be_pressed("through.person", "nobody counts them");
+    TestApp::start(app().module(pressed), &[]).await;
+}
+
 #[tokio::test]
 async fn what_is_sealed_with_a_mark_is_found_by_all_of_it_and_is_there_once() {
     let old = format!("old:{}", "cd".repeat(32));

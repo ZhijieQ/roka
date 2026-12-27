@@ -228,9 +228,7 @@ impl Context {
         tx.finds_as_they_are(as_they_are);
         let mut result = safely(async {
             let answer = work(tx.clone()).await?;
-            if let Some(open) = tx.left_open() {
-                return Err(anyhow!(open).into());
-            }
+            tx.left_nothing_open()?;
             tx.go_on().await?;
             Ok(answer)
         })
@@ -250,8 +248,10 @@ impl Context {
         if result.is_ok() {
             if tx.is_broken() {
                 result = Err(anyhow!("a statement went wrong and nothing was made of it").into());
-            } else if let Some(mistake) = tx.mistake().or_else(|| tx.left_open()) {
+            } else if let Some(mistake) = tx.mistake() {
                 result = Err(anyhow!(mistake).into());
+            } else if let Err(mistake) = tx.left_nothing_open() {
+                result = Err(mistake);
             } else if let Some(mistake) = tx.never_asked_its_form() {
                 result = Err(anyhow!(mistake).into());
             } else if let Err(error) = tx.check_weighed() {

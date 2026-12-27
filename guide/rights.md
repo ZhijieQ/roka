@@ -22,6 +22,7 @@ pub const MANAGER: Role = Role::new("store_manager", "Store manager", &[REFUND])
 | for what hangs on no data | `tx.require_anywhere(MANAGE)` |
 | who may do this to a record, to tell them | `roka::permissions::who_may(db, id, refunding())`: by an operation, all of which has to hold, or a rule |
 | who holds a permission or a role in a place, or over everything, where there is no record | `roka::permissions::who_holds(db, REFUND, STORE.at(store))`, `who_holds(db, &MANAGER, Scope::Everything)` |
+| which of these others may do it to a record, within a transaction that changed it | `tx.lets_each(&rule, id, &callers)`, in their order; the callers as in the next row |
 | what others hold | `callers(db, &accounts).await?` of the `Arc<Permissions>` that `db.shared()?` gives: a `Caller` each, `.reach(REFUND)`, `.held.has(MANAGER.name)` |
 | whether nobody is there who may do it | `nobody_holds(REFUND, [])` in a rule (below) |
 
@@ -123,11 +124,12 @@ whichever came first (403 `done_by_the_same`); an opened record shows it with th
 - Of records that were there before this was said nobody knows who did what, and they are not held back. A migration says it, from their own fields or from the audit:
 
   ```sql
-  INSERT INTO roka.step (kind, record_id, step, account_id, at)
-  SELECT 'order', id, 'made', made_by, made_at FROM shop.orders WHERE made_by IS NOT NULL ON CONFLICT DO NOTHING;
+  SELECT roka.step_was_done('order', id, 'made', made_by, made_at) FROM shop.orders;
+  SELECT roka.steps_from_audit('order', 'orders.order.pay', 'payment');   -- the last time each was done, by whom, and whom he stood in for
   ```
 
-  Where nobody knows when, `at` is left out: it holds him back all the same, and `done` does not tell of it.
+  Where nobody knows when, the moment is left out: it holds him back all the same, and `done` does not tell of it.
+  An operation that gets another name takes along who did it: `SELECT roka.rename_step('order', 'pay', 'payment');`, or nobody is held back by what he did under the old one.
 
 - That a record is about him, whoever wrote it, is another thing, and stays in the rule: `may(APPROVE).and(not(owned()))`.
 

@@ -27,6 +27,7 @@ pub(crate) struct Gathered {
     pub meetings: roka_core::Meetings,
     /// SQL that gives the zone of the place an account belongs to.
     pub zone_by: Option<&'static str>,
+    pub seats_by: Option<&'static str>,
     pub clocks: roka_core::Clocks,
     pub queue: Queue,
     pub deadlines: Deadlines,
@@ -156,6 +157,16 @@ impl Gathered {
                 ));
             }
         }
+        for one in all.kinds.cold() {
+            let its = |s: &&Registered| s.setting.name() == one.days.name;
+            if !all.settings.iter().any(|s| its(&s)) {
+                wrong.push(format!(
+                    "{} is pressed by the setting {}, which no module has: Module::setting",
+                    one.kind, one.days.name
+                ));
+            }
+        }
+        wrong.extend(all.kinds.wrong_cold());
         for field in all.kinds.no_files() {
             wrong.push(format!(
                 "{field}: `types` and `elsewhere` are said of the id of a file, which this is not"
@@ -353,10 +364,27 @@ impl Gathered {
             }
             self.kinds.add_warm(one);
         }
+        for one in module.cold.drain(..) {
+            if !one.days.for_all {
+                wrong.push(format!(
+                    "the setting {} says when records are pressed, everywhere the same: .for_all()",
+                    one.days.name
+                ));
+            }
+            self.kinds.add_cold(one);
+        }
+        for one in module.pressed.drain(..) {
+            self.kinds.add_pressed(one);
+        }
         if let Some(sql) = module.zone_by
             && self.zone_by.replace(sql).is_some()
         {
             wrong.push("two modules say by which clock people are told moments".to_owned());
+        }
+        if let Some(sql) = module.seats_by
+            && self.seats_by.replace(sql).is_some()
+        {
+            wrong.push("two modules say what those are called who are made up".to_owned());
         }
         for (place, sql) in module.place_zones.drain(..) {
             if self.clocks.0.insert(place.name, sql).is_some() {

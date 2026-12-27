@@ -171,6 +171,14 @@ pub(crate) enum Sight {
 }
 
 impl Reader {
+    /// Has those a rule holds for stand among the others where they lie in blocks, as far as what stays of them tells it.
+    pub(crate) async fn undo_those<T: Resource>(&self, which: &Which<T>) -> Result<bool> {
+        match &which.by {
+            By::Those(rule) => self.undo_by(rule).await,
+            By::One(_) | By::These(_) => Ok(false),
+        }
+    }
+
     /// The condition for the records something is about, to stand behind WHERE. Whoever watches hears of them.
     pub(crate) fn meant<T: Resource>(
         &self,

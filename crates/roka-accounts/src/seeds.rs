@@ -1,29 +1,43 @@
-//! The people a seed makes and does things as: only where the program itself fills a new database in development.
+//! The people a system for trying is filled with: made up, and nobody signs in as one of them. Whoever may sits in his seat.
 
-use roka_core::{Account, Action, Caller, Context, Id, Result};
+use roka_core::{Account, Context, Id, Result, ResultExt, Tx};
 
-use crate::{links::set_password, password, sessions};
+use crate::{normal, sessions};
 
-/// What their sessions are known by, to be taken away again.
+/// What the sessions of a seed are known by, to be taken away again.
 const AGENT: &str = "seed";
 
-/// Lets somebody a seed made sign in with this password, his address counting as shown to be his.
+/// Somebody who is made up, under this number: where he is there already, he is again as at the beginning.
 #[doc(hidden)]
-pub async fn seeded(cx: &Context, account: Id<Account>, with: &str) -> Result<()> {
-    let hash = password::cost(None).hash(with.to_owned()).await?;
-    let (caller, action) = (
-        Caller::system("command seed"),
-        Action::new("accounts.seeded"),
-    );
-    cx.transaction(&caller, &action, |tx| {
-        let hash = hash.clone();
-        async move {
-            let sql = "UPDATE roka_accounts.login SET verified_at = $2 WHERE account_id = $1 AND verified_at IS NULL";
-            tx.execute(sql, &[&account, &tx.now()]).await?;
-            set_password(&tx, account, &hash, None).await
-        }
-    })
-    .await
+pub async fn make_up(tx: &Tx, account: Id<Account>, username: &str) -> Result<()> {
+    let sql = "INSERT INTO roka_accounts.account (id, kind, state, made_up, created_at) VALUES ($1, 'person', 'active', true, $2) ON CONFLICT (id) DO UPDATE SET state = 'active', language = NULL, time_zone = NULL WHERE account.made_up";
+    if tx.execute(sql, &[&account, &tx.now()]).await? == 0 {
+        return Err(
+            anyhow::anyhow!("{username}: an account of somebody real has his number").into(),
+        );
+    }
+    for sql in [
+        "DELETE FROM roka_accounts.login WHERE account_id = $1",
+        "UPDATE roka_accounts.shut SET ended_at = now() WHERE account_id = $1 AND ended_at IS NULL",
+    ] {
+        tx.execute(sql, &[&account]).await?;
+    }
+    let sql =
+        "INSERT INTO roka_accounts.login (value, kind, account_id) VALUES ($1, 'username', $2)";
+    tx.execute(sql, &[&normal(username), &account])
+        .await
+        .if_exists("login_taken")
+        .map_err(|error| error.doing(|| format!("the account of {username}")))?;
+    Ok(())
+}
+
+/// Somebody a seed had made by the interface is one who is made up from now on.
+#[doc(hidden)]
+pub async fn is_made_up(cx: &Context, account: Id<Account>) -> Result<()> {
+    let db = cx.write.get().await?;
+    let sql = "WITH gone AS (DELETE FROM roka_accounts.link WHERE account_id = $1) UPDATE roka_accounts.account SET made_up = true, password = NULL WHERE id = $1";
+    db.execute(sql, &[&account]).await?;
+    Ok(())
 }
 
 /// A session of his that began just now, the clock standing where it does; the one he had goes.

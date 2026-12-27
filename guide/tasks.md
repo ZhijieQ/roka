@@ -103,7 +103,8 @@ The module says `.deadline::<Unpaid>()`. In a transaction that has the record lo
   given. Nobody is kept from those: until the task has come to it, mostly within a second, whoever has one sees it as it was. Where they can be said before, say them by `OVER`.
 - Where it comes to nothing it is tried again after ten seconds, a minute and five; meanwhile whoever comes is refused with 409 `due_first`. Refused, or given up, it waits for a person like any
   task, and keeps nobody from the record any more.
-- One that the program has no more does nothing and keeps nobody out. `check`, and the log at the start, say how many are left; a migration deletes them, or gives them their new name.
+- One that the program has no more does nothing and keeps nobody out. `check`, and the log at the start, say how many are left; a migration deletes them, or gives them their new name:
+  `SELECT roka_tasks.drop_deadline('shop.unpaid');`, `SELECT roka_tasks.rename_deadline('shop.unpaid', 'shop.to_be_paid');`.
 
 ## By the clock
 
@@ -113,6 +114,10 @@ The module says `.deadline::<Unpaid>()`. In a transaction that has the record lo
 | `.round(Round::at(When::Daily(time), "name", work))` | by the calendar; also `When::WorkingDays`, `When::Weekly`, `When::Monthly` |
 | `.round(Round::at(…).each_missed(31))` | each of its times by itself and in order, also up to 31 that were missed: what belongs to its day. One that goes wrong is tried until it goes well, or somebody passes over it (`POST /api/rounds/{name}/skip`); without it, the last of those missed makes up for all |
 | `.goes_warm(Order::placed_at, &WARM_AFTER, \|\| rule)` | has what is old put aside ([what is old](warm.md)) |
+| `.goes_cold(Order::placed_at, &COLD_AFTER)` | has what is older still pressed ([cold](cold.md)) |
+
+An instance does four of a system's at once, and beside them two of Roka's own, which none of these keeps waiting. What takes more than a minute is told in the log: it belongs into a task that the
+round puts in (`tx.enqueue`).
 
 `work` takes a `Due` and is done as the system, by one instance. What it changes and looks at goes by its name, which it does not say again;
 A daily one counts from when the system first has it: what was before that is no time it missed.

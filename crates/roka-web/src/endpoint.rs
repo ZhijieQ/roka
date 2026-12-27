@@ -293,6 +293,7 @@ impl Endpoint {
             reads: self.reads(),
             before_second_factor: self.options.before_second_factor,
             while_looking: self.options.while_looking,
+            as_himself: self.options.as_himself,
             for_guests: self.options.for_guests,
             confirmed: self.options.confirmed,
             assistants: tool,

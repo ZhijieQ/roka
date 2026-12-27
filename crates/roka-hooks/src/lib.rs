@@ -22,7 +22,7 @@ pub fn signature(secrets: &[&str], id: &str, at: i64, body: &[u8]) -> String {
 
 use std::{sync::Arc, time::Duration};
 
-use roka_core::{GoesWarm, OLD_DATA, Passes, Permission, Round, Setting, Tx, Vouched};
+use roka_core::{GoesCold, GoesWarm, OLD_DATA, Passes, Permission, Round, Setting, Tx, Vouched};
 use roka_web::{Module, PUBLIC, SIGNED_IN, delete, get, post, put};
 
 /// To say which other systems are told of changes, and as whom what others send here is done.
@@ -35,6 +35,17 @@ pub const MANAGE: Permission = Permission::new(
 pub const WARM_AFTER: Setting<Option<i64>> = Setting::new(
     "hooks.warm_after_days",
     "Days until what went between this system and others is put aside",
+    || None,
+)
+.least(1)
+.most(36_500)
+.for_all()
+.in_group(OLD_DATA);
+
+/// After how many days what was put aside of it is pressed; none: it stays as it is.
+pub const COLD_AFTER: Setting<Option<i64>> = Setting::new(
+    "hooks.cold_after_days",
+    "Days until what went between this system and others is pressed",
     || None,
 )
 .least(1)
@@ -98,6 +109,17 @@ pub fn module() -> Module {
             &WARM_AFTER,
             "roka_hooks.received.state IN ('done', 'dropped')",
         ))
+        .setting(&COLD_AFTER)
+        .cold(GoesCold::rows(DELIVERED, "hook_id", &COLD_AFTER))
+        .cold(GoesCold::rows("hooks.received", "id", &COLD_AFTER))
+        .may_be_pressed(
+            "roka_hooks.delivery",
+            "what was sent is looked at, and only what waits is counted",
+        )
+        .may_be_pressed(
+            "roka_hooks.received",
+            "whether it came before is known of it elsewhere, by its key",
+        )
         .round(Round::every(
             Duration::from_hours(1),
             "hooks.forget_known",

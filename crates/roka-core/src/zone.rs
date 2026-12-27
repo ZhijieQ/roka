@@ -34,12 +34,14 @@ pub struct Zones {
 
 impl Reader {
     /// The zone an account is told moments in; of nobody, the deployment's.
+    #[doc(hidden)]
     pub async fn zone_of(&self, account: Option<Id<Account>>) -> Result<Zone> {
         let mut zones = self.zones_of(account.as_slice()).await?;
         Ok(zones.pop().unwrap_or_else(|| self.zone_of_system()))
     }
 
     /// The same of many, in their order: as many trips as for one.
+    #[doc(hidden)]
     pub async fn zones_of(&self, accounts: &[Id<Account>]) -> Result<Vec<Zone>> {
         if accounts.is_empty() {
             return Ok(Vec::new());

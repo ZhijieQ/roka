@@ -16,7 +16,7 @@ CREATE TABLE shop.products (
   price_currency text NOT NULL,
   stock          integer NOT NULL CHECK (stock >= 0),
   published      boolean NOT NULL,
-  photo_id       uuid REFERENCES roka_files.file,
+  photo_id       uuid,
   cost           bigint,
   cost_currency  text,
   CHECK ((cost IS NULL) = (cost_currency IS NULL))

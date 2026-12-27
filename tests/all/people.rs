@@ -420,7 +420,7 @@ async fn nothing_is_told_by_a_webhook_nor_done_for_a_source_in_the_name_of_a_shu
     app.work().await;
     let seen = bob.get(&format!("/api/orders/{id}")).await.ok();
     assert_eq!(seen["order"]["status"], "placed");
-    let stuck = admin.get("/api/inbound/stuck").await.ok();
+    let stuck = admin.get("/api/inbound/stuck").await.ok()["data"].take();
     assert_eq!(stuck[0]["their_id"], "msg_1");
     let why = stuck[0]["error"].as_str().unwrap();
     assert!(why.contains("account_shut"), "{why}");
@@ -442,7 +442,7 @@ async fn nothing_is_told_by_a_webhook_nor_done_for_a_source_in_the_name_of_a_shu
     let mut told = Value::Null;
     for _ in 0..100 {
         app.round_until("hooks.tail", || true).await;
-        told = admin.get(&deliveries).await.ok();
+        told = admin.get(&deliveries).await.ok()["data"].take();
         if told[0]["state"].is_string() {
             break;
         }
@@ -616,7 +616,7 @@ async fn a_program_of_an_assistant_nobody_let_in_is_let_go_of() {
     assert!(app.sql::<String>(names, &[]).await.is_empty());
 }
 
-/// A list that is longer than a page says so: nobody takes the first hundred for all there are.
+/// A list that is longer than a page says so: nobody takes the first fifty for all there are.
 #[tokio::test]
 async fn the_list_of_grants_says_where_it_goes_on() {
     let app = shop().await;
@@ -630,13 +630,16 @@ async fn the_list_of_grants_says_where_it_goes_on() {
         )
         .await
         .unwrap();
-    let of = |after: &str| format!("/api/grants?account={ann}{after}");
+    let of = |more: &str| format!("/api/grants?account={ann}{more}");
     let first = admin.get(&of("")).await.ok();
-    assert_eq!(first["data"].as_array().unwrap().len(), 100);
-    let next = first["next"].as_str().unwrap();
-    let second = admin.get(&of(&format!("&after={next}"))).await.ok();
-    assert_eq!(second["data"].as_array().unwrap().len(), 50);
-    assert!(second.get("next").is_none(), "{second}");
+    assert_eq!(first["data"].as_array().unwrap().len(), 50);
+    let next = first["next_cursor"].as_str().unwrap();
+    let rest = of(&format!("&limit=150&cursor={next}"));
+    let rest = admin.get(&rest).await.ok();
+    assert_eq!(rest["data"].as_array().unwrap().len(), 100);
+    assert!(rest.get("next_cursor").is_none(), "{rest}");
+    let elsewhere = format!("/api/grants?cursor={next}");
+    admin.get(&elsewhere).await.refused(400, "cursor_invalid");
 }
 
 /// He ends all his other sessions at once: he does not know which of them somebody else has.
@@ -738,7 +741,7 @@ async fn what_was_done_is_looked_up_by_who_may_and_that_is_written_down() {
         found("action=test.made,nobody.does,accounts.login&outcome=done")
             .await
             .len(),
-        100,
+        50,
         "any of them"
     );
     // By the kind of record and the end of the name: what the page of an order calls it.
@@ -759,12 +762,51 @@ async fn what_was_done_is_looked_up_by_who_may_and_that_is_written_down() {
                 .iter()
                 .all(|l| l["kind"] == "order" && ends(l) == last)
     );
-    let next = first["next"].as_str().unwrap();
-    assert_eq!(first["data"].as_array().unwrap().len(), 100);
+    assert_eq!(first["data"].as_array().unwrap().len(), 50);
+    let path = "/api/audit?action=test.made";
+    let whole = admin.get(&format!("{path}&limit=200")).await.ok()["data"].clone();
+    assert_eq!(whole.as_array().unwrap().len(), 101);
+    let next = first["next_cursor"].as_str().unwrap();
+    let on = admin.get(&format!("{path}&cursor={next}")).await.ok();
+    assert_eq!(on["data"][0], whole[50]);
+    // Where it went on stands in it, and not the cursor, which says nothing to whoever reads it.
+    let seen = "SELECT detail FROM roka.audit WHERE action = 'audit.search' AND detail ? 'after'";
+    let seen: Vec<Value> = app.sql(seen, &[]).await;
     assert_eq!(
-        found(&format!("action=test.made&after={next}")).await.len(),
-        1
+        seen,
+        [json!({"action": ["test.made"], "after": whole[49]["id"]})]
     );
+    // A cursor is of what was asked with it.
+    for other in ["/api/audit?action=test.other", "/api/audit?outcome=done"] {
+        let other = admin.get(&format!("{other}&cursor={next}")).await;
+        other.refused(400, "cursor_invalid");
+    }
+    // Around one of them, by its id or by its moment, and on from there to both ends.
+    let of = |page: &Value| page["data"].as_array().unwrap().clone();
+    let one = whole[60]["id"].as_str().unwrap();
+    let around = admin.get(&format!("{path}&around={one}&limit=20")).await;
+    let around = around.ok();
+    let at = usize::try_from(around["at"].as_u64().unwrap()).unwrap();
+    assert_eq!(around["data"][at], whole[60]);
+    let (mut newer, mut older) = (around.clone(), around.clone());
+    let mut all = of(&around);
+    while let Some(cursor) = newer["prev_cursor"].as_str() {
+        let more = format!("{path}&limit=20&cursor={cursor}");
+        newer = admin.get(&more).await.ok();
+        all.splice(0..0, of(&newer));
+    }
+    while let Some(cursor) = older["next_cursor"].as_str() {
+        let more = format!("{path}&limit=20&cursor={cursor}");
+        older = admin.get(&more).await.ok();
+        all.extend(of(&older));
+    }
+    assert_eq!(json!(all), whole);
+    let at = whole[60]["at"].as_str().unwrap();
+    let then = admin.get(&format!("{path}&around={at}&limit=3")).await.ok();
+    assert!(of(&then).iter().any(|one| one["at"] == at), "{then}");
+    let none = "01000000-0000-7000-8000-000000000000";
+    let none = admin.get(&format!("{path}&around={none}")).await;
+    none.refused(404, "not_found");
 }
 
 /// A setting, a role, a day, a hook, where a source's messages go: none of them is a record with a history one can open, so the

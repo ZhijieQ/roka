@@ -8,12 +8,13 @@ use std::sync::Arc;
 use jiff::{Timestamp, civil::Date};
 use roka_core::{
     __private::{BytesMut, IsNull, SqlError, ToSql, Type},
-    Account, Choice, Event, Fault, Grant, History, Id, Outcome, Over, PartOfHistory, Permission,
-    Reader, Record, Refusal, Result, Schema,
+    Account, Choice, Cut, Event, Fault, Grant, History, Id, InOrder, Outcome, Over, PartAsked,
+    Permission, Reader, Reads, Record, Refusal, Result, Schema,
 };
 use roka_permissions::Permissions;
 use roka_web::{Json, Module, Query, SIGNED_IN, get};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio_postgres::types::{self, FromSql, to_sql_checked};
 use uuid::Uuid;
 
@@ -21,7 +22,6 @@ use uuid::Uuid;
 pub const READ_AUDIT: Permission =
     Permission::new("audit.read", "Look up what was done, by anybody");
 
-const PAGE: usize = 100;
 /// The name of it in the audit.
 const SEARCH: &str = "audit.search";
 
@@ -52,7 +52,7 @@ struct Which {
 async fn history(db: Reader, Query(which): Query<Which>) -> Result<Json<History>> {
     let kind = db.context().kinds.get(&which.kind);
     let kind = kind.ok_or_else(Refusal::not_found)?;
-    let part = PartOfHistory {
+    let part = PartAsked {
         limit: which.limit,
         cursor: which.cursor,
         around: which.around,
@@ -107,9 +107,16 @@ struct Sought {
     /// To this day, all of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     to: Option<Date>,
-    /// The `next` of the page before.
+    /// 50 where nothing is said.
     #[serde(skip_serializing_if = "Option::is_none")]
-    after: Option<Id<Line>>,
+    #[check(range = 1..=200)]
+    limit: Option<u16>,
+    /// The `next_cursor` of the part before; the `prev_cursor` for what comes right before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+    /// What is before and behind this place: the id of one of them, or a moment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    around: Option<String>,
 }
 
 /// What was done, or was not.
@@ -223,19 +230,29 @@ impl roka_core::Single for InFull {}
 #[schema(name = "AuditPage")]
 struct FoundPage {
     data: Vec<Found>,
-    /// The `after` of the next page; left out at the end.
+    /// Asked around a place: which of these it is, from 0 on; as many as there are where nothing comes after it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    next: Option<Id<Line>>,
+    at: Option<usize>,
+    /// What comes right before these, in the same order; left out at the beginning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prev_cursor: Option<String>,
+    /// Where it goes on; left out at the end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
 }
 
 /// The names of what was done, each looked for behind the one before: there are a few hundred at most, and any number of lines.
 const NAMED: &str = "WITH RECURSIVE each (action) AS (
    SELECT min(action) FROM roka.audit
    UNION ALL SELECT (SELECT h.action FROM roka.audit h WHERE h.action > each.action ORDER BY h.action LIMIT 1) FROM each WHERE each.action IS NOT NULL)
- SELECT coalesce(array_agg(action), '{}') FROM each WHERE action = ANY ($1) OR substring(action FROM '[^.]*$') = ANY (SELECT split_part(one, ':', 2) FROM unnest($1::text[]) one)";
+ SELECT coalesce(array_agg(action), '{}') FROM each WHERE action = ANY ($2) OR substring(action FROM '[^.]*$') = ANY (SELECT split_part(one, ':', 2) FROM unnest($2::text[]) one)";
 
-/// The newest first, a hundred at a time.
-async fn search(db: Reader, Query(sought): Query<Sought>) -> Result<Json<FoundPage>> {
+fn right_below(id: Uuid) -> Uuid {
+    Uuid::from_u128(id.as_u128().saturating_sub(1))
+}
+
+/// The newest first.
+async fn search(db: Reader, Query(mut sought): Query<Sought>) -> Result<Json<FoundPage>> {
     db.require_everywhere(READ_AUDIT)?;
     if let (Some(from), Some(to)) = (sought.from, sought.to)
         && from > to
@@ -245,63 +262,118 @@ async fn search(db: Reader, Query(sought): Query<Sought>) -> Result<Json<FoundPa
     let cx = db.context();
     // The ids are made from the clock: the days are found by them, without another index.
     let his = db.zone_here().await?.zone;
-    let begins = |day: Date| -> Result<Uuid> {
+    let least_of = |day: Date| -> Result<Uuid> {
         let at = day
             .to_datetime(jiff::civil::Time::midnight())
             .to_zoned_datetime(his.clone())?
             .timestamp();
         Ok(roka_values::least(at))
     };
-    let from = sought.from.map(begins).transpose()?;
+    let from = sought.from.map(least_of).transpose()?;
     let until = match sought.to {
-        Some(day) => Some(begins(day.tomorrow()?)?),
+        Some(day) => Some(least_of(day.tomorrow()?)?),
         None => None,
     };
+    let part = PartAsked {
+        limit: sought.limit.take(),
+        cursor: sought.cursor.take(),
+        around: sought.around.take(),
+    };
+    let mut detail = serde_json::to_value(&sought)?;
+    let list = format!("audit {detail}");
+    let begins = db.begins_at(&list, &part)?;
+    if let Some((last, newer)) = begins.goes_on() {
+        detail[if newer { "before" } else { "after" }] = json!(last);
+    }
+    if let Some(place) = &part.around {
+        detail["around"] = json!(place);
+    }
     // Written before anything is shown: what cannot be written is not shown.
     let asked = Event {
-        detail: Some(serde_json::to_value(&sought)?),
+        detail: Some(detail),
         ..Event::new(SEARCH, Outcome::Done)
     };
     cx.recorded(db.caller(), asked).await?;
-    // Of all that was ever done, by their names, those that may be meant: each is found by the index, and not by reading every line.
-    let named = match &sought.action {
-        Some(any) => Some(db.scalar::<Vec<String>>(NAMED, &[any]).await?),
-        None => None,
-    };
     // What is done to one of these stands in its own history.
     let records: Vec<&str> = cx.kinds.all().map(|kind| kind.name).collect();
-    let sql = format!(
-        "SELECT h.*, {IN_FULL} AS by FROM (SELECT h.id, h.at, h.action, h.outcome, h.codes, h.account_id, (SELECT value FROM roka_accounts.login l WHERE l.account_id = h.account_id ORDER BY l.kind DESC LIMIT 1) AS account, h.acting_id, h.way, h.key_id, h.cause, h.kind, h.record_id, h.op, CASE WHEN h.outcome = 'done' AND (h.kind IS NULL OR h.kind <> ALL ($9)) THEN h.detail END AS said, h.trace, h.grants
-         FROM roka.audit h WHERE ($1::uuid IS NULL OR h.account_id = $1 OR h.acting_id = $1) AND ($10::text[] IS NULL OR h.action = ANY ($10)) AND ($2::text[] IS NULL OR h.action = ANY ($2) OR h.kind || ':' || substring(h.action FROM '[^.]*$') = ANY ($2)) AND ($3::text IS NULL OR h.outcome = $3) AND ($4::text IS NULL OR h.kind = $4 AND h.record_id IS NOT NULL) AND ($5::uuid IS NULL OR h.record_id = $5)
-         AND ($6::uuid IS NULL OR h.id >= $6) AND ($7::uuid IS NULL OR h.id < $7) AND ($8::uuid IS NULL OR h.id < $8) ORDER BY h.id DESC LIMIT {}) h ORDER BY h.id DESC",
-        PAGE + 1
-    );
-    let mut data: Vec<Found> = db
-        .all(
-            &sql,
-            &[
-                &sought.account,
-                &sought.action,
-                &sought.outcome,
-                &sought.kind,
-                &sought.record_id,
-                &from,
-                &until,
-                &sought.after,
-                &records,
-                &named,
-            ],
+    // Of all that was ever done, by their names, those that may be meant: each is found by the index, and not by reading every line.
+    let among = match &sought.action {
+        Some(_) => format!("AND h.action = ANY (({NAMED})::text[])"),
+        None => String::new(),
+    };
+    let sql_of = |newer: bool, most: usize| {
+        let (how, way) = if newer { (">", "") } else { ("<", " DESC") };
+        format!(
+            "SELECT h.*, {IN_FULL} AS by FROM (SELECT h.id, h.at, h.action, h.outcome, h.codes, h.account_id, (SELECT value FROM roka_accounts.login l WHERE l.account_id = h.account_id ORDER BY l.kind DESC LIMIT 1) AS account, h.acting_id, h.way, h.key_id, h.cause, h.kind, h.record_id, h.op, CASE WHEN h.outcome = 'done' AND (h.kind IS NULL OR h.kind <> ALL ($8)) THEN h.detail END AS said, h.trace, h.grants
+             FROM roka.audit h WHERE ($1::uuid IS NULL OR h.account_id = $1 OR h.acting_id = $1) {among} AND ($2::text[] IS NULL OR h.action = ANY ($2) OR h.kind || ':' || substring(h.action FROM '[^.]*$') = ANY ($2)) AND ($3::text IS NULL OR h.outcome = $3) AND ($4::text IS NULL OR h.kind = $4 AND h.record_id IS NOT NULL) AND ($5::uuid IS NULL OR h.record_id = $5)
+             AND ($6::uuid IS NULL OR h.id >= $6) AND ($7::uuid IS NULL OR h.id < $7) AND ($9::uuid IS NULL OR h.id {how} $9) ORDER BY h.id{way} LIMIT {most}) h ORDER BY h.id{way}"
         )
-        .await?;
+    };
+    let with: [&(dyn ToSql + Sync); 8] = [
+        &sought.account,
+        &sought.action,
+        &sought.outcome,
+        &sought.kind,
+        &sought.record_id,
+        &from,
+        &until,
+        &records,
+    ];
+    if let Some(record) = sought.record_id {
+        db.undo_rows("audit", record).await?;
+    }
+    let mut came = Vec::new();
+    for Reads {
+        newer,
+        from: at,
+        most,
+    } in begins.reads()
+    {
+        let sql = sql_of(newer, most);
+        // Behind which it goes on.
+        let last = if newer { right_below(at) } else { at };
+        // All of one lies together.
+        if sought.record_id.is_some() {
+            let mut all = with.to_vec();
+            all.push(&last);
+            came.push((db.all::<Found>(&sql, &all).await?, None));
+            continue;
+        }
+        let (way, after, far) = if newer {
+            let after = from.map(right_below).max(Some(last));
+            (InOrder::OldestFirst, after, until)
+        } else {
+            let after = until.into_iter().chain([last]).min();
+            (InOrder::NewestFirst, after, from)
+        };
+        let look = roka_core::Sought {
+            way,
+            until: far.map(|id| (0, id)),
+            names: sought.account.map(|id| id.uuid()),
+            ..roka_core::Sought::newest("audit", most).after(after)
+        };
+        let place = |one: &Found| (0, one.id.uuid());
+        let (found, stopped) = db.in_order(look, place, (&sql, &with)).await?;
+        came.push((found, stopped.map(|(_, id)| id)));
+    }
+    let id_of = |one: &Found| Ok(one.id.uuid());
+    let Cut {
+        mut data,
+        at,
+        prev_cursor,
+        next_cursor,
+    } = db.cut(&list, begins, came, id_of)?;
     let roles: Arc<Permissions> = db.shared()?;
-    let more = data.len() > PAGE;
-    data.truncate(PAGE);
     for line in &mut data {
         line.said = line.said.take().and_then(roka_core::said);
         for grant in &mut line.by.grants {
             grant.renamed = roles.renamed(&grant.role, &grant.title);
         }
     }
-    let next = data.last().filter(|_| more).map(|l| l.id);
-    Ok(Json(FoundPage { data, next }))
+    Ok(Json(FoundPage {
+        data,
+        at,
+        prev_cursor,
+        next_cursor,
+    }))
 }

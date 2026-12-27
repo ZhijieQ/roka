@@ -297,6 +297,40 @@ async fn one_that_is_cancelled_ends_at_its_next_step() {
     );
 }
 
+/// A migration changes what waits, what was given up and what comes after a batch, where a task is given something else or has another name.
+#[tokio::test]
+async fn what_waits_is_changed_by_a_migration() {
+    let kept = Arc::new(Kept::default());
+    let app = TestApp::start(made(&kept), &[]).await;
+    let ann = app.admin().await;
+    kept.fails.store(true, SeqCst);
+    ann.post("/api/letters", json!({"to": ["bad"]})).await.ok();
+    assert_eq!(app.work().await, 2, "it, and the one after it");
+    ann.post("/api/letters", json!({"to": ["old"]})).await.ok();
+
+    let n = async |sql: &str| app.sql::<i64>(sql, &[]).await[0];
+    let old = "SELECT roka_tasks.rename_task('batches.letter', 'batches.gone')";
+    assert_eq!(n(old).await, 2);
+    assert_eq!(app.work().await, 0, "nobody knows that one");
+    let new = "SELECT roka_tasks.rename_task('batches.gone', 'batches.letter')";
+    assert_eq!(n(new).await, 2);
+    let to = r#"SELECT roka_tasks.alter_input('batches.letter', $$ jsonb_build_object('to', 'no ' || (input->>'to')) $$)"#;
+    assert_eq!(n(to).await, 2);
+    let after = r#"SELECT roka_tasks.alter_input('batches.after', $$ input || '{"copies": 1}' $$)"#;
+    assert_eq!(n(after).await, 1);
+
+    let sql = "SELECT input->>'to' FROM roka_tasks.task ORDER BY id";
+    assert_eq!(app.sql::<String>(sql, &[]).await, ["no bad", "no old"]);
+    let ids: Vec<i64> = app
+        .sql("SELECT id FROM roka_tasks.task WHERE stopped", &[])
+        .await;
+    let why = json!({"why": "the address is right now"});
+    let retry = format!("/api/tasks/{}/retry", ids[0]);
+    ann.post(&retry, why).await.ok();
+    assert_eq!(app.work().await, 3);
+    assert_eq!(*kept.after.lock().unwrap(), [(0, 1, 0), (1, 0, 0)]);
+}
+
 /// The program that did the last one ended before it looked: a minute later it is seen to.
 #[tokio::test]
 async fn one_whose_end_nobody_saw_ends_all_the_same() {

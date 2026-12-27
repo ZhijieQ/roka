@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use roka_core::{Account, CallersOf, Id, Over, Reader, Record, Refusal, Result, Schema, Tx, check};
+use roka_core::{
+    Account, CallersOf, Cut, Id, Over, PartAsked, Reader, Record, Refusal, Result, RowsOf, Schema,
+    Tx, check,
+};
 use roka_web::{Created, Json, Path, Query};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -50,52 +53,44 @@ pub(crate) struct WhichPauses {
     account: Option<Id<Account>>,
     /// Those that are over as well.
     over: Option<bool>,
-    after: Option<Id<Pause>>,
+    /// 50 where nothing is said.
+    #[check(range = 1..=200)]
+    limit: Option<u16>,
+    /// The `next_cursor` of the part before; the `prev_cursor` for what comes right before it.
+    cursor: Option<String>,
+    /// What is before and behind this place: the id of one of them, or a moment.
+    around: Option<String>,
 }
-
-#[derive(Serialize, Schema)]
-pub(crate) struct PausePage {
-    data: Vec<Pause>,
-    /// The `after` of the next page; left out at the end.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next: Option<Id<Pause>>,
-}
-
-const PAGE: usize = 100;
 
 /// Those in the places where the caller gives roles; those of all somebody holds, and all others, where he does so everywhere. The newest
-/// first, a hundred at a time.
+/// first.
 pub(crate) async fn pauses(
     db: Reader,
     Query(which): Query<WhichPauses>,
-) -> Result<Json<PausePage>> {
+) -> Result<Json<Cut<Pause>>> {
     db.require_anywhere(MANAGE_GRANTS)?;
     let reach = db.reach(MANAGE_GRANTS);
     let (kinds, ids) = places_of(&reach);
+    let (account, over) = (which.account, which.over == Some(true));
+    let part = PartAsked {
+        limit: which.limit,
+        cursor: which.cursor,
+        around: which.around,
+    };
     let sql = format!(
-        "SELECT * FROM roka_permissions.pause WHERE {} AND ($4::uuid IS NULL OR account_id = $4) AND ($5 OR ended_at IS NULL AND (until IS NULL OR until > $6)) AND ($7::uuid IS NULL OR id < $7) ORDER BY id DESC LIMIT {}",
+        "SELECT * FROM roka_permissions.pause WHERE {} AND ($4::uuid IS NULL OR account_id = $4) AND ($5 OR ended_at IS NULL AND (until IS NULL OR until > $6))",
         in_their_reach(),
-        PAGE + 1
     );
-    let over = which.over == Some(true);
-    let mut data: Vec<Pause> = db
-        .all(
-            &sql,
-            &[
-                &reach.everything,
-                &kinds,
-                &ids,
-                &which.account,
-                &over,
-                &db.now(),
-                &which.after,
-            ],
-        )
-        .await?;
-    let more = data.len() > PAGE;
-    data.truncate(PAGE);
-    let next = data.last().filter(|_| more).map(|one| one.id);
-    Ok(Json(PausePage { data, next }))
+    let rows = RowsOf {
+        list: &format!("pauses {account:?} {over}"),
+        kind: "",
+        of: None,
+        sql: &sql,
+        with: &[&reach.everything, &kinds, &ids, &account, &over, &db.now()],
+    };
+    db.part_of(rows, &part, |one: &Pause| one.id.uuid())
+        .await
+        .map(Json)
 }
 
 #[derive(Deserialize, Schema)]

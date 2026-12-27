@@ -534,6 +534,7 @@ async fn one_that_the_program_has_no_more_keeps_nobody_out() {
         .routes([
             get("/api/offers/{id}", SIGNED_IN, seen),
             post("/api/offers/{id}/mend", SIGNED_IN, mend),
+            post("/api/offers/{id}/take", SIGNED_IN, take).refuses(&["offer_closed"]),
         ]);
     let without = App::new("offers", "0.1.0")
         .migrations(migrations!("through"))
@@ -685,6 +686,32 @@ async fn one_that_goes_wrong_keeps_others_out_until_it_is_given_up() {
     app.work().await;
     ann.post(&format!("{offer}/mend"), json!({})).await.ok();
     assert_eq!(ann.get(&offer).await.ok()["state"], "open");
+}
+
+/// One that has another name in a newer program, and one it has no more: a migration says so.
+#[tokio::test]
+async fn it_goes_along_with_its_name_or_is_dropped_by_a_migration() {
+    let app = TestApp::start(app(), &[]).await;
+    let ann = app.admin().await;
+    let n = async |sql: &str| app.sql::<i64>(sql, &[]).await[0];
+    let (_, first) = made(ann, json!({"minutes": 60})).await;
+    let old = "SELECT roka_tasks.rename_deadline('offers.lapse', 'offers.gone')";
+    assert_eq!(n(old).await, 1);
+    app.later(minutes(60));
+    app.work().await;
+    assert_eq!(ann.get(&first).await.ok()["state"], "open");
+    let new = "SELECT roka_tasks.rename_deadline('offers.gone', 'offers.lapse')";
+    assert_eq!(n(new).await, 1);
+    app.work().await;
+    assert_eq!(ann.get(&first).await.ok()["state"], "lapsed");
+    let (_, second) = made(ann, json!({"minutes": 60})).await;
+    assert_eq!(
+        n("SELECT roka_tasks.drop_deadline('offers.lapse')").await,
+        1
+    );
+    app.later(minutes(60));
+    app.work().await;
+    assert_eq!(ann.get(&second).await.ok()["state"], "open");
 }
 
 #[tokio::test]

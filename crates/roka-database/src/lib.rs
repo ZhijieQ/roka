@@ -9,7 +9,9 @@ mod tls;
 mod tx;
 
 pub use measure::{rows, trips, watch};
-pub use migrate::{File, KEPT, Set, ahead, behind, migrate, ran, what_blocks};
+pub use migrate::{
+    File, KEPT, Set, Watches, ahead, behind, migrate, migrate_watched, ran, what_blocks,
+};
 pub use open::{listen, login_of, open, open_copy, single, single_at};
 pub use pool::{Connection, Pool, Status};
 pub use roles::make;

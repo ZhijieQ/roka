@@ -141,7 +141,30 @@ async fn named(visit: &Visit, reply: Reply) -> Result<Reply> {
 }
 
 /// A [`Visit`] whose answer is put together of parts that each say what they hang on ([`Visit::watch`]): it can be sent live.
-pub(crate) struct InParts(pub Visit);
+#[doc(hidden)]
+pub struct InParts(pub Visit);
+
+impl InParts {
+    /// The parts he was answered with the last time, but those that hang on something that has changed since. None where the answer is
+    /// not sent live, and where any of it may be another.
+    pub fn before<P: Send + 'static>(&self, hangs_on: impl Fn(&P) -> &BTreeSet<Topic>) -> Vec<P> {
+        let between = self.0.0.between.as_ref();
+        let before = between.and_then(|between| between.before::<Vec<P>>());
+        let (mut parts, changed) = before.unwrap_or_default();
+        parts.retain(|part| !changed.iter().any(|said| said.is_about(hangs_on(part))));
+        parts
+    }
+    /// Keeps the parts for the next time.
+    pub fn keeps<P: Send + 'static>(&self, parts: Vec<P>) {
+        if let Some(between) = &self.0.0.between {
+            between.keeps(parts, None);
+        }
+    }
+    /// The answer hangs on these.
+    pub fn watch(&self, topics: impl IntoIterator<Item = Topic>) {
+        self.0.watch(topics);
+    }
+}
 
 impl Look for InParts {
     const BY_ITSELF: bool = false;

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, CallersOf, Choice, Context, Id, Pass, PassKind, Passes, Reader, Record, Refusal,
-    Result, Schema, Tx, changed, check,
+    Account, CallersOf, Choice, Context, Cut, Id, PartAsked, Pass, PassKind, Passes, Reader,
+    Record, Refusal, Result, RowsOf, Schema, Tx, changed, check,
 };
 use roka_tasks::Enqueue as _;
 use roka_web::{Json, Path, Query};
@@ -261,29 +261,37 @@ impl Seen {
     }
 }
 
-#[derive(Deserialize, Schema)]
-pub(crate) struct Before {
-    /// The last of the page before: older than it.
-    before: Option<Id<Seen>>,
-}
-
-/// What could not be done and waits for a person, the newest first, fifty at a time.
-pub(crate) async fn stuck(db: Reader, Query(page): Query<Before>) -> Result<Json<Vec<Seen>>> {
+/// What could not be done and waits for a person, the newest first.
+pub(crate) async fn stuck(db: Reader, Query(part): Query<PartAsked>) -> Result<Json<Cut<Seen>>> {
     db.require_everywhere(MANAGE)?;
-    let rows: Vec<Row> = db.all(
-        "SELECT id, source, their_id, at, body, sealed, state, error, refusal, dropped FROM roka_hooks.received WHERE state = 'stuck' AND ($1::uuid IS NULL OR id < $1) ORDER BY id DESC LIMIT 50",
-        &[&page.before],
-    )
-    .await?;
+    let rows = RowsOf {
+        list: "stuck",
+        kind: "",
+        of: None,
+        sql: "SELECT id, source, their_id, at, body, sealed, state, error, refusal, dropped FROM roka_hooks.received WHERE state = 'stuck'",
+        with: &[],
+    };
+    let Cut {
+        data,
+        at,
+        prev_cursor,
+        next_cursor,
+    } = db.part_of(rows, &part, |one: &Row| one.id.uuid()).await?;
     let known: Arc<Sources> = db.shared()?;
     let seen = |row| Seen::new(db.context(), row, &known);
-    Ok(Json(rows.into_iter().map(seen).collect::<Result<_>>()?))
+    Ok(Json(Cut {
+        data: data.into_iter().map(seen).collect::<Result<_>>()?,
+        at,
+        prev_cursor,
+        next_cursor,
+    }))
 }
 
 /// One that came, and how it stands: whoever has it done again looks here what came of that.
 pub(crate) async fn received(db: Reader, Path(id): Path<Id<Seen>>) -> Result<Json<Seen>> {
     db.require_everywhere(MANAGE)?;
     let sql = "SELECT id, source, their_id, at, body, sealed, state, error, refusal, dropped FROM roka_hooks.received WHERE id = $1";
+    db.undo_lines("hooks.received", &[id.uuid()]).await?;
     let row: Option<Row> = db.maybe(sql, &[&id]).await?;
     let known: Arc<Sources> = db.shared()?;
     let row = row.ok_or_else(Refusal::not_found)?;

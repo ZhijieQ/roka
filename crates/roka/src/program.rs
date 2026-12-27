@@ -193,7 +193,17 @@ impl Program {
     pub async fn from_env(app: App) -> anyhow::Result<Self> {
         let settings =
             Settings::from_env(&app.settings).map_err(|wrong| anyhow::anyhow!("{wrong}"))?;
-        Self::new(app, settings).await
+        let program = Self::new(app, settings).await?;
+        program.is_its_own().await?;
+        Ok(program)
+    }
+
+    /// Refuses a database of the other system: a program for trying one that is real, and the real one that of one for trying.
+    async fn is_its_own(&self) -> anyhow::Result<()> {
+        let db = self.cx.write.get().await?;
+        crate::which::fits(&db, self.settings.system)
+            .await
+            .map(drop)
     }
 
     /// Puts it together only to be described: with settings that say nothing, and a database that nobody asks.
@@ -251,7 +261,8 @@ impl Program {
     /// Puts it together. Where the routes, the roles or the tasks do not fit, all of that is told.
     pub async fn new(app: App, settings: Settings) -> anyhow::Result<Self> {
         app.fits_together()?;
-        let own = app.modules.iter().map(|one| one.brought().name).collect();
+        let keeps = app.keeps();
+        let own: Vec<_> = app.modules.iter().map(|one| one.brought().name).collect();
         let App {
             name,
             version,
@@ -268,6 +279,8 @@ impl Program {
             words: texts,
             language,
             seeds,
+            prepared,
+            begun,
             #[cfg(feature = "mail")]
             mailer,
             #[cfg(feature = "hooks")]
@@ -295,6 +308,11 @@ impl Program {
             )),
             None => None,
         };
+        #[cfg_attr(
+            not(feature = "files"),
+            allow(unused_mut, reason = "only files are sent past the program")
+        )]
+        let mut pages_send_to = Vec::new();
         #[cfg(feature = "files")]
         {
             let mut files = roka_files::Files::open(&settings.files)?;
@@ -305,18 +323,33 @@ impl Program {
                 settings.files_was.as_deref(),
                 settings.files_cold_was.as_deref(),
             )?;
+            if let Some(at) = &settings.files_browser {
+                files.set_browser(at).context("APP_FILES_BROWSER")?;
+            }
+            if let Some(at) = &settings.files_clamav {
+                files.set_clamd(at).context("APP_FILES_CLAMAV")?;
+            }
             for module in &modules {
                 files.add(&module.brought().files);
             }
             if let Some(set) = takes {
                 set(&mut files);
             }
+            files.largest = settings.files_largest.unwrap_or(files.largest);
+            files.loose = settings.files_loose.unwrap_or(files.loose);
             if let Some(wrong) = files.unfit() {
                 anyhow::bail!(wrong);
             }
-            shared.add(Arc::new(roka_core::LargestFile(files.largest)));
-            shared.add(Arc::new(files));
-            modules.push(roka_files::module());
+            shared.add(Arc::new(files.most()));
+            let browsers = files.place().put_to_by_browsers();
+            pages_send_to.extend(browsers.map(str::to_owned));
+            let files = Arc::new(files);
+            if let Some(packs) = roka_files::packs::outside(&files) {
+                shared.add(Arc::new(packs));
+            }
+            let scans = files.scans();
+            shared.add(files);
+            modules.push(roka_files::module(scans));
         }
         #[cfg(feature = "hooks")]
         {
@@ -350,11 +383,30 @@ impl Program {
             crate::given_up::module(),
             crate::clock::module(),
             crate::work::module(),
+            crate::which::module(settings.system),
         ]);
+        if settings.system.is_develop() {
+            modules.push(crate::seats::module());
+        }
         let anybody = (settings.environment != crate::Environment::Production)
             .then_some(roka_core::Access::Public);
         modules.extend(anybody.or(interface).map(crate::described::module));
         let mut modules: Vec<Brought> = modules.into_iter().map(Module::brings).collect();
+        if !settings.system.is_develop() {
+            // A role to try with is none where nothing is tried.
+            for module in &mut modules {
+                module.roles.retain(|role| {
+                    let tries = |one: &&roka_core::Permission| {
+                        [crate::seats::TRY_OUT.name, crate::reset::RESET.name].contains(&one.name)
+                    };
+                    !role.permissions.iter().any(|one| tries(&one))
+                });
+            }
+        }
+        let theirs = modules.iter().filter(|one| own.contains(&one.name));
+        let of_system = theirs
+            .flat_map(|one| one.rounds.iter().map(|round| round.name))
+            .collect();
         let Gathered {
             places,
             kinds,
@@ -365,13 +417,14 @@ impl Program {
             personal,
             meetings,
             zone_by,
+            seats_by,
             clocks,
             queue,
             deadlines,
             permissions,
             roles,
             shareable,
-            rounds,
+            mut rounds,
             notices,
             reminders,
             topics,
@@ -403,6 +456,7 @@ impl Program {
             place: zone_by,
             browser: roka_accounts::ZONE_OF_BROWSER,
         }));
+        shared.add(Arc::new(crate::seats::Called(seats_by)));
         shared.add(Arc::new(clocks));
         let usual = usual.into_iter().map(|(name, value, _)| (name, value));
         shared.add(Arc::new(roka_core::Usual(usual.collect())));
@@ -447,7 +501,8 @@ impl Program {
         shared.add(Arc::new(roka_core::CallersOf(Box::new(
             crate::identify::Holders(permissions.clone()),
         ))));
-        let rounds = Arc::new(Rounds::new(own_rounds(accounts.clone()), rounds)?);
+        rounds.extend(own_rounds(accounts.clone()));
+        let rounds = Arc::new(Rounds::new(rounds, &of_system)?);
         shared.add(rounds.clone());
 
         #[cfg(feature = "mail")]
@@ -484,6 +539,8 @@ impl Program {
                 .map_err(|wrong| anyhow::anyhow!("APP_OUTGOING_ALLOW: {wrong}"))?,
         ));
         shared.add(Arc::new(settings.clone()));
+        shared.add(Arc::new(crate::reset::Keeps(keeps)));
+        shared.add(Arc::new(prepared));
         for make in made {
             let with = crate::app::Making {
                 settings: settings.clone(),
@@ -498,6 +555,7 @@ impl Program {
             reports,
             clock: settings.clock.clone(),
             strict: settings.environment != crate::Environment::Production,
+            system: settings.system,
             zone: settings.zone.clone(),
             keys: settings.keys.clone(),
             places,
@@ -505,6 +563,7 @@ impl Program {
             shared,
             woken: watch::Sender::new(0),
             kinds: Arc::new(kinds),
+            blocks: roka_core::Blocks::default(),
         });
         let identify = Box::new(Identifier {
             accounts: accounts.clone(),
@@ -517,6 +576,7 @@ impl Program {
             address_header: settings.address_header.clone(),
             cors: settings.cors.clone(),
             pages: settings.pages.clone(),
+            pages_send_to,
             strict: settings.environment != crate::Environment::Production,
         };
         let server = Server::new(cx.clone(), identify, web, modules, own)?;
@@ -526,6 +586,7 @@ impl Program {
             names.len() == sets.len(),
             "two sets of migrations have the same name"
         );
+        begun.with(&cx);
         Ok(Self {
             name,
             version,
@@ -576,6 +637,7 @@ impl Program {
     /// tells it, and the log where it starts.
     pub async fn check_tables(&self) -> anyhow::Result<Vec<String>> {
         let db = self.cx.write.get().await?;
+        crate::which::fits(&db, self.settings.system).await?;
         let behind = roka_database::behind(&**db, &self.migrations).await?;
         ensure!(
             behind.is_empty(),
@@ -598,6 +660,10 @@ impl Program {
         let mut unlike = crate::tables::unlike(&db, &self.cx.kinds).await?;
         let mut wrong = std::mem::take(&mut unlike.wrong);
         wrong.extend(crate::indexes::missing(&db, self.wanted()).await?);
+        let keeps = self.cx.shared::<crate::reset::Keeps>();
+        let keeps = keeps.map_err(roka_core::Error::into_anyhow)?;
+        wrong.extend(crate::reset::wrong(&db, &keeps.0).await?);
+        wrong.extend(crate::reset::wrong_pointers(&self.cx, &keeps.0));
         // While a later program takes over, this one goes on with what is there, and may even start again: its tables are ahead.
         if !roka_database::ahead(&**db, &self.migrations)
             .await?
@@ -665,8 +731,22 @@ impl Program {
         });
     }
 
+    /// Whoever writes a module has an operation before he has its address, and wants to try the rest meanwhile: there it is only said.
+    /// Nobody is to be shown a button that does nothing, so `check` refuses it, and so does the start in production.
+    pub(crate) fn leads_somewhere(&self) -> anyhow::Result<()> {
+        let nowhere = self.server.nowhere();
+        ensure!(nowhere.is_empty(), "{}", nowhere.join("\n"));
+        Ok(())
+    }
+
     /// Answers and does what is due until `stop` is over.
     pub async fn serve(&self, stop: impl Future<Output = ()>) -> anyhow::Result<()> {
+        if self.settings.environment == crate::Environment::Production {
+            self.leads_somewhere()?;
+        }
+        for one in self.server.nowhere() {
+            tracing::error!("{one}");
+        }
         for loose in self.check_tables().await? {
             tracing::warn!("{loose}");
         }
@@ -827,7 +907,7 @@ impl Program {
 
     /// Does one round now, whether it is due or not: what a test does that waits for it.
     pub async fn run_round(&self, name: &str) -> anyhow::Result<()> {
-        let round = self.rounds.0.iter().find(|r| r.name == name);
+        let round = self.rounds.all.iter().find(|r| r.name == name);
         let round = round.ok_or_else(|| anyhow::anyhow!("there is no round {name}"))?;
         let done = round.go(&self.cx, self.cx.now()).await;
         done.map_err(roka_core::Error::into_anyhow)
@@ -858,7 +938,7 @@ async fn prune_requests(cx: &Context) -> roka_core::Result<()> {
 
 /// Has what this instance keeps in memory read anew where another says it changed, or where something may have been missed: before
 /// anybody else hears of it, for whoever does looks again at once.
-async fn see_to(cx: &Context, said: &Said) {
+pub(crate) async fn hears(cx: &Context, said: &Said) {
     let about = |topic: &str| said.is_about(&BTreeSet::from([Topic::from(topic)]));
     if about(roka_core::SETTINGS_CHANGED)
         && let Ok(values) = cx.shared::<roka_core::Values>()
@@ -877,6 +957,7 @@ async fn see_to(cx: &Context, said: &Said) {
     if let Ok(caches) = cx.shared::<roka_cache::Caches>() {
         caches.hear(said).await;
     }
+    cx.events.hear(said.clone());
 }
 
 /// Waits until it is to stop, or until one of the parts that go on for as long as the program does is over, which gives true.
@@ -907,8 +988,7 @@ async fn listen(cx: Context, url: String) {
         // One after the other, as they were told: none passes one that is still being seen to.
         let sees = async {
             while let Some(said) = heard.recv().await {
-                see_to(&cx, &said).await;
-                cx.events.hear(said);
+                hears(&cx, &said).await;
             }
             std::future::pending().await
         };

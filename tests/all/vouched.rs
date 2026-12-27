@@ -326,7 +326,7 @@ async fn a_webhook_tells_nothing_of_what_he_sees_for_another() {
         }
         it.app.round_until("hooks.tail", || true).await;
         let at = format!("/api/hooks/{hook}/deliveries");
-        told = it.boss.get(&at).await.ok();
+        told = it.boss.get(&at).await.ok()["data"].take();
     }
     assert_eq!(told[0]["record_id"], json!(one));
     assert_eq!(told[0]["state"], "not_seen", "{told}");

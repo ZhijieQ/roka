@@ -21,6 +21,10 @@ jiff.workspace = true
 percent-encoding.workspace = true
 reqwest.workspace = true
 roka-core.workspace = true
+roka-notices.workspace = true
+roka-permissions.workspace = true
+roka-tasks.workspace = true
+roka-words.workspace = true
 roka-web.workspace = true
 rustix.workspace = true
 rusty-s3.workspace = true
@@ -29,7 +33,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "sync", "time"] }
 tokio-postgres.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

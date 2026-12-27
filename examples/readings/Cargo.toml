@@ -22,4 +22,3 @@ workspace = true
 roka = { workspace = true, features = ["default", "kafka", "profiling"] }
 serde.workspace = true
 tokio.workspace = true
-roka-hack = { version = "0.1", path = "../../crates/roka-hack" }

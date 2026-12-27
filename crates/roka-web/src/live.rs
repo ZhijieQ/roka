@@ -128,13 +128,14 @@ impl Asks {
         let caller = endpoint
             .let_in(server, &incoming.headers, origin.clone(), false)
             .await?;
-        let account = caller.account;
-        let until = match (account, server.cx.shared::<CallersOf>()) {
-            (Some(account), Ok(callers)) if whole => {
-                callers.0.changes_at(&server.cx, account, since).await?
+        let (account, himself) = (caller.account, caller.acting);
+        let mut until = None;
+        if whole && let Ok(callers) = server.cx.shared::<CallersOf>() {
+            for one in account.into_iter().chain(himself) {
+                let next = callers.0.changes_at(&server.cx, one, since).await?;
+                until = until.into_iter().chain(next).min();
             }
-            _ => None,
-        };
+        }
         between.asked_by(&caller);
         let by_places = caller.held.hangs_on_places();
         let (cx, mut action) = (server.cx.clone(), endpoint.action.clone());
@@ -143,6 +144,8 @@ impl Asks {
         let answered = endpoint.look(visit, incoming.clone()).await?;
         let rights = account.map(|his| [rights_of(his), Topic::new(RIGHTS_CHANGED)]);
         let mut rights: BTreeSet<_> = rights.into_iter().flatten().collect();
+        // He is himself again as soon as he may not sit there any more.
+        rights.extend(himself.map(rights_of));
         if account.is_some() && by_places {
             rights.insert(Topic::new(PLACES_CHANGED));
         }

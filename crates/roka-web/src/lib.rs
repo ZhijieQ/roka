@@ -29,16 +29,17 @@ mod server;
 mod visit;
 mod within;
 
-pub use argument::{Argument, Described, Incoming, Upload};
+pub use argument::{Argument, Described, Incoming, Streamed, Upload};
 pub use around::cookie;
 pub use axum::{
     Json,
+    body::Body,
     extract::{Path, Query},
 };
 pub use doing::{Does, Sent, operation};
 pub use endpoint::Endpoint;
 pub use glance::{Glance, glances};
-pub use handler::{Act, Handler, Look, Report};
+pub use handler::{Act, Handler, InParts, Look, Report};
 pub use module::{
     Brought, Check, Export, FileType, Module, Personal, Plain, SHARE, Shareable, Told,
 };

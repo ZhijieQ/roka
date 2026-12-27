@@ -5,7 +5,14 @@
     reason = "a test stops where something is not as it should be"
 )]
 
-use std::{sync::Arc, sync::Mutex, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::future::BoxFuture;
 use roka::{notices::Channel, prelude::*};
@@ -422,6 +429,65 @@ async fn the_list_follows_while_it_is_open() {
     many(1).await;
     approves(&ben, &one).await;
     many(0).await;
+}
+
+const KEEP: Permission = Permission::new("halls.keep", "Keep the halls");
+const PORTER: Role = Role::new("porter", "Porter", &[KEEP]);
+
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Hall {
+    id: Id<Hall>,
+    within_id: Option<Id<Hall>>,
+    name: String,
+}
+impl Resource for Hall {
+    const NAME: &'static str = "hall";
+    const TABLE: &'static str = "through.hall";
+    fn visible() -> Rule<Self> {
+        may(KEEP)
+    }
+}
+
+/// There may be hundreds of sorts: each time one record of one of them changes, the others are left as they were.
+#[tokio::test]
+async fn only_what_has_changed_is_looked_for_again_while_it_is_open() {
+    static SAID: AtomicUsize = AtomicUsize::new(0);
+    let shut = Reminder::new("hall.shut", Hall::name.is("shut".to_owned()), may(KEEP));
+    let shut = shut.with(|_| {
+        SAID.fetch_add(1, Ordering::Relaxed);
+        json!({})
+    });
+    let halls = Module::new("halls")
+        .resource::<Hall>()
+        .role(PORTER)
+        .reminder(shut);
+    let app = system(loans().reminder(waits()))
+        .module(halls)
+        .words(r#"{"hall.shut": {"en": "A hall is shut"}}"#);
+    let app = TestApp::start(app, &[]).await;
+    let sql = "INSERT INTO through.hall VALUES (gen_random_uuid(), NULL, 'shut') RETURNING 1";
+    assert_eq!(app.sql::<i32>(sql, &[]).await, [1]);
+    let (ann, ben) = (app.person("ann").await, app.person("ben").await);
+    let (hers, his) = (ann.account().await, ben.account().await);
+    app.grant(&hers, "banker", Some(("office", NORTH))).await;
+    app.grant(&his, "porter", None).await;
+    app.grant(&his, "banker", Some(("office", NORTH))).await;
+    app.hears(&app).await;
+    let mut open = ben.live("/api/me/reminders").await;
+    let mut kinds = async || {
+        let all = open.next(Duration::from_secs(5)).await.unwrap();
+        let all = all["data"].as_array().unwrap().clone();
+        all.iter()
+            .map(|one| one["kind"].as_str().unwrap().to_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds().await, ["hall.shut"]);
+    let before = SAID.load(Ordering::Relaxed);
+    made(&ann, json!({})).await;
+    assert_eq!(kinds().await, ["hall.shut", "loan.waits"]);
+    assert_eq!(SAID.load(Ordering::Relaxed), before);
 }
 
 /// Whoever may do nothing of the sort is not asked for; once he may, whichever way, his list has it.

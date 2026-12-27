@@ -72,9 +72,11 @@ pub struct Caller {
     pub cause: String,
     /// He came by his password alone where a second factor is wanted: he may do nothing but set one up.
     pub second_factor_missing: bool,
-    /// Who it is in truth, where that is somebody else than `account`: one who looks as him, and changes nothing. In the audit also
-    /// who did it as somebody he stands in for.
+    /// Who it is in truth, where that is somebody else than `account`: one who looks as him, and changes nothing, or who sits in his
+    /// seat ([`Caller::is_seated`]). In the audit also who did it as somebody he stands in for.
     pub acting: Option<Id<Account>>,
+    /// In whose seat he sits, in a system for trying: one who is made up. Where only what he is himself counts it is said all the same.
+    pub seat: Option<Id<Account>>,
     /// He showed what he came with in `Authorization`, not in a cookie: a device or a program, which no other site can make send it.
     pub bearer: bool,
     /// The language he chose for what the program says to him, if he chose one.
@@ -87,9 +89,11 @@ pub struct Caller {
     pub shut: bool,
     /// It is the account of a guest: he reaches the addresses that are for guests, and is nobody everywhere else.
     pub guest: bool,
-    /// The session is that of the person this guest is paired with, who went on as the guest: what is done to how one signs in is not
-    /// done here, where nobody showed that he is the guest.
-    pub switched: bool,
+}
+
+/// He sits in the seat of another, and this stays when the system is reset.
+pub(crate) fn seated() -> Refusal {
+    Refusal::not_allowed("seated", "")
 }
 
 fn over_everything() -> Arc<Reach> {
@@ -128,10 +132,14 @@ impl Caller {
         Err(Refusal::confirmation_required().into())
     }
 
-    /// Refuses who went on as the guest he is paired with: what changes how the guest signs in is for who signed in as him.
+    /// He does this as the one in whose seat he sits, and what a reset leaves is not his to change.
+    pub fn is_seated(&self) -> bool {
+        self.seat.is_some() && self.seat == self.account
+    }
+    /// Refuses who sits in the seat of another: what stays when a system for trying is reset is changed by himself.
     pub fn is_here_himself(&self) -> Result<()> {
-        if self.switched {
-            return Err(Refusal::not_allowed("switched", "").into());
+        if self.is_seated() {
+            return Err(seated().into());
         }
         Ok(())
     }

@@ -20,7 +20,10 @@ Roka's own, with what each is when it is left out, are all told by `env`. Those 
 | let each ask faster, or work on more requests at once | `APP_RATE`, `APP_BURST`; `APP_MAX_REQUESTS`, `APP_BUSY_WAIT`. Each instance counts for itself |
 | say what an instance does | `APP_DOES`: `requests`, `rounds`, and how many tasks of each lane at once: `io=8`, `memory=1`, `cpu=4`, `heavy=2` |
 | let it see how much room the database has left, before it puts aside [what is old](warm.md) | `APP_DATABASE_DISK`: a folder on that disk |
-| keep the files of what is old somewhere cheaper | `APP_FILES_COLD` |
+| take larger files, or have more of one person's that no record has | `APP_FILES_LARGEST`, `APP_FILES_LOOSE` |
+| have browsers put large files into the bucket themselves | `APP_FILES_BROWSER`: [how](files.md#large-ones) |
+| keep the files of what is old, and [what is pressed](cold.md#in-a-cheaper-place), somewhere cheaper | `APP_FILES_COLD` |
+| have what people send looked at for viruses | `APP_FILES_CLAMAV`: [how](virus.md) |
 | keep files somewhere else than until now | `files copy` and `APP_FILES_WAS`: [how](files.md) |
 | no passkeys | `APP_PASSKEYS=off`: none can be added, and those there are open nothing |
 | sign in elsewhere, by a link, by a code | `APP_OIDC` and what it names; `APP_MAIL_SIGN_IN`; `APP_TEXT_SIGN_IN`, with a channel that `texts()` |

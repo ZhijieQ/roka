@@ -12,7 +12,7 @@ use roka_core::{
     Topic, Tx,
 };
 use roka_tasks::{Enqueue as _, Length};
-use roka_web::{Condition, Json, Reminding, ToSay};
+use roka_web::{Condition, InParts, Json, Reminding, ToSay};
 use roka_words::{Text, To, Words};
 use serde::Serialize;
 use serde_json::Value;
@@ -30,15 +30,19 @@ impl Reminders {
     }
 }
 
-/// What changes when something begins to hold, holds no more, or is for others too.
+/// What changes when something begins to hold, holds no more, or is for others too: each reminder by its name.
 pub(crate) const STANDING: &str = "reminders";
+
+fn standing(one: &Reminding) -> Topic {
+    Topic::new(format!("{STANDING}/{}", one.name))
+}
 /// So many of one sort are in his list, no more.
 const MOST: usize = 100;
 /// So many records are told of in one go.
 const TOGETHER: i64 = 500;
 
 /// Something he is reminded of, as he sees it.
-#[derive(Serialize, Schema)]
+#[derive(Clone, Serialize, Schema)]
 #[schema(name = "ReminderShown")]
 pub(crate) struct Reminded {
     /// Of what sort.
@@ -76,7 +80,7 @@ async fn his(db: &Reader, one: &Reminding, of: Option<&[Uuid]>) -> Result<Vec<Si
         return Ok(Vec::new());
     }
     // Of what can never be for him nothing is watched either: only when he may do something else is it asked again.
-    db.watch(Topic::new(STANDING));
+    db.watch(standing(one));
     db.watch(Topic::new(one.kind));
     let holds = one.asks(db, Condition::Holds, &mut params)?;
     let (name, now) = (params.add(one.name), params.add(db.now()));
@@ -134,48 +138,79 @@ fn text(db: &Reader, one: &Reminding, with: Value) -> Result<Text> {
     Ok(text)
 }
 
-/// All that he is reminded of now; sent again live when any of it changes.
-pub(crate) async fn mine(db: Reader) -> Result<Json<List>> {
+/// What he has of one reminder, and what that hangs on.
+struct Sort {
+    name: &'static str,
+    said: Vec<Reminded>,
+    more: bool,
+    watched: BTreeSet<Topic>,
+}
+
+/// All that he is reminded of now. Sent again live when any of it changes, and then only the reminders that hang on that are asked for
+/// again: there may be hundreds, and most have nothing for him.
+pub(crate) async fn mine(parts: InParts) -> Result<Json<List>> {
+    let db = parts.0.reader().await?;
     db.account()?;
-    let (mut found, mut more) = (Vec::new(), false);
+    let mut sorts = parts.before(|sort: &Sort| &sort.watched);
     let reminders = db.shared::<Reminders>()?;
-    for one in &reminders.0 {
-        let mut all = his(&db, one, None).await?;
-        more |= all.len() > MOST;
-        all.truncate(MOST);
-        if !all.is_empty() {
-            found.push((one, all));
-        }
-    }
-    // Most have none, and are asked again whenever one more waits for somebody.
-    if found.is_empty() {
-        return Ok(Json(List {
-            data: Vec::new(),
-            more,
-        }));
-    }
     let words: Arc<Words> = db.shared()?;
-    let to = To {
-        language: words.for_caller(db.caller()),
-        zone: db.zone_here().await?,
-    };
-    let mut data = Vec::new();
-    for (one, all) in found {
-        let ids = all.iter().map(|one| one.id).collect();
-        for ToSay { id, with, link } in one.says(&db, ids).await? {
-            let since = all.iter().find(|one| one.id == id);
-            data.push(Reminded {
-                kind: one.name.to_owned(),
-                record_id: id,
-                text: text(&db, one, with)?.say(&words, to.clone()),
-                link,
-                // Not looked at by the round yet: since just now.
-                since: since.and_then(|one| one.since).unwrap_or(db.now()),
-            });
+    let mut to = None;
+    for one in &reminders.0 {
+        if sorts.iter().any(|sort| sort.name == one.name) {
+            continue;
         }
+        let (came, watched) = db.watched_by(of_one(&db, one, &words, &mut to)).await;
+        let (said, more) = came?;
+        sorts.push(Sort {
+            name: one.name,
+            said,
+            more,
+            watched,
+        });
     }
+    parts.watch(db.hangs_on()?);
+    parts.watch(sorts.iter().flat_map(|sort| sort.watched.iter().cloned()));
+    let mut data: Vec<_> = sorts.iter().flat_map(|sort| sort.said.clone()).collect();
     data.sort_by_key(|one| (one.since, one.record_id));
+    let more = sorts.iter().any(|sort| sort.more);
+    parts.keeps(sorts);
     Ok(Json(List { data, more }))
+}
+
+/// What he has of this one, and whether there is more. `to`: how it is said to him, once anything is.
+async fn of_one<'a>(
+    db: &'a Reader,
+    one: &Reminding,
+    words: &'a Words,
+    to: &mut Option<To<'a>>,
+) -> Result<(Vec<Reminded>, bool)> {
+    let mut all = his(db, one, None).await?;
+    let more = all.len() > MOST;
+    all.truncate(MOST);
+    if all.is_empty() {
+        return Ok((Vec::new(), more));
+    }
+    let to = match to {
+        Some(to) => to,
+        None => to.insert(To {
+            language: words.for_caller(db.caller()),
+            zone: db.zone_here().await?,
+        }),
+    };
+    let ids = all.iter().map(|one| one.id).collect();
+    let mut data = Vec::with_capacity(all.len());
+    for ToSay { id, with, link } in one.says(db, ids).await? {
+        let since = all.iter().find(|one| one.id == id);
+        data.push(Reminded {
+            kind: one.name.to_owned(),
+            record_id: id,
+            text: text(db, one, with)?.say(words, to.clone()),
+            link,
+            // Not looked at by the round yet: since just now.
+            since: since.and_then(|one| one.since).unwrap_or(db.now()),
+        });
+    }
+    Ok((data, more))
 }
 
 /// The round that looks what holds.
@@ -241,7 +276,7 @@ async fn note(due: &Due, one: &Reminding) -> Result<()> {
             &[&one.name, &ids(new), &tx.now(), &raises],
         )
         .await?;
-        tx.changed(Topic::new(STANDING));
+        tx.changed(standing(one));
         Ok(())
     })
     .await
@@ -302,7 +337,7 @@ async fn tell(due: &Due, one: &Reminding) -> Result<bool> {
         )
         .await?;
         if all.iter().any(|one| one.raised) {
-            tx.changed(Topic::new(STANDING));
+            tx.changed(standing(one));
         }
         Ok(())
     })

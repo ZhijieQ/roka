@@ -7,11 +7,14 @@
 | --- | --- |
 | a kind of record, its fields, who sees it; read, change, count; rows, numbers, money, migrations | [data](data.md) |
 | files sent by people or made by the system | [files](files.md) |
+| files looked at for viruses | [virus](virus.md) |
 | a route, its input, its refusals, what may be done; lists, search, live answers, glances; tools for assistants | [interface](interface.md) |
 | how the interface is asked from outside: its description, headers, lists, refusal codes | [calling](calling.md) |
 | permissions, places, roles; grants and shares by code; two steps by two people; fields only some see | [rights](rights.md) |
 | accounts by code; other ways to sign in; keys that others have | [accounts](accounts.md) |
 | what is old: put aside, looked at, brought back | [warm](warm.md) |
+| what is older still: pressed into blocks, and read as ever | [cold](cold.md) |
+| a system for trying: filled with what is made up, seen from every seat, emptied at any time | [a system for trying](develop.md) |
 | tasks, times that are over, the clock, running a program | [tasks](tasks.md) |
 | calling other systems, what they send, Kafka and RabbitMQ | [outside](outside.md) |
 | asking and telling between modules, telling that something changed, caches | [background](background.md) |
@@ -113,33 +116,10 @@ looked for in development and in tests only: production loses no time on it, and
 Nothing here builds and starts again by itself when a file changes: `watchexec -r -e rs,toml -- cargo run -- serve` does, or
 `bacon`.
 
-## A database to look at
+## A system to look at
 
-`.seed("demo", demo::demo)` in the system, and `seed demo` on the command line fills a new database. It does what people would have done, by the
-interface and as they would: the permissions hold, the numbers run on, the history says who.
-
-```rust
-pub async fn demo(seed: Seeding) -> Result<()> {
-    seed.at(seed.now() - SignedDuration::from_hours(30 * 24)); // it has a past
-    let ann = seed.person("ann@example.com").await?;
-    let store = ann.post("/api/stores", json!({"name": "Corner"})).await?;
-    seed.later(SignedDuration::from_hours(24));
-    …
-    seed.work().await?; // the rounds and tasks that have come due
-    Ok(())
-}
-```
-
-- `seed.admin()` may do all, `seed.grant(&ann, "clerk", Some(("store", &store["id"])))` gives a role. Where a module makes the account itself,
-  `seed.who(&id, "ann")` is the one it is of. What is refused ends the seed and says who asked for what.
-- Several modules may each have a part of one seed: they are done in the order the modules were put in. `seed.keep(…)` hands on what
-  one made, by its type, and `seed.kept()` takes it up.
-- Each has a password, the same for all, which the command says at the end; it comes out of the keys of the deployment.
-- What is due by the clock counts from the earliest moment `seed.at` went to: a round of every night has all the nights since, by the command and in a
-  test alike.
-- Done once: again it does nothing. One that broke off begins on a new database.
-- Never in production, and not where people have accounts that no seed made. Mail is not sent.
-- A test runs it too, so that it follows the system: `app.program.seed("demo").await`.
+`APP_SYSTEM=develop` makes it one for trying: `seed <name>` fills it with what is made up, who may sits in the seats of the people in it, and it is emptied at any time.
+How it is filled, by what its people do or by what is written down, and what the real one never has of it: [a system for trying](develop.md).
 
 ## Tests
 

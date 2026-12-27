@@ -1,15 +1,17 @@
-//! The bytes of what old records have can lie in a second place, a cheaper one: they go there after the record and come back after it.
+//! The bytes of what old records have can lie in a second place, a cheaper one: they go there once the record is so old that it is pressed,
+//! and come back once it is worked with again.
 //! One goes at a time: written there, read again whole, and only a round later taken away here.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     sync::{Arc, atomic::Ordering},
     time::Instant,
 };
 
 use bytes::Bytes;
 use futures_util::TryStreamExt;
-use roka_core::{Context, Refusal, Result};
+use jiff::Timestamp;
+use roka_core::{Context, Refusal, Result, WarmLink, hot_side, warm_side};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -44,7 +46,7 @@ pub struct Stands {
 }
 
 pub(crate) fn away() -> Refusal {
-    Refusal::new(503, "file_away")
+    Refusal::new(503, "file_away").again_in(crate::TRY_AGAIN)
 }
 
 impl Files {
@@ -104,15 +106,19 @@ impl Files {
             }
         }
         let error = first.unwrap_or_default();
-        if is_cold {
-            tracing::error!(
-                error,
-                file = name,
-                "the second place of files does not answer"
-            );
-            return Err(away().into());
+        let mut gone = !is_cold || self.cold.is_some();
+        for place in places.into_iter().flatten().flatten() {
+            gone = gone && place.has_lost(name).await;
         }
-        Err(anyhow::anyhow!(error).into())
+        if gone {
+            return Err(anyhow::anyhow!("files: {name} is lost: {error}").into());
+        }
+        tracing::error!(
+            error,
+            file = name,
+            "the place this file is in does not answer"
+        );
+        Err(away().into())
     }
 }
 
@@ -127,15 +133,44 @@ pub async fn stands(cx: &Context) -> Result<Stands> {
     })
 }
 
-/// Has the files of what is old follow their records: those of records that are not old any more come back, and where `goes`, those
-/// of old ones go; for as long as there is time.
-pub async fn follow(cx: &Context, goes: bool, until: Instant) -> Result<Went> {
+/// Which records of a table are not old: those beside it, and in blocks, are.
+fn hot(table: &str) -> String {
+    format!(
+        "EXISTS (SELECT FROM {} AS h WHERE h.id = f.record_id)",
+        hot_side(table)
+    )
+}
+
+/// Of a row that was put aside, `its`, that it is ripe: that what it belongs to was done with before this.
+fn is_ripe(links: &[WarmLink], one: &WarmLink, its: &str, before: Timestamp) -> Option<String> {
+    if let Some(moment) = &one.moment {
+        return Some(format!("{its}.{moment} < '{before}'"));
+    }
+    let up = links
+        .iter()
+        .find(|up| up.kind == one.kind && Some(up.nth) == one.under)?;
+    let (above, via) = (format!("{its}u"), one.via.as_ref()?);
+    let ripe = is_ripe(links, up, &above, before)?;
+    let beside = warm_side(&up.table);
+    Some(format!(
+        "EXISTS (SELECT FROM {beside} AS {above} WHERE {above}.id = {its}.{via} AND {ripe})"
+    ))
+}
+
+/// Has the files follow their records: those of records that are not old come back, and those of records of these kinds that were done with
+/// before then go; for as long as there is time.
+pub async fn follow(
+    cx: &Context,
+    ripe: &BTreeMap<&'static str, Timestamp>,
+    until: Instant,
+) -> Result<Went> {
+    let goes = !ripe.is_empty();
     let files: Arc<Files> = cx.shared()?;
     let mut went = Went::default();
     let Some(cold) = &files.cold else {
         return Ok(went);
     };
-    let some_there = stands(cx).await?.there > 0;
+    let some_there = some_there(cx).await?;
     let compared = files.compared.load(Ordering::Relaxed);
     if !some_there && !goes && compared {
         return Ok(went);
@@ -148,26 +183,47 @@ pub async fn follow(cx: &Context, goes: bool, until: Instant) -> Result<Went> {
         went.away = true;
         return Ok(went);
     }
-    let mut tables: Vec<(&str, String)> = Vec::new();
-    for kind in cx.kinds.all() {
-        let beside = roka_core::warm_side(kind.table);
+    let links = cx.kinds.warm_links();
+    let (mut is_hot, mut is_ripe_now) = (Vec::new(), Vec::new());
+    for kind in cx.kinds.all().filter(|kind| !kind.shown_only) {
+        is_hot.push(format!(
+            "(f.kind = '{}' AND {})",
+            kind.name,
+            hot(kind.table)
+        ));
+        let its = links.iter().find(|link| {
+            let among = link.among.as_deref().and_then(|among| among.get(1));
+            link.table == kind.table && among.is_none_or(|among| among == kind.name)
+        });
+        let Some(its) = its else { continue };
+        let Some(before) = ripe.get(its.kind.as_str()) else {
+            continue;
+        };
+        let beside = warm_side(kind.table);
         let db = cx.write.get().await?;
         let there = "SELECT to_regclass($1) IS NOT NULL";
-        if db.query_one(there, &[&beside]).await?.try_get(0)? {
-            tables.push((kind.name, beside));
+        if !db
+            .query_one(there, &[&beside])
+            .await?
+            .try_get::<_, bool>(0)?
+        {
+            continue;
         }
+        let Some(ripe) = is_ripe(&links, its, "w", *before) else {
+            continue;
+        };
+        // One that is in neither lies in a block.
+        is_ripe_now.push(format!(
+            "(f.kind = '{}' AND NOT {} AND NOT EXISTS (SELECT FROM {beside} AS w WHERE w.id = f.record_id AND NOT ({ripe})))",
+            kind.name,
+            hot(kind.table)
+        ));
     }
-    let is_old = tables.iter().map(|(kind, beside)| {
-        format!(
-            "(f.kind = '{kind}' AND EXISTS (SELECT FROM {beside} AS c WHERE c.id = f.record_id))"
-        )
-    });
-    let is_old = is_old.collect::<Vec<_>>().join(" OR ");
-    let is_old = if is_old.is_empty() {
-        "false".to_owned()
-    } else {
-        is_old
+    let any = |all: Vec<String>| match all.is_empty() {
+        true => "false".to_owned(),
+        false => all.join(" OR "),
     };
+    let (is_hot, is_ripe_now) = (any(is_hot), any(is_ripe_now));
     let mover = Mover {
         cx,
         files: &files,
@@ -178,10 +234,10 @@ pub async fn follow(cx: &Context, goes: bool, until: Instant) -> Result<Went> {
             mover.compare().await?;
             files.compared.store(true, Ordering::Relaxed);
         }
-        mover.finish(&is_old, until).await?;
-        went.back = mover.each(Goes::Back, &is_old, until).await?;
+        mover.finish(&is_hot, until).await?;
+        went.back = mover.each(Goes::Back, &is_hot, until).await?;
         if goes {
-            went.there = mover.each(Goes::There, &is_old, until).await?;
+            went.there = mover.each(Goes::There, &is_ripe_now, until).await?;
         }
         Ok::<_, anyhow::Error>(())
     };
@@ -202,8 +258,23 @@ pub async fn mark(cold: &Place) -> anyhow::Result<()> {
         .await
 }
 
+/// Whether anything was ever put there: files, or packs of what is pressed.
+pub(crate) async fn some_there(cx: &Context) -> anyhow::Result<bool> {
+    let sql = "SELECT EXISTS (SELECT FROM roka_files.file WHERE cold IN ('comes', 'there')) OR EXISTS (SELECT FROM roka_cold.pack WHERE edition > 0)";
+    Ok(cx
+        .write
+        .get()
+        .await?
+        .query_one(sql, &[])
+        .await?
+        .try_get(0)?)
+}
+pub(crate) async fn is_marked(cold: &Place) -> bool {
+    matches!(cold.size(MARK).await, Ok(Some(_)))
+}
+
 /// That it is there, and the one it was.
-async fn is_that(cold: &Place, some_there: bool) -> anyhow::Result<()> {
+pub(crate) async fn is_that(cold: &Place, some_there: bool) -> anyhow::Result<()> {
     let marked = cold.size(MARK).await?.is_some();
     if some_there {
         anyhow::ensure!(
@@ -242,7 +313,7 @@ impl Mover<'_> {
             .filter_map(|(name, _)| name.parse().ok())
             .collect();
         let ids: Vec<Uuid> = there.iter().copied().collect();
-        let here = "SELECT id, size, small IS NOT NULL FROM roka_files.file WHERE id = ANY ($1) AND cold IS NULL AND size IS NOT NULL AND NOT goes";
+        let here = "SELECT id, size, small IS NOT NULL FROM roka_files.file WHERE id = ANY ($1) AND cold IS NULL AND size IS NOT NULL AND NOT goes AND emptied_at IS NULL";
         for some in ids.chunks(1000) {
             for row in self.cx.write.get().await?.query(here, &[&some]).await? {
                 let (id, one) = whole_as(&row)?;
@@ -253,7 +324,7 @@ impl Mover<'_> {
                 }
             }
         }
-        let gone = "SELECT id, size, small IS NOT NULL FROM roka_files.file WHERE cold = 'there' AND NOT goes";
+        let gone = "SELECT id, size, small IS NOT NULL FROM roka_files.file WHERE cold = 'there' AND NOT goes AND emptied_at IS NULL";
         for row in self.cx.write.get().await?.query(gone, &[]).await? {
             let (id, one) = whole_as(&row)?;
             if !there.contains(&id) && is_whole(&self.files.place, id, one).await? {
@@ -264,8 +335,8 @@ impl Mover<'_> {
     }
 
     /// Takes away the ones that are there twice, once the others can still be read: those of the rounds before.
-    async fn finish(&self, is_old: &str, until: Instant) -> anyhow::Result<()> {
-        let sql = "SELECT id, size, small IS NOT NULL, cold = 'comes' FROM roka_files.file WHERE cold IN ('comes', 'leaves') ORDER BY id";
+    async fn finish(&self, is_hot: &str, until: Instant) -> anyhow::Result<()> {
+        let sql = "SELECT id, size, small IS NOT NULL, cold = 'comes' FROM roka_files.file WHERE cold IN ('comes', 'leaves') AND emptied_at IS NULL ORDER BY id";
         let all = self.cx.write.get().await?.query(sql, &[]).await?;
         for row in all {
             if Instant::now() >= until {
@@ -273,7 +344,7 @@ impl Mover<'_> {
             }
             let (id, size): (Uuid, i64) = (row.try_get(0)?, row.try_get(1)?);
             let (has_small, comes): (bool, bool) = (row.try_get(2)?, row.try_get(3)?);
-            if comes && !self.is_still(id, is_old).await? {
+            if comes && self.is_hot(id, is_hot).await? {
                 self.says(id, Some("comes"), Some("leaves")).await?;
                 continue;
             }
@@ -300,9 +371,9 @@ impl Mover<'_> {
         Ok(())
     }
 
-    async fn is_still(&self, id: Uuid, is_old: &str) -> anyhow::Result<bool> {
+    async fn is_hot(&self, id: Uuid, is_hot: &str) -> anyhow::Result<bool> {
         let sql = format!(
-            "SELECT EXISTS (SELECT FROM roka_files.file AS f WHERE f.id = $1 AND ({is_old}))"
+            "SELECT EXISTS (SELECT FROM roka_files.file AS f WHERE f.id = $1 AND ({is_hot}))"
         );
         Ok(self
             .cx
@@ -315,18 +386,18 @@ impl Mover<'_> {
     }
 
     async fn says(&self, id: Uuid, was: Option<&str>, is: Option<&str>) -> anyhow::Result<bool> {
-        let sql = "UPDATE roka_files.file SET cold = $3 WHERE id = $1 AND cold IS NOT DISTINCT FROM $2 AND NOT goes";
+        let sql = "UPDATE roka_files.file SET cold = $3 WHERE id = $1 AND cold IS NOT DISTINCT FROM $2 AND NOT goes AND emptied_at IS NULL";
         let db = self.cx.write.get().await?;
         Ok(db.execute(sql, &[&id, &was, &is]).await? == 1)
     }
 
-    async fn each(&self, goes: Goes, is_old: &str, until: Instant) -> anyhow::Result<i64> {
+    async fn each(&self, goes: Goes, which: &str, until: Instant) -> anyhow::Result<i64> {
         let which = match goes {
-            Goes::There => format!("f.cold IS NULL AND f.record_id IS NOT NULL AND ({is_old})"),
-            Goes::Back => format!("f.cold = 'there' AND NOT ({is_old})"),
+            Goes::There => format!("f.cold IS NULL AND f.record_id IS NOT NULL AND ({which})"),
+            Goes::Back => format!("f.cold = 'there' AND ({which})"),
         };
         let sql = format!(
-            "SELECT f.id, f.size, f.small IS NOT NULL FROM roka_files.file AS f WHERE {which} AND f.size IS NOT NULL AND NOT f.goes AND ($1::uuid IS NULL OR f.id > $1) ORDER BY f.id LIMIT {TOGETHER}"
+            "SELECT f.id, f.size, f.small IS NOT NULL FROM roka_files.file AS f WHERE {which} AND f.size IS NOT NULL AND NOT f.goes AND f.emptied_at IS NULL AND ($1::uuid IS NULL OR f.id > $1) ORDER BY f.id LIMIT {TOGETHER}"
         );
         let (mut moved, mut failed, mut after) = (0, 0, None::<Uuid>);
         loop {
@@ -373,7 +444,7 @@ impl Mover<'_> {
         if self.says(id, was, Some(is)).await? {
             return Ok(true);
         }
-        let still = "SELECT EXISTS (SELECT FROM roka_files.file WHERE id = $1 AND NOT goes)";
+        let still = "SELECT EXISTS (SELECT FROM roka_files.file WHERE id = $1 AND NOT goes AND emptied_at IS NULL)";
         let db = self.cx.write.get().await?;
         if db.query_one(still, &[&id]).await?.try_get(0)? {
             return Ok(false); // Another round has seen to it.

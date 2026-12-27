@@ -1,12 +1,12 @@
-//! What the shop has come to in a month, to look at: `cargo run -p shop -- seed demo`.
+//! What the shop has come to in a month, to look at: `APP_SYSTEM=develop cargo run -p shop -- seed demo`.
 
 use roka::{Seeding, prelude::*};
 
 pub async fn demo(seed: Seeding) -> Result<()> {
     let day = SignedDuration::from_hours(24);
     seed.at(seed.now() - day * 30);
-    let ann = seed.person("ann@example.com").await?;
-    let bob = seed.person("bob@example.com").await?;
+    let ann = seed.person("ann").await?;
+    let bob = seed.person("bob").await?;
 
     let store = ann.post("/api/stores", json!({"name": "Corner"})).await?;
     let store = store["id"].as_str().unwrap_or_default();

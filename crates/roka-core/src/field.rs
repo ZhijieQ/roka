@@ -286,7 +286,7 @@ impl Reader {
             T::TABLE
         );
         let with: Vec<_> = params.refs().collect();
-        let rows = self.rows_of(&sql, &with).await?;
+        let rows = self.rows_about(T::TABLE, &[id.uuid()], &sql, &with).await?;
         let row = rows.first().ok_or_else(Refusal::not_found)?;
         if !row.try_get::<_, bool>(1)? {
             return Err(Refusal::not_allowed("not_yours", "").into());

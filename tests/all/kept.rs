@@ -106,7 +106,7 @@ async fn letter(tx: Tx, Path(id): Path<Id<Consignment>>, Json(asked): Json<Asked
     tx.mail(mail)
 }
 
-fn parcels() -> App {
+pub(crate) fn parcels() -> App {
     App::new("kept", "0.1.0")
         .migrations(migrations!("through"))
         .module(

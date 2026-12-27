@@ -106,7 +106,10 @@ impl TestApp {
             memory: 64,
             passes: 1,
         }));
-        let made = Arc::new(database_of::Made(database_of::new(&app).await));
+        let system = settings.iter().find(|(name, _)| *name == "APP_SYSTEM");
+        let system = system.and_then(|(_, value)| roka::core::System::of(value));
+        let new = database_of::new(&app, system.unwrap_or_default()).await;
+        let made = Arc::new(database_of::Made(new));
         std::fs::create_dir_all(made.files()).unwrap();
         let keys = format!("test:{}", "ab".repeat(32));
         let mut all = places(&made);

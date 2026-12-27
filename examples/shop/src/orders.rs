@@ -33,6 +33,16 @@ pub const WARM_AFTER: Setting<Option<i64>> = Setting::new(
 .most(36_500)
 .for_all();
 
+/// Their lines are pressed after so many days; none: they stay as they are.
+pub const COLD_AFTER: Setting<Option<i64>> = Setting::new(
+    "orders.cold_after_days",
+    "Days until the lines of an order that was put aside are pressed",
+    || None,
+)
+.least(1)
+.most(36_500)
+.for_all();
+
 /// A store can have less.
 pub const MOST_ITEMS: Setting<i32> =
     Setting::new("orders.most_items", "Most items in one order", || 50)
@@ -194,6 +204,9 @@ pub fn module() -> Module {
         .goes_warm(Order::placed_at, &WARM_AFTER, || {
             not(Order::status.is(Status::Placed))
         })
+        .setting(&COLD_AFTER)
+        .goes_cold(Order::placed_at, &COLD_AFTER)
+        .may_be_pressed("shop.order_lines", "what they come to stands in the order")
 }
 
 #[derive(Serialize, Schema)]

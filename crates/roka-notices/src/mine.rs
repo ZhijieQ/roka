@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::Time, tz::TimeZone};
-use roka_core::{Id, Reader, Record, Result, Schema, Topic, Tx, refuse};
+use roka_core::{Cut, Id, PartAsked, Reader, Record, Result, RowsOf, Schema, Topic, Tx, refuse};
 use roka_web::{Json, Query};
 use roka_words::{To, Words};
 use serde::{Deserialize, Serialize};
@@ -37,29 +37,27 @@ struct Kept {
     read_at: Option<Timestamp>,
 }
 
-#[derive(Deserialize, Schema)]
-pub(crate) struct Older {
-    /// The `next` of the page before: older than it.
-    after: Option<Id<Shown>>,
-}
-
 #[derive(Serialize, Schema)]
 pub(crate) struct Inbox {
     data: Vec<Shown>,
     /// How many he has not read, up to a hundred: that is so many or more.
     unread: i64,
-    /// The `after` of the next page; left out at the end.
+    /// Asked around a place: which of these it is, from 0 on; as many as there are where nothing comes after it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    next: Option<Id<Shown>>,
+    at: Option<usize>,
+    /// What comes right before these, in the same order; left out at the beginning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prev_cursor: Option<String>,
+    /// Where it goes on; left out at the end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
 }
 
-/// How many there are at a time.
-const PAGE: usize = 50;
 /// So many unread are counted, no more: each look counts them.
 const MANY: i64 = 100;
 
-/// The newest first, fifty at a time; sent again live whenever there is another.
-pub(crate) async fn inbox(db: Reader, Query(page): Query<Older>) -> Result<Json<Inbox>> {
+/// The newest first; sent again live whenever there is another.
+pub(crate) async fn inbox(db: Reader, Query(part): Query<PartAsked>) -> Result<Json<Inbox>> {
     let me = db.account()?;
     db.watch(Topic::of("notices", me.uuid()));
     let words: Arc<Words> = db.shared()?;
@@ -67,35 +65,43 @@ pub(crate) async fn inbox(db: Reader, Query(page): Query<Older>) -> Result<Json<
         language: words.for_caller(db.caller()),
         zone: db.zone_here().await?,
     };
-    let kept: Vec<Kept> = db
-        .all(
-            "SELECT id, kind, said, link, at, read_at FROM roka_notices.notice WHERE account_id = $1 AND shown AND ($2::uuid IS NULL OR id < $2) ORDER BY id DESC LIMIT $3",
-            &[&me, &page.after, &i64::try_from(PAGE + 1).unwrap_or(i64::MAX)],
-        )
-        .await?;
-    let next = kept
-        .get(PAGE)
-        .and_then(|_| kept.get(PAGE - 1))
-        .map(|last| last.id);
-    let named = names(&db, kept.iter().take(PAGE).map(|k| &k.said)).await?;
+    let rows = RowsOf {
+        list: "notices",
+        kind: "notices",
+        of: Some(me.uuid()),
+        sql: "SELECT id, kind, said, link, at, read_at FROM roka_notices.notice WHERE account_id = $1 AND shown",
+        with: &[&me],
+    };
+    let Cut {
+        data: kept,
+        at,
+        prev_cursor,
+        next_cursor,
+    } = db.part_of(rows, &part, |one: &Kept| one.id.uuid()).await?;
+    let named = names(&db, kept.iter().map(|one| &one.said)).await?;
     let data = kept
         .into_iter()
-        .take(PAGE)
-        .map(|k| {
+        .map(|one| {
             Ok(Shown {
-                text: say(&k.said, &words, &to, &named)?,
-                id: k.id,
-                kind: k.kind,
-                link: k.link,
-                at: k.at,
-                read_at: k.read_at,
+                text: say(&one.said, &words, &to, &named)?,
+                id: one.id,
+                kind: one.kind,
+                link: one.link,
+                at: one.at,
+                read_at: one.read_at,
             })
         })
         .collect::<Result<_>>()?;
     let unread = db
         .scalar("SELECT count(*) FROM (SELECT FROM roka_notices.notice WHERE account_id = $1 AND shown AND read_at IS NULL LIMIT $2) n", &[&me, &MANY])
         .await?;
-    Ok(Json(Inbox { data, unread, next }))
+    Ok(Json(Inbox {
+        data,
+        unread,
+        at,
+        prev_cursor,
+        next_cursor,
+    }))
 }
 
 #[derive(Deserialize, Schema)]

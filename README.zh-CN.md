@@ -135,7 +135,7 @@ roka = { git = "https://github.com/ZhijieQ/roka" }
 serde = { version = "1", features = ["derive"] }
 ```
 
-`migrations/00001_notes.sql`
+`migrations/20260105090000_notes.sql`
 
 ```sql
 CREATE SCHEMA notes;
@@ -250,7 +250,7 @@ curl -b jar $api/audit
 {"data":[{"action":"notes.post_notes","account":"ann@example.com","op":"insert", …}, …], …}
 ```
 
-自己写的接口只有三条；`cargo run -- openapi` 会说明这个程序的 140 个接口，`cargo run -- client` 会写出它们的 TypeScript 客户端。有几个要先设好才用得上，例如邮件服务器、直接传到桶用的桶。
+自己写的接口只有三条；`cargo run -- openapi` 会说明这个程序的全部接口，一百多个，`cargo run -- client` 会写出它们的 TypeScript 客户端。有几个要先设好才用得上，例如邮件服务器、直接传到桶用的桶。
 
 接着看：[怎样写一个系统](guide/README.md)（英文），以及两个完整的例子：[一家店](examples/shop)、[地点与传感器](examples/readings)。
 

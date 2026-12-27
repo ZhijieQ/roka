@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use jiff::Timestamp;
-use roka_core::{Error, Kind, Params, Reader, Record, Refusal, Result, Schema, Topic};
+use roka_core::{
+    Error, InOrder, Kind, Params, Reader, Record, Refusal, Result, Schema, Sought, Topic,
+};
 use roka_web::{Json, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -91,14 +93,23 @@ pub(crate) async fn since(
     kinds: &[String],
     most: i64,
 ) -> Result<(Vec<Line>, Place, bool)> {
-    let lines: Vec<Line> = db
-        .all(
-            "SELECT id, xid::text, kind, record_id, op, at, changes FROM roka.audit
-             WHERE op IS NOT NULL AND (xid, id) > ($1::text::xid8, $2) AND xid < $3::text::xid8 AND kind = ANY ($4)
-             ORDER BY xid, id LIMIT $5",
-            &[&from.xid, &from.id, &up_to, &kinds, &most],
-        )
+    let number = |xid: &str| xid.parse::<u64>().unwrap_or_default();
+    let sought = Sought {
+        way: InOrder::AsWritten,
+        after: Some((number(&from.xid), from.id)),
+        until: Some((number(up_to), Uuid::nil())),
+        ..Sought::newest("audit", usize::try_from(most).unwrap_or(usize::MAX))
+    };
+    let sql = "SELECT id, xid::text, kind, record_id, op, at, changes FROM roka.audit
+         WHERE op IS NOT NULL AND (xid, id) > ($4::text::xid8, $5) AND xid < $1::text::xid8 AND kind = ANY ($2)
+         ORDER BY xid, id LIMIT $3";
+    let (lines, stopped) = db
+        .in_order(sought, Line::at_in_order, (sql, &[&up_to, &kinds, &most]))
         .await?;
+    if let Some((xid, id)) = stopped {
+        let xid = xid.to_string();
+        return Ok((lines, Place { xid, id }, true));
+    }
     let more = i64::try_from(lines.len()).unwrap_or(i64::MAX) >= most;
     let next = match lines.last() {
         Some(last) if more => Place {
@@ -107,7 +118,6 @@ pub(crate) async fn since(
         },
         // All before the point was read, of the kinds that are wanted: what comes later is after it.
         _ => {
-            let number = |xid: &str| xid.parse::<u64>().unwrap_or_default();
             if number(up_to) > number(&from.xid) {
                 Place {
                     xid: up_to.to_owned(),
@@ -284,6 +294,9 @@ async fn lost_to(db: &Reader, kind: &Kind, lines: Vec<&Line>) -> Result<Vec<Uuid
         return Ok(Vec::new());
     };
     let ids: Vec<Uuid> = firsts.keys().copied().collect();
+    for id in &ids {
+        db.undo_rows("audit", *id).await?;
+    }
     let since: Vec<Line> = db
         .all(
             "SELECT id, xid::text, kind, record_id, op, at, changes FROM roka.audit

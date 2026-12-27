@@ -108,6 +108,8 @@ pub struct Login {
 #[derive(Clone)]
 pub struct Settings {
     pub environment: Environment,
+    /// Whether it is for trying, or the real one.
+    pub system: roka_core::System,
     /// As the running program reaches the database.
     pub database: String,
     /// A copy that follows it, for reports and exports, and how far behind it may be.
@@ -149,6 +151,14 @@ pub struct Settings {
     pub pages: Option<PathBuf>,
     #[cfg(feature = "files")]
     pub files: String,
+    /// How large one may be, and how much one person may have here that no record has yet; none: as the system says.
+    #[cfg(feature = "files")]
+    pub files_largest: Option<usize>,
+    #[cfg(feature = "files")]
+    pub files_loose: Option<usize>,
+    /// Where browsers reach the bucket.
+    #[cfg(feature = "files")]
+    pub files_browser: Option<String>,
     /// The files of what is old, where they are kept apart.
     #[cfg(feature = "files")]
     pub files_cold: Option<String>,
@@ -157,6 +167,9 @@ pub struct Settings {
     pub files_was: Option<String>,
     #[cfg(feature = "files")]
     pub files_cold_was: Option<String>,
+    /// The ClamAV that looks at what people send (APP_FILES_CLAMAV); none: nothing is looked at.
+    #[cfg(feature = "files")]
+    pub files_clamav: Option<String>,
     pub cache: Option<String>,
     pub streams: Option<String>,
     /// Where profiles are given, at this machine or the inner network.
@@ -178,6 +191,7 @@ pub struct Settings {
 /// Each of Roka's own, with what it is. One without which nothing starts anywhere is required; the others say when they are needed.
 pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_ENVIRONMENT", "development or production. Needed."),
+    EnvSetting::new("APP_SYSTEM", "develop, a system for trying: all in it is made up, it can be filled by a seed and emptied again, and who may sits in the seats of those who are made up. Or main, the real one, which has none of that. The database remembers which it is of, and is taken by no other. main.").optional(),
     EnvSetting::new("APP_DATABASE_URL", "The database, as the running program reaches it: postgres://login:password@host/database. With a copy that may take its place, both: postgres://login:password@one,other/database?target_session_attrs=read-write. Needed.").secret(),
     EnvSetting::new("APP_DATABASE_URL_REPORTS", "A copy of the database that follows it, which reports and exports read where it answers. Left out, the database itself.").optional().secret(),
     EnvSetting::new("APP_DATABASE_DISK", "A folder on the disk the database is on: how much room that has left is looked at there before what is old is put aside (`warm.on`). Left out, `old.database_most` has to say how large the database may become.").optional(),
@@ -219,9 +233,13 @@ pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_DRAIN", "How long the program says it is not ready before it stops taking requests. 5s.").optional(),
     EnvSetting::new("APP_WEB_DIR", "The folder of the built pages. Left out, none.").optional(),
     EnvSetting::new("APP_FILES", "Where the files people send and the system makes are kept: a folder that is there, or a bucket by the address its store gives it, with KEY:SECRET@ before the host: https://KEY:SECRET@s3.example.com/files, or https://KEY:SECRET@files.s3.eu-central-1.amazonaws.com. `files try` says whether it does all that is asked of it. Needed, unless the program is built without the feature `files`.").needed(cfg!(feature = "files")).secret(),
-    EnvSetting::new("APP_FILES_COLD", "A second place for the files of what is old (`warm.on`), a cheaper disk or a bucket, said as APP_FILES is. Left out, they stay where all are.").optional().secret(),
+    EnvSetting::new("APP_FILES_LARGEST", "How large one file may be that somebody sends, such as 200MB or 4GB, no more than 80GB. 1GB.").optional(),
+    EnvSetting::new("APP_FILES_LOOSE", "How much one person may have sent that no record has yet, all of it together and said the same way; no less than one file may have. 5GB.").optional(),
+    EnvSetting::new("APP_FILES_BROWSER", "The bucket of APP_FILES by the address browsers reach it at, with no key in it: https://files.example.com/files. Browsers then put large files there themselves; the bucket has to let the pages do so (CORS: PUT from APP_PUBLIC_URL), which `files try` looks at. Left out, all goes through the program.").optional(),
+    EnvSetting::new("APP_FILES_COLD", "A second place for the files of what is old (`warm.on`) and for what is pressed (`cold.on`), a cheaper disk or a bucket, said as APP_FILES is. Left out, they stay where all are.").optional().secret(),
     EnvSetting::new("APP_FILES_WAS", "Where the files were before `files copy` brought them to where APP_FILES now says, until `files clear` has taken them away there: what goes meanwhile goes there too.").optional().secret(),
     EnvSetting::new("APP_FILES_COLD_WAS", "The same of APP_FILES_COLD.").optional().secret(),
+    EnvSetting::new("APP_FILES_CLAMAV", "A ClamAV of one's own that looks at what people send for viruses: tcp://clamav:3310 or unix:/run/clamav/clamd.sock, on this machine or in the inner network, for what goes there is not encrypted. Nobody has a file before it has passed. `files try APP_FILES_CLAMAV` says whether it is set up as it has to be. Left out, nothing is looked at.").optional(),
     EnvSetting::new("APP_CACHE_URL", "A Redis or Valkey beside the instances, which they share what they keep for a while in: redis://:password@host:6379. Left out, each keeps its own.").optional().secret(),
     EnvSetting::new("APP_STREAMS_URL", "Where the system tells others and hears them: kafka://host:9092 or amqp://user:password@host:5672. Left out, nothing is told or heard.").optional().secret(),
     EnvSetting::new("APP_ADMIN_LISTEN", "Where what the program spends its time and memory on is given, apart from the program's own address: an address of this machine or the inner network with a port, 127.0.0.1:6060. Left out, nowhere.").optional(),
@@ -235,9 +253,13 @@ const PARTS: &[(&str, &str, bool)] = &[
     ("APP_ADMIN_LISTEN", "profiling", cfg!(feature = "profiling")),
     ("APP_CACHE_URL", "redis", cfg!(feature = "redis")),
     ("APP_FILES", "files", cfg!(feature = "files")),
+    ("APP_FILES_LARGEST", "files", cfg!(feature = "files")),
+    ("APP_FILES_LOOSE", "files", cfg!(feature = "files")),
+    ("APP_FILES_BROWSER", "files", cfg!(feature = "files")),
     ("APP_FILES_COLD", "files", cfg!(feature = "files")),
     ("APP_FILES_WAS", "files", cfg!(feature = "files")),
     ("APP_FILES_COLD_WAS", "files", cfg!(feature = "files")),
+    ("APP_FILES_CLAMAV", "files", cfg!(feature = "files")),
     ("APP_OIDC", "oidc", cfg!(feature = "oidc")),
     ("APP_SMTP_URL", "mail", cfg!(feature = "mail")),
     (
@@ -311,6 +333,17 @@ impl Reader<'_> {
 fn number(least: u32) -> impl Fn(&str) -> Option<u32> {
     move |said| said.parse().ok().filter(|n| *n >= least)
 }
+#[cfg(feature = "files")]
+const LIKE_A_SIZE: &str = "a size such as 200MB or 4GB";
+/// As those who look at files see it: a GB has 1024 MB.
+#[cfg(feature = "files")]
+pub(crate) fn size(said: &str) -> Option<usize> {
+    let units = [("MB", 20), ("GB", 30)];
+    units.iter().find_map(|(unit, bits)| {
+        let many: usize = said.strip_suffix(unit)?.trim_end().parse().ok()?;
+        many.checked_mul(1 << bits).filter(|size| *size > 0)
+    })
+}
 fn time(most: Duration) -> impl Fn(&str) -> Option<Duration> {
     move |said| {
         Duration::try_from(said.parse::<SignedDuration>().ok()?)
@@ -325,6 +358,8 @@ impl Settings {
     pub fn unset(own: &[EnvSetting]) -> Result<Self, String> {
         let get = |name: &str| match name {
             "APP_ENVIRONMENT" => Some("development".to_owned()),
+            // It has all there is.
+            "APP_SYSTEM" => Some("develop".to_owned()),
             "APP_KEYS" => Some(format!("unset:{}", "00".repeat(32))),
             "APP_DATABASE_URL" => Some("postgres://unset@unset.example/unset".to_owned()),
             "APP_FILES" => Some("https://unset:unset@unset.example/unset".to_owned()),
@@ -351,6 +386,12 @@ impl Settings {
             }
         };
         let production = environment == Environment::Production;
+        let system = r.or(
+            "APP_SYSTEM",
+            roka_core::System::Main,
+            "develop or main",
+            roka_core::System::of,
+        );
         let keys = r.must("APP_KEYS");
         let keys = Keys::read(&keys).unwrap_or_else(|wrong| {
             if !keys.is_empty() {
@@ -508,6 +549,7 @@ impl Settings {
         }
         let settings = Self {
             environment,
+            system,
             database_reports: r.maybe("APP_DATABASE_URL_REPORTS"),
             database_disk: r.maybe("APP_DATABASE_DISK").map(PathBuf::from),
             reports_wait: r.or(
@@ -610,11 +652,23 @@ impl Settings {
             #[cfg(feature = "files")]
             files: r.must("APP_FILES"),
             #[cfg(feature = "files")]
+            files_largest: r.or("APP_FILES_LARGEST", None, LIKE_A_SIZE, |said| {
+                size(said).map(Some)
+            }),
+            #[cfg(feature = "files")]
+            files_loose: r.or("APP_FILES_LOOSE", None, LIKE_A_SIZE, |said| {
+                size(said).map(Some)
+            }),
+            #[cfg(feature = "files")]
+            files_browser: r.maybe("APP_FILES_BROWSER"),
+            #[cfg(feature = "files")]
             files_cold: r.maybe("APP_FILES_COLD"),
             #[cfg(feature = "files")]
             files_was: r.maybe("APP_FILES_WAS"),
             #[cfg(feature = "files")]
             files_cold_was: r.maybe("APP_FILES_COLD_WAS"),
+            #[cfg(feature = "files")]
+            files_clamav: r.maybe("APP_FILES_CLAMAV"),
             cache: r.maybe("APP_CACHE_URL"),
             streams: r.maybe("APP_STREAMS_URL"),
             admin_listen: admin_listen(&mut r),
@@ -1135,5 +1189,19 @@ mod tests {
         let wrong = read(&[("APP_FILES", "")]).err().unwrap_or_default();
         assert_eq!(wrong, "APP_FILES is not set; `env` says what it is");
         assert_eq!(read(&[]).unwrap().files, "/files");
+    }
+
+    #[cfg(feature = "files")]
+    #[test]
+    fn how_large_a_file_may_be_is_said_as_people_say_it() {
+        let largest = |said| read(&[("APP_FILES_LARGEST", said)]).map(|all| all.files_largest);
+        for (said, is) in [("200MB", 200 << 20), ("4GB", 4 << 30), ("4 GB", 4 << 30)] {
+            assert_eq!(largest(said), Ok(Some(is)));
+        }
+        assert_eq!(largest(""), Ok(None));
+        for said in ["4", "4TB", "0GB", "-1GB", "GB", "99999999999999GB"] {
+            let wrong = largest(said).unwrap_err();
+            assert!(wrong.contains("a size such as"), "{wrong}");
+        }
     }
 }

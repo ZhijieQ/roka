@@ -156,6 +156,32 @@ impl<T: DeserializeOwned + Schema + Send + 'static> Argument for Path<T> {
     }
 }
 
+/// The body as it comes, not read into memory first: whoever takes it sets how much he takes at most.
+#[derive(Debug)]
+pub struct Streamed(pub Body);
+
+impl Argument for Streamed {
+    type Plan = ();
+    fn plan(described: &mut Described) -> Result<(), String> {
+        if described.body.is_some() {
+            return Err("it takes the body twice".to_owned());
+        }
+        described.body = Some(json!({"type": "string", "format": "binary"}));
+        described.streamed = true;
+        Ok(())
+    }
+    fn take((): &(), from: &Incoming) -> Result<Self> {
+        let body = from
+            .stream
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        Ok(Self(body.ok_or_else(|| {
+            anyhow::anyhow!("the body was taken already")
+        })?))
+    }
+}
+
 /// A file as it is sent: the bytes as the body, its name in the address (`?name=photo.jpg`).
 #[derive(Debug)]
 pub struct Upload {
@@ -167,13 +193,8 @@ pub struct Upload {
 impl Argument for Upload {
     type Plan = ();
     fn plan(described: &mut Described) -> Result<(), String> {
-        if described.body.is_some() {
-            return Err("it takes the body twice".to_owned());
-        }
-        described.body = Some(json!({"type": "string", "format": "binary"}));
         described.parameters.push(json!({"name": "name", "in": "query", "required": true, "schema": {"type": "string", "maxLength": 200}}));
-        described.streamed = true;
-        Ok(())
+        Streamed::plan(described)
     }
     fn take((): &(), from: &Incoming) -> Result<Self> {
         let name = from
@@ -184,12 +205,7 @@ impl Argument for Upload {
         let name = name
             .filter(|n| !n.is_empty())
             .ok_or_else(|| Refusal::invalid(vec![Fault::new("name", "required")]))?;
-        let body = from
-            .stream
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let body = body.ok_or_else(|| anyhow::anyhow!("the body was taken already"))?;
+        let Streamed(body) = Streamed::take(&(), from)?;
         Ok(Self { name, body })
     }
 }

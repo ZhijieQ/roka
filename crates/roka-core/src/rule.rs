@@ -562,6 +562,10 @@ impl<T> Rule<T> {
     pub(crate) fn is_untold(&self) -> bool {
         self.untold && self.reads.is_empty() && self.found.is_empty()
     }
+    /// It looks at nothing but columns of the kind that it says.
+    pub(crate) fn is_of_columns(&self) -> bool {
+        !self.untold && self.found.is_empty() && !self.reads.is_empty()
+    }
     /// What is wrong with how it was made, if anything: the program does not start with it.
     pub fn broken(&self) -> Option<&str> {
         self.broken.as_deref()

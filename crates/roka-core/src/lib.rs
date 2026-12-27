@@ -9,6 +9,7 @@ mod audit;
 mod by;
 mod caller;
 mod clear;
+mod cold;
 mod context;
 mod day;
 mod error;
@@ -29,6 +30,7 @@ mod once;
 mod operation;
 mod owing;
 mod params;
+mod part;
 mod pass;
 mod permission;
 mod places;
@@ -38,6 +40,7 @@ mod rule;
 mod run;
 mod secret;
 mod sight;
+mod system;
 mod told;
 mod tx;
 mod warm;
@@ -53,6 +56,10 @@ pub use audit::{Event, Outcome};
 pub use by::{By, ByGrant, ByRight, Over};
 pub use caller::{Caller, Callers, CallersOf, Origin, RIGHTS_CHANGED, Way, rights_of};
 pub use clear::clear_out;
+pub use cold::{
+    Anew, Behind, Blocks, GoesCold, MayBePressed, Place as PlaceInOrder, Resealed, Reshapes,
+    Sought, ToPress, Way as InOrder, forget_in_blocks, pack as packs, still_forgetting,
+};
 pub use context::{
     Along, Belonging, Comes, Context, GoesWith, Kind, Kinds, Moves, PartKind, Parts, Shared, WOKEN,
 };
@@ -62,7 +69,7 @@ pub use events::{CHANNEL, Events, Said, Topic};
 pub use export::Exported;
 pub use field::{FieldRule, Marked, Sealed, Seals, covered, hidden, sealed_place};
 pub use form::{AskedForm, Asks, Form, Measured, New, Plan, Standing};
-pub use history::{Happened, History, PartOfHistory, changed, said};
+pub use history::{Happened, History, changed, said};
 pub use id::{Account, Id, IsAccount};
 pub use label::{Label, Named, Ref, Written};
 pub use language::{asked as asked_languages, is_language};
@@ -74,6 +81,8 @@ pub use once::Once;
 pub use operation::{ATTACHING, Can, InList, LargestFile, Opened, Operation, Takes};
 pub use owing::{Owed, Owing};
 pub use params::Params;
+#[doc(hidden)]
+pub use part::{Begins, Came, Cut, PartAsked, Reads, RowsOf};
 pub use pass::{Pass, PassKind, Passes, Vouched};
 pub use permission::{
     Access, Grant, Held, HeldIn, PUBLIC, Permission, Place, PlaceAt, Reach, Role, RoleAt, RoleNow,
@@ -92,6 +101,7 @@ pub use run::{Action, Done, IfMatch, SentLive, Weighed};
 #[doc(hidden)]
 pub use secret::{HIDDEN, SEALED, secret_of};
 pub use secret::{Secret, hide};
+pub use system::{SEATED, System};
 pub use told::{Code, Tells, Told, WhyNot};
 pub use tx::{Did, Key, MADE, Reader, Ruled, SAME, Together, Topics, Tx, Unchecked};
 pub use warm::{

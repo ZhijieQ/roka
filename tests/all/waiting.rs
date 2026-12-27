@@ -83,7 +83,9 @@ fn approving() -> Operation<Paper> {
     .needs(Paper::scanned.is(true), "paper_not_scanned")
 }
 fn paying() -> Operation<Paper> {
-    Operation::new("pay", may(PAY)).when(Paper::state.is(State::Approved), "paper_not_approved")
+    Operation::new("pay", may(PAY))
+        .when(Paper::state.is(State::Approved), "paper_not_approved")
+        .unaddressed()
 }
 
 async fn approve(tx: Tx, Path(id): Path<Id<Paper>>) -> Result<()> {
@@ -242,7 +244,7 @@ async fn without_any_index_to_find_them_by_it_does_not_start() {
             anyone()
         }
         fn operations() -> Vec<Operation<Self>> {
-            vec![Operation::new("change", Orphan::scanned.is(true))]
+            vec![Operation::new("change", Orphan::scanned.is(true)).unaddressed()]
         }
     }
     let orphans = Module::new("orphans").resource::<Orphan>().routes([list(

@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, CallersOf, Id, Reader, Record, Refusal, Result, Schema, Tx, check, rights_of,
+    Account, CallersOf, Cut, Id, PartAsked, Reader, Record, Refusal, Result, RowsOf, Schema, Tx,
+    check, rights_of,
 };
 use roka_web::{Created, Json, Path, Query};
 use serde::{Deserialize, Serialize};
@@ -36,41 +37,38 @@ pub(crate) struct WhichStandIns {
     account: Option<Id<Account>>,
     /// Those that are over as well.
     over: Option<bool>,
-    after: Option<Id<StandIn>>,
+    /// 50 where nothing is said.
+    #[check(range = 1..=200)]
+    limit: Option<u16>,
+    /// The `next_cursor` of the part before; the `prev_cursor` for what comes right before it.
+    cursor: Option<String>,
+    /// What is before and behind this place: the id of one of them, or a moment.
+    around: Option<String>,
 }
 
-#[derive(Serialize, Schema)]
-pub(crate) struct StandInPage {
-    data: Vec<StandIn>,
-    /// The `after` of the next page; left out at the end.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next: Option<Id<StandIn>>,
-}
-
-const PAGE: usize = 100;
-
-/// Those in which the caller is one of the two; all of them where he gives roles everywhere. The newest first, a
-/// hundred at a time.
+/// Those in which the caller is one of the two; all of them where he gives roles everywhere. The newest first.
 pub(crate) async fn stand_ins(
     db: Reader,
     Query(which): Query<WhichStandIns>,
-) -> Result<Json<StandInPage>> {
+) -> Result<Json<Cut<StandIn>>> {
     let all = db.caller().own_reach(MANAGE_GRANTS).everything;
-    let sql = format!(
-        "SELECT * FROM roka_permissions.stand_in WHERE ($6 OR ended_at IS NULL AND until > $1) AND ($2 OR $3 IN (for_id, by_id)) AND ($4::uuid IS NULL OR $4 IN (for_id, by_id)) AND ($5::uuid IS NULL OR id < $5) ORDER BY id DESC LIMIT {}",
-        PAGE + 1
-    );
     let (now, me, over) = (db.now(), db.account()?, which.over == Some(true));
-    let mut data: Vec<StandIn> = db
-        .all(
-            &sql,
-            &[&now, &all, &me, &which.account, &which.after, &over],
-        )
-        .await?;
-    let more = data.len() > PAGE;
-    data.truncate(PAGE);
-    let next = data.last().filter(|_| more).map(|one| one.id);
-    Ok(Json(StandInPage { data, next }))
+    let part = PartAsked {
+        limit: which.limit,
+        cursor: which.cursor,
+        around: which.around,
+    };
+    let account = which.account;
+    let rows = RowsOf {
+        list: &format!("stand-ins {account:?} {over}"),
+        kind: "",
+        of: None,
+        sql: "SELECT * FROM roka_permissions.stand_in WHERE ($5 OR ended_at IS NULL AND until > $1) AND ($2 OR $3 IN (for_id, by_id)) AND ($4::uuid IS NULL OR $4 IN (for_id, by_id))",
+        with: &[&now, &all, &me, &account, &over],
+    };
+    db.part_of(rows, &part, |one: &StandIn| one.id.uuid())
+        .await
+        .map(Json)
 }
 
 #[derive(Deserialize, Schema)]

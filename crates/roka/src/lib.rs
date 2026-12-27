@@ -45,14 +45,17 @@ mod profiling;
 mod program;
 #[cfg(feature = "programs")]
 pub mod programs;
+mod reset;
 mod rewrap;
 mod rounds;
+mod seats;
 mod seed;
 mod settings;
 mod since;
 mod tables;
 pub mod tokens;
 pub mod visitor;
+mod which;
 mod work;
 mod work_days;
 
@@ -66,8 +69,10 @@ pub use old::{AUDIT_WARM_AFTER, DATABASE_MOST, HOURS as OLD_HOURS, WARM};
 #[cfg(feature = "profiling")]
 pub use profiling::Allocator;
 pub use program::Program;
+pub use reset::{RESET, WasReset};
 pub use rewrap::Resealed;
-pub use seed::{Seeded, Seeding};
+pub use seats::TRY_OUT;
+pub use seed::{Filled, Putting, Seeded, Seeding};
 pub use settings::{Env, EnvSetting, Environment, Login, Settings};
 pub use work_days::MANAGE_WORK_DAYS;
 

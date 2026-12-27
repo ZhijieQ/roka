@@ -14,6 +14,7 @@ CREATE INDEX ticket_desk ON through.ticket (desk_id, id);
 CREATE INDEX ticket_state ON through.ticket (state, opened_at, id);
 CREATE INDEX ticket_due ON through.ticket (due_at, id);
 CREATE INDEX ticket_cost ON through.ticket (cost, id);
+CREATE INDEX ticket_state_cost ON through.ticket (state, cost, id);
 
 CREATE TABLE through.remark (
   id        uuid PRIMARY KEY,

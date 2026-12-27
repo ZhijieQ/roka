@@ -8,7 +8,8 @@ use std::sync::Arc;
 use jiff::{Timestamp, civil::Time};
 use roka_accounts::{LoginKind, Looks, MANAGE_ACCOUNTS, SetRight};
 use roka_core::{
-    Account, CallersOf, Departure, Id, Leaves, Reader, Record, Refusal, Result, Schema, Scope, Tx,
+    Account, CallersOf, Departure, Id, Leaves, Reader, Record, Refusal, Result, Schema, Scope,
+    Sought, Tx,
 };
 use roka_notices::{Notice, Notify as _};
 use roka_permissions::who_holds;
@@ -135,7 +136,7 @@ async fn forget_owned(tx: &Tx, account: Id<Account>) -> Result<()> {
             (part.forget)(tx.clone(), account).await?;
         }
     }
-    Ok(())
+    tx.forgets_in_audit(account).await
 }
 
 #[derive(Serialize, Schema)]
@@ -343,11 +344,12 @@ struct Itself {
     has_second_factor: bool,
 }
 
-/// The other account of the same one.
+/// What the pages remember for him.
 #[derive(Serialize, Record)]
-struct Paired {
-    account_id: Id<Account>,
-    since: Timestamp,
+struct Kept {
+    name: String,
+    value: Value,
+    at: Timestamp,
 }
 
 async fn account_of(db: Reader, account: Id<Account>) -> Result<Value> {
@@ -381,20 +383,20 @@ async fn account_of(db: Reader, account: Id<Account>) -> Result<Value> {
             &[&account],
         )
         .await?;
+    let kept: Vec<Kept> = db
+        .all(
+            "SELECT name, value, at FROM roka_accounts.kept WHERE account_id = $1 ORDER BY name",
+            &[&account],
+        )
+        .await?;
     let elsewhere: Vec<Elsewhere> = db
         .all(
             "SELECT issuer, subject, since FROM roka_accounts.identity WHERE account_id = $1 ORDER BY since",
             &[&account],
         )
         .await?;
-    let pair: Vec<Paired> = db
-        .all(
-            "SELECT CASE WHEN guest_id = $1 THEN person_id ELSE guest_id END AS account_id, since FROM roka_accounts.pair WHERE guest_id = $1 OR person_id = $1",
-            &[&account],
-        )
-        .await?;
     Ok(
-        json!({ "account": itself, "paired_with": pair, "logins": logins, "elsewhere": elsewhere, "numbers": numbers, "sessions": ways, "passkeys": passkeys }),
+        json!({ "account": itself, "logins": logins, "elsewhere": elsewhere, "numbers": numbers, "sessions": ways, "passkeys": passkeys, "kept": kept }),
     )
 }
 
@@ -414,6 +416,7 @@ struct Chose {
 }
 
 async fn notices_of(db: Reader, account: Id<Account>) -> Result<Value> {
+    db.undo_rows("notices", account.uuid()).await?;
     let told: Vec<Told> = db
         .all(
             "SELECT kind, said, link, at, read_at FROM roka_notices.notice WHERE account_id = $1 ORDER BY id",
@@ -437,6 +440,8 @@ async fn notices_of(db: Reader, account: Id<Account>) -> Result<Value> {
 
 #[derive(Serialize, Record)]
 struct Done {
+    #[serde(skip)]
+    id: uuid::Uuid,
     at: Timestamp,
     action: String,
     outcome: String,
@@ -446,11 +451,15 @@ struct Done {
 
 /// What he did, the newest first, ten thousand lines at most: and whether there is more.
 async fn done_by(db: Reader, account: Id<Account>) -> Result<Value> {
-    let done: Vec<Done> = db
-        .all(
-            "SELECT at, action, outcome, kind, record_id FROM roka.audit WHERE account_id = $1 ORDER BY id DESC LIMIT $2",
-            &[&account, &(MOST_DONE + 1)],
-        )
+    let sought = Sought {
+        names: Some(account.uuid()),
+        stops: false,
+        ..Sought::newest("audit", MOST_DONE as usize + 1)
+    };
+    let sql = "SELECT id, at, action, outcome, kind, record_id FROM roka.audit WHERE account_id = $1 AND ($3::uuid IS NULL OR id < $3) ORDER BY id DESC LIMIT $2";
+    let place = |one: &Done| (0, one.id);
+    let (done, _) = db
+        .in_order(sought, place, (sql, &[&account, &(MOST_DONE + 1)]))
         .await?;
     let more = done.len() as i64 > MOST_DONE;
     let done: Vec<&Done> = done.iter().take(MOST_DONE as usize).collect();

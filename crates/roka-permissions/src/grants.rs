@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, Grant, Id, Over, Permission, Reach, Reader, Record, Refusal, Result, Schema, Tx,
-    check, refuse,
+    Account, Cut, Grant, Id, Over, PartAsked, Permission, Reach, Reader, Record, Refusal, Result,
+    RowsOf, Schema, Tx, check, refuse,
 };
 use roka_web::{Created, Json, Path, Query};
 use serde::{Deserialize, Serialize};
@@ -79,51 +79,59 @@ pub(crate) struct WhichGrants {
     /// Those in this place, with its kind.
     place_kind: Option<String>,
     place_id: Option<Uuid>,
-    after: Option<Id<Grant>>,
+    /// 50 where nothing is said.
+    #[check(range = 1..=200)]
+    limit: Option<u16>,
+    /// The `next_cursor` of the part before; the `prev_cursor` for what comes right before it.
+    cursor: Option<String>,
+    /// What is before and behind this place: the id of one of them, or a moment.
+    around: Option<String>,
 }
 
-#[derive(Serialize, Schema)]
-pub(crate) struct GrantPage {
-    data: Vec<GrantRow>,
-    /// The `after` of the next page; left out at the end.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next: Option<Id<Grant>>,
-}
-
-const PAGE: usize = 100;
-
-/// Those in the places where the caller gives roles; all of them where he does so everywhere. The newest first, a hundred at a time.
+/// Those in the places where the caller gives roles; all of them where he does so everywhere. The newest first.
 pub(crate) async fn grants(
     db: Reader,
     Query(which): Query<WhichGrants>,
-) -> Result<Json<GrantPage>> {
+) -> Result<Json<Cut<GrantRow>>> {
     db.require_anywhere(MANAGE_GRANTS)?;
     let reach = db.reach(MANAGE_GRANTS);
     let (kinds, ids) = places_of(&reach);
+    let WhichGrants {
+        account,
+        accounts,
+        place_kind,
+        place_id,
+        limit,
+        cursor,
+        around,
+    } = which;
+    let part = PartAsked {
+        limit,
+        cursor,
+        around,
+    };
     let sql = format!(
-        "SELECT {SEEN} FROM roka_permissions.grant g WHERE ended_at IS NULL AND {} AND ($4::uuid IS NULL OR account_id = $4) AND ($5::text IS NULL OR place_kind = $5) AND ($6::uuid IS NULL OR place_id = $6) AND ($7::uuid IS NULL OR id < $7) AND ($8::uuid[] IS NULL OR account_id = ANY ($8)) ORDER BY id DESC LIMIT {}",
+        "SELECT {SEEN} FROM roka_permissions.grant g WHERE ended_at IS NULL AND {} AND ($4::uuid IS NULL OR account_id = $4) AND ($5::text IS NULL OR place_kind = $5) AND ($6::uuid IS NULL OR place_id = $6) AND ($7::uuid[] IS NULL OR account_id = ANY ($7))",
         in_their_reach(),
-        PAGE + 1
     );
-    let mut data: Vec<GrantRow> = db
-        .all(
-            &sql,
-            &[
-                &reach.everything,
-                &kinds,
-                &ids,
-                &which.account,
-                &which.place_kind,
-                &which.place_id,
-                &which.after,
-                &which.accounts,
-            ],
-        )
-        .await?;
-    let more = data.len() > PAGE;
-    data.truncate(PAGE);
-    let next = data.last().filter(|_| more).map(|g| g.id);
-    Ok(Json(GrantPage { data, next }))
+    let rows = RowsOf {
+        list: &format!("grants {account:?} {accounts:?} {place_kind:?} {place_id:?}"),
+        kind: "",
+        of: None,
+        sql: &sql,
+        with: &[
+            &reach.everything,
+            &kinds,
+            &ids,
+            &account,
+            &place_kind,
+            &place_id,
+            &accounts,
+        ],
+    };
+    db.part_of(rows, &part, |one: &GrantRow| one.id.uuid())
+        .await
+        .map(Json)
 }
 
 /// One of those he sees in the list, and when it is over too: what the audit names.
@@ -422,6 +430,7 @@ pub(crate) async fn give(tx: Tx, Json(input): Json<Give>) -> Result<Created<Gran
     )
     .await?;
     tx.about("account", input.account_id);
+    tx.note("grant", serde_json::to_value(&grant)?);
     Ok(Created(grant))
 }
 
@@ -429,7 +438,9 @@ pub(crate) async fn give(tx: Tx, Json(input): Json<Give>) -> Result<Created<Gran
 /// where he may not give it, or has not shown lately that it is he.
 pub async fn give_as_caller(tx: &Tx, account: Id<Account>, given: &Given) -> Result<()> {
     tx.confirmed()?;
-    given_to(tx, account, given, &[]).await.map(drop)
+    let grant = given_to(tx, account, given, &[]).await?;
+    tx.note_one_of("grants", serde_json::to_value(&grant)?);
+    Ok(())
 }
 
 async fn given_to(
@@ -495,7 +506,6 @@ async fn given_to(
     )
     .await?;
     in_other_hands.weigh(tx, &grant, vouches_for).await?;
-    tx.note("grant", serde_json::to_value(&grant)?);
     rights_changed(tx, account).await?;
     Ok(grant)
 }

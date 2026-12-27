@@ -60,7 +60,10 @@ impl Reader {
             which.tail()
         );
         let with: Vec<_> = params.refs().collect();
-        let rows = self.rows_due(&[T::NAME], which.ids(), &sql, &with).await?;
+        let mut rows = self.rows_due(&[T::NAME], which.ids(), &sql, &with).await?;
+        if rows.is_empty() && self.undo_those(&which).await? {
+            rows = self.rows_of(&sql, &with).await?;
+        }
         Ok(rows.iter().map(T::read).collect::<Result<_, _>>()?)
     }
 
@@ -97,6 +100,7 @@ impl Reader {
         params: &Params,
     ) -> Result<V> {
         let with: Vec<_> = params.refs().collect();
+        self.undo_those(which).await?;
         let rows = self.rows_due(&[T::NAME], which.ids(), sql, &with).await?;
         let row = rows.first().ok_or_else(Refusal::not_found)?;
         Ok(row.try_get(0)?)
@@ -170,18 +174,18 @@ impl Reader {
     }
 
     /// Which of these he sees: those that are there and his to see.
+    #[doc(hidden)]
     pub async fn which_visible<T: Resource>(&self, ids: Vec<Uuid>) -> Result<Vec<Uuid>> {
         self.known::<T>()?;
         let mut params = Params::default();
-        let at = params.add(ids);
+        let at = params.add(ids.clone());
         let visible = self.rule(&T::visible(), &mut params);
         let sql = format!(
             "SELECT id FROM {} WHERE id = ANY ({at}) AND {visible}",
             T::TABLE
         );
-        let rows = self
-            .rows_of(&sql, &params.refs().collect::<Vec<_>>())
-            .await?;
+        let with: Vec<_> = params.refs().collect();
+        let rows = self.rows_about(T::TABLE, &ids, &sql, &with).await?;
         Ok(rows
             .iter()
             .map(|r| r.try_get(0))
@@ -190,6 +194,7 @@ impl Reader {
 
     /// Which of these he would have seen as they were: `{"id": "…", "status": "paid", "store_id": "…"}`. The rule is asked of rows made of
     /// them, where what is missing is as it is now, and empty of one that is gone.
+    #[doc(hidden)]
     pub async fn would_have_seen<T: Resource>(&self, mut were: Vec<Json>) -> Result<Vec<Uuid>> {
         self.known::<T>()?;
         // A field of several columns (an amount and its currency) is not one of the row: it is left out, as if it were empty.
@@ -199,6 +204,7 @@ impl Reader {
                 fields.retain(|name, _| is_one(name));
             }
         }
+        self.fill_in(T::TABLE, &mut were).await?;
         let mut params = Params::default();
         let at = params.add(Json::Array(were));
         let visible = self.rule_at(&T::visible(), "gone.", &mut params);
@@ -207,9 +213,8 @@ impl Reader {
              CROSS JOIN LATERAL jsonb_populate_record(now, was) AS gone WHERE {visible}",
             T::TABLE
         );
-        let rows = self
-            .rows_of(&sql, &params.refs().collect::<Vec<_>>())
-            .await?;
+        let with: Vec<_> = params.refs().collect();
+        let rows = self.rows_as_they_are(&sql, &with).await?;
         let ids = rows.iter().map(|row| row.try_get(0));
         Ok(ids.collect::<Result<_, _>>()?)
     }
@@ -224,8 +229,10 @@ impl Reader {
             "SELECT EXISTS (SELECT FROM {} WHERE id = {at} AND {lets})",
             T::TABLE
         );
-        self.scalar_of(&sql, &params.refs().collect::<Vec<_>>())
-            .await
+        let with: Vec<_> = params.refs().collect();
+        let rows = self.rows_about(T::TABLE, &[id.into()], &sql, &with).await?;
+        let row = rows.first().ok_or_else(Refusal::not_found)?;
+        Ok(row.try_get(0)?)
     }
 
     /// Whether a rule lets each of these others do what it guards to one record, judged here: in this transaction, so what it
@@ -242,6 +249,7 @@ impl Reader {
         }
         // A rule says itself again for each, with what he holds: a statement of so many stays far below the parameters one may have.
         const AT_ONCE: usize = 64;
+        self.undo(T::TABLE, &[id.into()]).await?;
         let prefix = its_own::<T>();
         let mut batch = roka_database::Batch::default();
         for some in callers.chunks(AT_ONCE) {

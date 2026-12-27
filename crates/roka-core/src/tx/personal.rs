@@ -1,11 +1,16 @@
 //! What records say of whom they are about: counted, given to him, and emptied when he goes.
 
+use std::collections::BTreeMap;
+
 use anyhow::anyhow;
 use serde::Serialize;
 use serde_json::Value as Json;
 use uuid::Uuid;
 
-use crate::{Account, Id, Moves, Part, Reader, Record, Resource, Result, Tx};
+use crate::{
+    Account, Id, Moves, Part, Reader, Record, Resource, Result, Tx,
+    cold::{Heads, His, Naming},
+};
 
 /// The rows of a table that are about somebody: records by their own column ([`Resource::subject`]), parts by that of the record
 /// they belong to.
@@ -13,6 +18,8 @@ struct About {
     table: &'static str,
     /// The condition, with his account as `$1`.
     his: String,
+    /// Where the rows do not say it themselves: whose the records are they belong to.
+    heads: Option<Heads>,
     /// The field by which he is told which one it is.
     called: &'static str,
     order: String,
@@ -28,6 +35,7 @@ fn records<T: Resource>() -> Option<About> {
             Some((column, word)) => format!("{} = $1 AND {column} = '{word}'", T::subject()?.name),
             None => format!("{} = $1", T::subject()?.name),
         },
+        heads: None,
         called: "id",
         order: "id".to_owned(),
     })
@@ -43,6 +51,10 @@ fn parts<P: Part>() -> Option<About> {
             "{of} IN (SELECT id FROM {} WHERE {subject} = $1)",
             <P::Of as Resource>::TABLE
         ),
+        heads: Some(Heads {
+            table: <P::Of as Resource>::TABLE.to_owned(),
+            is: format!("{subject} = $1"),
+        }),
         called: of,
         order: format!("{of}, {}", P::ORDER_BY),
     })
@@ -58,11 +70,21 @@ impl Reader {
         self.count_about(parts::<P>(), account).await
     }
     async fn count_about(&self, about: Option<About>, account: Id<Account>) -> Result<i64> {
-        let Some(About { table, his, .. }) = about else {
+        let Some(About {
+            table, his, heads, ..
+        }) = about
+        else {
             return Ok(0);
         };
         let sql = format!("SELECT count(*) FROM {table} WHERE {his}");
-        self.scalar_of(&sql, &[&account]).await
+        let mut all: i64 = self.scalar_of(&sql, &[&account]).await?;
+        for row in self
+            .his_in_blocks(table, heads.as_ref(), account, &sql)
+            .await?
+        {
+            all += row.try_get::<_, i64>(0)?;
+        }
+        Ok(all)
     }
 
     /// What records about him say of him: of each its id and its personal fields (`#[record(personal)]`), nothing else; what
@@ -98,7 +120,13 @@ impl Reader {
             about.his,
             about.order
         );
-        let all: Vec<R> = self.all_of(&sql, &[&account]).await?;
+        let mut all: Vec<R> = self.all_of(&sql, &[&account]).await?;
+        for row in self
+            .his_in_blocks(about.table, about.heads.as_ref(), account, &sql)
+            .await?
+        {
+            all.push(R::read(&row)?);
+        }
         all.iter()
             .map(|it| {
                 let Json::Object(whole) = serde_json::to_value(it)? else {
@@ -132,22 +160,39 @@ impl Tx {
             return Ok(0);
         };
         let About {
-            table, his, called, ..
-        } = &about;
+            table,
+            his,
+            called,
+            heads,
+            kind,
+            ..
+        } = about;
         // A file such a field names was his record's alone, and goes with what it named.
         let mut goes: Vec<(Uuid, Uuid)> = Vec::new();
         let own = self.context().kinds.owning(R::points());
-        for field in own.filter(|p| R::PERSONAL.contains(&p.field)) {
-            let field = field.field;
+        let own = own.filter(|p| R::PERSONAL.contains(&p.field));
+        let own: Vec<&'static str> = own.map(|p| p.field).collect();
+        for field in &own {
             let sql = format!(
                 "SELECT {called} AS of, {field} AS named FROM {table} WHERE {his} AND {field} IS NOT NULL"
             );
             let named: Vec<Named> = self.all_of(&sql, &[&account]).await?;
             goes.extend(named.into_iter().map(|one| (one.of, one.named)));
         }
-        let sql = format!("UPDATE {table} SET {} WHERE {his}", sets.join(", "));
-        let emptied = self.execute_on_both_sides(&sql, &[&account]).await?;
-        let (kind, comes) = (about.kind, Vec::new());
+        let his = His {
+            table: table.to_owned(),
+            is: his,
+            sets: Some(sets),
+            heads,
+            names: (!own.is_empty()).then(|| Naming {
+                fields: own.iter().map(|field| (*field).to_owned()).collect(),
+                of: called.to_owned(),
+                kind: kind.to_owned(),
+            }),
+            still: None,
+        };
+        let emptied = self.forgets(&his, account).await?;
+        let comes = Vec::new();
         self.have_moved(Moves { kind, comes, goes }).await?;
         Ok(emptied)
     }
@@ -160,9 +205,9 @@ struct Named {
     named: Uuid,
 }
 
-/// `column = <empty>` for each column of the personal fields of a record: what they become when whom they speak of goes.
-fn emptied<R: Record>() -> Vec<String> {
-    let mut sets = Vec::new();
+/// Each column of the personal fields of a record, and what it becomes when whom they speak of goes.
+fn emptied<R: Record>() -> BTreeMap<String, String> {
+    let mut sets = BTreeMap::new();
     let mut columns = R::columns().iter();
     for (field, count) in R::fields() {
         let empty = R::PERSONAL
@@ -174,7 +219,7 @@ fn emptied<R: Record>() -> Vec<String> {
             if let Some(empty) = empty {
                 // A field of several columns that is empty is empty in each of them.
                 let empty = if *count > 1 { "NULL" } else { empty };
-                sets.push(format!("{column} = {empty}"));
+                sets.insert((*column).to_owned(), (*empty).to_owned());
             }
         }
     }

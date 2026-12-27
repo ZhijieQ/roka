@@ -200,10 +200,9 @@ async function follow(path: string, given: $Given, heard: (answer: unknown) => v
 async function every(path: string, given: $Given = {}): Promise<unknown[]> {
   const all: unknown[] = [];
   for (let from: $Given = {}; ; ) {
-    const got = (await ask('GET', path, { ...given, ...from })) as { data: unknown[]; page?: number; page_size?: number; next_cursor?: string; next?: string };
+    const got = (await ask('GET', path, { ...given, ...from })) as { data: unknown[]; page?: number; page_size?: number; next_cursor?: string };
     all.push(...got.data);
-    if (got.next) from = { after: got.next };
-    else if (got.next_cursor) from = { cursor: got.next_cursor };
+    if (got.next_cursor) from = { cursor: got.next_cursor };
     else if (got.page && got.page_size && got.data.length >= got.page_size) from = { page: got.page + 1 };
     else return all;
   }

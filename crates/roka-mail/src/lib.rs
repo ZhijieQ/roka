@@ -328,6 +328,7 @@ async fn read(cx: &Context, with: &[With]) -> Result<Vec<Part>> {
                         .await
                         .map_err(|error| match error.refusal() {
                             Some(no) if no.status == 404 => refuse("mail_file_gone"),
+                            Some(no) if no.code == "file_held" => refuse("mail_file_held"),
                             _ => error,
                         })?;
                 let mut bytes = Vec::new();

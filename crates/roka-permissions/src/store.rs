@@ -69,6 +69,11 @@ pub(crate) struct Row {
 pub(crate) const ROWS: &str = "json_agg(json_build_array(grant_id, as_id, role, scope, place_kind, place_id, below, until, given_by))";
 
 impl Permissions {
+    /// Of all there are.
+    pub fn names(&self) -> impl Iterator<Item = &'static str> {
+        self.known.keys().copied()
+    }
+
     pub fn new(
         known: impl IntoIterator<Item = Permission>,
         roles: Vec<Role>,

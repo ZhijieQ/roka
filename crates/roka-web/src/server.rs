@@ -66,13 +66,15 @@ pub enum Proof<'a> {
 
 /// Who finds out who is calling.
 pub trait Identify: Send + Sync {
-    /// 401 for what proves nothing. `seen` says that he is there now: an answer sent live by itself is no sign of him.
+    /// 401 for what proves nothing. `seen` says that he is there now: an answer sent live by itself is no sign of him. `himself`: who he
+    /// is himself is asked, in whose seat ever he sits.
     fn identify<'a>(
         &'a self,
         cx: &'a Context,
         proof: Proof<'a>,
         origin: Origin,
         seen: bool,
+        himself: bool,
     ) -> BoxFuture<'a, Result<Caller>>;
 }
 
@@ -90,12 +92,23 @@ pub struct Settings {
     pub cors: Vec<String>,
     /// A folder with the built pages. An address that is none of its files and none of a route is for the page to know.
     pub pages: Option<PathBuf>,
+    /// The origins these pages may send to besides their own (`https://files.example.com`).
+    pub pages_send_to: Vec<String>,
     /// A route that refuses with a code it does not say ([`crate::Route::refuses`]) answers 500: anywhere but in production.
     pub strict: bool,
 }
 
+/// Where the built pages are, and the policy they are given with.
+#[derive(Clone)]
+struct Pages {
+    folder: PathBuf,
+    policy: HeaderValue,
+}
+
 /// The interface, put together.
 pub struct Server {
+    /// What can be done and no route does ([`leads_nowhere`]).
+    nowhere: Vec<String>,
     pub(crate) cx: Context,
     pub(crate) identify: Box<dyn Identify>,
     pub(crate) gate: Arc<Gate>,
@@ -104,7 +117,7 @@ pub struct Server {
     pub(crate) limits: Limits,
     pub(crate) address_header: Option<String>,
     pub(crate) cors: Arc<Vec<String>>,
-    pages: Option<PathBuf>,
+    pages: Option<Pages>,
     pub(crate) strict: bool,
     /// Room for answers sent live, and who has some.
     pub(crate) live: Arc<Semaphore>,
@@ -138,6 +151,25 @@ fn with_its_form(module: &str, route: Route, kinds: &Kinds) -> Result<Vec<Endpoi
         form.options.refuses.clone_from(&endpoint.options.refuses);
     }
     Ok(std::iter::once(endpoint).chain(form).collect())
+}
+
+/// What can be done with a record by its kind and that no route does: a page would show it, and nothing would answer.
+fn leads_nowhere(endpoints: &[Arc<Endpoint>], kinds: &Kinds) -> Vec<String> {
+    let all = endpoints.iter().flat_map(|one| &one.options.does);
+    let done: BTreeSet<(&str, &str)> = all.map(|(kind, name)| (*kind, name.as_str())).collect();
+    let said = kinds
+        .all()
+        .flat_map(|kind| (kind.addressed)().into_iter().map(|name| (kind.name, name)));
+    said.filter(|one| !done.contains(one))
+        .map(|(kind, name)| {
+            let (path, does) = (format!("/api/{kind}s/{{id}}"), name.replace('-', "_"));
+            format!(
+                "a {kind} is said to have {name:?} done to it (Resource::operations), and no route does that: a page would show a button that leads nowhere. Write one of these:\n  \
+                 in the routes of its module: operation({path:?}, the function that gives {name:?}, {does})   or .does(…) on the route that does it\n  \
+                 where only code does it:     Operation::new({name:?}, …).unaddressed()"
+            )
+        })
+        .collect()
 }
 
 impl Server {
@@ -187,7 +219,13 @@ impl Server {
             "the routes do not fit together:\n{}",
             wrong.join("\n")
         );
+        let pages = settings.pages.map(|folder| {
+            let policy = around::of_pages(&settings.pages_send_to)?;
+            anyhow::Ok(Pages { folder, policy })
+        });
+        let pages = pages.transpose()?;
         let server = Arc::new(Self {
+            nowhere: leads_nowhere(&endpoints, &cx.kinds),
             cx,
             identify,
             gate: Gate::new(settings.most_requests, settings.patience),
@@ -195,7 +233,7 @@ impl Server {
             limits: Limits::new(settings.rate),
             address_header: settings.address_header,
             cors: Arc::new(settings.cors),
-            pages: settings.pages,
+            pages,
             strict: settings.strict,
             live: Arc::new(Semaphore::new(MOST_LIVE)),
             lives: Arc::default(),
@@ -214,6 +252,11 @@ impl Server {
     /// What lets requests in, and says how many wait.
     pub fn gate(&self) -> Arc<Gate> {
         self.gate.clone()
+    }
+
+    /// What a page would show and no route does, each with what to write.
+    pub fn nowhere(&self) -> &[String] {
+        &self.nowhere
     }
 
     pub fn endpoints(&self) -> &[Arc<Endpoint>] {
@@ -260,6 +303,7 @@ impl Server {
                 challenge: plain.challenge.clone(),
                 scoped: plain.scoped,
                 for_guests: plain.for_guests,
+                as_himself: plain.as_himself,
             };
             all = all.merge(
                 plain
@@ -321,6 +365,7 @@ impl Server {
         headers: &HeaderMap,
         origin: Origin,
         seen: bool,
+        himself: bool,
     ) -> Result<Caller> {
         let key = headers.get(header::AUTHORIZATION).map(|said| {
             let said = said.to_str().ok()?;
@@ -345,7 +390,7 @@ impl Server {
         let found = match proof {
             Some(proof) => {
                 self.identify
-                    .identify(&self.cx, proof, origin.clone(), seen)
+                    .identify(&self.cx, proof, origin.clone(), seen, himself)
                     .await
             }
             None => Err(Refusal::not_signed_in().into()),
@@ -375,10 +420,10 @@ async fn page_above(folder: &Path, at: &str) -> PathBuf {
 
 /// A file of the pages; where there is none, the page itself, which knows its own addresses. What begins with /api/ is none.
 /// Pages of another kind may lie in a folder of their own beside them: an address beneath it is theirs, and never brings the others.
-async fn pages_or_nothing(pages: Option<PathBuf>, request: Request) -> Response {
+async fn pages_or_nothing(pages: Option<Pages>, request: Request) -> Response {
     let reads = [Method::GET, Method::HEAD].contains(request.method());
     let page = pages.filter(|_| reads && !request.uri().path().starts_with("/api/"));
-    let Some(folder) = page else {
+    let Some(Pages { folder, policy }) = page else {
         return Problem::from(Refusal::not_found()).into_response();
     };
     // Files under assets/ have a print of what is in them in their name: they never change, and one that is gone is gone.
@@ -420,10 +465,9 @@ async fn pages_or_nothing(pages: Option<PathBuf>, request: Request) -> Response 
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(how));
     }
     if !stays {
-        response.headers_mut().insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(crate::around::OF_PAGES),
-        );
+        response
+            .headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, policy);
     }
     response
 }
@@ -436,6 +480,7 @@ struct Through {
     challenge: Option<String>,
     scoped: bool,
     for_guests: bool,
+    as_himself: bool,
 }
 
 /// What stands before a plain axum router: who is calling and whether he is let in, and whether a write comes from our own pages.
@@ -446,6 +491,7 @@ async fn let_through(State(through): State<Through>, request: Request, next: Nex
         challenge,
         scoped,
         for_guests,
+        as_himself,
     } = through;
     let (mut parts, body) = request.into_parts();
     let origin = origin(&server, &parts);
@@ -454,6 +500,7 @@ async fn let_through(State(through): State<Through>, request: Request, next: Nex
             reads: [Method::GET, Method::HEAD, Method::OPTIONS].contains(&parts.method),
             before_second_factor: false,
             while_looking: false,
+            as_himself,
             for_guests,
             confirmed: false,
             assistants: challenge.is_some(),
@@ -534,13 +581,22 @@ mod tests {
         ] {
             std::fs::write(folder.join(file), is).unwrap();
         }
+        let policy = around::of_pages(&["https://files.example.com".to_owned()]).unwrap();
+        let pages = Pages {
+            folder: folder.clone(),
+            policy,
+        };
         let ask = async |at: &str, takes: &str| {
             let request = Request::get(at)
                 .header("accept-encoding", takes)
                 .body(axum::body::Body::empty())
                 .unwrap();
-            let got = pages_or_nothing(Some(folder.clone()), request).await;
+            let got = pages_or_nothing(Some(pages.clone()), request).await;
             let how = got.headers().get("content-encoding").cloned();
+            if let Some(policy) = got.headers().get("content-security-policy") {
+                let policy = policy.to_str().unwrap();
+                assert!(policy.contains("connect-src 'self' https://files.example.com;"));
+            }
             let all = axum::body::to_bytes(got.into_body(), 100).await.unwrap();
             (how.is_some(), String::from_utf8(all.to_vec()).unwrap())
         };

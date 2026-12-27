@@ -9,7 +9,9 @@ date and no version.
 
 | Was | Is |
 | --- | --- |
-| `GET /api/history?…&after=`, its answer with `next` | `limit`, `cursor` and `around` as of a list, its answer with `next_cursor`, `prev_cursor` and `at` |
+| `GET /api/accounts`, `/api/grants`, `/api/me/notices`, `/api/stand-ins`, `/api/pauses` and `/api/settings/{name}/changes` with `?after=`, their answers with `next` | `limit`, `cursor` and `around` as of a list, their answers with `next_cursor`, `prev_cursor` and `at`; 50 where nothing is said, not 100 |
+| `GET /api/hooks/{id}/deliveries` and `/api/inbound/stuck` with `?before=`, and a bare list | the same, with the list in `data` |
+| `GET /api/history?…&after=` and `GET /api/audit?…&after=`, their answers with `next` | `limit`, `cursor` and `around` as of a list, their answers with `next_cursor`, `prev_cursor` and `at`; 50 lines of the audit where nothing is said, not 100 |
 | a list narrowed by a field called `around` | another name |
 | `client_id=` with nothing behind it, of a `Ref` that is never empty: 400 | those of which he does not see whom it names |
 | `tx.attach(&order, &files, Some(&["application/pdf"]))` | `tx.attach(&order, &files)`, and the operation it was locked for says `.takes_files(&["application/pdf"])` |
@@ -27,19 +29,45 @@ date and no version.
 | `PUT` and `DELETE /api/settings/{name}` needed `settings.manage` at the door | they need what the module of the setting says; `settings.manage` where it says nothing |
 | `setting.value: [before, after]` in the audit of a changed setting | `setting.was` and `setting.became`, each a list of one, empty where nothing was set |
 | `Place::verify` | `Place::prove`, which says each step |
+| `POST /api/files/direct` and one address for a whole file | [in parts](guide/files.md#large-ones), through the program or, with `APP_FILES_BROWSER`, straight into the bucket |
+| `files.largest` for what goes through the program, `files.largest_direct`, `files.loose_direct` | `files.largest` for any file, `files.largest_in_one` for one sent in one go and for pictures; `files.loose` for all that no record has, `files.loose_of_guests` |
 | the address of a bucket with something behind the `?` that is not `region=` or `bucket=`, or in the path of a store that takes it only in the host | the program does not start, and says what to write |
+| `roka::files::module()` | `roka::files::module(files.scans())`, for who puts the modules together himself |
+| `roka::files::File { … }` written out | `held: None` with it. What a task fetched from outside goes by `fetched`, not by `keep` |
+| an operation in `Resource::operations` that no route does: a page showed it, and nothing answered | said in the log in development; `check` refuses it, and in production the program does not start: a route does it (`operation(…)`, or `.does(…)`), or the operation says `.unaddressed()` |
+| `INSERT INTO roka.step …`, `UPDATE roka_tasks.task …`, `UPDATE roka_tasks.deadline …` in a migration of a system | the functions Roka gives for it ([guide](guide/data.md#migrations)) |
+| `seed` fills any database outside of production, and everybody in it has a password | only one of [a system for trying](guide/develop.md) (`APP_SYSTEM=develop`), where there are no records; nobody signs in as those it made, who may sits in their seats. `Program::seed` gives `Filled`, with the password of the administrator it made |
+| `/api/me/pair` and all of it, `db.caller().switched`, `switched`: a person goes on as the guest he is tied to | gone. In a system for trying one person sits in the seats of many |
+| `Tables::migrate(owner, runs)` | `migrate(owner, runs, system)` |
+| `Identify::identify(…, seen)` | `identify(…, seen, himself)` |
+| `roka::permissions::give_as_caller` notes `grant` in the audit, of several the last | `grants`, a list |
+| `roka::accounts::ADDING_A_GUEST` | `ADDING_WITH_A_PASSWORD` |
 | the administrator is reminded of all there is | of what nobody else may do; a role that is given to him by name counts as anybody's |
 
 ### New
 
+- `GET` and `PUT /api/me/kept`: what the pages remember for somebody wherever he sits ([guide](guide/accounts.md#what-pages-remember-for-him)); it goes with the account that is closed, and is in what he takes with him.
+- `tx.note_one_of(name, value)`: of what one does several times at once, a list in the audit.
+- [A system for trying](guide/develop.md) beside the real one: `APP_SYSTEM`, which the database remembers; `/api/system`, `/api/seats`, `/api/system/reset`, the command `reset`; `App::prepared` with `Putting`, `Module::keeps`, `Module::seats_by`, `Route::as_himself`, `Module::axum_as_himself`, `roka::{TRY_OUT, RESET}`.
+- Functions for the migrations of a system: `roka_tasks.alter_input`, `rename_task`, `rename_deadline`, `drop_deadline`; `roka.step_was_done`, `steps_from_audit`, `rename_step`; `roka_permissions.also` ([guide](guide/data.md#migrations)).
+- In production too it is written down as an error, and counted by `app.records.mistakes`, where a record was locked, changed and not saved, and where one was made in a place nobody was asked about. Nobody is stopped by it.
+- Outside of production a warning is logged where records of two kinds are locked in one order here and in the other there.
+- What waits for somebody (`GET /api/me/reminders`, live) asks only for the kinds of reminder that changed.
+- Roka's own rounds have places of their own beside those of a system, and one that takes longer than a minute is told in the log.
 - `around=` of every list, an id or a value of what it is ordered by: what is before and behind that place, and a cursor for either way.
 - `Listing::group(Order::customer_id)`: `group=customer_id&each=5` gives the list in groups, the one with the newest first, each with its first few and how many there are. It needs an index `(customer_id, id)`.
 - A bucket is written by the address its store gives it, in the host too (`https://KEY:SECRET@files.s3.oss-cn-hangzhou.aliyuncs.com`), which some stores ask for; what a store does not take is told at the start, with what to write ([guide](guide/files.md)).
 - `files try [<setting>]` does once all that is asked of a place files are kept in; `check` looks whether the places answer. What a store refuses is told with what to change. In code `Place::prove` and `Place::look`.
-- A file that its place did not take is a 503 `file_not_kept` with `Retry-After`, no 500; one put straight into a bucket stays there and may be looked at again.
+- With `APP_FILES_CLAMAV` what people send is looked at for viruses, and nobody has it before ([guide](guide/virus.md)): `held` of a file, `files.look_after`, `/api/files/held`, `files try APP_FILES_CLAMAV`. Where it is not set nothing is another.
+- Large files are sent in parts and go on where they broke off ([guide](guide/files.md#large-ones)): `/api/files/unfinished`; `APP_FILES_LARGEST`, `APP_FILES_LOOSE`, `APP_FILES_BROWSER`. In code `roka::web::Streamed`, a body as it comes.
+- A file that its place did not take is a 503 `file_not_kept` with `Retry-After`, no 500. One that cannot be read is a 503 `file_away` with `Retry-After` while its place does not answer, and a 500 only where it is lost.
 - `files copy <setting>` brings what a place keeps to another, a folder or a bucket, while the system goes on; `APP_FILES_WAS` and `APP_FILES_COLD_WAS` name the place before until `files clear` ([guide](guide/files.md)). In code `roka::files::moving`.
-- What is old is put aside into a table beside its own, looked at as ever, and brought back ([guide](guide/warm.md)): `Module::goes_warm`, `/api/old`, `old=true` of a list, `old` of an opened record, `APP_DATABASE_DISK`, and `APP_FILES_COLD` for its files.
-- `tx.unchecked("why").execute_on_both_sides(…)`: a statement that takes what is personal of somebody who goes out of what is old too, where `#[record(personal)]` does not reach it.
+- What is old is put aside into a table beside its own, looked at as ever, and brought back ([guide](guide/warm.md)): `Module::goes_warm`, `/api/old`, `old` of an opened record, `APP_DATABASE_DISK`, and `APP_FILES_COLD` for its files.
+- What is older still is pressed into blocks, in the same database, and read as ever ([guide](guide/cold.md)): `Module::goes_cold`, `Module::may_be_pressed`, `cold.on`, `POST /api/old/unpack-all`. The files of what is old go to `APP_FILES_COLD` at that step, and once a backup has them the blocks too, in packs (`roka_core::packs`).
+- A list has what is old where a date narrows it; `old` of the answer says whether it is listed, and how far back it was looked. There is nothing to be asked beside.
+- `tx.unchecked("why").empties(…)` and `.removes(…)`: what is personal of somebody who goes is taken out of a table, and out of what is old and pressed too, where `#[record(personal)]` does not reach it.
+- A migration says what the rows that are pressed become where it cannot be seen: `roka.pressed_becomes(table, columns)`; without it the file does not run. `migrate_watched` for who runs migrations himself.
+- `keys rewrap` seals anew what is in blocks too; `sealed_by_older` tells how many blocks have any by older keys.
 - Of several statements sent together (`try_join!`) the first that went wrong is told, whichever is heard first: it was now and then a 500 where it was a 409 `already_exists`.
 - `operation(address, which, what_it_does)`: an operation of a record at its own address, with its name, its codes, the lock, the save and the answer from the operation alone.
 - `Operation::signed()`: who did it and when is kept with the record; `done` of an opened record and `db.done(&ids)` tell it. `.undoes(["approve"])`: by this those steps come to nothing, for `apart` too.

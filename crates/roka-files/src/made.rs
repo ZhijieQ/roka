@@ -6,7 +6,10 @@ use bytes::Bytes;
 use futures_util::{TryStreamExt, stream};
 use roka_core::{Account, Context, Error, Id, Result, refuse};
 
-use crate::{File, Files, MADE, clean};
+use crate::{
+    File, Files, MADE, clean,
+    virus::{Held, is_whole, quiet},
+};
 
 /// Keeps bytes the system itself made or fetched (an export, a report it drew, a picture it was given the address of) as a file of
 /// `by`, of the type it says: loose, as one just sent is, until a transaction attaches it to a record ([`Attach`]); one that is
@@ -15,12 +18,42 @@ use crate::{File, Files, MADE, clean};
 ///
 /// The bytes come as a stream and go on as they come: an export of gigabytes is never whole in memory. What the system makes has
 /// no upper size ([`Files::largest`] is for what people send); the store keeps it whole or not at all.
+///
+/// What it was given from outside goes by [`fetched`].
 pub async fn keep<S>(
     cx: &Context,
     by: Id<Account>,
     name: &str,
     r#type: &'static str,
     bytes: S,
+) -> Result<File>
+where
+    S: futures_util::Stream<Item = anyhow::Result<Bytes>> + Send + Unpin,
+{
+    put(cx, by, (name, r#type), bytes, false).await
+}
+
+/// The same of bytes that came from another system or an address somebody gave: they are checked for viruses as what people send is, and
+/// until then nobody has them ([`File::held`]).
+pub async fn fetched<S>(
+    cx: &Context,
+    by: Id<Account>,
+    name: &str,
+    r#type: &'static str,
+    bytes: S,
+) -> Result<File>
+where
+    S: futures_util::Stream<Item = anyhow::Result<Bytes>> + Send + Unpin,
+{
+    put(cx, by, (name, r#type), bytes, true).await
+}
+
+async fn put<S>(
+    cx: &Context,
+    by: Id<Account>,
+    (name, r#type): (&str, &'static str),
+    bytes: S,
+    outside: bool,
 ) -> Result<File>
 where
     S: futures_util::Stream<Item = anyhow::Result<Bytes>> + Send + Unpin,
@@ -36,6 +69,7 @@ where
         size: None,
         width: None,
         height: None,
+        held: None,
     };
     // Written down before it is there, as an upload is: whatever becomes of it, what nobody has a use for goes.
     let caller = roka_core::Caller::system("files.keep");
@@ -43,8 +77,8 @@ where
         let file = file.clone();
         async move {
             tx.execute(
-                "INSERT INTO roka_files.file (id, name, type, sent_by, sent_at, kept) VALUES ($1, $2, $3, $4, $5, true)",
-                &[&file.id, &file.name, &file.r#type, &by, &tx.now()],
+                "INSERT INTO roka_files.file (id, name, type, sent_by, sent_at, kept, outside) VALUES ($1, $2, $3, $4, $5, true, $6)",
+                &[&file.id, &file.name, &file.r#type, &by, &tx.now(), &outside],
             )
             .await?;
             tx.about("file", file.id);
@@ -60,12 +94,18 @@ where
     files.place.put(&id.to_string(), counting).await?;
     let size = i64::try_from(counted.into_inner()).unwrap_or(i64::MAX);
     file.size = Some(size);
-    let db = cx.write.get().await?;
-    db.execute(
-        "UPDATE roka_files.file SET size = $2 WHERE id = $1",
-        &[&id, &size],
-    )
-    .await?;
+    let whole = "UPDATE roka_files.file SET size = $2 WHERE id = $1";
+    if outside && files.scans() {
+        cx.transaction(&caller, &quiet("files.keep"), |tx| async move {
+            tx.execute(whole, &[&id, &size]).await?;
+            is_whole(&tx, id, size, false).await
+        })
+        .await?;
+        file.held = Some(Held::checking());
+    } else {
+        let db = cx.write.get().await?;
+        db.execute(whole, &[&id, &size]).await?;
+    }
     Ok(file)
 }
 

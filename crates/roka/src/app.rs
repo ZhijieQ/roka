@@ -6,7 +6,10 @@ use roka_accounts::Deliver;
 use roka_core::{Migrations, Shared};
 use roka_web::Module;
 
-use crate::{EnvSetting, commands};
+use crate::{
+    EnvSetting,
+    commands::{self, Begun},
+};
 
 /// Makes one who vouches for people here out of the settings; none where the deployment does without.
 pub(crate) type LoginOf = fn(&crate::Settings) -> anyhow::Result<Option<roka_accounts::Elsewhere>>;
@@ -78,7 +81,10 @@ pub struct App {
     #[cfg(feature = "streams")]
     pub(crate) streams: Option<roka_streams::Kept>,
     pub(crate) commands: Vec<Command>,
+    /// What its programs are to tell, for a command that ends before the background would.
+    pub(crate) begun: Begun,
     pub(crate) seeds: Vec<crate::seed::Seed>,
+    pub(crate) prepared: Vec<crate::seed::Prepared>,
     /// Who may read the description of the interface where the program runs, in production too.
     pub(crate) interface: Option<roka_core::Access>,
     #[cfg(feature = "hooks")]
@@ -152,7 +158,9 @@ impl App {
             #[cfg(feature = "streams")]
             streams: None,
             commands: Vec::new(),
+            begun: Begun::default(),
             seeds: Vec::new(),
+            prepared: Vec::new(),
             interface: None,
             #[cfg(feature = "hooks")]
             inbound: Vec::new(),
@@ -181,6 +189,32 @@ impl App {
         let does = Arc::new(move |seeding| -> BoxFuture<'static, _> { Box::pin(does(seeding)) });
         self.seeds.push(crate::seed::Seed { name, does });
         self
+    }
+
+    /// What a system for trying is filled with by the command `seed <name>`, written down record by record with the numbers they have: the
+    /// same data is in use elsewhere, and both know one by its number. All parts of one name go in in one transaction, in the order they
+    /// were put in, without anybody being told; when the system is reset they are put in anew. `now` is the moment it was written for: all
+    /// of it is moved by whole weeks to the week it is put in ([`crate::Putting::moment`]).
+    #[must_use]
+    pub fn prepared<Fut>(
+        mut self,
+        name: &'static str,
+        now: jiff::Timestamp,
+        puts: impl Fn(crate::Putting) -> Fut + Send + Sync + 'static,
+    ) -> Self
+    where
+        Fut: Future<Output = roka_core::Result<()>> + Send + 'static,
+    {
+        let puts = Arc::new(move |putting| -> BoxFuture<'static, _> { Box::pin(puts(putting)) });
+        self.prepared
+            .push(crate::seed::Prepared { name, now, puts });
+        self
+    }
+
+    /// The tables its modules keep when the system is reset ([`Module::keeps`]).
+    pub(crate) fn keeps(&self) -> Vec<&'static str> {
+        let all = self.modules.iter().flat_map(|one| &one.brought().keeps);
+        all.copied().collect()
     }
 
     /// The tables of the system: `migrations!("migrations")`. They run after Roka's own, in the order they are given.
@@ -218,6 +252,21 @@ impl App {
         }
         if let Some(name) = twice(self.settings.iter().map(|one| one.name)) {
             anyhow::bail!("two parts of the system bring the setting {name}");
+        }
+        for one in &self.prepared {
+            if self.seeds.iter().any(|seed| seed.name == one.name) {
+                anyhow::bail!(
+                    "the seed {} is both done by its people and written down: one of the two",
+                    one.name
+                );
+            }
+            let first = self.prepared.iter().find(|other| other.name == one.name);
+            if first.is_some_and(|first| first.now != one.now) {
+                anyhow::bail!(
+                    "the parts of the seed {} are written for different moments",
+                    one.name
+                );
+            }
         }
         Ok(())
     }
@@ -299,7 +348,7 @@ impl App {
     }
 
     /// What is taken of the files people send, where that is not what is usual: how large, of which types, how pictures are kept.
-    /// `App::files(|files| files.largest_direct = 4 << 30)`.
+    /// `App::files(|files| files.largest_in_one = 30 << 20)`.
     #[cfg(feature = "files")]
     #[must_use]
     pub fn files(mut self, set: fn(&mut roka_files::Files)) -> Self {

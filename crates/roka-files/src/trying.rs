@@ -4,16 +4,12 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, ensure};
 use bytes::Bytes;
-use futures_util::TryStreamExt;
+use futures_util::{TryStreamExt, stream};
 use reqwest::{Method, header};
-use rusty_s3::{
-    S3Action,
-    actions::{AbortMultipartUpload, CreateMultipartUpload},
-};
 
 use crate::{
     Coming, Place, answers,
-    place::{GOOD, PART, Store},
+    place::{PART, Store},
 };
 
 type Result<T> = anyhow::Result<T>;
@@ -46,8 +42,8 @@ impl<S: FnMut(&str)> Walk<S> {
 
 impl Place {
     /// Does all that is asked of a place, and says of each whether it went well: `ok`, or `--` and what to change. `site` is where the
-    /// pages of the system are (`https://shop.example.com`): whether a browser there may put files into the bucket itself. An error:
-    /// something did not go well.
+    /// pages of the system are (`https://shop.example.com`): where browsers put parts into the bucket themselves
+    /// ([`Self::reached_by_browsers_at`]), one there has to be let. An error: something did not go well.
     pub async fn prove(&self, site: Option<&str>, say: impl FnMut(&str)) -> Result<()> {
         let mut walk = Walk {
             say,
@@ -115,29 +111,25 @@ impl Place {
             }
             .await,
         );
+        walk.step(
+            "parts are put one by one, said to be there, and put together",
+            self.in_parts(&name("parts")).await,
+        );
         if let Self::Store(store) = self {
+            let never = name("never");
             walk.step(
                 "an upload in parts is given up",
-                store.given_up(&name("never")).await,
-            );
-            let sent = name("sent");
-            walk.step(
-                "a file is put by an address made for a browser",
                 async {
-                    self.sent_by_browser(store, &sent).await?;
-                    same(self.get(&sent).await?, &made(SMALL)).await
+                    let upload = store.begin(&never).await?;
+                    store.give_up(&never, &upload).await
                 }
                 .await,
             );
-            if let Some(site) = site {
-                match self.lets_browser(store, &sent, site).await {
-                    Ok(()) => (walk.say)(&format!(
-                        "ok   a browser at {site} may put files here itself"
-                    )),
-                    Err(why) => (walk.say)(&format!(
-                        "--   a browser at {site} may not put files here itself, which only sending straight to the bucket needs: {why:#}"
-                    )),
-                }
+            if let Some(browsers) = self.put_to_by_browsers() {
+                walk.step(
+                    &format!("a browser puts parts there itself, at {browsers}"),
+                    self.by_browser(store, &name("sent"), site).await,
+                );
             }
         }
         walk.step(
@@ -152,39 +144,71 @@ impl Place {
         );
     }
 
-    async fn sent_by_browser(&self, store: &Store, name: &str) -> Result<()> {
-        let to = self
-            .put_by_sender(name, Duration::from_mins(1))
-            .context("it has no address of its own")?;
-        let put = store.http.put(to).body(made(SMALL));
-        let put = put.header(header::CONTENT_TYPE, "application/pdf");
-        let got = put.send().await.map_err(|e| anyhow!(e.without_url()))?;
-        let (status, headers) = (got.status(), got.headers().clone());
-        let said = got.text().await.unwrap_or_default();
-        ensure!(
-            status.is_success(),
-            answers::refused(&store.of, &Method::PUT, status, &headers, &said)
-        );
-        Ok(())
+    async fn in_parts(&self, name: &str) -> Result<()> {
+        let all = made(IN_PARTS);
+        let upload = self.begin(name).await?;
+        let upload = upload.as_deref();
+        let done = async {
+            self.ready(name).await?;
+            for (number, part) in [(2, &all[PART..]), (1, &all[..PART])] {
+                let part = stream::iter([Ok(Bytes::copy_from_slice(part))]);
+                self.put_part(name, upload, number, part).await?;
+            }
+            let there = self.parts(name, upload).await?.unwrap_or_default();
+            let are: Vec<_> = there.iter().map(|one| (one.number, one.size)).collect();
+            ensure!(
+                are == [(1, PART as u64), (2, SMALL as u64)],
+                "it says that others are there: {are:?}"
+            );
+            self.join(name, upload, there).await?;
+            same(self.get(name).await?, &all).await
+        };
+        let done = done.await;
+        if done.is_err() {
+            self.let_parts_go(name, upload).await?;
+        }
+        done
     }
 
-    async fn lets_browser(&self, store: &Store, name: &str, site: &str) -> Result<()> {
-        let to = self
-            .put_by_sender(name, Duration::from_mins(1))
-            .context("it has no address of its own")?;
-        let asks = store.http.request(Method::OPTIONS, to);
-        let asks = asks
-            .header(header::ORIGIN, site)
-            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "PUT")
-            .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type");
-        let got = asks.send().await.map_err(|e| anyhow!(e.without_url()))?;
-        let allowed = got.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN);
-        let allowed = allowed.and_then(|one| one.to_str().ok());
-        ensure!(
-            got.status().is_success() && allowed.is_some_and(|one| one == "*" || one == site),
-            "let the bucket's CORS rules allow PUT from {site}, with every header"
-        );
-        Ok(())
+    /// As a page does it: it asks whether it may, puts a part, and reads the answer.
+    async fn by_browser(&self, store: &Store, name: &str, site: Option<&str>) -> Result<()> {
+        let site = site.context("where the pages are is not said: set APP_PUBLIC_URL")?;
+        let upload = store.begin(name).await?;
+        let done = async {
+            let to = self
+                .part_by_browser(name, &upload, 1, Duration::from_mins(1))
+                .context("it has no address of its own")?;
+            for how in [Method::OPTIONS, Method::PUT] {
+                let mut asks = store.http.request(how.clone(), to.clone());
+                asks = asks.header(header::ORIGIN, site);
+                asks = if how == Method::PUT {
+                    asks.body(made(SMALL))
+                } else {
+                    asks.header(header::ACCESS_CONTROL_REQUEST_METHOD, "PUT")
+                };
+                let got = asks.send().await.map_err(|e| anyhow!(e.without_url()))?;
+                let (status, headers) = (got.status(), got.headers().clone());
+                let said = got.text().await.unwrap_or_default();
+                let allowed = headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN);
+                let allowed = allowed.and_then(|one| one.to_str().ok());
+                if how == Method::PUT {
+                    ensure!(
+                        status.is_success(),
+                        answers::refused(&store.of, &how, status, &headers, &said)
+                    );
+                }
+                ensure!(
+                    status.is_success() && allowed.is_some_and(|one| one == "*" || one == site),
+                    "let the bucket's CORS rules allow PUT from {site}"
+                );
+            }
+            let there = self.parts(name, Some(&upload)).await?.unwrap_or_default();
+            ensure!(there.len() == 1, "what was put there is not in this bucket");
+            Ok(())
+        };
+        let done = done.await;
+        store.give_up(name, &upload).await?;
+        done
     }
 
     async fn cleared(&self, begins: &str) -> Result<()> {
@@ -202,19 +226,6 @@ impl Place {
             left.join(", ")
         );
         Ok(())
-    }
-}
-
-impl Store {
-    async fn given_up(&self, name: &str) -> Result<()> {
-        let (at, keys) = (&self.of.at, Some(&self.of.keys));
-        let begin = CreateMultipartUpload::new(at, keys, name).sign(GOOD);
-        let begun = self.ask(Method::POST, &begin, None, 1).await?;
-        let begun = begun.text().await.context("files: begin")?;
-        let begun = CreateMultipartUpload::parse_response(&answers::as_amazon(&begun))
-            .context("files: begin")?;
-        let end = AbortMultipartUpload::new(at, keys, name, begun.upload_id()).sign(GOOD);
-        self.ask(Method::DELETE, &end, None, 1).await.map(drop)
     }
 }
 

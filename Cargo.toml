@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/roka-hack","examples/*", "crates/*", "tests"]
+members = ["crates/*", "examples/*", "tests"]
 
 [workspace.package]
 version = "0.1.0"
@@ -104,6 +104,7 @@ tracing = { version = "0.1.45", default-features = false, features = ["attribute
 tracing-opentelemetry = { version = "0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["registry", "std"] }
 uuid = { version = "1.29.3", features = ["serde", "v7"] }
+zstd = { version = "0.13.6", default-features = false }
 
 [profile.dev]
 debug = "line-tables-only"

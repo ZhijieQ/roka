@@ -52,7 +52,7 @@ impl Resource for Gadget {
     }
 }
 fn renaming() -> Operation<Gadget> {
-    Operation::new("rename", owned())
+    Operation::new("rename", owned()).unaddressed()
 }
 
 /// A system of gadgets, with this beside it.
@@ -104,6 +104,33 @@ const WARM_AFTER: Setting<Option<i64>> = Setting::new(
     || None,
 )
 .least(1);
+
+const COLD_AFTER: Setting<Option<i64>> = Setting::new(
+    "gadgets.cold_after_days",
+    "Days until a gadget is pressed",
+    || None,
+)
+.least(1)
+.for_all();
+
+/// Only what was put aside is pressed.
+#[tokio::test]
+#[should_panic(expected = "store is pressed, but never put aside first: Module::goes_warm")]
+async fn what_is_never_put_aside_cannot_be_pressed() {
+    let module = Module::new("told")
+        .setting(&COLD_AFTER)
+        .cold(roka::core::GoesCold::rows("store", "id", &COLD_AFTER))
+        .may_be_pressed("shop.stores", "nobody counts them");
+    TestApp::start(shop::app().module(module), &[]).await;
+}
+
+/// Why nobody counts by it is said, or it may not be.
+#[tokio::test]
+#[should_panic(expected = "it is not said why nobody counts by what is old in shop.orders")]
+async fn what_is_pressed_says_why_it_may_be() {
+    let module = Module::new("told").may_be_pressed("shop.orders", " ");
+    TestApp::start(shop::app().module(module), &[]).await;
+}
 
 /// What a hall had of its own would count for nothing.
 #[tokio::test]
@@ -175,6 +202,45 @@ async fn an_operation_its_kind_does_not_tell_of_is_told() {
     said(
         &came,
         "a gadget is locked for the operation hide, which is not among those it says can be done with it",
+    );
+}
+
+/// Whoever writes the module goes on with the rest; it is not to come to those who work with it.
+#[tokio::test]
+async fn an_operation_no_route_does_is_refused_by_check_and_in_production() {
+    #[derive(Clone, Debug, Serialize, Schema, Record)]
+    struct ShutHall {
+        id: Id<ShutHall>,
+        name: String,
+    }
+    impl Resource for ShutHall {
+        const NAME: &'static str = "shut_hall";
+        const TABLE: &'static str = "through.hall";
+        fn visible() -> Rule<Self> {
+            anyone()
+        }
+        fn operations() -> Vec<Operation<Self>> {
+            vec![Operation::new("open", anyone())]
+        }
+    }
+    let of = || with(Module::new("told").resource::<ShutHall>());
+    let app = TestApp::start(of(), &[]).await;
+    let refused = app.program.check(|_| {}).await.unwrap_err().to_string();
+    let written = [
+        r#"operation("/api/shut_halls/{id}", the function that gives "open", open)"#,
+        r#"Operation::new("open", …).unaddressed()"#,
+    ];
+    assert!(written.iter().all(|one| refused.contains(one)), "{refused}");
+    let set = [
+        ("APP_ENVIRONMENT", "production"),
+        ("APP_CLOCK", ""),
+        ("APP_PUBLIC_URL", "https://shop.example.com"),
+    ];
+    let app = app.again(of(), &set).await;
+    let refused = app.program.serve(async {}).await.unwrap_err();
+    assert!(
+        refused.to_string().contains(r#""open" done to it"#),
+        "{refused}"
     );
 }
 
@@ -333,6 +399,30 @@ async fn what_is_locked_is_saved_or_said_to_be_as_it_was() {
     assert_eq!(name().await, ["other"]);
     ask("gone").await.ok();
     assert!(name().await.is_empty());
+}
+
+/// Where people work it is not in their way: it is written down for whoever keeps the program.
+#[tokio::test]
+async fn in_production_nobody_is_stopped_by_a_mistake() {
+    let module = Module::new("told").role(MAKER).routes([
+        post("/api/gadgets/{id}/rename", SIGNED_IN, renames),
+        post("/api/gadgets", SIGNED_IN, makes),
+    ]);
+    let set = [
+        ("APP_ENVIRONMENT", "production"),
+        ("APP_CLOCK", ""),
+        ("APP_PUBLIC_URL", "https://shop.example.com"),
+    ];
+    let app = TestApp::start(with(module), &set).await;
+    let ann = app.person("ann").await;
+    let id = gadget(&app, &ann.account().await).await;
+    let rename = format!("/api/gadgets/{id}/rename");
+    ann.post(&rename, json!({"name": "forgotten"})).await.ok();
+    let names = "SELECT name FROM through.gadget ORDER BY id";
+    assert_eq!(app.sql::<String>(names, &[]).await, ["one"]);
+    let hall: Vec<String> = app.sql("SELECT id::text FROM through.hall", &[]).await;
+    let unasked = json!({"hall_id": hall[0], "how": "forgotten"});
+    ann.post("/api/gadgets", unasked).await.ok();
 }
 
 const MAKE: Permission = Permission::new("gadgets.make", "Make gadgets").in_places(&[HALL]);

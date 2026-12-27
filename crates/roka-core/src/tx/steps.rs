@@ -119,7 +119,8 @@ impl Reader {
             T::TABLE
         );
         let with: Vec<_> = params.refs().collect();
-        let rows = self.rows_of(&sql, &with).await?;
+        let uuids: Vec<_> = ids.iter().map(|id| id.uuid()).collect();
+        let rows = self.rows_about(T::TABLE, &uuids, &sql, &with).await?;
         let each = rows.iter().map(|row| {
             let done: Json = row.try_get(1)?;
             Ok((row.try_get(0)?, serde_json::from_value(done)?))

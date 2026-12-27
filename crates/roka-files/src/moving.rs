@@ -11,6 +11,7 @@ use std::{
 use anyhow::{Context as _, Result, ensure};
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt, stream};
+use roka_core::packs::PACK;
 use roka_database::Client;
 use uuid::Uuid;
 
@@ -54,14 +55,14 @@ struct Noted {
     size: u64,
 }
 
-/// What is sent by its sender himself, and not looked at yet, does not go along: he sends it again.
 fn goes(name: &str) -> bool {
-    name != MARK && !name.starts_with("direct-")
+    name != MARK
 }
 
 /// Whether the database says of every one that is so called that it is there: then one it does not know was taken away.
 fn is_told_of(name: &str) -> bool {
-    Uuid::try_parse(name.strip_suffix(".small").unwrap_or(name)).is_ok()
+    let id = name.strip_prefix(PACK).or(name.strip_suffix(".small"));
+    Uuid::try_parse(id.unwrap_or(name)).is_ok()
 }
 
 async fn all_in(place: &Place) -> Result<BTreeMap<String, Lies>> {
@@ -111,7 +112,7 @@ async fn alone(db: &Client, say: impl Fn(&str)) -> Result<()> {
     Ok(())
 }
 
-/// The files the database has whole: what has to be there.
+/// The files the database has whole, and the packs of what is pressed: what has to be there.
 pub type Known = Vec<(String, u64)>;
 
 /// Copies what is in `from` and not yet in `to`. `back`: `to` is where all was before, and what is in it is looked at, not refused.

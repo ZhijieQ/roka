@@ -459,7 +459,11 @@ mod tests {
         assert!(of(&says_it_is(6000, 4000, 16)).unwrap() < MEMORY);
         assert!(of(&says_it_is(120, 60, 8)).unwrap() == 1);
         // That of a camera of 48 million points.
-        let camera = file(8000, 6000, ImageFormat::Jpeg);
+        let mut camera = file(16, 16, ImageFormat::Jpeg);
+        let frame = camera.windows(2).position(|two| two == [0xFF, 0xC0]);
+        let at = frame.unwrap() + 5;
+        camera[at..at + 2].copy_from_slice(&6000_u16.to_be_bytes());
+        camera[at + 2..at + 4].copy_from_slice(&8000_u16.to_be_bytes());
         let weighs = weight(&camera, ImageFormat::Jpeg, Photos::default()).unwrap();
         assert!((200..300).contains(&weighs), "{weighs}");
     }

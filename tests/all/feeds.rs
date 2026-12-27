@@ -88,7 +88,7 @@ async fn each_type_of_one_source_s_messages_goes_to_its_own_module() {
     let taken = TAKEN.lock().unwrap().clone();
     assert_eq!(taken, ["orders m1", "aftersales m2"]);
     // The one of a type nobody takes waits for a person.
-    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok();
+    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok()["data"].take();
     assert!(stuck.to_string().contains("event_unknown"), "{stuck}");
     let sources = app.admin().await.get("/api/inbound/sources").await.ok();
     assert_eq!(sources[0]["name"], "payments");
@@ -141,7 +141,7 @@ async fn whose_message_stopped_is_told_once_for_a_reason_and_a_day() {
     works().await;
     let first = "m1 A-1000 product_unknown";
     assert_eq!(*TOLD.lock().unwrap(), [first]);
-    let stuck = admin.get("/api/inbound/stuck").await.ok();
+    let stuck = admin.get("/api/inbound/stuck").await.ok()["data"].take();
     let at = format!("/api/inbound/received/{}", stuck[1]["id"].as_str().unwrap());
     let again = async || {
         admin.post(&format!("{at}/again"), json!({})).await.ok();
@@ -219,7 +219,7 @@ async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
     sent(&app, secret, "m1", placed).await;
     sent(&app, secret, "m2", json!({"type": "chargeback"})).await;
     app.work().await;
-    let stuck = admin.get("/api/inbound/stuck").await.ok();
+    let stuck = admin.get("/api/inbound/stuck").await.ok()["data"].take();
     assert_eq!(stuck[0]["about"], json!(null));
     assert_eq!(stuck[1]["about"], "A-1000");
     assert_eq!(
@@ -257,7 +257,7 @@ async fn what_is_not_there_yet_is_done_once_it_is() {
         assert_eq!(tried(minutes).await, "done waiting");
     }
     assert_eq!(tried(480).await, "done stuck");
-    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok();
+    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok()["data"].take();
     let why = stuck[0]["error"].as_str().unwrap();
     assert!(why.starts_with("the order is not there yet"), "{why}");
 }
@@ -431,7 +431,7 @@ async fn what_a_source_sends_can_be_kept_sealed() {
         .await;
     assert!(!kept[0].contains("lost"), "{}", kept[0]);
     // Whoever looks at what stopped sees which one it is, and not what it said.
-    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok();
+    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok()["data"].take();
     let one = &stuck[0];
     assert_eq!(
         (&one["about"], &one["sealed"], &one["body"]),

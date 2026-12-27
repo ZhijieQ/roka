@@ -15,6 +15,8 @@ pub(crate) struct Door<'a> {
     pub before_second_factor: bool,
     /// Also for who looks as another, though it is no read.
     pub while_looking: bool,
+    /// For who he is himself, in whose seat ever he sits.
+    pub as_himself: bool,
     /// Also for guests, who are let in nowhere else.
     pub for_guests: bool,
     /// He has to have shown lately that it is he.
@@ -34,7 +36,10 @@ impl Door<'_> {
         origin: Origin,
         seen: bool,
     ) -> Result<Caller> {
-        let caller = match server.caller(headers, origin.clone(), seen).await {
+        let caller = match server
+            .caller(headers, origin.clone(), seen, self.as_himself)
+            .await
+        {
             // Whoever comes with a session that is over is nobody: what is for all is for him too. It counted already.
             Err(error)
                 if self.action.access == roka_core::PUBLIC
@@ -61,7 +66,7 @@ impl Door<'_> {
             return Err(Refusal::not_signed_in().into());
         }
         // Who looks as another changes nothing in his name, and does not see what that one would have to show again that it is he for.
-        let looks = caller.acting.is_some();
+        let looks = caller.acting.is_some() && !caller.is_seated();
         if looks && !self.while_looking && (self.confirmed || !self.only_looks(headers)) {
             let error = Refusal::not_allowed("only_looking", "").into();
             let name = &self.action.name;
@@ -100,7 +105,6 @@ impl Door<'_> {
             return Err(Refusal::new(403, "second_factor_missing").passing().into());
         }
         if self.confirmed {
-            caller.is_here_himself()?;
             caller.confirmed_lately(server.cx.now())?;
         }
         Ok(())

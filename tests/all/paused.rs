@@ -410,13 +410,19 @@ async fn what_is_open_hears_of_a_pause() {
     let mut open = ann.live("/api/claims").await;
     let how_many = |said: Option<Value>| said.unwrap()["data"].as_array().unwrap().len();
     assert_eq!(how_many(open.next(soon).await), 1);
+    let mut menu = ann.live("/api/me/permissions").await;
+    let has = |said: Option<Value>| said.unwrap()["permissions"].clone();
+    let all = has(menu.next(soon).await);
+    assert_ne!(all, json!([]));
     let second = SignedDuration::from_secs(1);
     let short = json!({"account_id": a, "until": app.now() + second * 2});
     begins(&boss, short).await;
     assert_eq!(how_many(open.next(soon).await), 0);
+    assert_eq!(has(menu.next(soon).await), json!([]));
     // The clock of a test stands; what is open wakes by itself all the same.
     app.later(second * 2);
     assert_eq!(how_many(open.next(soon).await), 1);
+    assert_eq!(has(menu.next(soon).await), all);
 }
 
 /// At once: nothing is done by what is paused already, two who give the same leave one, and another instance has it so.
@@ -973,8 +979,14 @@ async fn a_role_with_what_is_no_more_comes_back() {
     let app = TestApp::start(app(), &[]).await;
     let boss = app.admin().await.copied();
     role(&boss, "helper", &["claims.look"]).await;
-    let old = "WITH r AS (UPDATE roka_permissions.role SET permissions = permissions || ARRAY['claims.stamp'] WHERE name = 'helper' RETURNING 1) SELECT count(*) FROM r";
-    app.sql::<i64>(old, &[]).await;
+    // As a migration does it that makes two permissions of one.
+    let both = "SELECT roka_permissions.also('claims.look', 'claims.stamp')";
+    assert_eq!(
+        app.sql::<i64>(both, &[]).await,
+        [3],
+        "it, and two that code brings"
+    );
+    assert_eq!(app.sql::<i64>(both, &[]).await, [0]);
     let seen = async || {
         let roles = boss.get("/api/roles").await.ok();
         let mut roles = roles.as_array().unwrap().iter();

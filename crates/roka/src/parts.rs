@@ -56,7 +56,7 @@ impl Program {
             .clone();
         let rounds: Vec<_> = self
             .rounds
-            .0
+            .all
             .iter()
             .map(|r| json!({"name": r.name, "when": when(r.when)}))
             .collect();

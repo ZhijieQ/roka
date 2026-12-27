@@ -52,8 +52,6 @@ enum Came {
 #[derive(Clone, Copy)]
 pub(crate) enum Purpose<'a> {
     SignIn(&'a Opening),
-    /// Somebody who is in as a person shows that he is this guest too: nothing begins here.
-    Pair,
     /// The session goes on under a new number: one stolen before is no good after.
     Confirm {
         session: &'a [u8],
@@ -66,7 +64,6 @@ impl Purpose<'_> {
         match self {
             Self::SignIn(_) => "accounts.login",
             Self::Confirm { .. } => "accounts.confirm",
-            Self::Pair => "accounts.pair",
         }
     }
 }
@@ -83,7 +80,6 @@ struct Tried {
     /// His password was tried too often, though not by this login: it is not looked at, and he hears what anybody hears who types a
     /// wrong one. That he waits would say that this login is his too.
     waits: bool,
-    guest: bool,
 }
 
 #[derive(Deserialize, Schema)]
@@ -123,7 +119,6 @@ pub(crate) struct Confirm {
 /// whoever sits down at his desk cannot try for ever; the session goes on all the same.
 pub(crate) async fn confirm(visit: Visit, Json(input): Json<Confirm>) -> Result<SignedIn> {
     let (cx, caller) = (visit.context(), visit.caller());
-    caller.is_here_himself()?;
     let accounts: Arc<Accounts> = cx.shared()?;
     let session = caller
         .session
@@ -179,25 +174,17 @@ impl Accounts {
         let _turn = self.turns.wait(&login).await;
         let (now, mark) = (cx.now(), cx.keys.mark(&MARK, &login));
         let source = match purpose {
-            Purpose::SignIn(_) | Purpose::Pair => Some(caller.origin.network()),
+            Purpose::SignIn(_) => Some(caller.origin.network()),
             Purpose::Confirm { .. } => None,
         };
-        let mut tried = count(cx, &login, &mark, source, now).await?;
-        // Only a guest is tied: whoever types the login of somebody else hears what anybody hears who types a wrong password.
-        let no_guest = matches!(purpose, Purpose::Pair) && !tried.guest;
-        if no_guest {
-            tried.hash = None;
-        }
+        let tried = count(cx, &login, &mark, source, now).await?;
         let known = tried.hash.is_some();
         // Nobody has it, it is shut, or he waits: it takes as long.
         let hash = tried.hash.clone().unwrap_or_else(|| self.nobody.clone());
         let right = password::matches(shown.password.to_owned(), hash.clone()).await?;
-        let who = match purpose {
-            Purpose::SignIn(_) | Purpose::Confirm { .. } => Caller {
-                account: tried.account,
-                ..caller.clone()
-            },
-            Purpose::Pair => caller.clone(),
+        let who = Caller {
+            account: tried.account,
+            ..caller.clone()
         };
         let mut why = "login_failed";
         if right
@@ -206,10 +193,7 @@ impl Accounts {
         {
             match let_in(cx, &who, (account, &hash), &tried, purpose, shown.code, now).await? {
                 Came::In => {
-                    // Whoever is tied is checked by it once more.
-                    if !matches!(purpose, Purpose::Pair) {
-                        self.work_out_anew(cx, account, shown.password, &hash).await;
-                    }
+                    self.work_out_anew(cx, account, shown.password, &hash).await;
                     return Ok((account, hash));
                 }
                 Came::CodeMissing => return Err(Refusal::new(401, "code_required").into()),
@@ -226,14 +210,7 @@ impl Accounts {
             codes.push("too_many_attempts".to_owned()); // from now on he waits
         }
         if !known && !tried.waits && tried.account.is_some() {
-            codes.push(
-                if no_guest {
-                    "not_a_guest"
-                } else {
-                    "account_shut"
-                }
-                .to_owned(),
-            );
+            codes.push("account_shut".to_owned());
         }
         let mut event = Event::new(purpose.action(), Outcome::Refused);
         event.codes = codes;
@@ -299,7 +276,7 @@ async fn count(
     );
     ask.read(
         "login",
-        "SELECT a.id, CASE WHEN a.state = 'active' THEN a.password END, a.kind = 'guest' FROM roka_accounts.login l JOIN roka_accounts.account a ON a.id = l.account_id WHERE l.value = $1",
+        "SELECT a.id, CASE WHEN a.state = 'active' THEN a.password END FROM roka_accounts.login l JOIN roka_accounts.account a ON a.id = l.account_id WHERE l.value = $1",
         vec![Box::new(login.to_owned())],
     );
     let mut got = tx.send(ask).await?.into_iter().skip(1).map(Got::rows);
@@ -320,7 +297,6 @@ async fn count(
     }
     if let Some(row) = got.next().and_then(|rows| rows.into_iter().next()) {
         (tried.account, tried.hash) = (row.try_get(0)?, row.try_get(1)?);
-        tried.guest = row.try_get(2)?;
     }
     // What is not looked at is no try of his password: it makes him wait no longer.
     let counts = tried.account.filter(|_| !tried.waits);
@@ -430,13 +406,9 @@ async fn let_in(
         Purpose::Confirm { session, secret } => {
             sessions::renew(&mut last, session, secret, account, now, shown_second);
         }
-        Purpose::Pair => {}
     }
     forget(&mut last);
-    // Whoever ties the two says so once it is done.
-    if !matches!(purpose, Purpose::Pair) {
-        Event::new(purpose.action(), Outcome::Done).write(&mut last, who, now);
-    }
+    Event::new(purpose.action(), Outcome::Done).write(&mut last, who, now);
     tx.commit(last).await?;
     Ok(Came::In)
 }
@@ -528,6 +500,7 @@ pub(crate) async fn alone(tx: &roka_core::Tx, account: Id<Account>) -> Result<()
 /// password, or got back into the account by a link, may have put him out.
 pub(crate) async fn himself(tx: &roka_core::Tx) -> Result<Id<Account>, Error> {
     let me = tx.account()?;
+    tx.caller().is_here_himself()?;
     alone(tx, me).await?;
     let still: bool = tx
         .scalar(

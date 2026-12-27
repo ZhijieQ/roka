@@ -1082,10 +1082,13 @@ async fn whoever_paid_is_told_in_his_inbox_and_by_mail_where_he_chose_it() {
     assert_eq!(copied.len(), 50);
     let full = bob.get("/api/me/notices").await.ok();
     assert_eq!(full["data"].as_array().unwrap().len(), 50);
-    let next = format!("/api/me/notices?after={}", full["next"].as_str().unwrap());
+    let next = format!(
+        "/api/me/notices?cursor={}",
+        full["next_cursor"].as_str().unwrap()
+    );
     let last = bob.get(&next).await.ok();
     assert_eq!(
-        (last["data"].as_array().unwrap().len(), &last["next"]),
+        (last["data"].as_array().unwrap().len(), &last["next_cursor"]),
         (1, &Value::Null)
     );
     // Not by mail before he chose it.
@@ -1217,14 +1220,14 @@ async fn what_an_old_key_sealed_is_sealed_anew_by_the_new_one() {
     let both = format!("new:{},{old}", "ef".repeat(32));
     let changed = app.again(shop::app(), &[("APP_KEYS", &both)]).await;
     let program = &changed.program;
-    assert_eq!(program.sealed_by_older().await.unwrap(), 3);
+    assert_eq!(program.sealed_by_older().await.unwrap(), (3, 0));
     let place = roka::core::sealed_place("shop.orders", "phone", false);
     let done = program.seal_anew().await.unwrap();
     for place in [place, roka::hooks::SEALED[0], roka::hooks::SEALED[2]] {
         let (_, done) = done.iter().find(|(at, _)| *at == place).unwrap();
         assert_eq!((done.rows, done.shut.len()), (1, 0), "{place:?}");
     }
-    assert_eq!(program.sealed_by_older().await.unwrap(), 0);
+    assert_eq!(program.sealed_by_older().await.unwrap(), (0, 0));
     // The old key can go now: the new one alone opens it.
     let new_only = format!("new:{}", "ef".repeat(32));
     let later = changed.again(shop::app(), &[("APP_KEYS", &new_only)]).await;
@@ -1689,6 +1692,21 @@ async fn the_audit_forgets_his_address_with_his_account() {
     )
     .await;
     let me = bob.account().await;
+    // Of nobody who is still there, and only by the function that looks.
+    let runs = app.context().write.get().await.unwrap();
+    for (forgets, no) in [
+        ("roka_accounts.forget", "only of an account that is closed"),
+        ("roka.forget_in_audit", "permission denied"),
+    ] {
+        let sql = format!(
+            "SELECT {forgets}('{me}', now(), '{}', 1000)",
+            uuid::Uuid::nil()
+        );
+        let refused = runs.batch_execute(&sql).await.unwrap_err();
+        let said = refused.as_db_error().unwrap().message().to_owned();
+        assert!(said.contains(no), "{forgets}: {said}");
+    }
+    drop(runs);
     bob.post("/api/me/close", json!({})).await.ok();
     app.work().await;
     let left = "SELECT count(*) FROM roka.audit WHERE changes::text LIKE '%Low Road%' OR changes::text LIKE '%High Street%'";
@@ -2151,7 +2169,7 @@ async fn another_system_is_told_what_became_of_orders_it_sees_signed_and_nothing
         .get(&format!("/api/hooks/{hook}/deliveries"))
         .await
         .ok();
-    let states: Vec<&str> = deliveries
+    let states: Vec<&str> = deliveries["data"]
         .as_array()
         .unwrap()
         .iter()
@@ -2268,7 +2286,7 @@ async fn a_hook_that_fails_is_tried_again_stopped_after_three_days_and_given_wha
         .get(&format!("/api/hooks/{hook}/deliveries"))
         .await
         .ok();
-    let failed = failed
+    let failed = failed["data"]
         .as_array()
         .unwrap()
         .iter()
@@ -2417,7 +2435,7 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
     let (again, again_body) = signed(secret, "msg_0", now, &json!({"order": id}));
     assert_eq!(sent_in(&app, &again, again_body).await, 204);
     app.work().await;
-    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok();
+    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok()["data"].take();
     assert_eq!(stuck, json!([]));
     let receipts =
         "SELECT count(*) FROM roka.audit WHERE action = 'payments.inbound' AND op = 'update'";
@@ -2434,7 +2452,7 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
     let (again, again_body) = signed(secret, "msg_4", now, &json!({"order": id}));
     assert_eq!(sent_in(&app, &again, again_body).await, 204);
     app.work().await;
-    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok();
+    let stuck = app.admin().await.get("/api/inbound/stuck").await.ok()["data"].take();
     assert_eq!(stuck[0]["their_id"], "msg_4");
     assert!(stuck[0]["body"].as_str().unwrap().contains(&id));
     assert_eq!(
@@ -2473,14 +2491,17 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
     let (twice, twice_body) = signed(secret, "msg_5", now, &json!({"order": id}));
     assert_eq!(sent_in(&app, &twice, twice_body.clone()).await, 204);
     app.work().await;
-    let stuck = admin.get("/api/inbound/stuck").await.ok();
+    let stuck = admin.get("/api/inbound/stuck").await.ok()["data"].take();
     let at = format!("/api/inbound/received/{}", stuck[0]["id"].as_str().unwrap());
     let why = json!({"why": "paid by hand"});
     bob.post(&format!("{at}/drop"), why.clone())
         .await
         .refused(403, "not_allowed");
     admin.post(&format!("{at}/drop"), why.clone()).await.ok();
-    assert_eq!(admin.get("/api/inbound/stuck").await.ok(), json!([]));
+    assert_eq!(
+        admin.get("/api/inbound/stuck").await.ok()["data"],
+        json!([])
+    );
     assert_eq!(sent_in(&app, &twice, twice_body).await, 204);
     app.work().await;
     let seen = admin.get(&at).await.ok();
@@ -3723,7 +3744,7 @@ async fn what_came_keeps_no_signature_and_what_is_stuck_says_why_and_shows_bytes
         )
         .await;
     assert_eq!(signatures, [0]);
-    let stuck = admin.get("/api/inbound/stuck").await.ok();
+    let stuck = admin.get("/api/inbound/stuck").await.ok()["data"].take();
     let of = |their: &str| {
         stuck
             .as_array()

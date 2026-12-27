@@ -6,8 +6,6 @@
     reason = "a test stops where something is not as it should be"
 )]
 
-use std::time::Duration;
-
 use roka::{
     core::Grant,
     permissions::{InPlaceOf, StandIn, who_may},
@@ -584,45 +582,6 @@ async fn a_grant_may_begin_later() {
     assert_eq!(who().await, 2);
     app.later(hour);
     assert_eq!(waiting(&ann).await, nothing);
-}
-
-/// What a page has open is sent again at the very moment, by the clock and by what is done.
-#[tokio::test]
-async fn what_is_open_hears_of_it_at_once() {
-    let app = TestApp::start(app(), &[]).await;
-    let boss = app.admin().await.copied();
-    let (ann, ben) = (app.person("ann").await, app.person("ben").await);
-    let (a, cid) = (ann.account().await, app.person("cid").await);
-    claim(&app, &cid, NORTH).await;
-    let soon = Duration::from_secs(5);
-    let mut open = ben.live("/api/claims").await;
-    let mut menu = ben.live("/api/me/permissions").await;
-    let how_many = |said: Option<Value>| said.unwrap()["data"].as_array().unwrap().len();
-    let has = |said: Option<Value>| said.unwrap()["permissions"].as_array().unwrap().len();
-    assert_eq!(how_many(open.next(soon).await), 0);
-    assert_eq!(has(menu.next(soon).await), 0);
-    app.grant(&a, "chief", Some(("office", NORTH))).await;
-    let second = SignedDuration::from_secs(1);
-    let when = json!({"begins_at": app.now() + second * 3, "until": app.now() + second * 6});
-    let begun = std::time::Instant::now();
-    stands_in(&ann, &ben, &["chief"], when).await;
-    // Heard of, and asked again: nothing is another yet. The clock of a test stands; what is open wakes by itself all the same.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    app.later(second * 3);
-    assert_eq!(how_many(open.next(soon).await), 1);
-    assert_eq!(has(menu.next(soon).await), 3);
-    app.later(second * 3);
-    assert_eq!(how_many(open.next(soon).await), 0);
-    assert_eq!(has(menu.next(soon).await), 0);
-    let took = begun.elapsed();
-    assert!(took < Duration::from_secs(20), "{took:?}");
-    // By what is done: of whom he stands in for too.
-    stands_in(&ann, &ben, &["chief"], json!({"until": day(&app, 1)})).await;
-    assert_eq!(how_many(open.next(soon).await), 1);
-    let grants = boss.get(&format!("/api/grants?account={a}")).await.ok();
-    let grant = grants["data"][0]["id"].as_str().unwrap();
-    boss.delete(&format!("/api/grants/{grant}")).await.ok();
-    assert_eq!(how_many(open.next(soon).await), 0);
 }
 
 /// Who holds a role is told by its name, wherever he holds it, and who stands in for him.

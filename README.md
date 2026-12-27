@@ -137,7 +137,7 @@ roka = { git = "https://github.com/ZhijieQ/roka" }
 serde = { version = "1", features = ["derive"] }
 ```
 
-`migrations/00001_notes.sql`
+`migrations/20260105090000_notes.sql`
 
 ```sql
 CREATE SCHEMA notes;
@@ -252,8 +252,8 @@ curl -b jar $api/audit
 {"data":[{"action":"notes.post_notes","account":"ann@example.com","op":"insert", …}, …], …}
 ```
 
-Three routes are yours. `cargo run -- openapi` describes the 140 operations of the program, and `cargo run -- client` writes a client for them in
-TypeScript. Some wait for a setting: a mail server, a bucket for uploads that go straight to it.
+Three routes are yours. `cargo run -- openapi` describes all the operations of the program, over a hundred, and `cargo run -- client` writes a client for
+them in TypeScript. Some wait for a setting: a mail server, a bucket for uploads that go straight to it.
 
 Next: [how a system is written](guide/README.md), and two whole ones: [a shop](examples/shop), and [sites with their sensors](examples/readings).
 
@@ -267,7 +267,8 @@ Next: [how a system is written](guide/README.md), and two whole ones: [a shop](e
 | `files try` | does once all that is asked of the place files are kept in, a folder or a bucket, and says what to change |
 | `tables` | a draft of the migration for a kind of record |
 | `openapi`, `client`, `parts` | the description of the interface; a client in TypeScript; what the system is made of |
-| `seed` | fills a new database to look at, by a seed you wrote that does what people would have done |
+| `seed` | fills [a system for trying](guide/develop.md) by a seed you wrote |
+| `reset` | says what goes when a system for trying is emptied, or does it (`--yes`) |
 | `rounds`, `tasks` | what is done by the clock, and what waits for a person |
 | `env`, `keys rewrap`, `ready` | all settings with new keys; seal anew after a change of keys; a health check |
 
@@ -301,6 +302,7 @@ After writing, run `cargo run -- check` and the tests.
 | [Data](guide/data.md), [files](guide/files.md), [interface](guide/interface.md) | records and rules; what people send; routes, lists and live answers |
 | [Accounts](guide/accounts.md), [rights](guide/rights.md) | who somebody is; what he may do and see |
 | [Tasks](guide/tasks.md), [outside](guide/outside.md), [background](guide/background.md) | what is not done at once; other systems; between modules and instances |
+| [A system for trying](guide/develop.md) | filled with what is made up, seen from every seat, emptied at any time |
 | [Traces](guide/traces.md), [settings](guide/settings.md), [deployment](guide/deployment.md) | history, notices and mail; what is changed while it runs; what a deployment sets |
 | [Calling](guide/calling.md) | whoever writes a page or a program that asks a system on Roka |
 

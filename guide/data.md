@@ -75,7 +75,8 @@ No record is deleted by the system itself. `Module::goes_warm(Order::placed_at, 
 | day, time of day, moment | `Date`, `Time`, `Timestamp` | date, time, timestamptz |
 | day and time without a zone | `jiff::civil::DateTime` | timestamp |
 | a record | `Id<Store>`; `Ref<Store>` to be answered with what it is called | uuid |
-| a file of its own | `Id<File>` | uuid that refers to `roka_files.file` |
+| an account | `Id<Account>` | uuid, which may say `REFERENCES roka_accounts.account`: an account that is closed stays there as a row |
+| a file of its own | `Id<File>` | uuid, without a foreign key: Roka looks whether it is there and whose it is, and moves and clears it with its record |
 | one of several | an enum with `#[derive(Choice)]` | text with a CHECK |
 | sealed | `Option<Sealed>` | bytea, may be null |
 | sealed, found by all of it | `Option<Marked>` | two of bytea: `x`, and `x_mark`, which may be UNIQUE |
@@ -274,9 +275,25 @@ The command `tables <kind>` prints the tables of a kind as a migration would mak
 indexes its lists and rules ask for: fill in what the ids refer to, and the limits. `check`, and the start, compare tables and records and
 say all that does not fit at once (`shop.orders.paid_at may not be empty, the field may`); nothing changes a table but a migration.
 
-`migrations/` in each module, files by name, taken in by `roka::migrations!`; `App::migrations` in the order they need each other. What cannot
+`migrations/` in each module, files by name, taken in by `roka::migrations!`; `App::migrations` in the order they need each other. Named by the time they
+are written, in UTC (`20260114093000_paid.sql`, `date -u +%Y%m%d%H%M%S`), two people who write at once do not take the same number. `migrate` runs each that a database
+has not run yet, in the order of the names: one that comes in late with an earlier name runs after the later one where that has run, and before it in a new database. So
+what is not installed anywhere takes the time of now when it is put to files with later names. What cannot
 run in a transaction stands alone in a file whose first line is `-- no transaction`. `roka.letter_pairs(column)` is the function of an index a
 search needs: `USING gin (roka.letter_pairs(name))`.
+
+Of the tables of Roka a system names one: a foreign key may point to the primary key of `roka_accounts.account`, which stays as it is, and so does the row of an account that is closed. The others change with Roka.
+
+What Roka keeps for a system is changed in a migration by its functions, never by its tables:
+
+| `SELECT …` | When |
+| --- | --- |
+| `roka_tasks.alter_input('shop.print', $$ input \|\| '{"copies": 1}' $$)` | a task is given something else: those that wait, stopped ones too, are changed by that expression over `input` |
+| `roka_tasks.rename_task('shop.print', 'shop.label')` | a task has another name |
+| `roka_tasks.rename_deadline(…)`, `roka_tasks.drop_deadline(…)` | a deadline has another name, or is gone |
+| `roka.step_was_done(…)`, `roka.steps_from_audit(…)`, `roka.rename_step(…)` | two steps are kept apart from now on, or one has another name ([rights](rights.md)) |
+| `roka_permissions.also('shop.refund', 'shop.pay_out')` | one permission becomes two: each role the firm has with the first gets the second. Those that code brings follow the code |
+| `roka.numbering_start(…)`, `roka.numbering_last(…)` | a number that was counted elsewhere |
 
 Once a version is installed somewhere, a test says so: `roka_testing::migrations_block_nobody(&app(), &["shop/00004_paid.sql"]).await`, the last
 file of each module that went out. It runs all files and looks at what the database did: a later file that writes a table of before anew, or reads
