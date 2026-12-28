@@ -9,7 +9,7 @@ use std::{
 use jiff::Timestamp;
 use roka_core::{
     Account, Action, Caller, CallersOf, Context, Due, Id, Params, Reader, Record, Result, Schema,
-    Topic, Tx,
+    Topic, Tx, Within,
 };
 use roka_tasks::{Enqueue as _, Length};
 use roka_web::{Condition, InParts, Json, Reminding, ToSay};
@@ -18,7 +18,10 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{Channels, Defaults, Shown, out::Out};
+use crate::{
+    Channels, Defaults, Shown,
+    out::{Names, Out, names},
+};
 
 /// All that the modules remind of (`Module::reminder`).
 #[derive(Default)]
@@ -106,17 +109,20 @@ async fn his(db: &Reader, one: &Reminding, of: Option<&[Uuid]>) -> Result<Vec<Si
 /// What is said of one, and where he does it.
 pub(crate) type Said = (Value, Option<String>);
 
-/// What is said of those of these he is still reminded of, as he is and as they are now, by their ids.
+/// What is said of those of these he is still reminded of, as he is and as they are now, by their ids; and what is called how that these
+/// name.
 pub(crate) async fn still(
     cx: &Context,
     him: &Caller,
     one: &Reminding,
     of: &[Uuid],
-) -> Result<BTreeMap<Uuid, Said>> {
+) -> Result<(BTreeMap<Uuid, Said>, Names)> {
     let db = Reader::begin(cx, him.clone(), Action::new(REMIND)).await?;
     let ids = his(&db, one, Some(of)).await?;
     let ids = ids.into_iter().map(|one| one.id).collect();
-    Ok(said(&db, one, ids).await?.into_iter().collect())
+    let said = said(&db, one, ids).await?;
+    let names = names(&db, said.iter().map(|(_, (said, _))| said)).await?;
+    Ok((said.into_iter().collect(), names))
 }
 
 async fn said(db: &Reader, one: &Reminding, ids: Vec<Uuid>) -> Result<Vec<(Uuid, Said)>> {
@@ -146,6 +152,12 @@ struct Sort {
     watched: BTreeSet<Topic>,
 }
 
+/// Its module is closed: nobody is reminded of what he could not go to.
+fn is_closed(reminder: &str, within: &Within) -> bool {
+    let module = reminder.split('.').next().unwrap_or_default();
+    within.lets(module, true).is_err()
+}
+
 /// All that he is reminded of now. Sent again live when any of it changes, and then only the reminders that hang on that are asked for
 /// again: there may be hundreds, and most have nothing for him.
 pub(crate) async fn mine(parts: InParts) -> Result<Json<List>> {
@@ -153,10 +165,12 @@ pub(crate) async fn mine(parts: InParts) -> Result<Json<List>> {
     db.account()?;
     let mut sorts = parts.before(|sort: &Sort| &sort.watched);
     let reminders = db.shared::<Reminders>()?;
+    let within = db.within().await?;
+    sorts.retain(|sort| !is_closed(sort.name, &within));
     let words: Arc<Words> = db.shared()?;
     let mut to = None;
     for one in &reminders.0 {
-        if sorts.iter().any(|sort| sort.name == one.name) {
+        if is_closed(one.name, &within) || sorts.iter().any(|sort| sort.name == one.name) {
             continue;
         }
         let (came, watched) = db.watched_by(of_one(&db, one, &words, &mut to)).await;
@@ -199,12 +213,18 @@ async fn of_one<'a>(
     };
     let ids = all.iter().map(|one| one.id).collect();
     let mut data = Vec::with_capacity(all.len());
+    let mut texts = Vec::with_capacity(all.len());
     for ToSay { id, with, link } in one.says(db, ids).await? {
+        texts.push((id, text(db, one, with)?, link));
+    }
+    let named = texts.iter().flat_map(|(_, text, _)| text.names());
+    let named = db.called(named).await?;
+    for (id, text, link) in texts {
         let since = all.iter().find(|one| one.id == id);
         data.push(Reminded {
             kind: one.name.to_owned(),
             record_id: id,
-            text: text(db, one, with)?.say(words, to.clone()),
+            text: text.with_names(&named).say(words, to.clone()),
             link,
             // Not looked at by the round yet: since just now.
             since: since.and_then(|one| one.since).unwrap_or(db.now()),
@@ -220,7 +240,11 @@ pub(crate) const REMIND: &str = "notices.remind";
 /// goes wrong leaves the others as they are.
 pub(crate) async fn remind(due: Due) -> Result<()> {
     let mut wrong = Ok(());
+    let within = due.context().within().await?;
     for one in &due.shared::<Reminders>()?.0 {
+        if is_closed(one.name, &within) {
+            continue;
+        }
         let done = async {
             note(&due, one).await?;
             while tell(&due, one).await? {}

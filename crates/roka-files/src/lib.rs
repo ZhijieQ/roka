@@ -318,11 +318,10 @@ pub fn module(scans: bool) -> Module {
     if !scans {
         return module;
     }
-    module.round(Round::every(
-        Duration::from_mins(1),
-        "files.checks",
-        virus::checks,
-    ))
+    module.round(
+        Round::every(Duration::from_mins(1), "files.checks", virus::checks)
+            .at_least_every(Duration::from_mins(5)),
+    )
 }
 
 /// The types that are taken: a page says them before one is chosen, and not only once it was the wrong one.
@@ -332,7 +331,7 @@ async fn types(db: Reader) -> Result<Json<Vec<String>>> {
 }
 
 /// The tables of this crate.
-pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "files");
+pub const MIGRATIONS: roka_core::Set = roka_core::migrations!("migrations", "files");
 
 /// What the system may keep besides what is taken from people ([`Files::types`]): what it writes itself. Nothing a page would
 /// run (HTML, SVG, scripts): a file is given on the system's own address.
@@ -524,10 +523,15 @@ async fn have_moved(tx: &Tx, moves: Moves) -> Result<()> {
     Ok(())
 }
 
-/// The files of records that go: what nothing has any more goes with the next round.
+/// The files of records that go for good: what nothing has any more goes with the next round.
 pub const GO_ALONG: roka_core::Along = roka_core::Along {
     name: "files",
-    sql: "UPDATE roka_files.file SET kind = NULL, record_id = NULL, sent_at = '-infinity' WHERE kind = $1 AND record_id = ANY ($2)",
+    table: "roka_files.file",
+    kind: "kind",
+    record: "record_id",
+    lets_go: Some(
+        "UPDATE roka_files.file SET kind = NULL, record_id = NULL, sent_at = '-infinity' WHERE kind = $1 AND record_id = ANY ($2)",
+    ),
 };
 
 /// A name as that of a file of another type.

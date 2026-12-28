@@ -57,6 +57,13 @@ pub struct Store {
     by_itself: Side,
 }
 
+impl Store {
+    /// The bucket, and the host it is reached at: nothing of it is secret.
+    pub fn named(&self) -> (&str, &str) {
+        (&self.of.name, &self.of.host)
+    }
+}
+
 /// Where browsers reach the bucket.
 pub(crate) struct Browsers {
     pub(crate) at: Bucket,
@@ -82,6 +89,15 @@ const BY_ITSELF: Duration = Duration::from_mins(10);
 /// What is not whole after so long comes no more. A file that is sent in parts has less time than that ([`crate::unfinished`]).
 const NEVER: Duration = Duration::from_hours(24);
 const NEVER_IN_PARTS: Duration = Duration::from_hours(5 * 24);
+
+pub(crate) async fn coming_in(folder: &Path) -> anyhow::Result<PathBuf> {
+    let coming = folder.join(COMING);
+    match fs::create_dir(&coming).await {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        made => made.context("files: write")?,
+    }
+    Ok(coming)
+}
 
 impl Place {
     /// A folder, such as `/var/lib/app/files`, which has to be there; or a bucket, which has to be there too, by the address its store
@@ -109,6 +125,7 @@ impl Place {
         }
         let of = address::read(said)?;
         let http = reqwest::Client::builder()
+            .http1_only()
             .connect_timeout(Duration::from_secs(5))
             .read_timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
@@ -132,8 +149,7 @@ impl Place {
         match self {
             Self::Folder(folder) => {
                 // Under a name of its own until it is whole; it goes if it never is.
-                let coming = folder.join(COMING);
-                fs::create_dir_all(&coming).await.context("files: write")?;
+                let coming = coming_in(folder).await?;
                 let part = written(&coming, sent).await?;
                 part.persist(folder.join(name)).context("files: write")?;
                 let folder = fs::File::open(folder).await.context("files: write")?;

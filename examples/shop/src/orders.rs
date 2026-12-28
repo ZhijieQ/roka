@@ -144,6 +144,7 @@ impl Part for Line {
 fn listing() -> Listing<Order> {
     Listing::new()
         .filter(Order::store_id)
+        .group(Order::store_id)
         .filter(Order::status)
         .filter(Order::placed_at)
         .sort(Order::placed_at)
@@ -162,7 +163,7 @@ pub fn module() -> Module {
                 .words(include_str!("orders.json"))
         })
         .resource::<Order>()
-        .part::<Line>()
+        .part_of_each::<Line>("lines")
         .answers(ordered)
         .notices(&["shop.order_paid"])
         // Whoever takes payments in its store, until it is paid or cancelled.

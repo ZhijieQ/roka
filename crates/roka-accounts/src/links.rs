@@ -610,7 +610,7 @@ pub(crate) async fn set_password(
         .await?;
     check(set == 1, VOID)?;
     void(tx, account);
-    tx.with_commit(|last| sessions::end(last, account, keep));
+    sessions::end(tx, account, keep);
     Ok(())
 }
 

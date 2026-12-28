@@ -2,9 +2,11 @@
 //! day. One layer for all of them: each other side has a breaker that stops calling it while it is down, their trace goes along,
 //! and retries within a call stay within a budget so that a fault is not multiplied. Where the address is not ours to choose, the call goes out through [`Outgoing`].
 
+mod certificate;
 mod outgoing;
 
 /// The trace of what is going on, for the headers of whatever HTTP library a call goes by.
+pub use certificate::{Good, certificate};
 pub use opentelemetry::propagation::Injector;
 pub use outgoing::{Answer, Outgoing, Refused, Request, inward};
 pub use roka_telemetry::inject;
@@ -16,6 +18,7 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, stream::BoxStream};
+use http_body_util::BodyExt;
 use opentelemetry::{
     KeyValue, global,
     metrics::{Counter, Histogram},
@@ -242,17 +245,49 @@ const REACHED: Duration = Duration::from_secs(5);
 /// The HTTP client of calls at addresses the deployment sets: it follows no redirect (only the Side tries again), and takes no
 /// longer than the Side lets it.
 #[derive(Clone)]
-pub struct Http(reqwest::Client);
+pub struct Http {
+    first: reqwest::Client,
+    /// For what is asked by HTTP/2 and by nothing else.
+    #[cfg(feature = "http2")]
+    second: reqwest::Client,
+}
 
 impl Default for Http {
     fn default() -> Self {
-        Self(
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(REACHED)
-                .build()
-                .unwrap_or_default(),
-        )
+        Self::by_each(|client| client).unwrap_or_else(|_| Self {
+            first: reqwest::Client::default(),
+            #[cfg(feature = "http2")]
+            second: reqwest::Client::default(),
+        })
+    }
+}
+
+impl Http {
+    /// The same for a program on this machine that listens at a socket in a folder: every request goes there, whatever its address says.
+    pub fn at_socket(socket: &std::path::Path) -> Result<Self, reqwest::Error> {
+        Self::by_each(|client| client.unix_socket(socket))
+    }
+
+    fn by_each(
+        with: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) -> Result<Self, reqwest::Error> {
+        let client = || {
+            let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+            with(client.connect_timeout(REACHED))
+        };
+        Ok(Self {
+            first: client().http1_only().build()?,
+            #[cfg(feature = "http2")]
+            second: client().http2_prior_knowledge().build()?,
+        })
+    }
+
+    fn by(&self, version: http::Version) -> &reqwest::Client {
+        match version {
+            #[cfg(feature = "http2")]
+            http::Version::HTTP_2 => &self.second,
+            _ => &self.first,
+        }
     }
 }
 
@@ -351,7 +386,7 @@ pub async fn send(
     let (parts, body) = request.into_parts();
     let mut headers = parts.headers;
     inject(&mut Headers(&mut headers));
-    let mut asked = http.0.request(parts.method, to);
+    let mut asked = http.by(parts.version).request(parts.method, to);
     match body {
         Body::Whole(all) => asked = asked.body(all),
         Body::Stream { size, coming } => {
@@ -361,15 +396,11 @@ pub async fn send(
             asked = asked.body(reqwest::Body::wrap_stream(coming));
         }
     }
-    let mut came = asked.headers(headers).send().await.map_err(on_the_way)?;
-    let all = read(&mut came, most).await.map_err(|cut| match cut {
+    let came = asked.headers(headers).send().await.map_err(on_the_way)?;
+    read(came, most).await.map_err(|cut| match cut {
         Cut::Off(error) => on_the_way(error),
         Cut::TooLarge => No::Unknown(format!("the answer is larger than {most} bytes")),
-    })?;
-    let mut answer = http::Response::new(all);
-    *answer.status_mut() = came.status();
-    *answer.headers_mut() = std::mem::take(came.headers_mut());
-    Ok(answer)
+    })
 }
 
 /// Why an answer was not read to its end.
@@ -378,19 +409,24 @@ enum Cut {
     Off(reqwest::Error),
 }
 
-/// Reads an answer: more than `most` bytes are not taken in, nor begun with where it says how long it is.
-async fn read(came: &mut reqwest::Response, most: usize) -> Result<Bytes, Cut> {
+/// Reads an answer: more than `most` bytes are not taken in, nor begun with where it says how long it is. What stands behind it
+/// (trailers) is put with its headers.
+async fn read(came: reqwest::Response, most: usize) -> Result<http::Response<Bytes>, Cut> {
     if came.content_length().is_some_and(|n| n > most as u64) {
         return Err(Cut::TooLarge);
     }
+    let (mut parts, mut body) = http::Response::<reqwest::Body>::from(came).into_parts();
     let mut all = Vec::new();
-    while let Some(some) = came.chunk().await.map_err(Cut::Off)? {
-        if all.len() + some.len() > most {
-            return Err(Cut::TooLarge);
+    while let Some(frame) = body.frame().await {
+        match frame.map_err(Cut::Off)?.into_data() {
+            Ok(some) if all.len() + some.len() > most => return Err(Cut::TooLarge),
+            Ok(some) => all.extend_from_slice(&some),
+            Err(behind) => parts
+                .headers
+                .extend(behind.into_trailers().unwrap_or_default()),
         }
-        all.extend_from_slice(&some);
     }
-    Ok(all.into())
+    Ok(http::Response::from_parts(parts, all.into()))
 }
 
 /// What an answer is by its status, where the other side says no more by it than HTTP does: 2xx is one; 429 was not done; 408 and 5xx

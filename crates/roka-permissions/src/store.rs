@@ -5,8 +5,8 @@ use std::{
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, Caller, Grant, Held, Id, Permission, Places, Record, Result, Role, RoleNow, Scope,
-    StandsFor,
+    Account, Caller, Grant, Held, Id, Marks, Memory, Permission, Places, Record, Result, Role,
+    RoleNow, Scope, StandsFor, Trees,
 };
 use roka_database::{Batch, Got, Param, Pool};
 use serde::{Deserialize, Serialize};
@@ -175,9 +175,10 @@ impl Permissions {
     }
     fn those(account: &str, now: &str, only: &str, shared: &str) -> String {
         format!(
-            "(SELECT n FROM roka_permissions.version) AS version,
+            "(SELECT n FROM roka_permissions.version) AS version, {} AS marks,
  (SELECT coalesce({ROWS}, '[]') FROM roka_permissions.held({now}) WHERE account_id = {account}{only}) AS grants,
- {shared} AS shared"
+ {shared} AS shared",
+            Marks::COLUMN
         )
     }
 
@@ -276,16 +277,23 @@ impl Permissions {
         db.all(sql, &[&account, &db.now(), &but]).await
     }
 
-    /// What he holds, out of the [`Permissions::columns`] of a row from `at` on.
-    pub async fn held_in(&self, pool: &Pool, row: &tokio_postgres::Row, at: usize) -> Result<Held> {
-        let (version, Json(grants), Json(shared)): (i64, Json<Vec<Row>>, Json<Shared>) =
-            (row.try_get(at)?, row.try_get(at + 1)?, row.try_get(at + 2)?);
+    /// What he holds, out of the [`Permissions::columns`] of a row from `at` on, with the marks that stood in the database then. What
+    /// roles let one do and which place is within which is in memory, and counts only as it stood in the database with that row.
+    pub async fn held_in(
+        &self,
+        pool: &Pool,
+        row: &tokio_postgres::Row,
+        at: usize,
+    ) -> Result<(Held, Marks)> {
+        let (version, marks) = (row.try_get(at)?, Marks::read(row, at + 1)?);
+        let (Json(grants), Json(shared)): (Json<Vec<Row>>, Json<Shared>) =
+            (row.try_get(at + 2)?, row.try_get(at + 3)?);
         if grants.is_empty() && shared.is_empty() {
-            return Ok(Held::default());
+            return Ok((Held::default(), marks));
         }
         let roles = self.at(version, pool).await?;
-        self.places.fresh(pool).await?;
-        Ok(held_with(&roles, self.places.clone(), grants, shared))
+        let trees = self.places.as_marked(marks.of(Memory::Places), pool);
+        Ok((held_with(&roles, trees.await?, grants, shared), marks))
     }
 
     pub(crate) fn in_use(&self, role: RoleNow) -> InUse {
@@ -372,14 +380,14 @@ pub(crate) struct Holds {
 }
 
 impl Holds {
-    pub(crate) fn with(self, roles: &Roles, places: Arc<Places>) -> Result<Held> {
+    pub(crate) fn with(self, roles: &Roles, trees: Arc<Trees>) -> Result<Held> {
         let grants = serde_json::from_value(self.grants)?;
-        Ok(held_with(roles, places, grants, self.shared.0))
+        Ok(held_with(roles, trees, grants, self.shared.0))
     }
 }
 
 /// What he holds by these grants and shares, with these roles and places.
-pub(crate) fn held_with(roles: &Roles, places: Arc<Places>, all: Vec<Row>, shared: Shared) -> Held {
+pub(crate) fn held_with(roles: &Roles, trees: Arc<Trees>, all: Vec<Row>, shared: Shared) -> Held {
     let mut own = Vec::new();
     // In no order that hangs on chance: those he stands in for are asked in the same one each time.
     let mut others: BTreeMap<Uuid, Vec<Grant>> = BTreeMap::new();
@@ -416,10 +424,10 @@ pub(crate) fn held_with(roles: &Roles, places: Arc<Places>, all: Vec<Row>, share
     }
     let others = others.into_iter().map(|(account, grants)| StandsFor {
         account: account.into(),
-        held: Held::new(grants, places.clone()),
+        held: Held::new(grants, trees.clone()),
     });
     let others = others.collect();
-    Held::new(own, places)
+    Held::new(own, trees)
         .with_shared(shared)
         .standing_for(others)
 }

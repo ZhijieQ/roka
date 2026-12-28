@@ -9,11 +9,15 @@
 use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
 use bytes::Bytes;
-use futures_util::future::BoxFuture;
+use futures_util::{StreamExt as _, future::BoxFuture};
 use http::{HeaderName, HeaderValue, Request, Response, header};
 pub use roka_calls::{Body, No, Twice, usual};
 use roka_calls::{Failed, Side};
-use roka_core::{Context, Error, Refusal, Result, refuse};
+use roka_core::{
+    Context, Error, Refusal, Result,
+    outside::{self, Answers, Leads, Way},
+    refuse,
+};
 use roka_tasks::Job;
 use roka_web::Visit;
 use serde_json::Value;
@@ -35,6 +39,7 @@ pub struct Partner {
     pub within: Duration,
     /// How many bytes of an answer are taken.
     pub most: usize,
+    pub before_sign_in: bool,
 }
 
 /// How what a partner knows us by goes with a request.
@@ -57,6 +62,7 @@ impl Partner {
             key: None,
             within: Duration::from_secs(10),
             most: 16 << 20,
+            before_sign_in: false,
         }
     }
     /// Sent with every request as a bearer token.
@@ -90,6 +96,13 @@ impl Partner {
         Self { others, ..self }
     }
     #[must_use]
+    pub const fn before_sign_in(self) -> Self {
+        Self {
+            before_sign_in: true,
+            ..self
+        }
+    }
+    #[must_use]
     pub const fn within(self, within: Duration) -> Self {
         Self { within, ..self }
     }
@@ -109,7 +122,28 @@ struct Made {
     side: Side,
     key: Option<(String, Shown)>,
     most: usize,
+    simulated: Simulated,
 }
+
+struct Simulated {
+    at: Vec<(&'static str, EnvSetting, Option<String>)>,
+    side: Side,
+    key: Option<(String, Shown)>,
+    by: Option<Simulates>,
+}
+
+pub struct Asked {
+    pub request: Request<Bytes>,
+    pub answers: Answers,
+}
+
+pub type Simulates = Arc<
+    dyn Fn(Asked) -> BoxFuture<'static, std::result::Result<Response<Bytes>, No<String>>>
+        + Send
+        + Sync,
+>;
+
+const SIMULATED_KEY: &str = "simulated";
 
 /// The partners of one running system, made at its start from its settings: two systems in one process (tests) do not share
 /// their breakers.
@@ -123,7 +157,34 @@ impl Partners {
         self.all.keys().copied()
     }
 
-    pub(crate) fn of(partners: &[Partner], settings: &Settings) -> anyhow::Result<Self> {
+    pub(crate) fn of(
+        partners: &[Partner],
+        settings: &Settings,
+        simulates: &BTreeMap<&'static str, Simulates>,
+    ) -> anyhow::Result<Self> {
+        let hosts = |p: &Partner| {
+            let hosts = [("", p.address)]
+                .into_iter()
+                .chain(p.others.iter().copied());
+            hosts.collect::<Vec<_>>()
+        };
+        let simulated = |p: &Partner| Simulated {
+            at: hosts(p)
+                .into_iter()
+                .map(|(host, setting)| {
+                    let under = if host.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{host}.")
+                    };
+                    let url = format!("https://{under}{}.simulated.invalid", p.name);
+                    (host, setting, Some(url))
+                })
+                .collect(),
+            side: Side::new(p.name, p.within),
+            key: p.key.map(|(_, shown)| (SIMULATED_KEY.to_owned(), shown)),
+            by: simulates.get(p.name).cloned(),
+        };
         let made = |p: &Partner| Made {
             at: [("", p.address)]
                 .iter()
@@ -140,6 +201,7 @@ impl Partners {
                 Some((key.to_owned(), shown))
             }),
             most: p.most,
+            simulated: simulated(p),
         };
         Ok(Self {
             all: partners.iter().map(|p| (p.name, made(p))).collect(),
@@ -155,8 +217,32 @@ impl Partners {
     }
 }
 
+struct There<'a> {
+    at: &'a [(&'static str, EnvSetting, Option<String>)],
+    side: &'a Side,
+    key: Option<&'a (String, Shown)>,
+}
+
 impl Made {
-    fn at(&self, name: &str) -> Result<&str> {
+    fn there(&self, simulated: bool) -> There<'_> {
+        if simulated {
+            There {
+                at: &self.simulated.at,
+                side: &self.simulated.side,
+                key: self.simulated.key.as_ref(),
+            }
+        } else {
+            There {
+                at: &self.at,
+                side: &self.side,
+                key: self.key.as_ref(),
+            }
+        }
+    }
+}
+
+impl<'a> There<'a> {
+    fn at(&self, name: &str) -> Result<&'a str> {
         let host = self.at.iter().find(|(known, ..)| *known == name);
         let (_, setting, url) =
             host.ok_or_else(|| anyhow::anyhow!("it has no host {name}: Partner::also"))?;
@@ -169,6 +255,7 @@ impl Made {
 pub struct Access {
     partners: Arc<Partners>,
     of: &'static str,
+    simulated: bool,
 }
 
 impl std::fmt::Debug for Access {
@@ -180,31 +267,34 @@ impl std::fmt::Debug for Access {
 }
 
 impl Access {
-    fn made(&self) -> Result<&Made> {
+    fn there(&self) -> Result<There<'_>> {
         let made = self.partners.all.get(self.of);
-        Ok(made.ok_or_else(|| anyhow::anyhow!("the partner {} is gone", self.of))?)
+        let made = made.ok_or_else(|| anyhow::anyhow!("the partner {} is gone", self.of))?;
+        Ok(made.there(self.simulated))
     }
     /// Where it is, without a slash at the end.
     pub fn address(&self) -> Result<&str> {
-        self.made()?.at("")
+        self.there()?.at("")
     }
     /// The same of another host of it, by the name [`Partner::also`] gives it.
     pub fn at(&self, host: &str) -> Result<&str> {
-        self.made()?.at(host)
+        self.there()?.at(host)
     }
     /// What it knows us by, where that is set: to sign by, not to send oneself.
     pub fn key(&self) -> Result<Option<&str>> {
-        Ok(self.made()?.key.as_ref().map(|(key, _)| key.as_str()))
+        Ok(self.there()?.key.map(|(key, _)| key.as_str()))
     }
 }
 
 /// See [`Access`].
-pub fn access(from: &impl Asks, partner: &Partner) -> Result<Access> {
+pub async fn access(from: &impl Asks, partner: &Partner) -> Result<Access> {
     let partners: Arc<Partners> = from.context().shared()?;
     partners.made(partner)?;
+    let way = outside::way(from.context(), partner.name).await?;
     Ok(Access {
         partners,
         of: partner.name,
+        simulated: way != Way::Real,
     })
 }
 
@@ -212,6 +302,11 @@ pub fn access(from: &impl Asks, partner: &Partner) -> Result<Access> {
 /// hold a connection to the database, and whoever holds one does not wait for others: from them it does not compile.
 pub trait Asks: Sync {
     fn context(&self) -> &Context;
+
+    /// How long whoever waits for the answer still does; none where nobody waits.
+    fn left(&self) -> Option<Duration> {
+        None
+    }
 
     /// Calls another system by a client of one's own, through what watches it (its breaker, how long a call may take).
     ///
@@ -253,6 +348,9 @@ const AGAIN_IN: Duration = Duration::from_secs(5);
 impl Asks for Visit {
     fn context(&self) -> &Context {
         Self::context(self)
+    }
+    fn left(&self) -> Option<Duration> {
+        Some(Self::left(self))
     }
     fn call<'a, O, A>(
         &'a self,
@@ -322,17 +420,20 @@ where
 {
     let partners: Arc<Partners> = from.context().shared()?;
     let made = partners.made(partner)?;
+    let cx = from.context();
+    let answers = outside::way(cx, partner.name).await?.answers();
+    let there = made.there(answers.is_some());
     let mut request = request.map(Into::into);
     let unfit = |why: &str| {
         tracing::error!(partner = partner.name, why, "a request that is not sent");
         refuse(format!("{}_request_unfit", partner.name))
     };
-    let set = made.at.iter().any(|(.., url)| url.is_some());
+    let set = there.at.iter().any(|(.., url)| url.is_some());
     let to = if set && request.uri().host().is_some() {
-        let mut hosts = made.at.iter().filter_map(|(.., url)| url.as_deref());
+        let mut hosts = there.at.iter().filter_map(|(.., url)| url.as_deref());
         hosts.find_map(|at| roka_calls::within(at, request.uri()))
     } else {
-        roka_calls::within(made.at("")?, request.uri())
+        roka_calls::within(there.at("")?, request.uri())
     };
     let to = to.ok_or_else(|| unfit("it goes elsewhere"))?;
     if let Twice::Known(key) = twice {
@@ -342,7 +443,7 @@ where
             return Err(unfit("it has another key than is said"));
         }
     }
-    if let Some((key, shown)) = &made.key {
+    if let Some((key, shown)) = there.key {
         let header = match shown {
             Shown::Bearer => Some((header::AUTHORIZATION, format!("Bearer {key}"))),
             Shown::In(name) => Some((HeaderName::from_static(name), key.clone())),
@@ -356,16 +457,108 @@ where
         }
     }
     // What the other side said may hold what we sent it.
-    let known = made.key.as_ref().map(|(key, _)| key.as_str());
+    let known = there.key.map(|(key, _)| key.as_str());
     let plain = |said: String| match known {
         Some(key) if !key.is_empty() => anyhow::anyhow!(said.replace(key, "…")),
         _ => anyhow::anyhow!(said),
     };
     let answered = || async {
-        let answer = roka_calls::send(&partners.http, to, request, made.most).await;
+        let answer = match (answers, &made.simulated.by) {
+            (None, _) => roka_calls::send(&partners.http, to, request, made.most).await,
+            (Some(answers), Some(by)) => simulate(cx, partner, by, to, request, answers).await,
+            (Some(_), None) => Err(No::Refused("it is not simulated".to_owned())),
+        };
         answer.and_then(read).map_err(|no| no.map(plain))
     };
-    from.call(&made.side, twice, answered).await
+    if answers.is_some() && made.simulated.by.is_none() {
+        return Err(refuse(format!("{}_not_simulated", partner.name)));
+    }
+    from.call(there.side, twice, answered).await
+}
+
+async fn simulate(
+    cx: &Context,
+    partner: &Partner,
+    by: &Simulates,
+    to: url::Url,
+    request: Request<Body>,
+    answers: Answers,
+) -> std::result::Result<Response<Bytes>, No<String>> {
+    let (mut parts, body) = request.into_parts();
+    let body = match body {
+        Body::Whole(all) => all,
+        Body::Stream { mut coming, .. } => {
+            let mut all = bytes::BytesMut::new();
+            while let Some(some) = coming.next().await {
+                all.extend_from_slice(&some.map_err(|error| No::NotDone(error.to_string()))?);
+            }
+            all.freeze()
+        }
+    };
+    parts.uri = to
+        .as_str()
+        .parse()
+        .map_err(|_| No::Refused("its address is none".to_owned()))?;
+    let shown = parts
+        .headers
+        .iter()
+        .filter(|(_, value)| !value.is_sensitive());
+    let shown: BTreeMap<_, _> = shown
+        .map(|(name, value)| {
+            let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            (name.as_str().to_owned(), value)
+        })
+        .collect();
+    let said = serde_json::json!({
+        "method": parts.method.as_str(),
+        "headers": shown,
+        "body": outside::in_words(&body),
+    });
+    outside::sent(cx, partner.name, to.as_str(), &said, answers)
+        .await
+        .map_err(|error| No::NotDone(error.to_string()))?;
+    answers.delays(partner.within).await;
+    by(Asked {
+        request: Request::from_parts(parts, body),
+        answers,
+    })
+    .await
+}
+
+pub(crate) fn service(partner: &Partner, settings: &Settings) -> outside::Service {
+    let hosts = [partner.address].into_iter();
+    let hosts = hosts.chain(partner.others.iter().map(|(_, setting)| *setting));
+    let key = partner.key.map(|(setting, _)| setting);
+    service_at(partner.name, partner.before_sign_in, hosts, key, settings)
+}
+
+pub(crate) fn service_at(
+    name: &'static str,
+    before_sign_in: bool,
+    addresses: impl Iterator<Item = EnvSetting>,
+    key: Option<EnvSetting>,
+    settings: &Settings,
+) -> outside::Service {
+    let addresses: Vec<_> = addresses
+        .filter_map(|setting| settings.get(&setting).map(str::to_owned))
+        .collect();
+    let host = |at: &String| {
+        let url = url::Url::parse(at).ok();
+        let host = url.as_ref().and_then(url::Url::host_str);
+        host.unwrap_or(at).to_owned()
+    };
+    let hosts: Vec<_> = addresses.iter().map(host).collect();
+    let key = key.and_then(|setting| settings.get(&setting).map(str::to_owned));
+    outside::Service {
+        name,
+        before_sign_in,
+        leads: if hosts.is_empty() {
+            Leads::Nowhere
+        } else {
+            Leads::To(hosts)
+        },
+        known_by: addresses.into_iter().chain(key).collect(),
+    }
 }
 
 /// Posts JSON to a partner, with `key` as the Idempotency-Key (the same for every try of the same thing): its answer as JSON (null

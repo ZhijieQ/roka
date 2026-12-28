@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="438.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">A file goes with its record</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">Who sees the order sees the photo on it, and nobody else does.</text>
+<rect x="48" y="142" width="252" height="112" rx="14" fill="var(--card)" stroke="var(--sky)" stroke-width="1.5"/>
+<rect x="64" y="176" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(73.68 185.68) scale(1.0266666666666666)" d="M10 5H5v14h14v-5M13 4h7v7M20 4l-9 9" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="183.02" font-size="19.5" font-weight="680" fill="var(--ink)" xml:space="preserve">Sent</text>
+<text x="122" y="205.02" font-size="15" font-weight="450" fill="var(--soft)" xml:space="preserve">in one go, or in</text>
+<text x="122" y="227.02" font-size="15" font-weight="450" fill="var(--soft)" xml:space="preserve">parts from 15 MB</text>
+<polyline points="302,198 322,198" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M330.0 198.0L318.0 204.0L318.0 192.0z" fill="var(--soft)"/>
+<rect x="332" y="142" width="252" height="112" rx="14" fill="var(--card)" stroke="var(--accent)" stroke-width="1.5"/>
+<rect x="348" y="176" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(357.68 185.68) scale(1.0266666666666666)" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="406" y="183.02" font-size="19.5" font-weight="680" fill="var(--ink)" xml:space="preserve">Looked at</text>
+<text x="406" y="205.02" font-size="15" font-weight="450" fill="var(--soft)" xml:space="preserve">its real type, and</text>
+<text x="406" y="227.02" font-size="15" font-weight="450" fill="var(--soft)" xml:space="preserve">viruses with ClamAV</text>
+<polyline points="586,198 606,198" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M614.0 198.0L602.0 204.0L602.0 192.0z" fill="var(--soft)"/>
+<rect x="616" y="142" width="252" height="112" rx="14" fill="var(--card)" stroke="var(--ok)" stroke-width="1.5"/>
+<rect x="632" y="176" width="44" height="44" rx="12.32" fill="var(--ok-bg)"/>
+<path transform="translate(641.68 185.68) scale(1.0266666666666666)" d="M3 5h18v4H3zM5 9v11h14V9M10 13h4" fill="none" stroke="var(--ok)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="690" y="183.02" font-size="19.5" font-weight="680" fill="var(--ink)" xml:space="preserve">Kept</text>
+<text x="690" y="205.02" font-size="15" font-weight="450" fill="var(--soft)" xml:space="preserve">in a folder,</text>
+<text x="690" y="227.02" font-size="15" font-weight="450" fill="var(--soft)" xml:space="preserve">or in an S3 bucket</text>
+<polyline points="870,198 890,198" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M898.0 198.0L886.0 204.0L886.0 192.0z" fill="var(--soft)"/>
+<rect x="900" y="142" width="252" height="112" rx="14" fill="var(--card)" stroke="var(--ok)" stroke-width="1.5"/>
+<rect x="916" y="176" width="44" height="44" rx="12.32" fill="var(--ok-bg)"/>
+<path transform="translate(925.68 185.68) scale(1.0266666666666666)" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-7 8-7s8 3 8 7" fill="none" stroke="var(--ok)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="974" y="183.02" font-size="19.5" font-weight="680" fill="var(--ink)" xml:space="preserve">Given out</text>
+<text x="974" y="205.02" font-size="15" font-weight="450" fill="var(--soft)" xml:space="preserve">to who sees</text>
+<text x="974" y="227.02" font-size="15" font-weight="450" fill="var(--soft)" xml:space="preserve">its record</text>
+<rect x="52" y="292" width="32" height="24" rx="6" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.5"/>
+<rect x="92" y="292" width="32" height="24" rx="6" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.5"/>
+<rect x="132" y="292" width="32" height="24" rx="6" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.5"/>
+<rect x="172" y="292" width="32" height="24" rx="6" fill="var(--bad-bg)" stroke="var(--bad)" stroke-width="1.5"/>
+<rect x="212" y="292" width="32" height="24" rx="6" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="252" y="292" width="32" height="24" rx="6" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(180 296) scale(0.6666666666666666)" d="M6 6l12 12M18 6L6 18" fill="none" stroke="var(--bad)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="48" y="344" font-size="16.5" font-weight="600" fill="var(--ink)" xml:space="preserve">Broke off? It goes on there.</text>
+<polyline points="456,256 456,282" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path d="M456.0 290.0L450.0 278.0L462.0 278.0z" fill="var(--bad)"/>
+<rect x="336" y="292" width="240" height="32" rx="16" fill="var(--bad-bg)"/>
+<text x="456" y="312.5" font-size="16" font-weight="650" fill="var(--bad)" text-anchor="middle" xml:space="preserve">a virus: nobody gets it</text>
+<text x="336" y="348" font-size="16.5" font-weight="600" fill="var(--ink)" xml:space="preserve">Who looks after files is told.</text>
+<text x="624" y="312" font-size="16.5" font-weight="600" fill="var(--ink)" xml:space="preserve">No record has it: gone after a day</text>
+<text x="624" y="344" font-size="16.5" font-weight="600" fill="var(--ink)" xml:space="preserve">Another bucket: copied first, switched at a restart</text>
+<text x="48" y="406" font-size="17" font-weight="500" fill="var(--soft)" xml:space="preserve">Large files can go straight from the browser to the bucket, past your program.</text></svg>

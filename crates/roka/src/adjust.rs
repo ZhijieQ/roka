@@ -8,7 +8,7 @@ use std::{
 use jiff::Timestamp;
 use roka_core::{
     Account, AnySetting, Choice, Cut, Fault, Id, PartAsked, Permission, Reader, Record, Refusal,
-    Result, RowsOf, SETTINGS_CHANGED, Schema, Topic, Tx, Usual, Values, refuse,
+    Result, RowsOf, SETTINGS_CHANGED, Schema, Topic, Tx, Usual, refuse,
 };
 use roka_web::{Json, Module, Path, Query, SIGNED_IN, delete, get, put};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,14 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
+    fn always(&self) -> bool {
+        self.setting.group().is_some_and(|group| group.always)
+    }
+    /// While the system may only be looked at, a setting is not changed but where it says so.
+    async fn may_change(&self, tx: &Tx) -> Result<()> {
+        let within = tx.within().await?;
+        within.lets(self.module, self.always())
+    }
     pub(crate) fn told(&self, ours: &Usual) -> Seen {
         let Self {
             setting,
@@ -45,6 +53,7 @@ impl Registered {
                 title: group.title.to_owned(),
             }),
             in_places: setting.in_places(),
+            always: self.always(),
             schema: setting.schema(),
             usual: ours.of(*setting),
             set: Vec::new(),
@@ -67,9 +76,11 @@ pub(crate) fn module() -> Module {
                     "setting_does_not_fit",
                     "setting_is_for_all",
                 ])
+                .always("what is watched of the system goes on; each other is refused by itself")
                 .confirmed(),
             delete("/api/settings/{name}", SIGNED_IN, take_back)
                 .refuses(&["place_missing", "place_unknown"])
+                .always("what is watched of the system goes on; each other is refused by itself")
                 .confirmed(),
         ])
 }
@@ -85,6 +96,8 @@ pub(crate) struct Seen {
     group: Option<Group>,
     /// Whether a place may have its own; else it is one for everything.
     in_places: bool,
+    /// It may be changed also while the system may only be looked at.
+    always: bool,
     /// What may be set, as JSON Schema says it.
     schema: Value,
     /// Where nobody has set it.
@@ -121,12 +134,13 @@ struct Reached {
 impl Reached {
     async fn of(db: &Reader, permission: Permission) -> Result<Self> {
         let reach = db.reach(permission);
+        let trees = db.trees().await?;
         let mut places = HashMap::new();
         for (kind, ids) in &reach.places {
             let mut all: BTreeSet<Uuid> = ids.iter().copied().collect();
             if let Some(place) = db.context().places.named(kind) {
                 for id in ids {
-                    all.extend(db.context().places.above_in(db, place.at(*id)).await?);
+                    all.extend(trees.above(place.at(*id)));
                 }
             }
             places.insert(kind.clone(), all);
@@ -270,11 +284,8 @@ fn within(of: &str, field: &str) -> String {
 }
 
 /// Counts from the next request on, in every instance.
-fn told(tx: &Tx) -> Result<()> {
-    let values: Arc<Values> = tx.shared()?;
-    tx.after_commit(move || values.changed());
+fn told(tx: &Tx) {
     tx.changed(Topic::new(SETTINGS_CHANGED));
-    Ok(())
 }
 
 async fn change(
@@ -283,8 +294,10 @@ async fn change(
     Query(at): Query<At>,
     Json(input): Json<Change>,
 ) -> Result<()> {
-    let Registered { setting, by, .. } = known(&tx, &name)?;
+    let one = known(&tx, &name)?;
+    let Registered { setting, by, .. } = one;
     at.require(&tx, by)?;
+    one.may_change(&tx).await?;
     if at.place_kind.is_some() && !setting.in_places() {
         return Err(refuse("setting_is_for_all"));
     }
@@ -310,7 +323,8 @@ async fn change(
     .await?;
     let was: Vec<Value> = before.into_iter().collect();
     tx.note("setting", serde_json::json!({"name": name, "place_kind": at.place_kind, "place_id": at.place_id, "was": was, "became": [input.value]}));
-    told(&tx)
+    told(&tx);
+    Ok(())
 }
 
 /// What was set where nothing is any more.
@@ -320,7 +334,9 @@ struct Taken {
 }
 
 async fn take_back(tx: Tx, Path(name): Path<String>, Query(at): Query<At>) -> Result<()> {
-    at.require(&tx, known(&tx, &name)?.by)?;
+    let one = known(&tx, &name)?;
+    at.require(&tx, one.by)?;
+    one.may_change(&tx).await?;
     // `one`: none set there is 404.
     let before: Taken = tx
         .one(
@@ -332,5 +348,6 @@ async fn take_back(tx: Tx, Path(name): Path<String>, Query(at): Query<At>) -> Re
         "setting",
         serde_json::json!({"name": name, "place_kind": at.place_kind, "place_id": at.place_id, "was": [before.value], "became": []}),
     );
-    told(&tx)
+    told(&tx);
+    Ok(())
 }

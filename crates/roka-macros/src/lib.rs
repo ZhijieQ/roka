@@ -1,6 +1,7 @@
 //! The derives of Roka. Use them through the `roka` crate, which says what each is for.
 
 mod choice;
+mod elsewhere;
 mod migrations;
 mod record;
 mod schema;
@@ -23,7 +24,7 @@ pub fn record(input: TokenStream) -> TokenStream {
 ///
 /// `#[check(length = 1..=80)]` limits a text, `range` a number, `items` a list, `format = "email"` says what a text has to be.
 /// The names are those serde gives: `rename`, `rename_all`, `default` and `skip` are read from `#[serde(...)]`.
-#[proc_macro_derive(Schema, attributes(check, serde, schema))]
+#[proc_macro_derive(Schema, attributes(check, form, serde, schema))]
 pub fn schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     schema::derive(&input)
@@ -69,6 +70,14 @@ pub fn single(input: TokenStream) -> TokenStream {
 pub fn migrations(input: TokenStream) -> TokenStream {
     let migrations::Of { folder, name } = parse_macro_input!(input as migrations::Of);
     migrations::read(&folder, name.as_ref())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+#[proc_macro_derive(Elsewhere, attributes(elsewhere))]
+pub fn elsewhere(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    elsewhere::derive(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

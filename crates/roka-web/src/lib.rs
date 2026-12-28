@@ -15,12 +15,16 @@ mod form;
 mod glance;
 mod handler;
 mod limits;
+mod line;
 mod live;
+mod lookout;
 mod module;
 mod often;
 mod old;
 mod openapi;
 mod problem;
+mod put_together;
+mod quiet;
 mod remind;
 mod reply;
 mod route;
@@ -30,32 +34,37 @@ mod visit;
 mod within;
 
 pub use argument::{Argument, Described, Incoming, Streamed, Upload};
-pub use around::cookie;
+pub use around::{Answered, cookie};
 pub use axum::{
     Json,
     body::Body,
     extract::{Path, Query},
 };
+pub use coming::Waits;
 pub use doing::{Does, Sent, operation};
 pub use endpoint::Endpoint;
 pub use glance::{Glance, glances};
 pub use handler::{Act, Handler, InParts, Look, Report};
+pub use live::LiveAnswers;
+pub use lookout::{Found, LOOK_AFTER_SYSTEM, Lookout, Said, Trouble};
 pub use module::{
     Brought, Check, Export, FileType, Module, Personal, Plain, SHARE, Shareable, Told,
 };
 pub use openapi::{COMMON, OF_MODULES, refused};
 pub use problem::Problem;
+pub use put_together::Rows;
+pub use quiet::KEPT;
 pub use remind::{Condition, Reminder, Reminding, ToSay};
 pub use reply::{Created, Output, Reply};
 pub use roka_core::{PUBLIC, SIGNED_IN};
-pub use route::{Route, delete, get, list, patch, post, put};
-pub use serve::serve;
-pub use server::{COOKIE, Identify, Proof, Served, Server, Settings};
+pub use route::{Route, ask, delete, get, list, patch, post, put};
+pub use serve::{Comes, serve};
+pub use server::{COOKIE, Identify, Needed, Proof, Served, Server, Settings, Takes};
 pub use visit::Visit;
 pub use within::{Another, Asked, Came};
 
 /// The tables of this crate.
-pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "web");
+pub const MIGRATIONS: roka_core::Set = roka_core::migrations!("migrations", "web");
 
 /// Takes away what is over of how often each caller asked for what.
 pub async fn prune(cx: &roka_core::Context) -> roka_core::Result<()> {

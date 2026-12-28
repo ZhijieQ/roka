@@ -7,7 +7,6 @@ use std::{ffi::OsString, process::Stdio, time::Duration};
 
 use roka_core::{Refusal, Result, refuse};
 use roka_tasks::{Job, Scratch};
-use rustix::process::{Pid, Resource, Rlimit, Signal, kill_process_group, prlimit};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
@@ -15,7 +14,10 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{EnvSetting, Settings};
+use crate::{
+    EnvSetting, Settings,
+    groups::{Group, bound, used},
+};
 
 /// A program the system runs: `Program::new("ffmpeg", FFMPEG_AT)`, put in with `App::program`.
 #[derive(Clone, Copy, Debug)]
@@ -56,7 +58,7 @@ const SAID: usize = 4 << 10;
 pub struct Running<'a> {
     name: &'static str,
     child: Child,
-    group: Option<Pid>,
+    group: Option<Group>,
     lines: Lines<BufReader<ChildStdout>>,
     said: Option<JoinHandle<Vec<u8>>>,
     folder: &'a Scratch,
@@ -127,21 +129,9 @@ pub fn run<'a>(
     let mut child = command
         .spawn()
         .map_err(|error| anyhow::anyhow!("begin {} at {at}: {error}", program.name))?;
-    let group = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .and_then(Pid::from_raw);
-    if let Some(it) = group {
-        // Looked at now and then is too late for one that takes all at once: what a single one may ever have is bounded by the system.
-        // More than it may take in all, for not all it has it uses.
-        let most = limits.memory.saturating_mul(4);
-        let bound = |most| Rlimit {
-            current: Some(most),
-            maximum: Some(most),
-        };
-        let _ = prlimit(Some(it), Resource::Data, bound(most));
-        let _ = prlimit(Some(it), Resource::Fsize, bound(folder.most()));
-        let _ = prlimit(Some(it), Resource::Core, bound(0));
+    let group = Group::of(&child);
+    if let Some(it) = &group {
+        bound(it.0, limits.memory, Some(folder.most()));
     }
     let (Some(out), Some(mut aside)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(anyhow::anyhow!("{} cannot be heard", program.name).into());
@@ -190,7 +180,7 @@ impl Running<'_> {
             self.within_limits().await?;
         };
         // What it began and left behind ends too: it would hold what it says beside open.
-        self.end();
+        drop(self.group.take());
         let said = match self.said.take() {
             Some(said) => said.await.unwrap_or_default(),
             None => Vec::new(),
@@ -228,40 +218,11 @@ impl Running<'_> {
             .into()
     }
 
-    /// The memory all of its group use, in bytes. What cannot be read (another system than Linux) counts as nothing.
+    /// The memory all of its group use, in bytes.
     fn memory(&self) -> u64 {
-        let Some(group) = self.group.map(|group| group.as_raw_nonzero().to_string()) else {
+        let Some(group) = &self.group else {
             return 0;
         };
-        let Ok(all) = std::fs::read_dir("/proc") else {
-            return 0;
-        };
-        let page = rustix::param::page_size() as u64;
-        let pages: u64 = all
-            .filter_map(|one| {
-                let one = one.ok()?.path();
-                let stat = std::fs::read_to_string(one.join("stat")).ok()?;
-                // Behind its name, which may have anything in it: state, parent, group.
-                let (_, rest) = stat.rsplit_once(')')?;
-                if rest.split_whitespace().nth(2)? != group {
-                    return None;
-                }
-                let sizes = std::fs::read_to_string(one.join("statm")).ok()?;
-                sizes.split_whitespace().nth(1)?.parse::<u64>().ok()
-            })
-            .sum();
-        pages.saturating_mul(page)
-    }
-
-    fn end(&self) {
-        if let Some(group) = self.group {
-            let _ = kill_process_group(group, Signal::KILL);
-        }
-    }
-}
-
-impl Drop for Running<'_> {
-    fn drop(&mut self) {
-        self.end();
+        used(&[group.0]).values().map(|used| used.memory).sum()
     }
 }

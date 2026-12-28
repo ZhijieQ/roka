@@ -1,0 +1,32 @@
+[package]
+name = "roka-grpc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+memchr.workspace = true
+percent-encoding.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+roka-calls.workspace = true
+roka-core.workspace = true
+roka-web = { workspace = true, features = ["http2"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tracing.workspace = true

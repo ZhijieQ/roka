@@ -44,3 +44,6 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 roka-values.workspace = true
+
+[build-dependencies]
+roka-build.workspace = true

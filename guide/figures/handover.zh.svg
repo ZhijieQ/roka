@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 484" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="482.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">换版本，大家照常用</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">有一会儿新旧都在。旧的手上没有活了，才结束。</text>
+<rect x="48" y="132" width="1104" height="78" rx="16" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="149" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(73.68 158.68) scale(1.0266666666666666)" d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="178" font-size="19" font-weight="700" fill="var(--ink)" xml:space="preserve">旧的</text>
+<rect x="48" y="254" width="1104" height="78" rx="16" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="271" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(73.68 280.68) scale(1.0266666666666666)" d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="300" font-size="19" font-weight="700" fill="var(--ink)" xml:space="preserve">新的</text>
+<rect x="258" y="148" width="420" height="46" rx="10" fill="var(--warm-bg)"/>
+<text x="468" y="178" font-size="16.5" font-weight="620" fill="var(--warm)" text-anchor="middle" xml:space="preserve">接请求，做任务</text>
+<rect x="686" y="148" width="280" height="46" rx="10" fill="var(--card)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="826" y="178" font-size="16.5" font-weight="620" fill="var(--soft)" text-anchor="middle" xml:space="preserve">把手上的做完</text>
+<rect x="974" y="148" width="162" height="46" rx="10" fill="var(--card)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="1055" y="178" font-size="16.5" font-weight="620" fill="var(--soft)" text-anchor="middle" xml:space="preserve">结束</text>
+<rect x="400" y="270" width="190" height="46" rx="10" fill="var(--card)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="495" y="300" font-size="16.5" font-weight="620" fill="var(--soft)" text-anchor="middle" xml:space="preserve">起来</text>
+<rect x="598" y="270" width="538" height="46" rx="10" fill="var(--accent-bg)"/>
+<text x="867" y="300" font-size="16.5" font-weight="620" fill="var(--accent)" text-anchor="middle" xml:space="preserve">好了：接请求，做任务</text>
+<polyline points="682,250 682,206" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M682.0 198.0L688.0 210.0L676.0 210.0z" fill="var(--bad)"/>
+<rect x="696" y="217" width="84" height="29.5" rx="14.75" fill="var(--bad-bg)"/>
+<text x="738" y="235" font-size="13.5" font-weight="650" fill="var(--bad)" text-anchor="middle" class="m" xml:space="preserve">SIGUSR1</text>
+<rect x="48" y="362" width="352" height="90" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<text x="68" y="398" font-size="18" font-weight="700" fill="var(--accent)" class="m" xml:space="preserve">migrate --try</text>
+<text x="68" y="428" font-size="16.5" font-weight="500" fill="var(--soft)" xml:space="preserve">改表会挡住谁</text>
+<rect x="424" y="362" width="352" height="90" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<text x="444" y="398" font-size="18" font-weight="700" fill="var(--accent)" class="m" xml:space="preserve">fits</text>
+<text x="444" y="428" font-size="16.5" font-weight="500" fill="var(--soft)" xml:space="preserve">旧程序合不合新的表</text>
+<rect x="800" y="362" width="352" height="90" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<text x="820" y="398" font-size="18" font-weight="700" fill="var(--accent)" class="m" xml:space="preserve">serve --tried</text>
+<text x="820" y="428" font-size="16.5" font-weight="500" fill="var(--soft)" xml:space="preserve">新的起不起得来</text></svg>

@@ -167,10 +167,13 @@ pub(crate) fn in_their_reach() -> &'static str {
 #[derive(Clone, Debug, Serialize, Deserialize, Schema, Record)]
 #[schema(name = "GivenRole")]
 pub struct Given {
+    #[form(answered_for)]
     pub role: String,
+    #[form(answered_for)]
     pub scope: Over,
     /// Where the scope is `place`.
     pub place_kind: Option<String>,
+    #[form(answered_for)]
     pub place_id: Option<Uuid>,
     /// In the place alone, not in those within it: `false`. In all of them where nothing is said.
     pub below: Option<bool>,
@@ -184,10 +187,13 @@ pub struct Given {
 #[schema(name = "GiveRole")]
 pub(crate) struct Give {
     account_id: Id<Account>,
+    #[form(answered_for)]
     role: String,
+    #[form(answered_for)]
     scope: Over,
     /// Where the scope is `place`.
     place_kind: Option<String>,
+    #[form(answered_for)]
     place_id: Option<Uuid>,
     /// In the place alone, not in those within it: `false`. In all of them where nothing is said.
     below: Option<bool>,
@@ -248,8 +254,9 @@ async fn may_give(tx: &Tx, asked: &Asked<'_>) -> Result<(InRole, Vec<Permission>
     };
     // Every place it is to count in: this one, and where it counts below it, those within.
     let reached: Vec<_> = match place {
-        Some(at) if asked.below => all
-            .places
+        Some(at) if asked.below => tx
+            .trees()
+            .await?
             .within(at.place.name, at.id)
             .into_iter()
             .map(|id| at.place.at(id))
@@ -324,20 +331,20 @@ async fn lasts(
         // The system gives what the code has decided.
         return Ok(Some(None));
     };
-    let all: Arc<Permissions> = tx.shared()?;
     let mine: Vec<Mine> = tx
         .all(
             "SELECT g.scope, g.place_kind, g.place_id, g.below, g.until, r.everything, r.permissions FROM roka_permissions.held($2) g JOIN roka_permissions.role r ON r.name = g.role AND r.disabled_at IS NULL WHERE g.account_id = $1 AND g.as_id IS NULL",
             &[&me, &tx.now()],
         )
         .await?;
+    let trees = tx.trees().await?;
     let covers = |g: &Mine| match (g.scope, asked.place) {
         (Over::Everything, _) => true,
         (Over::Place, Some((kind, id))) => {
             g.place_kind.as_deref() == Some(kind)
                 && g.place_id.is_some_and(|at| {
                     if g.below {
-                        all.places.within(kind, at).contains(&id)
+                        trees.within(kind, at).contains(&id)
                     } else {
                         at == id && !asked.below
                     }
@@ -611,18 +618,32 @@ pub(crate) async fn keep_one_administrator(tx: &Tx, but: Id<Account>) -> Result<
         &[&ADMINISTRATOR.name],
     )
     .await?;
-    let last: bool = tx
-        .scalar(
-            "SELECT coalesce(bool_and(g.account_id = $2), false) FROM roka_permissions.grant g JOIN roka_accounts.account a ON a.id = g.account_id WHERE g.role = $1 AND g.scope = 'everything' AND (g.begins_at IS NULL OR g.begins_at <= $3) AND g.until IS NULL AND g.ended_at IS NULL AND a.state = 'active' AND NOT EXISTS (SELECT FROM roka_permissions.pause p WHERE p.account_id = g.account_id AND p.ended_at IS NULL AND (p.until IS NULL OR p.until > $3) AND (p.role IS NULL OR (p.role, p.scope) = (g.role, g.scope)))",
-            &[&ADMINISTRATOR.name, &but, &tx.now()],
-        )
-        .await?;
-    check(!last, "last_administrator")
+    let last = Permissions::last_administrator(tx).await?;
+    check(last != Some(but), "last_administrator")
+}
+
+#[derive(Record)]
+struct Administers {
+    account_id: Id<Account>,
 }
 
 impl Permissions {
     /// Refuses to let the last administrator go: for who closes or disables an account, or takes back all it holds.
     pub async fn may_go(tx: &Tx, account: Id<Account>) -> Result<()> {
         keep_one_administrator(tx, account).await
+    }
+
+    /// The one who alone can do everything, everywhere and for good: nobody where two or more can.
+    pub async fn last_administrator(db: &Reader) -> Result<Option<Id<Account>>> {
+        let two: Vec<Administers> = db
+            .all(
+                "SELECT DISTINCT g.account_id FROM roka_permissions.grant g JOIN roka_accounts.account a ON a.id = g.account_id WHERE g.role = $1 AND g.scope = 'everything' AND (g.begins_at IS NULL OR g.begins_at <= $2) AND g.until IS NULL AND g.ended_at IS NULL AND a.state = 'active' AND NOT EXISTS (SELECT FROM roka_permissions.pause p WHERE p.account_id = g.account_id AND p.ended_at IS NULL AND (p.until IS NULL OR p.until > $2) AND (p.role IS NULL OR (p.role, p.scope) = (g.role, g.scope))) LIMIT 2",
+                &[&ADMINISTRATOR.name, &db.now()],
+            )
+            .await?;
+        Ok(match two.as_slice() {
+            [only] => Some(only.account_id),
+            _ => None,
+        })
     }
 }

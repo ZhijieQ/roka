@@ -20,6 +20,8 @@ struct Stood {
     not_his: HashMap<(&'static str, Uuid), Vec<&'static str>>,
     steps: Steps,
     takes: HashMap<(&'static str, Uuid), Locked>,
+    binned: HashSet<(&'static str, Uuid)>,
+    in_bin: usize,
     touched: AllTouched,
     changed: bool,
     notes: Map<String, Json>,
@@ -76,6 +78,8 @@ impl Tx {
             not_his: changes.not_his.clone(),
             steps: changes.steps.clone(),
             takes: changes.takes.clone(),
+            binned: changes.binned.clone(),
+            in_bin: changes.in_bin.len(),
             touched: changes.touched.clone(),
             changed: changes.changed,
             notes: changes.notes.clone(),
@@ -107,6 +111,8 @@ impl Tx {
         changes.not_his = stood.not_his;
         changes.steps = stood.steps;
         changes.takes = stood.takes;
+        changes.binned = stood.binned;
+        changes.in_bin.truncate(stood.in_bin);
         changes.touched = stood.touched;
         changes.changed = stood.changed;
         changes.notes = stood.notes;

@@ -87,8 +87,12 @@ pub struct Caller {
     pub former: bool,
     /// The account is shut or closed, though what it holds is still known: nothing is done in its name.
     pub shut: bool,
+    /// When what he came with is over by the clock, or he looks as another no more, unless he goes on with it: nobody tells of that.
+    pub until: Option<Timestamp>,
     /// It is the account of a guest: he reaches the addresses that are for guests, and is nobody everywhere else.
     pub guest: bool,
+    /// Of who comes with a request: the marks it goes by for what is kept in memory. None: each transaction reads them itself.
+    pub seen: Option<crate::Seen>,
 }
 
 /// He sits in the seat of another, and this stays when the system is reset.
@@ -104,10 +108,11 @@ fn over_everything() -> Arc<Reach> {
 }
 
 impl Caller {
-    /// Somebody who is not signed in.
+    /// Somebody who is not signed in, as he comes with a request.
     pub fn anonymous(origin: Origin) -> Self {
         Self {
             origin,
+            seen: Some(crate::Seen::default()),
             ..Self::default()
         }
     }

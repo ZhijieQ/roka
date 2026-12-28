@@ -1,0 +1,610 @@
+// Written by the command `proto` from the routes of the system, and the place where the numbers of the fields are kept:
+// it goes with the code, and is not altered by hand.
+syntax = "proto3";
+
+package shop;
+
+service StoresService {
+  rpc ListStore(Stores.ListStoreRequest) returns (Stores.ListStoreResponse);
+  // Metadata: idempotency-key (needed).
+  rpc PostStores(Stores.PostStoresRequest) returns (Stores.Store);
+  rpc GetStoresId(Stores.GetStoresIdRequest) returns (Stores.StoreSeen);
+}
+
+service ProductsService {
+  rpc ListProduct(Products.ListProductRequest) returns (Products.ListProductResponse);
+  rpc GetProductsId(Products.GetProductsIdRequest) returns (Products.Product);
+  // Needs the permission `products.edit`: Edit the products of a store.
+  // Metadata: if-match.
+  rpc PutProductsId(Products.PutProductsIdRequest) returns (Products.OpenedProduct);
+  // Needs the permission `products.edit`: Edit the products of a store.
+  // Metadata: if-match.
+  rpc DeleteProductsId(Products.DeleteProductsIdRequest) returns (Products.DeleteProductsIdResponse);
+  // Needs the permission `products.edit`: Edit the products of a store.
+  // Metadata: idempotency-key (needed).
+  rpc PostStoresStoreProducts(Products.PostStoresStoreProductsRequest) returns (Products.Product);
+}
+
+service OrdersService {
+  rpc ListOrder(Orders.ListOrderRequest) returns (Orders.ListOrderResponse);
+  // Metadata: idempotency-key (needed).
+  rpc PostOrders(Orders.PostOrdersRequest) returns (Orders.OrderWithLines);
+  rpc GetOrdersByStatus(Orders.GetOrdersByStatusRequest) returns (Orders.ByStatus);
+  rpc GetOrdersId(Orders.GetOrdersIdRequest) returns (Orders.OrderOpened);
+  rpc GetOrdersIdPhone(Orders.GetOrdersIdPhoneRequest) returns (Orders.Phone);
+  // What is asked of whoever does POST /api/orders, for this one and for him now; done, it is checked by the same.
+  rpc PostOrdersForm(Orders.PostOrdersFormRequest) returns (AskedForm);
+  // What PostOrdersForm answers, and that again whenever it has become another.
+  rpc PostOrdersFormLive(Orders.PostOrdersFormRequest) returns (stream AskedForm);
+  // Metadata: idempotency-key (needed).
+  rpc OrderCancel(Orders.OrderCancelRequest) returns (Orders.OpenedOrder);
+  rpc PutOrdersIdAddress(Orders.PutOrdersIdAddressRequest) returns (Orders.OpenedOrder);
+  // Needs the permission `orders.take_payment`: Say that an order was paid.
+  // Metadata: idempotency-key (needed).
+  rpc OrderPayment(Orders.OrderPaymentRequest) returns (Orders.OpenedOrder);
+  // Needs the permission `orders.refund`: Give the money of an order back.
+  // Metadata: idempotency-key (needed).
+  rpc OrderRefund(Orders.OrderRefundRequest) returns (Orders.OpenedOrder);
+}
+
+service CustomersService {
+  rpc GetMeCustomer(Customers.GetMeCustomerRequest) returns (Customers.Customer);
+  rpc PutMeCustomer(Customers.PutMeCustomerRequest) returns (Customers.Customer);
+}
+
+message Stores {
+  message ListStoreRequest {
+    // From 1 on. For tables people leaf through.
+    optional int64 page = 1;
+    // With page: say how many there are (total). The first page always does; counting costs more than a page.
+    optional bool count = 2;
+    // 50 where nothing is said.
+    optional int64 page_size = 3;
+    // Instead of pages: so many, and a cursor for what comes after.
+    optional int64 limit = 4;
+    // The `next_cursor` of the part before; the `prev_cursor` for what comes right before it.
+    optional string cursor = 5;
+    // With limit: what is before and behind this place, an id of one of them or a value of the first field it is ordered by (of the newest first, the moment one was made).
+    optional string around = 6;
+    // With a minus from the last on. The newest first where nothing is said.
+    optional string sort = 7;
+    // Words that have to be in name.
+    optional string search = 8;
+    // `uuid`, several with commas between; with `!` before each, none of them.
+    optional string id = 9;
+  }
+
+  message ListStoreResponse {
+    repeated Stores.Store data = 1;
+    optional int64 page = 2;
+    optional int64 page_size = 3;
+    // Counted no further than 10000.
+    optional int64 total = 4;
+    optional bool total_is_capped = 5;
+    // Asked around a place: which of these it is, from 0 on; as many as there are where nothing comes after it.
+    optional int64 at = 6;
+    // What comes right before these, in the same order; left out at the beginning.
+    optional string prev_cursor = 7;
+    // Where it goes on; left out at the end.
+    optional string next_cursor = 8;
+    OldInList old = 9;
+  }
+
+  message Store {
+    string id = 1;
+    string name = 2;
+    string opened_at = 3;
+  }
+
+  message PostStoresRequest {
+    Stores.OpenStore body = 1;
+  }
+
+  message OpenStore {
+    optional string name = 1;
+  }
+
+  message GetStoresIdRequest {
+    optional string id = 1;
+  }
+
+  message StoreSeen {
+    Stores.Store store = 1;
+    // How many products it has published.
+    int64 products = 2;
+  }
+}
+
+// What of a list is old. Whether it is listed the time that is asked for says: where a date narrows the list, what is old and may lie within it is there too, and else it is not.
+message OldInList {
+  // That it is among them; not where no time was asked for, and there is older.
+  bool listed = 1;
+  // All that is later than this is here, and there may be older: it goes on by `next_cursor`.
+  optional string reached = 2;
+  // Of a list by pages: where the rest goes on, to be asked with the same and `limit`.
+  optional string next_cursor = 3;
+  // Those of the list that are old.
+  repeated string ids = 4;
+}
+
+message Money {
+  // In the smallest unit of the currency: 12.50 EUR is 1250.
+  int64 amount = 1;
+  // ISO 4217.
+  string currency = 2;
+}
+
+message MoneyInput {
+  // In the smallest unit of the currency: 12.50 EUR is 1250.
+  optional int64 amount = 1;
+  // ISO 4217.
+  optional string currency = 2;
+}
+
+message WhyNot {
+  string code = 1;
+  // What is told with the code, by name; left out where that is nothing.
+  optional string values = 2;
+}
+
+// By what right something was done, as whoever did it is told: no more than what is his to know.
+message ByWhich {
+  // Whom he did it for, where only the right of that one let him; left out where it was his own.
+  optional string for_id = 1;
+  // The grant that let him, the tightest of several; more than one where only these together did, or where it was not asked over what. None where it took none: what is his own, or was shared with him.
+  repeated ByGrant grants = 2;
+}
+
+// One of the grants he did it by.
+message ByGrant {
+  // Left out where it is that of another, whom he stands in for.
+  optional string id = 1;
+  string role = 2;
+  // What the role is called.
+  string title = 3;
+  // One of: everything, own, place.
+  string scope = 4;
+  optional string place_kind = 5;
+  optional string place_id = 6;
+  // In the place and all within it; else in the place alone.
+  bool below = 7;
+  // Left out where it has no end, and where it is that of another.
+  optional string until = 8;
+  // Who gave it to him. Left out where it was the system; and, for it is not theirs to know, for who came with a key, and where it is that of another.
+  optional string given_by = 9;
+}
+
+// That a record is old: since when, and whether the caller may bring it back.
+message Old {
+  string since = 1;
+  bool may_bring_back = 2;
+}
+
+// What has to be filled in for something, for this one and now.
+message AskedForm {
+  // He can do it now.
+  bool can = 1;
+  // What it needs first, as it would be refused; left out where he can.
+  optional string code = 2;
+  // What is told with the code, by name.
+  optional string values = 3;
+  // Why not by the rights of those he stands in for, where that is something else.
+  repeated WhyNot others = 4;
+  // What is asked, in its order; a field that is not for him, or not asked this time, is not there.
+  repeated AskedField fields = 5;
+  // What the records are called that stand there usually: by their kind (`of`), and by their ids.
+  optional string labels = 6;
+}
+
+// One field of what is sent.
+message AskedField {
+  // What it is sent by.
+  string name = 1;
+  // What is written there: `id` names a record, of the kind that `of` says; `choice` is one of the options; `row` has fields of its own. One of: any, boolean, choice, currency, date, decimal, email, id, integer, local_date_time, money, number, quantity, rate, row, text, time, timestamp, unit, uuid.
+  string type = 2;
+  // The kind of record it names.
+  optional string of = 3;
+  bool required = 4;
+  // Several of them, as a list.
+  optional bool many = 5;
+  // What else is asked hangs on it: when it has changed, the form is asked again with it.
+  optional bool again = 6;
+  // Somebody answers for what is chosen here: a page chooses nothing beforehand, not even where there is only one.
+  optional bool answered_for = 7;
+  // What there is to choose from; left out where that is not said.
+  repeated AskedOption options = 8;
+  // There are more to choose from: `like.<name>=` finds them by some letters.
+  optional bool more = 9;
+  // Not less than this.
+  optional string least = 10;
+  // Not more than this.
+  optional string most = 11;
+  // How many letters.
+  AskedFieldLength length = 12;
+  // How many of them, where they are several.
+  AskedFieldCount count = 13;
+  // What stands there before he writes anything.
+  optional string usual = 14;
+  // What a row has.
+  repeated AskedField fields = 15;
+}
+
+message AskedOption {
+  string value = 1;
+  // What a record is called; a word is put into the language of the page by the page.
+  optional string label = 2;
+  // Why it cannot be chosen now; left out where it can.
+  optional string code = 3;
+  // What is told with the code, by name.
+  optional string values = 4;
+}
+
+// How many letters.
+message AskedFieldLength {
+  optional int64 least = 1;
+  optional int64 most = 2;
+}
+
+// How many of them, where they are several.
+message AskedFieldCount {
+  optional int64 least = 1;
+  optional int64 most = 2;
+}
+
+message Products {
+  message ListProductRequest {
+    // From 1 on. For tables people leaf through.
+    optional int64 page = 1;
+    // With page: say how many there are (total). The first page always does; counting costs more than a page.
+    optional bool count = 2;
+    // 50 where nothing is said.
+    optional int64 page_size = 3;
+    // Instead of pages: so many, and a cursor for what comes after.
+    optional int64 limit = 4;
+    // The `next_cursor` of the part before; the `prev_cursor` for what comes right before it.
+    optional string cursor = 5;
+    // With limit: what is before and behind this place, an id of one of them or a value of the first field it is ordered by (of the newest first, the moment one was made).
+    optional string around = 6;
+    // With a minus from the last on. The newest first where nothing is said.
+    optional string sort = 7;
+    // Words that have to be in name.
+    optional string search = 8;
+    // `uuid`, several with commas between; with `!` before each, none of them.
+    optional string id = 9;
+    // `uuid`, several with commas between; with `!` before each, none of them.
+    optional string store_id = 10;
+    // currency and amount, `EUR:1250`, several with commas between, or `from..to` with both ends; with `!` before each, none of them.
+    optional string price = 11;
+  }
+
+  message ListProductResponse {
+    repeated Products.Product data = 1;
+    optional int64 page = 2;
+    optional int64 page_size = 3;
+    // Counted no further than 10000.
+    optional int64 total = 4;
+    optional bool total_is_capped = 5;
+    // Asked around a place: which of these it is, from 0 on; as many as there are where nothing comes after it.
+    optional int64 at = 6;
+    // What comes right before these, in the same order; left out at the beginning.
+    optional string prev_cursor = 7;
+    // Where it goes on; left out at the end.
+    optional string next_cursor = 8;
+    OldInList old = 9;
+  }
+
+  message Product {
+    string id = 1;
+    string store_id = 2;
+    string name = 3;
+    Money price = 4;
+    int32 stock = 5;
+    bool published = 6;
+    // A picture of it, sent before (`POST /api/files`): it is the product's from when it is named here until another is.
+    optional string photo_id = 7;
+    // What the store paid for it: only for those who edit it.
+    Money cost = 8;
+    // One more each time it is saved: who edits it says which he saw (`If-Match`).
+    int64 version = 9;
+  }
+
+  message GetProductsIdRequest {
+    optional string id = 1;
+  }
+
+  message PutProductsIdRequest {
+    optional string id = 1;
+    Products.ProductInput body = 2;
+  }
+
+  message ProductInput {
+    optional string name = 1;
+    MoneyInput price = 2;
+    optional int32 stock = 3;
+    optional bool published = 4;
+    optional string photo_id = 5;
+    MoneyInput cost = 6;
+  }
+
+  message OpenedProduct {
+    string id = 1;
+    string store_id = 2;
+    string name = 3;
+    Money price = 4;
+    int32 stock = 5;
+    bool published = 6;
+    // A picture of it, sent before (`POST /api/files`): it is the product's from when it is named here until another is.
+    optional string photo_id = 7;
+    // What the store paid for it: only for those who edit it.
+    Money cost = 8;
+    // One more each time it is saved: who edits it says which he saw (`If-Match`).
+    int64 version = 9;
+    // What the caller may do with it now.
+    repeated Products.OpenedProductCan can = 10;
+    // The caller may see what was done to it (GET /api/history); left out where he may not.
+    optional bool history = 11;
+    ByWhich by = 12;
+    Old old = 13;
+  }
+
+  message OpenedProductCan {
+    // The last part of the address it is done at; change is a PUT, remove a DELETE.
+    string name = 1;
+    // What it needs before it can be done; left out where it can.
+    optional string code = 2;
+    // What is told with the code, by name, as where it is done all the same.
+    optional string values = 3;
+    // Why not by the rights of those he stands in for, where that is something else.
+    repeated WhyNot others = 4;
+    // The fields of what is sent for it that are not for him; left out where there are none.
+    repeated string without = 5;
+    // Which files are put to the record by it; left out where none are.
+    Products.OpenedProductCanTakes takes = 6;
+  }
+
+  // Which files are put to the record by it; left out where none are.
+  message OpenedProductCanTakes {
+    // As browsers call them: image/png.
+    repeated string types = 1;
+    // How many bytes one may have.
+    int64 largest = 2;
+  }
+
+  message DeleteProductsIdRequest {
+    optional string id = 1;
+  }
+
+  message DeleteProductsIdResponse {}
+
+  message PostStoresStoreProductsRequest {
+    optional string store = 1;
+    Products.ProductInput body = 2;
+  }
+
+  // Another record, by its id and what it is called. null where the caller does not see it, as where nothing is named.
+  message ProductRef {
+    string id = 1;
+    // null where it has nothing it is called by that he sees.
+    optional string label = 2;
+  }
+}
+
+message Orders {
+  message ListOrderRequest {
+    // From 1 on. For tables people leaf through.
+    optional int64 page = 1;
+    // With page: say how many there are (total). The first page always does; counting costs more than a page.
+    optional bool count = 2;
+    // 50 where nothing is said.
+    optional int64 page_size = 3;
+    // Instead of pages: so many, and a cursor for what comes after.
+    optional int64 limit = 4;
+    // The `next_cursor` of the part before; the `prev_cursor` for what comes right before it.
+    optional string cursor = 5;
+    // With limit: what is before and behind this place, an id of one of them or a value of the first field it is ordered by (of the newest first, the moment one was made).
+    optional string around = 6;
+    // With a minus from the last on. Where nothing is said a view has its own order, and all else the newest first.
+    optional string sort = 7;
+    // Only these, by the name of what they are. One alone.
+    optional string view = 8;
+    // `uuid`, several with commas between; with `!` before each, none of them.
+    optional string id = 9;
+    // `uuid`, several with commas between; with `!` before each, none of them.
+    optional string store_id = 10;
+    // One of `placed`, `cancelled`, `paid`, `refunded`, several with commas between; with `!` before each, none of them.
+    optional string status = 11;
+    // `date-time`, several with commas between, or `from..to` with both ends; with `!` before each, none of them.
+    optional string placed_at = 12;
+  }
+
+  message ListOrderResponse {
+    repeated Orders.Order data = 1;
+    optional int64 page = 2;
+    optional int64 page_size = 3;
+    // Counted no further than 10000.
+    optional int64 total = 4;
+    optional bool total_is_capped = 5;
+    // Asked around a place: which of these it is, from 0 on; as many as there are where nothing comes after it.
+    optional int64 at = 6;
+    // What comes right before these, in the same order; left out at the beginning.
+    optional string prev_cursor = 7;
+    // Where it goes on; left out at the end.
+    optional string next_cursor = 8;
+    OldInList old = 9;
+  }
+
+  message Order {
+    string id = 1;
+    string customer_id = 2;
+    string store_id = 3;
+    // One of: placed, cancelled, paid, refunded.
+    string status = 4;
+    Money total = 5;
+    string placed_at = 6;
+    optional string paid_at = 7;
+    // Where it goes: whole for the customer and who sends it, covered for the others in the store.
+    string address = 8;
+    // To call about it: sealed in the database, asked for by itself.
+    optional string phone = 9;
+  }
+
+  message PostOrdersRequest {
+    Orders.PlaceOrder body = 1;
+  }
+
+  message PlaceOrder {
+    optional string store_id = 1;
+    repeated Orders.WantedLine lines = 2;
+    optional string address = 3;
+    optional string phone = 4;
+  }
+
+  message WantedLine {
+    optional string product_id = 1;
+    optional int32 quantity = 2;
+  }
+
+  message OrderWithLines {
+    Orders.Order order = 1;
+    repeated Orders.Line lines = 2;
+  }
+
+  // One product of an order, at the price it had.
+  message Line {
+    string order_id = 1;
+    // Told with its name, to whom sees it: one that is no longer sold is seen by nobody but who edits it.
+    Products.ProductRef product = 2;
+    int32 quantity = 3;
+    Money price = 4;
+  }
+
+  message GetOrdersByStatusRequest {}
+
+  message ByStatus {
+    repeated Orders.Counted statuses = 1;
+  }
+
+  // How many orders of each status the person sees: a report, read where reports are.
+  message Counted {
+    // One of: placed, cancelled, paid, refunded.
+    string status = 1;
+    int64 orders = 2;
+  }
+
+  message GetOrdersIdRequest {
+    optional string id = 1;
+  }
+
+  // The same, opened: with what may be done with the order.
+  message OrderOpened {
+    Orders.OpenedOrder order = 1;
+    repeated Orders.Line lines = 2;
+  }
+
+  message OpenedOrder {
+    string id = 1;
+    string customer_id = 2;
+    string store_id = 3;
+    // One of: placed, cancelled, paid, refunded.
+    string status = 4;
+    Money total = 5;
+    string placed_at = 6;
+    optional string paid_at = 7;
+    // Where it goes: whole for the customer and who sends it, covered for the others in the store.
+    string address = 8;
+    // To call about it: sealed in the database, asked for by itself.
+    optional string phone = 9;
+    // What the caller may do with it now.
+    repeated Orders.OpenedOrderCan can = 10;
+    // The caller may see what was done to it (GET /api/history); left out where he may not.
+    optional bool history = 11;
+    ByWhich by = 12;
+    Old old = 13;
+  }
+
+  message OpenedOrderCan {
+    // The last part of the address it is done at; change is a PUT, remove a DELETE.
+    string name = 1;
+    // What it needs before it can be done; left out where it can.
+    optional string code = 2;
+    // What is told with the code, by name, as where it is done all the same.
+    optional string values = 3;
+    // Why not by the rights of those he stands in for, where that is something else.
+    repeated WhyNot others = 4;
+    // The fields of what is sent for it that are not for him; left out where there are none.
+    repeated string without = 5;
+    // Which files are put to the record by it; left out where none are.
+    Orders.OpenedOrderCanTakes takes = 6;
+  }
+
+  // Which files are put to the record by it; left out where none are.
+  message OpenedOrderCanTakes {
+    // As browsers call them: image/png.
+    repeated string types = 1;
+    // How many bytes one may have.
+    int64 largest = 2;
+  }
+
+  message GetOrdersIdPhoneRequest {
+    optional string id = 1;
+  }
+
+  message Phone {
+    optional string phone = 1;
+  }
+
+  message PostOrdersFormRequest {
+    // What stands there so far: only of a field that says `again` is it asked.
+    optional string given_store_id = 1;
+    // What stands there so far: only of a field that says `again` is it asked.
+    optional string given_address = 2;
+    // What stands there so far: only of a field that says `again` is it asked.
+    optional string given_phone = 3;
+    // Some letters of what it is called, to choose from where there are more than are given.
+    optional string like_store_id = 4;
+    // Some letters of what it is called, to choose from where there are more than are given.
+    optional string like_lines_product_id = 5;
+  }
+
+  message OrderCancelRequest {
+    optional string id = 1;
+  }
+
+  message PutOrdersIdAddressRequest {
+    optional string id = 1;
+    Orders.NewAddress body = 2;
+  }
+
+  message NewAddress {
+    optional string address = 1;
+    // Kept with what was done, for who reads the history of the order.
+    optional string reason = 2;
+  }
+
+  message OrderPaymentRequest {
+    optional string id = 1;
+  }
+
+  message OrderRefundRequest {
+    optional string id = 1;
+  }
+}
+
+message Customers {
+  message GetMeCustomerRequest {}
+
+  message Customer {
+    string id = 1;
+    string name = 2;
+    string address = 3;
+  }
+
+  message PutMeCustomerRequest {
+    Customers.CustomerInput body = 1;
+  }
+
+  message CustomerInput {
+    optional string name = 1;
+    optional string address = 2;
+  }
+}

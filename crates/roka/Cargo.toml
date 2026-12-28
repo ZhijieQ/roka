@@ -21,6 +21,10 @@ redis = ["cache", "roka-cache?/redis"]
 kafka = ["streams", "roka-streams?/kafka"]
 rabbitmq = ["streams", "roka-streams?/rabbitmq"]
 streams = ["dep:roka-streams"]
+# Databases of others beside its own: looking into them, and writing where that is said. Another PostgreSQL by itself, MySQL and
+# MariaDB with `mysql`. Off unless asked for.
+sources = ["dep:roka-sources"]
+mysql = ["sources", "roka-sources?/mysql"]
 # Passkeys (WebAuthn).
 passkeys = ["roka-accounts/passkeys"]
 # Logins elsewhere: the one of a company, Google's (APP_OIDC).
@@ -29,9 +33,19 @@ oidc = ["roka-accounts/oidc"]
 hooks = ["dep:roka-hooks"]
 # Tools for AI assistants (MCP at /mcp), let in by OAuth 2.1 with PKCE; off unless asked for, and mounted only where a route is
 # given to assistants.
-assistants = ["dep:roka-mcp"]
-# Running a program beside this one to its end (ffmpeg, a converter), within limits.
-programs = ["tokio/process"]
+assistants = ["dep:roka-mcp", "dep:roka-oauth"]
+# Other systems sign people in by their account here (OpenID Connect); there is nothing of it until one is put down.
+provider = ["dep:roka-oauth"]
+# The firm's own list of people: SCIM 2.0 at /scim/v2, and other directories (App::directory).
+directory = ["dep:roka-directory"]
+# Asking several addresses at once, and of each answer only what is wanted (GraphQL at /api/graphql); off unless asked for, and there
+# only where the system says App::graphql.
+graphql = ["dep:roka-graphql"]
+# The addresses as calls of gRPC, on the same port by HTTP/2, and partners asked in it; off unless asked for, and there only where the
+# system says App::grpc.
+grpc = ["dep:roka-grpc", "dep:prost", "roka-calls/http2"]
+# Programs beside this one, within limits: run to their end (ffmpeg, a converter), or kept for as long as they are needed (a model).
+programs = ["dep:tempfile", "tokio/io-util", "tokio/process"]
 # Where the processor is and what holds the memory, at an address of its own (APP_ADMIN_LISTEN); jemalloc to say the second. Off
 # unless asked for; the example readings has it on, so that Roka builds and checks it.
 profiling = ["dep:pprof", "dep:jemalloc_pprof", "dep:tikv-jemallocator"]
@@ -57,8 +71,13 @@ rand.workspace = true
 roka-accounts.workspace = true
 roka-calls.workspace = true
 roka-cache = { workspace = true, optional = true }
+roka-graphql = { workspace = true, optional = true }
+roka-grpc = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
+roka-directory = { workspace = true, optional = true }
 roka-hooks = { workspace = true, optional = true }
 roka-mcp = { workspace = true, optional = true }
+roka-oauth = { workspace = true, optional = true }
 roka-core.workspace = true
 roka-words.workspace = true
 roka-mail = { workspace = true, optional = true }
@@ -66,6 +85,7 @@ roka-notices.workspace = true
 roka-files = { workspace = true, optional = true }
 roka-permissions.workspace = true
 roka-streams = { workspace = true, optional = true }
+roka-sources = { workspace = true, optional = true }
 roka-tasks.workspace = true
 roka-web.workspace = true
 serde.workspace = true
@@ -75,9 +95,11 @@ tokio-postgres.workspace = true
 tower.workspace = true
 tokio = { workspace = true, features = ["net", "signal", "sync", "rt-multi-thread"] }
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 roka-values.workspace = true
 rustix.workspace = true
+tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

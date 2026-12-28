@@ -3,13 +3,13 @@
 
 extern crate roka_core as roka;
 
-mod assistants;
 pub mod beside;
 mod elsewhere;
 mod factor;
 mod factors;
 mod kept;
 mod keys;
+mod let_in;
 mod links;
 mod looking;
 mod mailed;
@@ -26,9 +26,12 @@ mod texts;
 #[cfg(feature = "passkeys")]
 mod webauthn;
 
-pub use assistants::{ACCESS, Given, LONGEST, RENEW, let_in_assistant, renew_assistant};
 pub use elsewhere::{Elsewhere, Going, Vouches, Who, is_name};
-pub use keys::Kind;
+pub use keys::{Ending, Kind, credentials_that_end};
+pub use let_in::{
+    ACCESS, Given, GivenSystem, InSystem, LONGEST, RENEW, ToSystem, asks_for, in_system,
+    in_system_by, let_in_assistant, let_in_system, renew, signed_in_at,
+};
 pub use links::{invite_to, uninvite};
 pub use looking::{LOOK_AS, Looks};
 pub use manage::{
@@ -44,7 +47,7 @@ pub use roka_core::{Departure, Leaves, Returns, Verified};
 pub use roka_oidc::{Oidc, Settings as OidcSettings};
 #[doc(hidden)]
 pub use seeds::{is_made_up, make_up, stand_in, stood_in};
-pub use sessions::{Session, digest};
+pub use sessions::{BEHIND, Session, digest, end_session, sign_out};
 pub use set_right::{LoginKind, SetRight};
 pub use texts::{Reach, Texts, number_of_account};
 
@@ -113,6 +116,7 @@ pub trait Manage {
     ) -> impl Future<Output = Result<()>> + Send;
     /// Nobody comes in by it any more, until it is let in again; whoever hears [`Leaves`] is asked first.
     fn shut_account(&self, account: Id<Account>) -> impl Future<Output = Result<()>> + Send;
+    fn let_in_account(&self, account: Id<Account>) -> impl Future<Output = Result<()>> + Send;
     /// For good: what is known of him goes, by whoever hears [`Leaves`] and after the commit.
     fn close_account(&self, account: Id<Account>) -> impl Future<Output = Result<()>> + Send;
     /// Refuses who has not shown anew, for this alone, that it is he: for what is to be meant each time, as money that goes out. That he
@@ -132,6 +136,9 @@ impl Manage for Tx {
     }
     async fn shut_account(&self, account: Id<Account>) -> Result<()> {
         manage::shutting(self, account).await
+    }
+    async fn let_in_account(&self, account: Id<Account>) -> Result<()> {
+        manage::letting_in(self, account).await
     }
     async fn close_account(&self, account: Id<Account>) -> Result<()> {
         manage::closing(self, account).await
@@ -236,7 +243,7 @@ pub const INVITING: &[&str] = &[
 ];
 
 /// The tables of this crate.
-pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "accounts");
+pub const MIGRATIONS: roka_core::Set = roka_core::migrations!("migrations", "accounts");
 
 /// The columns that hold something sealed, for when the keys are changed.
 pub const SEALED: [roka_guard::Place; 3] = [factor::SECRET, factor::PENDING, factor::RECOVERY];
@@ -271,9 +278,11 @@ pub fn module() -> Module {
             get("/api/auth/ways", PUBLIC, elsewhere::ways).before_second_factor(),
             get("/api/me/logins", SIGNED_IN, elsewhere::mine),
             post("/api/me/logins/{name}", SIGNED_IN, elsewhere::tie)
+                .always("people come in and go out at any time")
                 .confirmed()
                 .repeatable("it only says where to go for it"),
             delete("/api/me/logins/{name}", SIGNED_IN, elsewhere::untie)
+                .always("people come in and go out at any time")
                 .refuses(&["last_way_in"])
                 .confirmed(),
         ]);
@@ -281,11 +290,13 @@ pub fn module() -> Module {
     let module = module.setting(&MOST_PASSKEYS).routes([
         get("/api/me/passkeys", SIGNED_IN, passkeys::list).for_guests(),
         post("/api/me/passkeys/begin", SIGNED_IN, passkeys::begin)
+            .always("people come in and go out at any time")
             .for_guests()
             .refuses(&["passkeys_unavailable", "too_many_passkeys"])
             .confirmed()
             .before_second_factor(),
         post("/api/me/passkeys", SIGNED_IN, passkeys::finish)
+            .always("people come in and go out at any time")
             .for_guests()
             .refuses(&[
                 "passkey_invalid",
@@ -298,15 +309,18 @@ pub fn module() -> Module {
             .confirmed()
             .before_second_factor(),
         delete("/api/me/passkeys/{id}", SIGNED_IN, passkeys::remove)
+            .always("people come in and go out at any time")
             .for_guests()
             .refuses(&["last_second_factor", "last_way_in"])
             .confirmed(),
         post("/api/auth/passkey/begin", PUBLIC, passkeys::sign_in_begin)
+            .always("people come in and go out at any time")
             .refuses(&["passkeys_unavailable"])
             .repeatable("asks a passkey anew")
             .unaudited("nothing is done yet, and nobody is there")
             .before_second_factor(),
         post("/api/auth/passkey", PUBLIC, passkeys::sign_in_finish)
+            .always("people come in and go out at any time")
             .refuses(&["login_failed", "passkey_not_asked", "passkeys_unavailable"])
             .body_limit(PASSKEY_LIMIT)
             .repeatable("what was asked is answered once")
@@ -316,6 +330,7 @@ pub fn module() -> Module {
             SIGNED_IN,
             passkeys::confirm_begin,
         )
+        .always("people come in and go out at any time")
         .for_guests()
         .as_himself()
         .refuses(&["no_passkey", "passkeys_unavailable"])
@@ -326,6 +341,7 @@ pub fn module() -> Module {
             SIGNED_IN,
             passkeys::confirm_finish,
         )
+        .always("people come in and go out at any time")
         .for_guests()
         .as_himself()
         .refuses(&[
@@ -340,25 +356,30 @@ pub fn module() -> Module {
     ]);
     module.routes([
         post("/api/auth/login", PUBLIC, signing_in::login)
+            .always("people come in and go out at any time")
             .refuses(&["code_required", "code_wrong", "login_failed"])
             .before_second_factor()
             .repeatable("he is signed in once more, and sees each time where he is")
             .shown_once(),
         post("/api/auth/text", PUBLIC, texts::begin)
+            .always("people come in and go out at any time")
             .refuses(&["number_invalid", "number_not_reached", "text_sign_in_off"])
             .before_second_factor()
             .repeatable("another code goes out, as often as a number gets one"),
         post("/api/auth/text/login", PUBLIC, texts::login)
+            .always("people come in and go out at any time")
             .refuses(&["code_required", "code_wrong", "text_sign_in_off"])
             .before_second_factor()
             .repeatable("the code is good once")
             .named("text_login")
             .shown_once(),
         post("/api/auth/mail", PUBLIC, mailed::begin)
+            .always("people come in and go out at any time")
             .refuses(&["letter_just_sent", "mail_sign_in_off", "no_way_to_send"])
             .before_second_factor()
             .repeatable("another letter goes out, as often as an address gets one"),
         post("/api/auth/mail/login", PUBLIC, mailed::login)
+            .always("people come in and go out at any time")
             .refuses(&[
                 "code_required",
                 "code_wrong",
@@ -370,11 +391,13 @@ pub fn module() -> Module {
             .named("mail_login")
             .shown_once(),
         post("/api/auth/logout", PUBLIC, sessions::logout)
+            .always("people come in and go out at any time")
             .for_guests()
             .while_looking()
             .before_second_factor()
             .repeatable("a session that is over stays over"),
         post("/api/auth/confirm", SIGNED_IN, signing_in::confirm)
+            .always("people come in and go out at any time")
             .for_guests()
             .as_himself()
             .refuses(&["code_required", "code_wrong", "login_failed"])
@@ -399,10 +422,12 @@ pub fn module() -> Module {
         .before_second_factor()
         .repeatable("the link is good once"),
         post("/api/auth/link", PUBLIC, links::whose)
+            .always("people come in and go out at any time")
             .refuses(&["link_outgrown", "link_void"])
             .before_second_factor()
             .repeatable("it only looks"),
         post("/api/auth/recover", PUBLIC, links::recover)
+            .always("people come in and go out at any time")
             .refuses(&["letter_just_sent", "no_way_to_send"])
             .before_second_factor()
             .repeatable("another letter goes out, as often as an address gets one"),
@@ -411,6 +436,7 @@ pub fn module() -> Module {
             PUBLIC,
             links::complete_recovery,
         )
+        .always("people come in and go out at any time")
         .refuses(&[
             "link_outgrown",
             "link_void",
@@ -422,6 +448,7 @@ pub fn module() -> Module {
         .before_second_factor()
         .repeatable("the link is good once"),
         post("/api/auth/email/complete", PUBLIC, links::complete_email)
+            .always("people come in and go out at any time")
             .refuses(&["link_outgrown", "link_void"])
             .before_second_factor()
             .repeatable("the link is good once"),
@@ -429,16 +456,19 @@ pub fn module() -> Module {
             .for_guests()
             .before_second_factor(),
         put("/api/me/language", SIGNED_IN, manage::choose_language)
+            .always("how it looks to him is his own")
             .for_guests()
             .refuses(&["language_unknown"]),
         get("/api/me/time-zone", SIGNED_IN, manage::zone).for_guests(),
         put("/api/me/time-zone", SIGNED_IN, manage::in_zone)
+            .always("how it looks to him is his own")
             .for_guests()
             .refuses(&["zone_unknown"]),
         get("/api/me/kept", SIGNED_IN, kept::all)
             .for_guests()
             .as_himself(),
         put("/api/me/kept", SIGNED_IN, kept::keep)
+            .always("how it looks to him is his own")
             .for_guests()
             .while_looking()
             .as_himself()
@@ -447,10 +477,12 @@ pub fn module() -> Module {
             .repeatable("the same is kept again"),
         get("/api/me/sessions", SIGNED_IN, keys::sessions_of_mine).for_guests(),
         delete("/api/me/sessions", SIGNED_IN, keys::end_others)
+            .always("people come in and go out at any time")
             .for_guests()
             .confirmed()
             .named("end_other_sessions"),
         delete("/api/me/sessions/{id}", SIGNED_IN, keys::end_mine)
+            .always("people come in and go out at any time")
             .for_guests()
             .confirmed(),
         get("/api/me/keys", SIGNED_IN, keys::mine),
@@ -463,8 +495,11 @@ pub fn module() -> Module {
             ])
             .confirmed()
             .shown_once(),
-        delete("/api/me/keys/{id}", SIGNED_IN, keys::revoke_mine).confirmed(),
+        delete("/api/me/keys/{id}", SIGNED_IN, keys::revoke_mine)
+            .always("people come in and go out at any time")
+            .confirmed(),
         put("/api/me/password", SIGNED_IN, manage::change_password)
+            .always("people come in and go out at any time")
             .for_guests()
             .refuses(&[
                 "link_void",
@@ -475,34 +510,41 @@ pub fn module() -> Module {
             ])
             .confirmed(),
         put("/api/me/email", SIGNED_IN, links::change_email)
+            .always("people come in and go out at any time")
             .refuses(&["letter_just_sent", "no_way_to_send"])
             .confirmed(),
         put("/api/me/number", SIGNED_IN, texts::change)
+            .always("people come in and go out at any time")
             .refuses(&["number_invalid", "number_not_reached", "text_sign_in_off"])
             .confirmed(),
         post("/api/me/number/verify", SIGNED_IN, texts::verify)
+            .always("people come in and go out at any time")
             .refuses(&["account_shut", "code_wrong", "text_sign_in_off"])
             .repeatable("the code is good once")
             .confirmed()
             .named("verify_number"),
         delete("/api/me/number", SIGNED_IN, texts::remove)
+            .always("people come in and go out at any time")
             .refuses(&["last_way_in", "no_number"])
             .confirmed(),
         post("/api/me/close", SIGNED_IN, manage::close)
             .refuses(&["last_administrator"])
             .confirmed(),
         post("/api/me/factor", SIGNED_IN, factors::begin)
+            .always("people come in and go out at any time")
             .for_guests()
             .before_second_factor()
             .confirmed()
             .shown_once(),
         post("/api/me/factor/verify", SIGNED_IN, factors::verify)
+            .always("people come in and go out at any time")
             .for_guests()
             .refuses(&["code_wrong", "factor_not_begun"])
             .before_second_factor()
             .confirmed()
             .shown_once(),
         delete("/api/me/factor", SIGNED_IN, factors::remove)
+            .always("people come in and go out at any time")
             .for_guests()
             .refuses(&["last_second_factor"])
             .confirmed(),
@@ -511,6 +553,7 @@ pub fn module() -> Module {
             MANAGE_ACCOUNTS,
             manage::give_password,
         )
+        .always("who may come in is looked after at any time")
         .refuses(&[
             "account_shut",
             "not_a_guest",
@@ -538,6 +581,7 @@ pub fn module() -> Module {
             MANAGE_ACCOUNTS,
             manage::give_link,
         )
+        .always("who may come in is looked after at any time")
         .refuses(&["account_shut", "letter_just_sent", "no_way_to_send"])
         .confirmed()
         .shown_once(),
@@ -546,6 +590,7 @@ pub fn module() -> Module {
             MANAGE_ACCOUNTS,
             set_right::username,
         )
+        .always("who may come in is looked after at any time")
         .refuses(&["account_shut", "login_taken", "username_invalid"])
         .confirmed(),
         put(
@@ -553,6 +598,7 @@ pub fn module() -> Module {
             MANAGE_ACCOUNTS,
             set_right::email,
         )
+        .always("who may come in is looked after at any time")
         .refuses(&[
             "account_shut",
             "letter_just_sent",
@@ -565,6 +611,7 @@ pub fn module() -> Module {
             MANAGE_ACCOUNTS,
             set_right::number,
         )
+        .always("who may come in is looked after at any time")
         .refuses(&[
             "account_shut",
             "login_taken",
@@ -578,27 +625,34 @@ pub fn module() -> Module {
             MANAGE_ACCOUNTS,
             manage::disable,
         )
+        .always("who may come in is looked after at any time")
         .refuses(&["last_administrator"])
         .confirmed()
         .repeatable("who is shut out stays out"),
         post("/api/accounts/{id}/enable", MANAGE_ACCOUNTS, manage::enable)
+            .always("who may come in is looked after at any time")
             .confirmed()
             .repeatable("who is let in again is in"),
         post("/api/accounts/{id}/look", LOOK_AS, looking::begin)
+            .always("he only looks")
             .refuses(&["account_shut", "is_himself", "not_a_person"])
             .confirmed()
             .repeatable("he looks as him for an hour from the last time on"),
         get("/api/auth/look", SIGNED_IN, looking::now),
         post("/api/auth/look/end", SIGNED_IN, looking::end)
+            .always("he only looks")
             .refuses(&["not_looking"])
             .repeatable("he is himself already")
             .while_looking(),
-        post("/api/accounts/{id}/unlock", MANAGE_ACCOUNTS, manage::unlock).confirmed(),
+        post("/api/accounts/{id}/unlock", MANAGE_ACCOUNTS, manage::unlock)
+            .always("who may come in is looked after at any time")
+            .confirmed(),
         post(
             "/api/accounts/{id}/email/takes",
             MANAGE_ACCOUNTS,
             manage::email_takes,
         )
+        .always("who may come in is looked after at any time")
         .refuses(&["no_email"])
         .confirmed()
         .repeatable("an address that takes mail again takes it"),
@@ -608,7 +662,9 @@ pub fn module() -> Module {
             .refuses(&["not_a_program", "until_has_passed", "until_too_late"])
             .confirmed()
             .shown_once(),
-        delete("/api/keys/{id}", MANAGE_ACCOUNTS, keys::revoke_key).confirmed(),
+        delete("/api/keys/{id}", MANAGE_ACCOUNTS, keys::revoke_key)
+            .always("who may come in is looked after at any time")
+            .confirmed(),
     ])
 }
 

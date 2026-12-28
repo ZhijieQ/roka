@@ -1,5 +1,5 @@
 use jiff::{SignedDuration, Timestamp};
-use roka_core::{Account, Context, Event, Id, Outcome, Refusal, Result, Tx, clear_out};
+use roka_core::{Account, Context, Id, Record, Refusal, Result, Tx, clear_out, rights_of};
 use roka_database::{Batch, Got, Param, Tx as Db};
 use roka_web::{COOKIE, Output, Reply, Visit};
 use serde_json::Value;
@@ -13,7 +13,7 @@ use crate::{Accounts, signing_in::ACCOUNT_LOCK};
 const GLANCE: SignedDuration = SignedDuration::from_mins(1);
 /// So long after a session was renewed its former number is good for looking: what the pages asked just before, and one whose answer
 /// with the new number got lost.
-const FORMER: SignedDuration = SignedDuration::from_secs(30);
+pub(crate) const FORMER: SignedDuration = SignedDuration::from_secs(30);
 /// How a key begins: whoever looks for secrets that were let out finds it.
 const KEY: &str = "rk_";
 
@@ -60,13 +60,18 @@ pub struct Session {
     pub tools: Option<Vec<String>>,
     /// It is the account of a guest.
     pub guest: bool,
+    /// When it is over by the clock, or he looks as another no more, unless he comes again before that.
+    pub until: Timestamp,
     seen: Option<Timestamp>,
 }
+
+/// The first column of a row of [`Accounts::ask`] that is not of the session.
+pub const BEHIND: usize = 13;
 
 impl Accounts {
     /// Asks who a session is of; [`Accounts::found`] reads the answer. `bearer`: it was shown in `Authorization`, and is of a
     /// device or a program; otherwise it is the cookie of a browser. `also` are more columns of the same row, which may name the
-    /// account as `s.account_id` and the moment as `$3`; they stand behind the twelfth: what he holds, in one statement with who he is.
+    /// account as `s.account_id` and the moment as `$3`; they stand from [`BEHIND`] on: what he holds, in one statement with who he is.
     /// `himself`: he is asked for who he is, in whose seat ever he sits. `former`: by the number a session had until just now, which is not looked for with the other: hardly anybody comes with it.
     pub fn ask(
         &self,
@@ -95,7 +100,7 @@ impl Accounts {
         let sits = if himself { "false" } else { "seat IS NOT NULL" };
         into.read(
             "session",
-            format!("SELECT s.id, s.account_id, s.confirmed_at, s.seen_at, s.kind, s.permissions, NOT s.second, a.language, s.tools, s.looker, a.kind = 'guest', s.seat{also} FROM (SELECT o.*, CASE WHEN looks_until > $3 THEN looks_as WHEN {sits} THEN seat ELSE whose END AS account_id, CASE WHEN looks_until > $3 OR {sits} THEN whose END AS looker FROM (SELECT id, digest, former, former_until, kind, account_id AS whose, permissions, begun_at, seen_at, confirmed_at, second, until, tools, looks_as, looks_until, (SELECT m.id FROM roka_accounts.account m WHERE m.id = seat AND m.made_up AND m.state = 'active') AS seat FROM roka_accounts.session) o) s JOIN roka_accounts.account a ON a.id = s.account_id WHERE {by} AND s.kind = ANY ($2) AND a.state = 'active' AND CASE WHEN s.kind IN ('program', 'own', 'assistant') THEN s.until > $3 ELSE s.seen_at > $4 AND s.begun_at > $5 END"),
+            format!("SELECT s.id, s.account_id, s.confirmed_at, s.seen_at, s.kind, s.permissions, NOT s.second, a.language, s.tools, s.looker, a.kind = 'guest', s.seat, least(CASE WHEN s.kind IN ('program', 'own', 'assistant') THEN s.until ELSE least(s.seen_at + ($3::timestamptz - $4::timestamptz), s.begun_at + ($3::timestamptz - $5::timestamptz)) END, CASE WHEN s.looks_until > $3 THEN s.looks_until END){also} FROM (SELECT o.*, CASE WHEN looks_until > $3 THEN looks_as WHEN {sits} THEN seat ELSE whose END AS account_id, CASE WHEN looks_until > $3 OR {sits} THEN whose END AS looker FROM (SELECT id, digest, former, former_until, kind, account_id AS whose, permissions, begun_at, seen_at, confirmed_at, second, until, tools, looks_as, looks_until, (SELECT m.id FROM roka_accounts.account m WHERE m.id = seat AND m.made_up AND m.state = 'active') AS seat FROM roka_accounts.session) o) s JOIN roka_accounts.account a ON a.id = s.account_id WHERE {by} AND s.kind = ANY ($2) AND a.state = 'active' AND CASE WHEN s.kind IN ('program', 'own', 'assistant') THEN s.until > $3 ELSE s.seen_at > $4 AND s.begun_at > $5 END"),
             vec![
                 Box::new(digest(secret)),
                 Box::new(kinds),
@@ -134,6 +139,7 @@ impl Accounts {
             looker,
             seat,
             guest,
+            until: row.try_get(12)?,
         })
     }
 
@@ -150,8 +156,12 @@ impl Accounts {
         batch.change(
             "session",
             None,
-            "UPDATE roka_accounts.session SET seen_at = $2 WHERE digest = $1",
-            vec![Box::new(digest(secret)), Box::new(now)],
+            "UPDATE roka_accounts.session SET seen_at = $2 WHERE digest = (SELECT digest FROM roka_accounts.session WHERE digest = $1 AND seen_at < $3 FOR UPDATE SKIP LOCKED)",
+            vec![
+                Box::new(digest(secret)),
+                Box::new(now),
+                Box::new(now - GLANCE),
+            ],
         );
         let db = cx.write.get().await?;
         batch.alone(&db).await?;
@@ -399,15 +409,58 @@ pub(crate) async fn shown_for_this(tx: &Tx) -> Result<()> {
     Ok(())
 }
 
+/// Has whatever is open in a session of this account judged anew at once, in every instance: said by all that ends a session, shuts an
+/// account, or has a session look as another.
+pub(crate) fn judged_anew(tx: &Tx, account: Id<Account>) {
+    tx.changed(rights_of(account));
+}
+
 /// Ends the sessions of a person, but for the one given: those of his browsers and his devices, and the keys he gave out himself.
-pub(crate) fn end(into: &mut Batch, account: Id<Account>, but: Option<Vec<u8>>) {
+pub(crate) fn end(tx: &Tx, account: Id<Account>, but: Option<Vec<u8>>) {
     let with: Vec<Param> = vec![Box::new(account), Box::new(but)];
-    into.change(
+    tx.with_commit(|last| last.change(
         "sessions",
         None,
         "DELETE FROM roka_accounts.session WHERE account_id = $1 AND kind <> 'program' AND digest IS DISTINCT FROM $2",
         with,
-    );
+    ));
+    judged_anew(tx, account);
+}
+
+#[derive(Record)]
+struct Whose {
+    id: Uuid,
+    account_id: Id<Account>,
+}
+
+/// Those of the systems he signed in to from a session that is ended: they end with it, but for those he let stay on, which are of no
+/// session then.
+const ENDS_WITH_IT: [&str; 2] = [
+    "DELETE FROM roka_accounts.session WHERE parent_id = $1 AND refresh IS NULL",
+    "UPDATE roka_accounts.session SET parent_id = NULL WHERE parent_id = $1",
+];
+
+/// Ends this one, whatever it is of; false where it is over already.
+pub async fn end_session(tx: &Tx, id: Uuid) -> Result<bool> {
+    let sql = "DELETE FROM roka_accounts.session WHERE id = $1 RETURNING id, account_id";
+    Ok(ended(tx, sql, &[&id]).await?.is_some())
+}
+
+/// The same of one of his own that is not a key: a browser, a device, an assistant, a system.
+pub(crate) async fn end_his(tx: &Tx, id: Uuid, account: Id<Account>) -> Result<bool> {
+    let sql = "DELETE FROM roka_accounts.session WHERE id = $1 AND account_id = $2 AND kind NOT IN ('program', 'own') RETURNING id, account_id";
+    Ok(ended(tx, sql, &[&id, &account]).await?.is_some())
+}
+
+async fn ended(tx: &Tx, sql: &str, with: &[&(dyn ToSql + Sync)]) -> Result<Option<Whose>> {
+    let ended: Option<Whose> = tx.maybe(sql, with).await?;
+    if let Some(ended) = &ended {
+        for sql in ENDS_WITH_IT {
+            tx.execute(sql, &[&ended.id]).await?;
+        }
+        judged_anew(tx, ended.account_id);
+    }
+    Ok(ended)
 }
 
 /// Nobody looks as him any more, nor sits in his seat: his account is shut, and whoever did is himself again at once.
@@ -441,20 +494,24 @@ impl Output for SignedOut {
 
 /// Who is not signed in is signed out already.
 pub(crate) async fn logout(visit: Visit) -> Result<SignedOut> {
-    let caller = visit.caller();
-    if let Some(session) = &caller.session {
-        let (cx, mut batch) = (visit.context(), Batch::default());
-        batch.change(
-            "session",
-            None,
-            "DELETE FROM roka_accounts.session WHERE digest = $1 AND kind <> 'program'",
-            vec![Box::new(session.clone())],
-        );
-        Event::new("accounts.logout", Outcome::Done).write(&mut batch, caller, cx.now());
-        let db = cx.write.get().await?;
-        batch.alone(&db).await?;
-    }
+    sign_out(&visit).await?;
     Ok(SignedOut)
+}
+
+/// Ends the session somebody comes with, and those of the systems he signed in to from it. What is answered has his browser forget the
+/// cookie.
+pub async fn sign_out(visit: &Visit) -> Result<String> {
+    if let Some(session) = visit.caller().session.clone() {
+        let session = &session;
+        visit
+            .transaction_as("accounts.logout", |tx| async move {
+                let sql = "DELETE FROM roka_accounts.session WHERE digest = $1 AND kind <> 'program' RETURNING id, account_id";
+                ended(&tx, sql, &[session]).await?;
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(cookie(None))
 }
 
 impl Accounts {
@@ -468,7 +525,7 @@ impl Accounts {
         clear_out(
             cx,
             "roka_accounts.session",
-            "CASE WHEN kind IN ('program', 'own') THEN until < $3 WHEN kind = 'assistant' THEN refresh_until < $3 ELSE seen_at < $1 OR begun_at < $2 END",
+            "CASE WHEN kind IN ('program', 'own') THEN until < $3 WHEN kind IN ('assistant', 'system') THEN refresh_until < $3 ELSE seen_at < $1 OR begun_at < $2 END",
             &[&idle, &longest, &now],
         )
         .await?;

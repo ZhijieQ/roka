@@ -1,6 +1,8 @@
 //! For what works beside the program on its database: the modules of a system, its tools, its backups. They ask here and do not
 //! read the tables, which may change from one version to the next.
 
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use roka_core::{Account, Action, Caller, Context, Id, Reader, Record, Result};
 
@@ -45,6 +47,24 @@ pub async fn logins(db: &Reader, account: Id<Account>) -> Result<Logins> {
         &[&account],
     )
     .await
+}
+
+#[derive(Record)]
+struct Mail {
+    account_id: Id<Account>,
+    value: String,
+}
+
+pub async fn mails_of(
+    db: &Reader,
+    accounts: &[Id<Account>],
+) -> Result<HashMap<Id<Account>, String>> {
+    let sql = "SELECT account_id, value FROM roka_accounts.login WHERE account_id = ANY ($1) AND kind = 'email'";
+    let all: Vec<Mail> = db.all(sql, &[&accounts]).await?;
+    Ok(all
+        .into_iter()
+        .map(|one| (one.account_id, one.value))
+        .collect())
 }
 
 #[derive(Record)]

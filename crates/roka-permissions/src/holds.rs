@@ -54,11 +54,7 @@ pub async fn who_holds(
                 .into());
             }
             // As this transaction sees them: one that was made or moved in it is where it put it.
-            let around = places
-                .read_in(db)
-                .await?
-                .above_in(db, place.at(*id))
-                .await?;
+            let around = places.read_in(db).await?.above(place.at(*id));
             (None, Some(kind), Some(*id), around)
         }
     };

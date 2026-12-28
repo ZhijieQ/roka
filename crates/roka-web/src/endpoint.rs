@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use axum::{
     body::to_bytes,
     extract::{FromRequestParts, RawPathParams, Request},
-    http::{HeaderMap, HeaderValue, Method, Version, header, request::Parts},
+    http::{HeaderMap, HeaderValue, Method, header, request::Parts},
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
@@ -13,8 +13,8 @@ use serde_json::Value;
 use crate::{
     Incoming, Problem, Reply, Route, Server, Visit,
     argument::Described,
-    around::origin,
-    coming::Coming,
+    around::{origin, print},
+    coming::{Coming, Waits},
     door::Door,
     form,
     handler::Answered,
@@ -48,6 +48,8 @@ pub struct Endpoint {
     pub(crate) form: Option<form::Its>,
     /// Only who holds its permission over everything comes in.
     pub(crate) everywhere: bool,
+    /// The kind of record it lists.
+    pub(crate) lists: Option<&'static str>,
     pub(crate) call: Call,
 }
 
@@ -62,6 +64,7 @@ impl Endpoint {
             prepare,
             needs: _, // looked at when the system starts
             form,
+            lists,
         } = route;
         if !path.starts_with('/') {
             return Err("an address begins with /".to_owned());
@@ -141,6 +144,7 @@ impl Endpoint {
                 ..Action::new(format!("{module}.{name}"))
             },
             everywhere: by_itself && !options.scoped,
+            lists,
             method,
             path,
             options,
@@ -178,9 +182,8 @@ impl Endpoint {
         let if_none_match = parts.headers.get(header::IF_NONE_MATCH).cloned();
         let mut for_all = false;
         let mut asked_at = Vec::new();
-        let packs = self.method == Method::GET
-            && !self.options.shown_once
-            && crate::around::asked_by_us(&parts.headers);
+        let packs =
+            self.reads() && !self.options.shown_once && crate::around::asked_by_us(&parts.headers);
         let answered = async {
             let wanted = Action {
                 tried: self.options.tried && parts.headers.get(TRY).is_some_and(|v| v == "true"),
@@ -226,6 +229,11 @@ impl Endpoint {
                     .await?;
             }
             let action = with_if_match(wanted.clone(), &self.method, &parts.headers, &path)?;
+            let waits = parts.extensions.get::<Waits>().and(coming.as_ref());
+            let action = Action {
+                until: waits.map(|coming| std::time::Instant::now() + coming.left()),
+                ..action
+            };
             let once = if action.tried {
                 None
             } else {
@@ -239,20 +247,28 @@ impl Endpoint {
                 stream: Arc::new(std::sync::Mutex::new(stream)),
                 shown_once: self.options.shown_once,
             });
-            if self.options.live && live::wants(&incoming.headers) {
+            let line = parts.extensions.remove::<live::OnLine>();
+            if self.options.live && (line.is_some() || live::wants(&incoming.headers)) {
                 for_all = false;
-                let mut sent =
-                    live::stream(self.clone(), server.clone(), incoming, origin, &caller)?;
-                // It ends when its page goes. A browser that takes the connection for one to be used again keeps it for five seconds
-                // more, and has only six for all it asks here; over HTTP/2 there is one for everything, which goes on.
-                if parts.version <= Version::HTTP_11 {
-                    let close = HeaderValue::from_static("close");
-                    sent.headers_mut().insert(header::CONNECTION, close);
-                }
-                return Ok(sent);
+                return live::stream(
+                    self.clone(),
+                    server.clone(),
+                    incoming,
+                    origin,
+                    &caller,
+                    line,
+                );
             }
             let visit = Visit::new(coming.as_ref(), server.cx.clone(), caller, action);
-            Ok(self.call(visit, incoming, once).await?.into_response())
+            let reply = self.call(visit, incoming, once).await?;
+            let print = (self.options.live && !reply.body.is_empty()).then(|| print(&reply.body));
+            let mut response = reply.into_response();
+            if let Some(print) =
+                print.and_then(|print| HeaderValue::from_str(&format!("\"{print}\"")).ok())
+            {
+                response.headers_mut().insert(header::ETAG, print);
+            }
+            Ok(response)
         };
         let mut response = answered
             .await
@@ -297,6 +313,7 @@ impl Endpoint {
             for_guests: self.options.for_guests,
             confirmed: self.options.confirmed,
             assistants: tool,
+            always: self.options.always,
             everywhere: self.everywhere,
         }
     }
@@ -330,21 +347,14 @@ impl Endpoint {
         incoming: Arc<Incoming>,
         once: Option<Once>,
     ) -> Result<Reply> {
-        let (cx, caller) = (visit.context().clone(), visit.caller().clone());
-        let tried = visit.0.action.tried;
-        if let (Some(often), false) = (self.options.often, tried) {
-            often.count(&cx, &caller, &self.action.name).await?;
-        }
         match &self.call {
-            Call::Look { look, .. } => {
-                let answered = self.looked(visit.clone(), look(visit, incoming).await);
-                if let Err(error) = &answered {
-                    cx.record_error(&caller, &self.action.name, false, error)
-                        .await;
-                }
-                Ok(answered?.reply)
-            }
+            Call::Look { .. } => Ok(self.seen(visit, incoming).await?.reply),
             Call::Act { act, .. } => {
+                let (cx, caller) = (visit.context().clone(), visit.caller().clone());
+                let tried = visit.0.action.tried;
+                if !tried {
+                    self.counted(&visit).await?;
+                }
                 let done = act(visit, incoming, once).await;
                 // What a transaction refused is in the audit already; what a handler of its own refused is written here.
                 if let (Err(error), false) = (&done, tried) {
@@ -358,6 +368,46 @@ impl Endpoint {
                 }
             }
         }
+    }
+
+    /// Counts it as one of those he may ask for ([`Route::at_most`]).
+    async fn counted(&self, visit: &Visit) -> Result<()> {
+        match self.options.often {
+            Some(often) => {
+                often
+                    .count(visit.context(), visit.caller(), &self.action.name)
+                    .await
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// What a read answers, with what that hangs on. What is refused is in the audit.
+    pub(crate) async fn seen(&self, visit: Visit, incoming: Arc<Incoming>) -> Result<Answered> {
+        self.counted(&visit).await?;
+        let (cx, caller) = (visit.context().clone(), visit.caller().clone());
+        let answered = self.look(visit, incoming).await;
+        if let Err(error) = &answered {
+            cx.record_error(&caller, &self.action.name, false, error)
+                .await;
+        }
+        answered
+    }
+
+    /// It is no one transaction.
+    pub(crate) fn works_by_itself(&self) -> bool {
+        let once = matches!(self.call, Call::Act { once: false, .. });
+        once || matches!(
+            self.call,
+            Call::Look {
+                by_itself: true,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn stands_as(&self, caller: &Caller) -> Caller {
+        self.door(false).stands_as(caller.clone())
     }
 
     /// What a form says that it would be refused with is what it may be refused with.
@@ -381,7 +431,7 @@ impl Endpoint {
     pub(crate) async fn look(&self, visit: Visit, incoming: Arc<Incoming>) -> Result<Answered> {
         match &self.call {
             Call::Look { look, .. } => self.looked(visit.clone(), look(visit, incoming).await),
-            Call::Act { .. } => Err(anyhow::anyhow!("only a GET is sent live").into()),
+            Call::Act { .. } => Err(anyhow::anyhow!("only what reads is looked at").into()),
         }
     }
 }

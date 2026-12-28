@@ -11,7 +11,7 @@ pub use fault::Fault;
 pub use fields::{Entry, Fields, Holds, MayBeLeftOut, Sent};
 #[doc(hidden)]
 pub use schema::{
-    ABOUT, AMOUNT, IN, InRange, LABEL_OF, OF, OfItems, OfText, about, describe, in_place,
-    is_nullable, limit, never_null,
+    ABOUT, AMOUNT, ANSWERED_FOR, EMPTIES, IN, InRange, LABEL_OF, OF, OfItems, OfText, about,
+    answered_for, describe, in_place, is_nullable, limit, never_null,
 };
 pub use schema::{Format, Schema, Shape};

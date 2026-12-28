@@ -43,7 +43,7 @@ impl Reader {
         self.parts_of_many(&[of], sight)
             .await?
             .remove(&of)
-            .ok_or_else(|| Refusal::not_found().into())
+            .ok_or_else(|| Refusal::unseen(<P::Of as Resource>::NAME, [of.uuid()]).into())
     }
 
     pub(super) async fn parts_of_many<P: Part>(

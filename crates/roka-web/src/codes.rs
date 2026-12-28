@@ -38,10 +38,26 @@ pub(crate) const GENERAL: &[&str] = &[
     "reference_unknown",
     "second_factor_missing",
     "shown_once",
+    "source_away",
+    "source_too_wide",
+    "source_unfit",
+    "source_write_unknown",
     "too_many_attempts",
     "too_many_requests",
     "took_too_long",
 ];
+
+pub(crate) fn telling() -> [Code; 3] {
+    ["source_away", "source_unfit", "source_write_unknown"]
+        .map(|code| Code::new(code).tells::<String>("name"))
+}
+
+fn general(code: &str) -> Option<Code> {
+    let told = telling().into_iter().find(|one| one.name() == code);
+    let of_any = GENERAL.contains(&code) || code.ends_with("_not_simulated");
+    let plain = || of_any.then(|| Code::new(""));
+    told.or_else(plain)
+}
 
 impl Endpoint {
     /// Told which kinds of records there are: what it does to one of them may be refused with what that operation needs, and the ids
@@ -104,7 +120,7 @@ impl Endpoint {
     /// What is wrong with this code, or with what is told with it, by what its route says; none where nothing is.
     pub(crate) fn is_wrong(&self, code: &str, values: &Tells) -> Option<String> {
         let mut own = self.options.refuses.iter().chain(&self.goes_on);
-        let general = GENERAL.contains(&code).then(|| Code::new(""));
+        let general = general(code);
         let Some(said) = own.find(|one| one.name() == code).or(general.as_ref()) else {
             return Some(format!(
                 "{code}, which its route does not say: .refuses(&[{code:?}])"

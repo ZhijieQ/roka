@@ -1,11 +1,9 @@
 //! The routes by which the people who run a system fill in its calendar of working days.
 
-use std::sync::Arc;
-
 use jiff::civil::Date;
 use roka_core::{
     Permission, Reader, Record, Result, Schema, Stretch, Topic, Tx, WORK_DAYS_CHANGED, WORK_HOURS,
-    WORK_WEEK, WeekDay, WorkDays, WorkHours, check, refuse,
+    WORK_WEEK, WeekDay, WorkHours, check, refuse,
 };
 use roka_web::{Json, Module, Path, Query, SIGNED_IN, delete, get, put};
 use serde::{Deserialize, Serialize};
@@ -143,11 +141,8 @@ impl Fill {
 }
 
 /// Counts from the next question on, in every instance.
-fn told(tx: &Tx) -> Result<()> {
-    let days: Arc<WorkDays> = tx.shared()?;
-    tx.after_commit(move || days.changed());
+fn told(tx: &Tx) {
     tx.changed(Topic::new(WORK_DAYS_CHANGED));
-    Ok(())
 }
 
 async fn fill(
@@ -175,7 +170,8 @@ async fn fill(
         hours,
     };
     note(&tx, day, &at, before, Some(now));
-    told(&tx)
+    told(&tx);
+    Ok(())
 }
 
 /// What is filled in for a day.
@@ -206,5 +202,6 @@ async fn take_back(tx: Tx, Path(day): Path<Date>, Query(at): Query<At>) -> Resul
         )
         .await?;
     note(&tx, day, &at, Some(before), None);
-    told(&tx)
+    told(&tx);
+    Ok(())
 }

@@ -8,6 +8,7 @@ mod inbound;
 mod out;
 mod send;
 mod sign;
+mod troubled;
 
 pub use inbound::{
     Answer, Arrival, Arrived, Inbound, Judge, Message, Received, Sources, Stopped, Verify,
@@ -60,6 +61,8 @@ pub const SEALED: [roka_guard::Place; 4] =
     [out::SECRET, out::OLDER, inbound::SECRET, inbound::BODY];
 
 pub use out::after_a_copy;
+pub use send::SERVICE;
+pub use troubled::{Stuck, Troubled, begin_anew, stuck, troubled};
 
 /// Reads one round of changes for the hooks up to `up_to`, a point taken earlier (`pg_snapshot_xmin`): for a test that commits a
 /// transaction between taking it and reading.
@@ -69,7 +72,7 @@ pub async fn read_round_up_to(cx: &roka_core::Context, up_to: String) -> roka_co
 }
 
 /// The tables of this crate.
-pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "hooks");
+pub const MIGRATIONS: roka_core::Set = roka_core::migrations!("migrations", "hooks");
 
 /// The routes, the tasks and the rounds.
 pub fn module() -> Module {
@@ -91,11 +94,10 @@ pub fn module() -> Module {
         .task::<send::Send>()
         .task::<inbound::Taking>()
         .task::<inbound::Telling>()
-        .round(Round::every(
-            Duration::from_secs(5),
-            "hooks.tail",
-            out::tail,
-        ))
+        .round(
+            Round::every(Duration::from_secs(5), "hooks.tail", out::tail)
+                .at_least_every(Duration::from_mins(5)),
+        )
         .setting(&WARM_AFTER)
         .warm(GoesWarm::rows(
             (DELIVERED, "roka_hooks.delivery"),
@@ -136,13 +138,16 @@ pub fn module() -> Module {
                 .confirmed()
                 .shown_once(),
             get("/api/hooks/kinds", MANAGE, out::kinds),
-            put("/api/hooks/{id}", MANAGE, out::change).confirmed(),
+            put("/api/hooks/{id}", MANAGE, out::change)
+                .always("one that stopped is put right")
+                .confirmed(),
             delete("/api/hooks/{id}", MANAGE, out::remove).confirmed(),
             post("/api/hooks/{id}/secret", MANAGE, out::new_secret)
                 .confirmed()
                 .shown_once(),
             get("/api/hooks/{id}/deliveries", MANAGE, out::deliveries),
             post("/api/hooks/deliveries/{id}/again", MANAGE, out::again)
+                .always("what was begun is brought to its end")
                 .refuses(&["delivery_waiting"])
                 .repeatable("it is sent again, and the other side knows it by its id"),
             get("/api/inbound/sources", MANAGE, inbound::sources),
@@ -150,9 +155,11 @@ pub fn module() -> Module {
             get("/api/inbound/stuck", MANAGE, inbound::stuck),
             get("/api/inbound/received/{id}", MANAGE, inbound::received),
             post("/api/inbound/received/{id}/again", MANAGE, inbound::again)
+                .always("what was begun is brought to its end")
                 .refuses(&["not_stuck"])
                 .repeatable("what came is done once"),
             post("/api/inbound/received/{id}/drop", MANAGE, inbound::let_go)
+                .always("what was begun is brought to its end")
                 .refuses(&["not_stuck"])
                 .confirmed(),
         ])

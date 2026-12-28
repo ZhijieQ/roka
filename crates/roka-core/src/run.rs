@@ -7,10 +7,12 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use anyhow::anyhow;
 use futures_util::FutureExt;
+use jiff::Timestamp;
 use roka_database::{Batch, Got};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
@@ -43,6 +45,8 @@ pub struct Action {
     pub asks: Option<&'static str>,
     /// Of an answer that is sent live, again and again.
     pub live: Option<Arc<SentLive>>,
+    /// Until when whoever asked waits for it, where he said: the database is told, and ends what is not done by then.
+    pub until: Option<Instant>,
 }
 
 /// What the answers of one live question know of each other.
@@ -54,6 +58,8 @@ pub struct SentLive {
     pub not_all: AtomicBool,
     /// How far they have looked without finding anything for him ([`crate::Reader::passed`]): the next looks from there on.
     pub passed: Mutex<Option<String>>,
+    /// The last holds until then by the clock ([`crate::Reader::holds_until`]).
+    pub until: Mutex<Option<Timestamp>>,
 }
 
 /// Whether it was asked over what the permission of a route is held: said by whatever asks it, looked at before anything is
@@ -102,9 +108,24 @@ impl Action {
             owed: false,
             asks: None,
             live: None,
+            until: None,
+        }
+    }
+
+    /// The transaction it is done in, which ends when nobody waits for it any more.
+    pub(crate) fn within(&self, db: roka_database::Tx) -> Result<roka_database::Tx> {
+        let Some(until) = self.until else {
+            return Ok(db);
+        };
+        match until.checked_duration_since(Instant::now()) {
+            Some(left) => Ok(db.no_longer_than(left + LEFT_TO_SAY_SO)),
+            None => Err(Refusal::new(503, "took_too_long").into()),
         }
     }
 }
+
+/// Whoever is asked for something says himself that the time is over: what the database says of it comes a little after.
+const LEFT_TO_SAY_SO: Duration = Duration::from_millis(100);
 
 /// How something went that may have been done before.
 #[derive(Debug)]
@@ -265,6 +286,14 @@ impl Context {
             Ok(answer) => answer,
             Err(error) => return self.came_to_nothing(tx, keep, error).await,
         };
+        let proves = match action.audited && !action.tried {
+            true => tx.proves().await,
+            false => Ok(Arc::default()),
+        };
+        let proves = match proves {
+            Ok(proves) => proves,
+            Err(error) => return self.came_to_nothing(tx, keep, error).await,
+        };
         let (mut last, touched, topics, notes, any) = tx.take_changes();
         if action.tried {
             return match tx.undo(last).await {
@@ -286,7 +315,7 @@ impl Context {
             if touched.is_empty() || action.outcome != Outcome::Done {
                 let caller = caller.as_one(first.of);
                 event.grants.clone_from(&first.grants);
-                event.clone().write(&mut last, &caller, tx.now());
+                event.clone().write(&mut last, &caller, tx.now(), &proves);
             }
             // What was changed was, whatever it is that failed.
             event.outcome = Outcome::Done;
@@ -304,7 +333,7 @@ impl Context {
                 event.grants = whose.grants;
                 event
                     .clone()
-                    .write_each(these, &mut last, &caller, tx.now());
+                    .write_each(these, &mut last, &caller, tx.now(), &proves);
             }
         }
         if !topics.is_empty() {

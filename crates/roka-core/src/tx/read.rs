@@ -11,14 +11,23 @@ use crate::{
     rule::Here, which::Sight,
 };
 
+/// What is said where one is not there to him: of those named by their ids which they are goes with it.
+pub(super) fn not_there<T: Resource>(named: Option<Vec<Uuid>>) -> Refusal {
+    match named {
+        Some(ids) => Refusal::unseen(T::NAME, ids),
+        None => Refusal::not_found(),
+    }
+}
+
 impl Reader {
     /// Opens one; 404 for what is not there and for what he may not see, the same for both. By its id, or by a rule no two of
     /// them fit (`Order::number.is(number)`): two that do are a mistake of the code, said as soon as there are, unless an order
     /// says that the first of them is meant.
     pub async fn find<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<T> {
-        self.find_maybe(which)
-            .await?
-            .ok_or_else(|| Refusal::not_found().into())
+        let which = which.into();
+        let named = which.ids();
+        let found = self.find_one(which, Sight::His).await?;
+        found.ok_or_else(|| not_there::<T>(named).into())
     }
     pub async fn find_maybe<T: Resource>(&self, which: impl Into<Which<T>>) -> Result<Option<T>> {
         self.find_one(which.into(), Sight::His).await
@@ -190,6 +199,24 @@ impl Reader {
             .iter()
             .map(|r| r.try_get(0))
             .collect::<Result<_, _>>()?)
+    }
+
+    pub(crate) async fn which_unseen<T: Resource>(&self, ids: Vec<Uuid>) -> Result<Vec<Uuid>> {
+        let mut params = Params::default();
+        let at = params.add(ids.clone());
+        let among = match T::AMONG {
+            Some((column, word)) => format!("{column} = {}", params.add(word)),
+            None => "true".to_owned(),
+        };
+        let visible = self.aside(&T::visible(), &mut params);
+        let sql = format!(
+            "SELECT id FROM {} WHERE id = ANY ({at}) AND {among} AND ({visible}) IS NOT TRUE",
+            T::TABLE
+        );
+        let with: Vec<_> = params.refs().collect();
+        let rows = self.rows_about(T::TABLE, &ids, &sql, &with).await?;
+        let ids = rows.iter().map(|row| row.try_get(0));
+        Ok(ids.collect::<Result<_, _>>()?)
     }
 
     /// Which of these he would have seen as they were: `{"id": "…", "status": "paid", "store_id": "…"}`. The rule is asked of rows made of

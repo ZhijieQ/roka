@@ -93,6 +93,24 @@ pub struct WhyNot {
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub values: Tells,
 }
+impl WhyNot {
+    pub fn new(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            values: Tells::new(),
+        }
+    }
+    /// With this told, for `{name}` in the words of the page.
+    pub fn telling(mut self, name: &str, value: impl Into<Json>) -> Self {
+        self.values.insert(name.to_owned(), value.into());
+        self
+    }
+}
+impl From<&str> for WhyNot {
+    fn from(code: &str) -> Self {
+        Self::new(code)
+    }
+}
 
 /// The first is why, and the others are why not by the rights of those he stands in for, each said once. The furthest is the first.
 pub(crate) fn whys(all: impl IntoIterator<Item = WhyNot>) -> Option<(WhyNot, Vec<WhyNot>)> {

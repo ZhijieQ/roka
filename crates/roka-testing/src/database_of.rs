@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, thread::JoinHandle};
 
-use roka::{App, core::System};
+use roka::{App, Tables, core::System};
 use sha2::{Digest, Sha256};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -35,7 +35,34 @@ async fn at_server() -> Client {
 
 /// A new database with all tables of the system.
 pub(crate) async fn new(app: &App, system: System) -> String {
-    copy(&pattern(app, system).await).await
+    copy(&pattern(&app.tables(), system).await).await
+}
+
+/// The same that stood before this file of a set was written, with what `filled` puts in, and was brought up to date since.
+pub(crate) async fn upgraded(
+    app: &App,
+    system: System,
+    (set, file): (&'static str, &'static str),
+    filled: &str,
+) -> String {
+    let before = app.tables().before(set, file);
+    let files = |tables: &Tables| {
+        tables
+            .sets()
+            .iter()
+            .map(|one| one.files.len())
+            .sum::<usize>()
+    };
+    assert!(
+        files(&before) < files(&app.tables()),
+        "there is no migration {set}/{file}"
+    );
+    let name = copy(&pattern(&before, system).await).await;
+    let (owner, runs) = (address(OWNS, &name), address(RUNS, &name));
+    let db = roka_database::single(&owner).await.unwrap();
+    db.batch_execute(filled).await.unwrap();
+    app.tables().migrate(&owner, &runs, system).await.unwrap();
+    name
 }
 
 /// A new database with all that is in another, which nobody is on.
@@ -64,7 +91,7 @@ pub(crate) async fn blank() -> String {
     name
 }
 
-/// That no migration after those named keeps people from a table that has grown: `released` are the last file of each module that
+/// That no migration after those named keeps people from a table that has grown, or takes away what the program before goes by: `released` are the last file of each module that
 /// is installed somewhere, `shop/00004_paid.sql`. What would is all said at once ([`roka_database::what_blocks`]).
 pub async fn migrations_block_nobody(app: &App, released: &[&str]) {
     let name = blank().await;
@@ -72,12 +99,15 @@ pub async fn migrations_block_nobody(app: &App, released: &[&str]) {
         roka_database::what_blocks(&address(OWNS, &name), &app.tables().sets(), released).await;
     gone(name);
     let found = found.unwrap_or_else(|e| panic!("the migrations do not run through: {e}"));
+    let holds = found.holds.iter().map(ToString::to_string);
+    let apart = found.apart.iter().map(ToString::to_string);
+    let found: Vec<String> = holds.chain(apart).collect();
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 /// The database all copies are made of; it is called after all that is put into it.
-async fn pattern(app: &App, system: System) -> String {
-    let hash = Sha256::digest(app.tables().fingerprint(system));
+async fn pattern(tables: &Tables, system: System) -> String {
+    let hash = Sha256::digest(tables.fingerprint(system));
     let name = format!("roka_{}", hex::encode(&hash[..8]));
     let db = at_server().await;
     // Tests of several programs run side by side: one makes it, the others wait. The lock goes with the connection.
@@ -103,7 +133,7 @@ async fn pattern(app: &App, system: System) -> String {
     )
     .await
     .unwrap();
-    app.tables().migrate(&owner, &runs, system).await.unwrap();
+    tables.migrate(&owner, &runs, system).await.unwrap();
     // Whoever migrated has only just gone.
     db.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",

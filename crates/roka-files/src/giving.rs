@@ -54,7 +54,10 @@ async fn found(db: &Reader, id: Id<File>) -> Result<(Found, Option<Held>)> {
     let sees = match (&found.kind, found.record_id) {
         (Some(kind), Some(record)) => match db.context().kinds.get(kind) {
             Some(kind) if kind.for_guests || !db.caller().guest => {
-                (kind.sees)(db.clone(), record).await?
+                if !(kind.sees)(db.clone(), record).await? {
+                    return Err(Refusal::unseen(kind.name, [record]).into());
+                }
+                true
             }
             Some(_) | None => false,
         },

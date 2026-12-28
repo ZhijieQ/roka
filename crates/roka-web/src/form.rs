@@ -147,6 +147,7 @@ impl Endpoint {
                 ..Action::new(format!("{}_form", self.action.name))
             },
             everywhere: false,
+            lists: None,
             method: Method::GET,
             path: format!("{}/form", self.path),
             options: Options {

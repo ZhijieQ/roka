@@ -1,13 +1,22 @@
 use std::time::Duration;
 
-use tokio_postgres::{AsyncMessage, Client, Config};
+use tokio_postgres::{
+    AsyncMessage, Client, Config,
+    config::{Host, SslMode},
+};
 
-use crate::{Doing, Error, Pool, Result, tls::Tls};
+use crate::{
+    Doing, Error, Pool, Result,
+    measure::{OWN, Whose},
+    tls::Tls,
+};
 
 /// Nothing holds a lock or a transaction for long: what does is ended, and tried again by whoever asked. What a query finds by an
 /// index it may keep whole: where it does not fit, each row of a page is looked at again, which took a search among three million
 /// lists from a third of a second to twenty. Compiling a query costs more than it saves in any as short as ours.
-const LIMITS: &str = "-c work_mem=32MB -c jit=off -c statement_timeout=30s -c lock_timeout=10s -c idle_in_transaction_session_timeout=60s -c TimeZone=UTC";
+const LIMITS: &str = "-c work_mem=32MB -c jit=off -c lock_timeout=10s -c idle_in_transaction_session_timeout=60s -c TimeZone=UTC";
+/// How long one statement may take.
+pub(crate) const STATEMENT: Duration = Duration::from_secs(30);
 /// For a connection to be made, and for one to come free.
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -27,8 +36,54 @@ const COPY_WAIT: Duration = Duration::from_secs(2);
 
 fn pool(url: &str, most: usize, wait: Duration) -> Result<Pool> {
     let mut config = parse(url)?;
-    config.options(LIMITS);
-    Ok(Pool::new(config, Tls::of_this_machine()?, most, wait))
+    config.options(format!(
+        "{LIMITS} -c statement_timeout={}",
+        STATEMENT.as_millis()
+    ));
+    Ok(Pool::new(config, Tls::of_this_machine()?, OWN, most, wait))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Elsewhere {
+    pub name: &'static str,
+    pub most: usize,
+    pub within: Duration,
+    pub may_write: bool,
+}
+
+#[derive(Debug)]
+pub struct OpenedElsewhere {
+    pub pool: Pool,
+    pub hosts: Vec<String>,
+    pub is_encrypted: bool,
+}
+
+pub fn open_elsewhere(url: &str, how: Elsewhere) -> Result<OpenedElsewhere> {
+    let mut config = parse(url)?;
+    if config.get_ssl_mode() == SslMode::Prefer {
+        config.ssl_mode(SslMode::Require);
+    }
+    let within = how.within.as_millis();
+    let read_only = if how.may_write { "off" } else { "on" };
+    config.options(format!(
+        "-c statement_timeout={within} -c lock_timeout={within} -c idle_in_transaction_session_timeout=60s -c TimeZone=UTC -c default_transaction_read_only={read_only}"
+    ));
+    let hosts = config.get_hosts().iter().map(|host| match host {
+        Host::Tcp(name) => name.clone(),
+        Host::Unix(_) => "localhost".to_owned(),
+    });
+    let hosts = hosts.collect();
+    let is_encrypted = config.get_ssl_mode() != SslMode::Disable;
+    let whose = Whose {
+        system: "postgresql",
+        source: Some(how.name),
+    };
+    let tls = Tls::of_this_machine()?;
+    Ok(OpenedElsewhere {
+        pool: Pool::new(config, tls, whose, how.most, how.within),
+        hosts,
+        is_encrypted,
+    })
 }
 
 /// One connection outside any pool and without the limits on time, for what is done once: the logins, the migrations.

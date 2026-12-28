@@ -4,6 +4,7 @@ use roka_schema::{Fault, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio_postgres::error::SqlState;
+use uuid::Uuid;
 
 use crate::told::{Tells, WhyNot};
 
@@ -46,6 +47,10 @@ pub struct Refusal {
     /// It is in the audit already, where it has to be.
     #[serde(skip)]
     pub noted: bool,
+    /// What was named and not found: a kind of record, and these of it. Which of them are there and out of his sight goes into the
+    /// audit once he has his answer ([`Refusal::unseen`]).
+    #[serde(skip)]
+    pub unseen: Option<Box<(&'static str, Vec<Uuid>)>>,
 }
 
 impl Refusal {
@@ -62,6 +67,14 @@ impl Refusal {
     /// Also the answer about what is there but not for the caller: it is told the same as when there is nothing.
     pub fn not_found() -> Self {
         Self::new(404, "not_found")
+    }
+    /// The same answer about records named by their ids, by who looked for them by a query of his own: that he asked for one that
+    /// is there and not for him is then in the audit, as where Roka looks for them. Of an id that nothing has there is no line.
+    pub fn unseen(kind: &'static str, ids: impl IntoIterator<Item = Uuid>) -> Self {
+        Self {
+            unseen: Some(Box::new((kind, ids.into_iter().collect()))),
+            ..Self::not_found()
+        }
     }
     /// He has to show anew that it is he: the pages ask him for it, and send the same again.
     pub fn confirmation_required() -> Self {
@@ -323,19 +336,28 @@ impl Error {
     /// The field of which no two may have the same, by the name of the index that says so.
     /// Which column is there already, where it is one alone. The database tells it by its detail, `Key (code)=(a7) already exists.`,
     /// in whatever language it speaks; it says none of a column this program may not read.
-    fn unique_field(&self) -> Option<&str> {
-        let Self::Failed(error) = self else {
-            return None;
-        };
-        let said = error.chain().find_map(|e| {
-            let ours = e.downcast_ref::<roka_database::Error>();
-            ours.and_then(roka_database::Error::db)
-                .or_else(|| e.downcast_ref::<tokio_postgres::Error>()?.as_db_error())
-        })?;
+    pub(crate) fn unique_field(&self) -> Option<&str> {
+        let said = self.said_by_database()?;
         let (before, _) = said.detail()?.split_once(")=(")?;
         let (_, field) = before.split_once('(')?;
         let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
         field.chars().all(plain).then_some(field)
+    }
+
+    /// The table it is about, where the database says so.
+    pub(crate) fn table(&self) -> Option<String> {
+        let said = self.said_by_database()?;
+        Some(format!("{}.{}", said.schema()?, said.table()?))
+    }
+    fn said_by_database(&self) -> Option<&tokio_postgres::error::DbError> {
+        let Self::Failed(error) = self else {
+            return None;
+        };
+        error.chain().find_map(|e| {
+            let ours = e.downcast_ref::<roka_database::Error>();
+            ours.and_then(roka_database::Error::db)
+                .or_else(|| e.downcast_ref::<tokio_postgres::Error>()?.as_db_error())
+        })
     }
 
     /// Two transactions stood in each other's way, and the database ended this one, or an upgrade changed a table under it: done

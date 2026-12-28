@@ -49,6 +49,9 @@ impl roka_notices::Channel for MailChannel {
     fn name(&self) -> &'static str {
         "mail"
     }
+    fn service(&self) -> Option<&'static str> {
+        Some(roka_mail::SERVICE)
+    }
     fn reaches<'a>(&'a self, db: &'a Reader, to: Id<Account>) -> BoxFuture<'a, Result<bool>> {
         Box::pin(async move { Ok(roka_accounts::address_of_account(db, to).await?.is_some()) })
     }
@@ -103,8 +106,8 @@ pub(crate) fn mailer(
     Ok(match (given, &settings.mail, settings.environment) {
         (Some(mailer), _, _) => mailer,
         (None, Some((url, from)), _) => roka_mail::Mailer::smtp(url, from)?,
-        (None, None, crate::Environment::Development) => roka_mail::Mailer::Log,
-        (None, None, crate::Environment::Production) => roka_mail::Mailer::None,
+        (None, None, crate::Environment::Development) => roka_mail::Mailer::log(),
+        (None, None, crate::Environment::Production) => roka_mail::Mailer::none(),
     })
 }
 

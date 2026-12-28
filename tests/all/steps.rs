@@ -251,7 +251,7 @@ async fn a_page_is_told_which_files_an_operation_takes_and_the_history_of_them()
         json!({"id": sent["id"], "name": sent["name"]})
     };
     let note = sent("note.pdf", b"%PDF-1.7\n%%EOF\n").await;
-    let picture = sent("tea.png", crate::shop::PIXEL).await;
+    let picture = sent("tea.png", crate::picture::PIXEL).await;
     let add = format!("{at}/papers");
     let no = ann.post(&add, json!({"file": picture["id"]})).await;
     no.refused(422, "file_type_not_allowed");

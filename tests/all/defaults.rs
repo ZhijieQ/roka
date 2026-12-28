@@ -127,7 +127,7 @@ async fn a_notice_goes_by_mail_by_default_until_he_chooses_otherwise() {
     let choices = zoe.get("/api/me/notices/choices").await.ok();
     assert_eq!(
         choices["chosen"],
-        json!([{"kind": "parcel_sent", "channel": "mail"}])
+        json!([{"kind": "parcel_sent", "channel": "mail"}, {"kind": "roka.watch", "channel": "mail"}])
     );
     // Whether a way out reaches him is said: to who has no address no letter goes.
     let mail = |reaches: bool| json!([{"name": "mail", "reaches": reaches}]);

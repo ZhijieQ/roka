@@ -27,7 +27,7 @@ use roka_words::{Text, Words};
 use serde_json::Value;
 use uuid::Uuid;
 
-pub use mine::Shown;
+pub use mine::{Shown, WayTo, ways_to};
 use out::{Gather, Out};
 pub use standing::Reminders;
 
@@ -109,6 +109,10 @@ pub trait Channel: Send + Sync {
     fn name(&self) -> &'static str;
     /// Whether anything reaches him this way: he has an address there. Where he chooses how he is told, he is shown that none does.
     fn reaches<'a>(&'a self, db: &'a Reader, to: Id<Account>) -> BoxFuture<'a, Result<bool>>;
+    /// The service outside it goes by, which may be simulated ([`roka_core::outside`]); none: it is what it is.
+    fn service(&self) -> Option<&'static str> {
+        None
+    }
     /// Has it go out once the transaction is committed. The link is whole, to be opened from anywhere.
     fn send(&self, tx: &Tx, to: Id<Account>, text: &str, link: Option<&str>) -> Result<()>;
     /// It gets words to a telephone number as such, whoever has it ([`Channel::text`]): a system that sends codes to sign in by
@@ -323,19 +327,19 @@ pub fn module() -> Module {
             Duration::from_mins(1),
             standing::REMIND,
             standing::remind,
-        ))
+        ).at_least_every(Duration::from_mins(5)))
         .routes([
             get("/api/me/notices", SIGNED_IN, mine::inbox).live(),
             get("/api/me/reminders", SIGNED_IN, standing::mine).live(),
-            post("/api/me/notices/read", SIGNED_IN, mine::read)
+            post("/api/me/notices/read", SIGNED_IN, mine::read).always("how it looks to him is his own")
                 .repeatable("what is read once is read"),
             get("/api/me/notices/choices", SIGNED_IN, mine::choices),
-            put("/api/me/notices/choices", SIGNED_IN, mine::choose)
-                .refuses(&["channel_unknown", "kind_unknown"]),
+            put("/api/me/notices/choices", SIGNED_IN, mine::choose).always("how it looks to him is his own")
+                .refuses(&["channel_unknown", "notice_unknown"]),
             get("/api/me/notices/quiet", SIGNED_IN, mine::quiet),
-            put("/api/me/notices/quiet", SIGNED_IN, mine::be_quiet)
+            put("/api/me/notices/quiet", SIGNED_IN, mine::be_quiet).always("how it looks to him is his own")
                 .refuses(&["quiet_empty", "zone_unknown"]),
-            delete("/api/me/notices/quiet", SIGNED_IN, mine::no_quiet),
+            delete("/api/me/notices/quiet", SIGNED_IN, mine::no_quiet).always("how it looks to him is his own"),
         ])
 }
 
@@ -350,4 +354,4 @@ async fn forget_told(due: Due) -> Result<()> {
 }
 
 /// The tables of this crate.
-pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "notices");
+pub const MIGRATIONS: roka_core::Set = roka_core::migrations!("migrations", "notices");

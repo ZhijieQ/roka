@@ -6,13 +6,18 @@
     reason = "a test stops where something is not as it should be"
 )]
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use futures_util::stream;
 use roka::prelude::SignedDuration;
 use roka_testing::{Body, Company, Device, Method, PASSWORD, TestApp, Value, json};
 
-use crate::shop::{by_passkey, passkey, shop};
+use tokio::sync::Semaphore;
+
+use crate::{
+    shop::{by_passkey, passkey, shop},
+    until,
+};
 
 const MINUTE: SignedDuration = SignedDuration::from_secs(61);
 
@@ -52,13 +57,16 @@ async fn a_passkey_is_asked_for_so_that_it_signs_him_in_later() {
 async fn who_is_put_out_while_he_sends_does_nothing_more() {
     let app = shop().await;
     let ann = app.sign_up("ann@example.com").await;
-    let sends = |held: Duration, path: &'static str, body: Value| {
-        let thief = app.anyone();
+    let (read, goes_on) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+    let sends = |least: Duration, path: &'static str, body: Value| {
+        let (thief, read, goes_on) = (app.anyone(), read.clone(), goes_on.clone());
         async move {
             let thief = thief.signed_in("ann@example.com", PASSWORD).await;
             let thief = thief.with_header("idempotency-key", "one");
             let whole = stream::once(async move {
-                tokio::time::sleep(held).await;
+                read.add_permits(1);
+                tokio::time::sleep(least).await;
+                goes_on.acquire().await.unwrap().forget();
                 Ok::<_, std::io::Error>(body.to_string())
             });
             let method = if path.ends_with("language") {
@@ -71,12 +79,13 @@ async fn who_is_put_out_while_he_sends_does_nothing_more() {
         }
     };
     let ends = async {
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        until::holds("two that send", async || read.available_permits() == 2).await;
         ann.delete("/api/me/sessions").await.ok();
+        goes_on.add_permits(2);
     };
     let (key, language, ()) = tokio::join!(
         sends(
-            Duration::from_millis(950),
+            Duration::ZERO,
             "/api/me/passkeys/begin",
             json!({"name": "his"})
         ),
@@ -524,8 +533,7 @@ async fn who_comes_in_while_the_account_is_recovered_is_not_in_afterwards() {
             app.post("/api/auth/passkey", answer).await
         })
     };
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!coming.is_finished(), "it did not wait");
+    until::stand_waiting(&app, 1).await;
     for table in ["passkey", "session"] {
         let sql = format!("DELETE FROM roka_accounts.{table} WHERE account_id = $1");
         changes.execute(&sql, &[&account]).await.unwrap();

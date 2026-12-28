@@ -9,7 +9,7 @@ use roka_core::{
 use roka_tasks::{Deadline, Deadlines, Queue, Task};
 use uuid::Uuid;
 
-use crate::{Glance, Route};
+use crate::{Glance, Lookout, Route};
 
 /// A part of a system, put together in one place: its routes, the roles and places it brings, its tasks. `App::module` takes it.
 #[derive(Default)]
@@ -26,7 +26,7 @@ pub struct Brought {
     pub described: Vec<(&'static str, serde_json::Value)>,
     pub permissions: Vec<Permission>,
     pub roles: Vec<Role>,
-    pub places: Vec<(Place, Option<roka_core::Tree>)>,
+    pub places: Vec<(Place, Option<&'static str>)>,
     /// SQL that gives the zone of the place an account belongs to.
     pub zone_by: Option<&'static str>,
     /// What those who are made up are called, and where they belong.
@@ -47,6 +47,8 @@ pub struct Brought {
     pub along: Vec<roka_core::Along>,
     /// The rows that belong to records of a kind.
     pub parts: Vec<roka_core::PartKind>,
+    /// Those of them that are read of many records at once.
+    pub rows: Vec<crate::Rows>,
     /// What the people who run the system may set while it runs.
     pub settings: Vec<&'static dyn roka_core::AnySetting>,
     /// Of what kinds what is old is put aside.
@@ -68,6 +70,8 @@ pub struct Brought {
     pub personal: Vec<Personal>,
     /// What it says of how it stands, for whoever looks after the system.
     pub checks: Vec<(&'static str, Check)>,
+    /// What it watches of itself, for the same people to be told.
+    pub lookouts: Vec<Lookout>,
     /// The sorts of notices it sends (`orders.shipped`): people choose by them where else they are told.
     pub notices: Vec<&'static str>,
     /// What people are reminded of for as long as it is so.
@@ -78,6 +82,15 @@ pub struct Brought {
     pub files: Vec<FileType>,
     /// What it needs of the system it is put into, which only that knows how to read.
     pub of_system: Vec<Box<dyn std::any::Any + Send + Sync>>,
+}
+
+/// Who asks at an address a standard gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Standard {
+    /// Programs, and the pages of any site.
+    ForPrograms,
+    /// A browser, sent there.
+    ForBrowsers,
 }
 
 /// A plain axum router, with who it is for.
@@ -93,6 +106,28 @@ pub struct Plain {
     pub for_guests: bool,
     /// By who one is himself, also while he sits in the seat of another ([`crate::Route::as_himself`]).
     pub as_himself: bool,
+    /// Also while the system may only be looked at ([`crate::Route::always`]).
+    pub always: bool,
+    /// Also for who has not shown the second factor that is wanted ([`Module::opened_by_browsers`]).
+    pub before_second_factor: bool,
+    /// Whoever comes shows what it is by itself, to its handlers ([`Module::standard`]).
+    pub standard: Option<Standard>,
+}
+
+impl Plain {
+    fn of(access: Access, router: Router) -> Self {
+        Self {
+            access,
+            router,
+            challenge: None,
+            scoped: false,
+            for_guests: false,
+            as_himself: false,
+            always: false,
+            before_second_factor: false,
+            standard: None,
+        }
+    }
 }
 
 /// A type of files, and how one is told to be of it: by what it is, never by its name.
@@ -238,14 +273,7 @@ impl Module {
     /// [`crate::Visit`] to know who is calling; in the OpenAPI description is what [`Module::describes`] says of it.
     #[must_use]
     pub fn axum(mut self, access: impl Into<Access>, router: Router) -> Self {
-        self.0.routers.push(Plain {
-            access: access.into(),
-            router,
-            challenge: None,
-            scoped: false,
-            for_guests: false,
-            as_himself: false,
-        });
+        self.0.routers.push(Plain::of(access.into(), router));
         self
     }
 
@@ -254,12 +282,8 @@ impl Module {
     #[must_use]
     pub fn axum_for_guests(mut self, access: impl Into<Access>, router: Router) -> Self {
         self.0.routers.push(Plain {
-            access: access.into(),
-            router,
-            challenge: None,
-            scoped: false,
             for_guests: true,
-            as_himself: false,
+            ..Plain::of(access.into(), router)
         });
         self
     }
@@ -268,12 +292,61 @@ impl Module {
     #[must_use]
     pub fn axum_as_himself(mut self, access: impl Into<Access>, router: Router) -> Self {
         self.0.routers.push(Plain {
-            access: access.into(),
-            router,
-            challenge: None,
-            scoped: false,
-            for_guests: false,
             as_himself: true,
+            ..Plain::of(access.into(), router)
+        });
+        self
+    }
+
+    /// The same, also for its writes while the system as a whole may only be looked at, for the reason given ([`crate::Route::always`]).
+    #[must_use]
+    pub fn axum_always(
+        mut self,
+        access: impl Into<Access>,
+        router: Router,
+        _why: &'static str,
+    ) -> Self {
+        self.0.routers.push(Plain {
+            always: true,
+            ..Plain::of(access.into(), router)
+        });
+        self
+    }
+
+    /// The same for what another system has a person's browser open as a whole page, to have him sign in or out: for all, by who he is
+    /// himself, and before he has shown a second factor. Its handlers see to all of that. It is only looked at (GET).
+    #[must_use]
+    pub fn opened_by_browsers(mut self, router: Router) -> Self {
+        self.0.routers.push(Plain {
+            as_himself: true,
+            always: true,
+            before_second_factor: true,
+            ..Plain::of(roka_core::PUBLIC, router)
+        });
+        self
+    }
+
+    /// The same for the addresses a standard gives to other systems (tokens for codes, what keys are signed by): each of its handlers
+    /// reads by itself what whoever comes shows, in `Authorization` or in the form. Nobody is known there by a session or a cookie, so any
+    /// site may ask.
+    #[must_use]
+    pub fn standard(mut self, router: Router) -> Self {
+        self.0.routers.push(Plain {
+            always: true,
+            standard: Some(Standard::ForPrograms),
+            ..Plain::of(roka_core::PUBLIC, router)
+        });
+        self
+    }
+
+    /// The same for a form another system has a person's browser send as a whole page: whoever comes is nobody, and no page may read the
+    /// answer.
+    #[must_use]
+    pub fn sent_by_browsers(mut self, router: Router) -> Self {
+        self.0.routers.push(Plain {
+            always: true,
+            standard: Some(Standard::ForBrowsers),
+            ..Plain::of(roka_core::PUBLIC, router)
         });
         self
     }
@@ -284,12 +357,8 @@ impl Module {
     #[must_use]
     pub fn axum_scoped(mut self, permission: Permission, router: Router) -> Self {
         self.0.routers.push(Plain {
-            access: permission.into(),
-            router,
-            challenge: None,
             scoped: true,
-            for_guests: false,
-            as_himself: false,
+            ..Plain::of(permission.into(), router)
         });
         self
     }
@@ -304,12 +373,8 @@ impl Module {
         challenge: String,
     ) -> Self {
         self.0.routers.push(Plain {
-            access: access.into(),
-            router,
             challenge: Some(challenge),
-            scoped: false,
-            for_guests: false,
-            as_himself: false,
+            ..Plain::of(access.into(), router)
         });
         self
     }
@@ -424,6 +489,14 @@ impl Module {
         self
     }
 
+    /// Something the system watches by itself, each minute, by one instance: whoever looks after it is told when it is not as it should
+    /// be, once a day at most, and once more when it is well again.
+    #[must_use]
+    pub fn looks_out(mut self, lookout: Lookout) -> Self {
+        self.0.lookouts.push(lookout);
+        self
+    }
+
     /// Says how it stands, when the system is checked (`check`).
     #[must_use]
     pub fn check<F, Fut>(mut self, name: &'static str, look: F) -> Self
@@ -478,12 +551,10 @@ impl Module {
 
     /// The same where places are within others; `parents` is SQL that gives each id and the one it is directly within
     /// (`SELECT id, parent_id FROM sites`). A role held in one is held in all within it, and a setting not set in one is as in
-    /// the nearest it is within. Whoever moves one tells [`roka_core::PLACES_CHANGED`].
+    /// the nearest it is within. Whoever moves one says so ([`roka_core::Tx::places_moved`]).
     #[must_use]
     pub fn nested_place(mut self, place: Place, parents: &'static str) -> Self {
-        self.0
-            .places
-            .push((place, Some(roka_core::Tree::new(parents))));
+        self.0.places.push((place, Some(parents)));
         self
     }
 
@@ -533,7 +604,7 @@ impl Module {
     }
 
     /// Rows of a table that is no resource's, which name records of any kind by its name and their id: how far somebody has read under one.
-    /// This statement takes them away when the records go: `$1` is the kind, `$2` the ids (`uuid[]`).
+    /// They go into the bin with their record, and come back with it.
     #[must_use]
     pub fn along(mut self, along: roka_core::Along) -> Self {
         self.0.along.push(along);
@@ -545,6 +616,17 @@ impl Module {
     pub fn part<P: roka_core::Part + serde::Serialize>(mut self) -> Self {
         self.0.parts.push(roka_core::PartKind::of::<P>());
         self
+    }
+
+    /// The same, and whoever sees the record sees all of its rows: they may be asked for with many records at once, called so
+    /// (`.part_of_each::<Line>("lines")`). Rows that an address shows to some of those only who see the record are a [`Module::part`].
+    #[must_use]
+    pub fn part_of_each<P: roka_core::Part + serde::Serialize + roka_core::Schema>(
+        mut self,
+        name: &'static str,
+    ) -> Self {
+        self.0.rows.push(crate::Rows::of::<P>(name));
+        self.part::<P>()
     }
 
     /// Lets one record of this kind be shared with somebody by itself (`POST /api/shares`).

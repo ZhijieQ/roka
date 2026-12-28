@@ -652,6 +652,19 @@ async fn a_migration_that_would_hold_up_a_large_table_is_told() {
     let found = roka_database::what_blocks(&own.logins.migrate, &sets, &["a/01.sql"])
         .await
         .unwrap();
+    let apart: Vec<_> = found
+        .apart
+        .iter()
+        .map(|one| (one.file.as_str(), one.what.as_str()))
+        .collect();
+    assert_eq!(
+        apart,
+        [
+            ("a/02.sql", "a.x.t is gone"),
+            ("a/03.sql", "a.x.n is bigint and was integer"),
+        ]
+    );
+    let found: Vec<String> = found.holds.iter().map(ToString::to_string).collect();
     let files: Vec<&str> = found
         .iter()
         .filter_map(|f| f.split_once(':'))
@@ -670,5 +683,92 @@ async fn a_migration_that_would_hold_up_a_large_table_is_told() {
         found[3].contains("nobody writes to a.y while a.x is read whole"),
         "{found:#?}"
     );
+    own.gone().await;
+    let own = Own::new().await;
+    let had = [Set {
+        name: "a",
+        files: &FILES[..9],
+    }];
+    let copy = Own::new().await;
+    for one in [&own, &copy] {
+        let done = roka_database::migrate(&one.logins.migrate, &had, &[]).await;
+        done.unwrap();
+    }
+    let from = roka_database::single(&own.logins.migrate).await.unwrap();
+    let to = roka_database::single(&copy.logins.migrate).await.unwrap();
+    to.batch_execute("TRUNCATE roka_migrations.ran")
+        .await
+        .unwrap();
+    roka_database::ran_as_in(&from, &to).await.unwrap();
+    let held = roka_database::tried(&copy.logins.migrate, &sets, None).await;
+    let held = held.unwrap();
+    copy.gone().await;
+    let held: Vec<_> = held
+        .holds
+        .iter()
+        .map(|one| (one.file.as_str(), one.table.as_str()))
+        .collect();
+    assert_eq!(held, [("a/09.sql", "a.y"), ("a/10.sql", "a.y")]);
+    own.gone().await;
+}
+
+#[tokio::test]
+async fn what_the_program_before_goes_by_is_told_when_it_goes() {
+    const FILES: &[File] = &[
+        File {
+            name: "00.sql",
+            sql: "CREATE SCHEMA a;
+                  CREATE TABLE a.x (id int PRIMARY KEY, n int NOT NULL, t text, old text, older text);
+                  CREATE TABLE a.y (id int, UNIQUE (id));
+                  CREATE FUNCTION a.f(n int) RETURNS int LANGUAGE sql AS 'SELECT n'",
+        },
+        File {
+            name: "01.sql",
+            sql: "ALTER TABLE a.x ALTER n SET DEFAULT 0",
+        },
+        File {
+            name: "02.sql",
+            sql: "-- let go a.x.older since a/01.sql
+                  ALTER TABLE a.x DROP COLUMN older, ADD COLUMN c int, ADD COLUMN d int NOT NULL DEFAULT 0;
+                  CREATE TABLE a.z (id int NOT NULL)",
+        },
+        File {
+            name: "03.sql",
+            sql: "-- let go a.x.old since a/02.sql
+-- let go a.x.n since a/01.sql
+ALTER TABLE a.x DROP COLUMN old, DROP COLUMN n, ADD COLUMN e int NOT NULL, ALTER t SET NOT NULL",
+        },
+        File {
+            name: "04.sql",
+            sql: "-- not beside the program before: a.x.c counts from one
+DROP FUNCTION a.f(int); ALTER TABLE a.y DROP CONSTRAINT y_id_key; DROP TABLE a.z",
+        },
+    ];
+    let sets = [Set {
+        name: "a",
+        files: FILES,
+    }];
+    let own = Own::new().await;
+    let told = async |released: &str| {
+        let found = roka_database::what_blocks(&own.logins.migrate, &sets, &[released]).await;
+        let found = found.unwrap().apart.into_iter();
+        let found = found.map(|one| format!("{}: {}", one.file, one.what));
+        let anew = roka_database::single(&own.logins.migrate).await.unwrap();
+        anew.batch_execute("DROP SCHEMA a CASCADE; TRUNCATE roka_migrations.ran")
+            .await
+            .unwrap();
+        found.collect::<Vec<_>>()
+    };
+    let last = [
+        "a/03.sql: a.x.e has to be filled",
+        "a/03.sql: a.x.t has to be filled",
+        "a/04.sql: a.f(n integer) is gone",
+        "a/04.sql: a.y (id) is gone",
+    ];
+    let beside = "a/04.sql: a.x.c counts from one";
+    let of_two = [&last[..], &["a/04.sql: a.z is gone", beside]].concat();
+    assert_eq!(told("a/02.sql").await, of_two);
+    let of_one = [&["a/03.sql: a.x.old is gone"], &last[..], &[beside]].concat();
+    assert_eq!(told("a/01.sql").await, of_one);
     own.gone().await;
 }

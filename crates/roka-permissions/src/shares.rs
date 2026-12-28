@@ -130,5 +130,8 @@ pub(crate) async fn unshare(tx: Tx, Query(which): Query<WhichShare>) -> Result<(
 /// The shares of records that go.
 pub const GO_ALONG: roka_core::Along = roka_core::Along {
     name: "shares",
-    sql: "DELETE FROM roka.share WHERE kind = $1 AND record_id = ANY ($2)",
+    table: "roka.share",
+    kind: "kind",
+    record: "record_id",
+    lets_go: None,
 };

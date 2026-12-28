@@ -665,20 +665,21 @@ impl Reader {
     }
     /// The columns that stay in the table of what is pressed; none where nothing was.
     async fn what_stays(&self, table: &str) -> Result<Vec<String>> {
+        // No mark: they are altered by a new edition of the program alone.
         let kept = &self.context().blocks.stay;
-        if let Some(all) = kept.get()
+        if let Some(all) = kept.get(Uuid::nil())
             && let Some(its) = all.get(table)
         {
             return Ok(its.clone());
         }
         let sql = "SELECT l.\"table\", ARRAY(SELECT a.attname::text FROM pg_attribute a WHERE a.attrelid = to_regclass(roka.cold_of(l.\"table\")) AND a.attnum > 0 AND NOT a.attisdropped) FROM roka.warm_link l WHERE l.nth = 0 AND l.cold AND l.by IS NULL AND to_regclass(roka.cold_of(l.\"table\")) IS NOT NULL";
-        let mut all = BTreeMap::new();
+        let (mut all, since) = (BTreeMap::new(), Instant::now());
         for row in self.rows_of(sql, &[]).await? {
             all.insert(row.try_get(0)?, row.try_get(1)?);
         }
         let its = all.get(table).cloned();
         if its.is_some() {
-            kept.keep_of(self, all);
+            self.keep_in(kept, Uuid::nil(), since, Arc::new(all));
         }
         Ok(its.unwrap_or_default())
     }
@@ -741,6 +742,21 @@ impl Reader {
         for block in self.blocks(&blocks).await? {
             let mut its = block.counts();
             its.retain(|id| new.contains(id));
+            self.undone().take_in(block.of_these(&its));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn undo_between(&self, kind: &str, low: Uuid, high: Uuid) -> Result<()> {
+        if !self.context().kinds.cold().any(|one| one.kind == kind) {
+            return Ok(());
+        }
+        let sql = "SELECT id FROM roka_cold.block WHERE kind = $1 AND high >= $2 AND low <= $3 ORDER BY id";
+        let rows = self.rows_of(sql, &[&kind, &low, &high]).await?;
+        let blocks: Result<Vec<i64>> = rows.iter().map(|row| Ok(row.try_get(0)?)).collect();
+        for block in self.blocks(&blocks?).await? {
+            let mut its = block.counts();
+            its.retain(|id| (low..=high).contains(id));
             self.undone().take_in(block.of_these(&its));
         }
         Ok(())

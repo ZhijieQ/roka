@@ -156,6 +156,137 @@ async fn it_waits_when_somebody_says_so_and_is_done_at_once_when_asked() {
         .refused(404, "not_found");
 }
 
+async fn one_of(admin: &Client, name: &str) -> Value {
+    let all = admin.get("/api/rounds").await.ok()["data"].clone();
+    let all = all.as_array().unwrap().clone();
+    all.into_iter().find(|one| one["name"] == name).unwrap()
+}
+
+#[tokio::test]
+async fn it_is_done_when_a_person_says_and_not_when_the_program_does() {
+    let (app, done) = start().await;
+    let admin = app.admin().await;
+    let clean = |does: &str| format!("/api/rounds/shop.clean/{does}");
+    let to = |mut when: Value| {
+        when["why"] = json!("the nights are for the backup");
+        when
+    };
+    let evening = json!({"how": "daily", "time": "20:00:00"});
+    let moved = admin.post(&clean("set-when"), to(evening.clone())).await;
+    moved.ok();
+    let one = one_of(admin, "shop.clean").await;
+    assert_eq!(one["next"], "2027-01-04T20:00:00Z", "tonight already");
+    assert_eq!(one["time"], "20:00:00");
+    assert_eq!(one["usual"], json!({"how": "daily", "time": "03:00:00"}));
+    app.later(SignedDuration::from_hours(12));
+    app.rounds().await;
+    assert_eq!(days(&done.cleaned), ["04"]);
+    app.later(SignedDuration::from_hours(12));
+    app.rounds().await;
+    assert!(
+        days(&done.cleaned).is_empty(),
+        "not at three, as the program has it"
+    );
+    let admin = app.admin().await;
+    let weekly = to(json!({"how": "weekly", "time": "06:30", "day": 5}));
+    admin.post(&clean("set-when"), weekly).await.ok();
+    let one = one_of(admin, "shop.clean").await;
+    assert_eq!(one["next"], "2027-01-08T06:30:00Z", "{one}");
+    let why = json!({"why": "as it was"});
+    admin.post(&clean("usual-when"), why).await.ok();
+    let one = one_of(admin, "shop.clean").await;
+    assert_eq!(
+        (&one["usual"], &one["time"]),
+        (&json!(null), &json!("03:00:00"))
+    );
+    assert_eq!(one["next"], "2027-01-06T03:00:00Z");
+    let said: Vec<Value> = app
+        .sql(
+            "SELECT detail FROM roka.audit WHERE action = 'rounds.set_when' ORDER BY at LIMIT 1",
+            &[],
+        )
+        .await;
+    assert_eq!(said[0]["round"], "shop.clean", "{said:?}");
+    assert_eq!(said[0]["became"], evening);
+    let ann = app.person("ann").await;
+    let refused = ann.post(&clean("set-when"), to(evening)).await;
+    refused.refused(403, "not_allowed");
+}
+
+#[tokio::test]
+async fn at_other_times_each_day_is_still_done_once() {
+    let (app, done) = start().await;
+    let set = "/api/rounds/shop.takings/set-when";
+    let at = |time: &str| json!({"how": "daily", "time": time, "why": "the till closes later"});
+    app.later(DAY);
+    app.rounds().await;
+    assert_eq!(days(&done.takings), ["05"]);
+    // It is nine on the fifth, whose takings are done: the evening is not another time for them.
+    let admin = app.admin().await;
+    admin.post(set, at("22:00")).await.ok();
+    let next = one_of(admin, "shop.takings").await["next"].clone();
+    assert_eq!(next, "2027-01-06T22:00:00Z");
+    app.later(DAY);
+    app.rounds().await;
+    assert!(days(&done.takings).is_empty());
+    // It is nine on the sixth, which was to be done tonight: one is over, so it is done now, and not passed over.
+    let admin = app.admin().await;
+    admin.post(set, at("01:00")).await.ok();
+    app.rounds().await;
+    assert_eq!(days(&done.takings), ["06"]);
+    app.later(DAY);
+    app.rounds().await;
+    assert_eq!(days(&done.takings), ["07"]);
+}
+
+#[tokio::test]
+async fn it_cannot_be_done_at_times_that_do_not_fit_it() {
+    let (app, _) = start().await;
+    let admin = app.admin().await;
+    let wrong = async |name: &str, mut when: Value| {
+        when["why"] = json!("a try");
+        let set = format!("/api/rounds/{name}/set-when");
+        let no = admin.post(&set, when).await;
+        assert_eq!(no.status, 422, "{}", no.body);
+        assert_eq!(no.body["code"], "input_invalid");
+        let at = |one: &Value| format!("{} {}", one["field"], one["code"]).replace('"', "");
+        let all = no.body["faults"].as_array().unwrap().iter().map(at);
+        all.collect::<Vec<_>>()
+    };
+    let every = |seconds: i64| json!({"how": "every", "seconds": seconds});
+    let weekly = json!({"how": "weekly", "time": "03:00", "day": 1});
+    // Each day has its takings.
+    assert_eq!(wrong("shop.takings", weekly.clone()).await, ["how invalid"]);
+    assert_eq!(wrong("shop.clean", every(600)).await, ["how invalid"]);
+    assert_eq!(wrong("roka.prune", weekly).await, ["how invalid"]);
+    assert_eq!(wrong("roka.prune", every(59)).await, ["seconds too_small"]);
+    assert_eq!(
+        wrong("roka.prune", every(86_401)).await,
+        ["seconds too_large"]
+    );
+    // Others wait for what these do.
+    assert_eq!(
+        wrong("tasks.batches", every(301)).await,
+        ["seconds too_large"]
+    );
+    let day = json!({"how": "monthly", "time": "03:00", "day": 32});
+    assert_eq!(wrong("shop.clean", day).await, ["day too_large"]);
+    let none = json!({"how": "weekly", "seconds": 5});
+    assert_eq!(
+        wrong("shop.clean", none).await,
+        ["seconds unknown", "time required", "day required"]
+    );
+    let one = one_of(admin, "roka.prune").await;
+    assert_eq!(
+        (&one["shortest"], &one["longest"]),
+        (&json!(60), &json!(86_400))
+    );
+    let set = "/api/rounds/roka.prune/set-when";
+    let twice = json!({"how": "every", "seconds": 1800, "why": "a try"});
+    admin.post(set, twice).await.ok();
+    assert_eq!(one_of(admin, "roka.prune").await["seconds"], 1800);
+}
+
 /// Whoever is signed in stays so while a test turns the clock by days, unless it says that nobody was there.
 #[tokio::test]
 async fn who_is_signed_in_stays_so_while_the_clock_is_turned() {

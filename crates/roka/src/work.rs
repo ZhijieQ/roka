@@ -15,18 +15,25 @@ use crate::MANAGE_TASKS;
 pub(crate) fn module() -> Module {
     Module::new("tasks")
         .routes([
-            get("/api/batches", SIGNED_IN, mine),
-            get("/api/batches/{id}", SIGNED_IN, one),
-            post("/api/batches/{id}/cancel", SIGNED_IN, stop).named("cancel_batch"),
+            get("/api/batches", SIGNED_IN, mine).live(),
+            get("/api/batches/{id}", SIGNED_IN, one).live(),
+            post("/api/batches/{id}/cancel", SIGNED_IN, stop)
+                .always("what was begun is brought to its end")
+                .named("cancel_batch"),
             get("/api/tasks/kinds", MANAGE_TASKS, kinds),
-            post("/api/tasks/kinds/{name}/pause", MANAGE_TASKS, pause).named("pause"),
-            post("/api/tasks/kinds/{name}/resume", MANAGE_TASKS, resume).named("resume"),
+            post("/api/tasks/kinds/{name}/pause", MANAGE_TASKS, pause)
+                .always("what was begun is brought to its end")
+                .named("pause"),
+            post("/api/tasks/kinds/{name}/resume", MANAGE_TASKS, resume)
+                .always("what was begun is brought to its end")
+                .named("resume"),
         ])
-        .round(Round::every(
-            Duration::from_mins(1),
-            "tasks.batches",
-            async |due| tidy(due.context()).await,
-        ))
+        .round(
+            Round::every(Duration::from_mins(1), "tasks.batches", async |due| {
+                tidy(due.context()).await
+            })
+            .at_least_every(Duration::from_mins(5)),
+        )
 }
 
 /// How far work is that was put in as one.

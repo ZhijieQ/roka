@@ -2,6 +2,7 @@
 
 mod apart;
 mod belongs;
+mod bin;
 mod due;
 mod grants;
 mod guard;
@@ -54,6 +55,8 @@ use crate::{
 /// What a statement is given, in the order of its `$1`, `$2`.
 pub(crate) type Asking<'a> = &'a [&'a (dyn ToSql + Sync)];
 
+pub(crate) use bin::{Asks as DeletedAsks, Judged, judged};
+pub use bin::{BIN_CHANGED, Deleted, MANAGE_BIN, TAKE_BACK};
 pub use steps::{Did, MADE, SAME};
 pub use together::Together;
 pub use unchecked::Unchecked;
@@ -127,6 +130,8 @@ pub(crate) struct Inner {
     due: Mutex<Due>,
     /// What lies in blocks and was undone for it.
     undone: Mutex<crate::cold::Undone>,
+    /// The marks it goes by for what is kept in memory: those of the request it is for, else those it read itself.
+    marks: Mutex<Option<crate::Marks>>,
 }
 
 /// What goes with the commit.
@@ -166,14 +171,30 @@ pub(crate) struct Changes {
     together: BTreeMap<&'static str, Box<dyn Gathered>>,
     /// What is known of the conditions over what is changed here ([`crate::Whenever`]).
     watching: Watching,
+    /// Where the database ends and forgets it, all of it is done again ([`Tx::may_be_done_again`]).
+    again: bool,
     /// The work is done, and what follows from it goes on by itself.
     goes_on: bool,
     /// What was locked and has not been done with yet, while the system is made.
     open: Open,
+    /// The records that went into the bin, by themselves or with another.
+    binned: std::collections::HashSet<(&'static str, Uuid)>,
+    /// Those of them that were deleted by themselves.
+    in_bin: Vec<(&'static str, Uuid)>,
+    /// What is deleted goes for good.
+    for_good: bool,
 }
 
-/// The name of an operation, and the types of the files it takes.
-type Locked = (&'static str, Option<&'static [&'static str]>);
+/// For which operation a record was locked.
+#[derive(Clone, Default)]
+pub(crate) struct Locked {
+    /// Empty: a rule alone.
+    name: &'static str,
+    files: Option<&'static [&'static str]>,
+    /// Of a rule alone: the permissions it asks for, and whether it lets one's own.
+    asks: Vec<&'static str>,
+    own: bool,
+}
 
 impl Changes {
     /// Something was changed, or is with the commit.
@@ -236,6 +257,30 @@ async fn on_copy(
     }
 }
 
+/// How far the copy for reports is behind; none where it soon has all that was committed when it was asked, or where there is none.
+#[doc(hidden)]
+pub async fn copy_is_behind(
+    cx: &Context,
+    soon: std::time::Duration,
+) -> Result<Option<jiff::SignedDuration>> {
+    let Some((copy, _)) = &cx.reports else {
+        return Ok(None);
+    };
+    if on_copy(cx, copy, soon).await?.is_some() {
+        return Ok(None);
+    }
+    let sql =
+        "SELECT coalesce(extract(epoch FROM now() - pg_last_xact_replay_timestamp()), 0)::float8";
+    let rows = roka_database::rows(&copy.get().await?, sql, &[]).await?;
+    let behind: f64 = rows
+        .first()
+        .ok_or_else(|| anyhow!("no answer"))?
+        .try_get(0)?;
+    Ok(Some(jiff::SignedDuration::from_secs_f64(
+        behind.max(soon.as_secs_f64()),
+    )))
+}
+
 /// What a rule says for somebody, in SQL ([`Reader::says`]). Nothing but a rule gives one, so that no statement of one's own passes for
 /// what one says ([`Reader::all_ruled`]).
 #[doc(hidden)]
@@ -262,6 +307,7 @@ impl Reader {
     /// Begins to look for somebody. It ends when it is dropped.
     pub async fn begin(cx: &Context, caller: Caller, action: Action) -> Result<Self> {
         let db = roka_database::Tx::begin(&cx.write, roka_database::Mode::Look).await?;
+        let db = action.within(db)?;
         let from = Some(Instant::now());
         Ok(Self::new(cx, caller, action, db, from, None, false))
     }
@@ -274,6 +320,7 @@ impl Reader {
         if let Some((copy, most)) = &cx.reports {
             match on_copy(cx, copy, *most).await {
                 Ok(Some(db)) => {
+                    let db = action.within(db)?;
                     return Ok(Self::new(cx, caller, action, db, None, None, false));
                 }
                 Ok(None) => tracing::warn!(
@@ -299,6 +346,8 @@ impl Reader {
         once: Option<Once>,
         writes: bool,
     ) -> Self {
+        // As they are now, not as somebody has them read later in the same request: it may see the database as it was before that.
+        let marks = caller.seen.as_ref().and_then(crate::Seen::marks);
         Self(Arc::new(Inner {
             after: writes.then(Mutex::default),
             cx: cx.clone(),
@@ -320,6 +369,7 @@ impl Reader {
             looks: Mutex::default(),
             due: Mutex::default(),
             undone: Mutex::default(),
+            marks: Mutex::new(marks),
         }))
     }
 
@@ -358,9 +408,11 @@ impl Reader {
         let changed = locked(&self.0.changed);
         !changed.is_empty() && changed.contains(&topic())
     }
-    /// The same in a transaction too: what is read there may be kept only [`Reader::once_true`].
-    pub(crate) fn began(&self) -> Option<Instant> {
-        self.0.from
+    pub(crate) fn own_marks(&self) -> Option<crate::Marks> {
+        *locked(&self.0.marks)
+    }
+    pub(crate) fn keep_marks(&self, marks: crate::Marks) {
+        *locked(&self.0.marks) = Some(marks);
     }
     /// Does something with what was read once it is sure to be so: at once by who only looks, with the commit in a transaction,
     /// and not at all if that is undone.
@@ -383,6 +435,7 @@ impl Reader {
             return Err(anyhow!("a transaction sees what others commit anyway").into());
         }
         self.0.db.look_anew();
+        *locked(&self.0.marks) = None;
         Ok(())
     }
 
@@ -721,6 +774,21 @@ impl Reader {
         self.0.caller.reach(permission)
     }
 
+    pub fn needs(&self) -> Option<Permission> {
+        match self.0.action.access {
+            Access::Needs(permission) => Some(permission),
+            Access::Public | Access::SignedIn => None,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn narrowed_by(&self, permission: Permission) -> Arc<Reach> {
+        if self.0.action.access == Access::Needs(permission) {
+            self.0.weighed.say();
+        }
+        self.reach(permission)
+    }
+
     /// Refuses where the permission does not go as far as this for himself nor for anybody he stands in for: by whose it does, it is
     /// done.
     fn weigh(&self, permission: Permission, goes: impl Fn(&Held) -> bool) -> Result<()> {
@@ -811,6 +879,13 @@ impl Reader {
             live.not_all.store(true, Ordering::Relaxed);
         }
     }
+    /// By the clock alone it is another then: an answer that is sent live is asked for again at that moment, though nothing is said.
+    pub fn holds_until(&self, at: Timestamp) {
+        if let Some(live) = &self.0.action.live {
+            let mut until = locked(&live.until);
+            *until = Some(until.map_or(at, |before| before.min(at)));
+        }
+    }
     /// Whether the answer is sent live, and again whenever it has become another.
     #[doc(hidden)]
     pub fn is_live(&self) -> bool {
@@ -875,7 +950,7 @@ impl Tx {
             true => roka_database::Mode::Seated,
             false => roka_database::Mode::Write,
         };
-        let db = roka_database::Tx::begin(&cx.write, mode).await?;
+        let db = action.within(roka_database::Tx::begin(&cx.write, mode).await?)?;
         Ok(Self {
             reader: Reader::new(cx, caller, action, db, Some(Instant::now()), once, true),
             changes: Arc::default(),
@@ -941,11 +1016,9 @@ impl Tx {
         locked(&self.reader.0.changed).insert(topic);
     }
 
-    /// Places were put within others, or moved out: every instance reads them anew, this one at once.
+    /// Places were put within others, or moved out: it counts from the next request on, in every instance.
     pub fn places_moved(&self) {
         self.changed(Topic::new(crate::PLACES_CHANGED));
-        let places = self.context().places.clone();
-        self.after_commit(move || places.changed());
     }
 
     /// Says in the audit what this was done to, where that is no [`Resource`].
@@ -1047,6 +1120,13 @@ impl Tx {
         self.after_commit(move || cx.wake());
     }
 
+    /// The same for a task, due from this moment on.
+    #[doc(hidden)]
+    pub fn wakes_from(&self, at: Timestamp) {
+        let cx = self.context().clone();
+        self.after_commit(move || cx.wake_from(at));
+    }
+
     /// The same for something that takes a moment and that whoever did this must find done: he hears that it is committed only
     /// then.
     #[doc(hidden)]
@@ -1118,15 +1198,17 @@ impl Tx {
     /// locked by a rule alone: whatever the system takes. An operation that does not say so takes none.
     #[doc(hidden)]
     pub fn files_taken<T: Resource>(&self, id: Uuid) -> Result<Option<&'static [&'static str]>> {
-        let locked = self.changes().takes.get(&(T::TABLE, id)).copied();
+        let locked = self.changes().takes.get(&(T::TABLE, id)).cloned();
         match locked {
-            None => Ok(None),
-            Some((_, Some(types))) => Ok(Some(types)),
-            Some((name, None)) => Err(anyhow!(
+            Some(Locked {
+                files: Some(types), ..
+            }) => Ok(Some(types)),
+            Some(Locked { name, .. }) if !name.is_empty() => Err(anyhow!(
                 "files are put to a {} by its operation {name}, which does not say that it takes any, so no page is told which: Operation::takes_files",
                 T::NAME
             )
             .into()),
+            _ => Ok(None),
         }
     }
 
@@ -1172,6 +1254,12 @@ impl Tx {
     pub(crate) fn if_matched(&self) -> bool {
         !self.changes().matched.is_empty()
     }
+    /// What asked for it does all of it again where the database ends and forgets it. So the commit waits for no disk, where nobody hears
+    /// of it either: nothing is put in to be done, no page is told, and nothing is done after it.
+    #[doc(hidden)]
+    pub fn may_be_done_again(&self) {
+        self.changes().again = true;
+    }
     /// All it changes and leaves to the commit, and whether that is anything at all.
     pub(crate) fn take_changes(
         &self,
@@ -1190,6 +1278,7 @@ impl Tx {
             self.changes().last.append(last);
         }
         let mut all = std::mem::take(&mut *self.changes());
+        let mut alone = all.again && all.together.is_empty() && all.last.is_followed_by_nothing();
         let any = changed || !all.notes.is_empty();
         // What others may wait for comes in the same order whoever sends it, so that no two wait for each other: the numbers by
         // their numbering, then each sort of what goes together, which orders its own.
@@ -1208,6 +1297,7 @@ impl Tx {
             .iter()
             .flat_map(|after| std::mem::take(&mut *locked(after)))
         {
+            alone = false;
             all.last.after(does);
         }
         let mut topics = std::mem::take(&mut *locked(&self.reader.0.changed));
@@ -1216,6 +1306,14 @@ impl Tx {
             for ((_, id), done) in all.steps {
                 topics.extend([Topic::new(done.kind), Topic::of(done.kind, id)]);
             }
+        }
+        if crate::Marks::become_others(&topics, &mut all.last)
+            && let Some(seen) = self.caller().seen.clone()
+        {
+            all.last.after(move || seen.are_over());
+        }
+        if alone && topics.is_empty() {
+            all.last.say("SET LOCAL synchronous_commit = off");
         }
         (all.last, all.touched.into_vec(), topics, all.notes, any)
     }

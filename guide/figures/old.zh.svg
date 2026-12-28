@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 470" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="468.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">旧数据挪到一边，照样找得到</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">系统不会自己删数据。每一步都是你打开了才有。</text>
+<rect x="48" y="136" width="240" height="204" rx="14" fill="var(--card)" stroke="var(--ok)" stroke-width="1.5"/>
+<rect x="68" y="158" width="200" height="11" rx="4" fill="var(--ok)" fill-opacity="1"/>
+<rect x="68" y="175" width="200" height="11" rx="4" fill="var(--ok)" fill-opacity="0.88"/>
+<rect x="68" y="192" width="200" height="11" rx="4" fill="var(--ok)" fill-opacity="0.76"/>
+<rect x="68" y="209" width="200" height="11" rx="4" fill="var(--ok)" fill-opacity="0.64"/>
+<rect x="68" y="226" width="200" height="11" rx="4" fill="var(--ok)" fill-opacity="0.52"/>
+<text x="168" y="272" font-size="19" font-weight="700" fill="var(--ok)" text-anchor="middle" xml:space="preserve">天天在用</text>
+<text x="168" y="297" font-size="16" font-weight="450" fill="var(--soft)" text-anchor="middle" xml:space="preserve">表一直不大，</text>
+<text x="168" y="319" font-size="16" font-weight="450" fill="var(--soft)" text-anchor="middle" xml:space="preserve">索引也小</text>
+<polyline points="290,238 326,238" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M334.0 238.0L322.0 244.0L322.0 232.0z" fill="var(--soft)"/>
+<rect x="336" y="136" width="240" height="204" rx="14" fill="var(--card)" stroke="var(--warm)" stroke-width="1.5"/>
+<rect x="356" y="158" width="200" height="11" rx="4" fill="var(--warm-bg)" stroke="var(--warm)"/>
+<rect x="356" y="175" width="200" height="11" rx="4" fill="var(--warm-bg)" stroke="var(--warm)"/>
+<rect x="356" y="192" width="200" height="11" rx="4" fill="var(--warm-bg)" stroke="var(--warm)"/>
+<rect x="356" y="209" width="200" height="11" rx="4" fill="var(--warm-bg)" stroke="var(--warm)"/>
+<rect x="356" y="226" width="200" height="11" rx="4" fill="var(--warm-bg)" stroke="var(--warm)"/>
+<text x="456" y="272" font-size="19" font-weight="700" fill="var(--warm)" text-anchor="middle" xml:space="preserve">挪到旁边</text>
+<text x="456" y="297" font-size="16" font-weight="450" fill="var(--soft)" text-anchor="middle" xml:space="preserve">旁边另一张表，</text>
+<text x="456" y="319" font-size="16" font-weight="450" fill="var(--soft)" text-anchor="middle" xml:space="preserve">还在同一个库</text>
+<polyline points="578,238 614,238" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M622.0 238.0L610.0 244.0L610.0 232.0z" fill="var(--soft)"/>
+<rect x="624" y="136" width="240" height="204" rx="14" fill="var(--card)" stroke="var(--accent)" stroke-width="1.5"/>
+<rect x="658" y="172" width="50" height="50" rx="9" fill="var(--accent-bg)" stroke="var(--accent)" stroke-width="1.5"/>
+<path d="M667 184h32" stroke="var(--accent)" stroke-width="2.5"/>
+<path d="M667 193h32" stroke="var(--accent)" stroke-width="2.5"/>
+<path d="M667 202h32" stroke="var(--accent)" stroke-width="2.5"/>
+<path d="M667 211h32" stroke="var(--accent)" stroke-width="2.5"/>
+<rect x="720" y="172" width="50" height="50" rx="9" fill="var(--accent-bg)" stroke="var(--accent)" stroke-width="1.5"/>
+<path d="M729 184h32" stroke="var(--accent)" stroke-width="2.5"/>
+<path d="M729 193h32" stroke="var(--accent)" stroke-width="2.5"/>
+<path d="M729 202h32" stroke="var(--accent)" stroke-width="2.5"/>
+<path d="M729 211h32" stroke="var(--accent)" stroke-width="2.5"/>
+<rect x="782" y="172" width="50" height="50" rx="9" fill="var(--accent-bg)" stroke="var(--accent)" stroke-width="1.5"/>
+<path d="M791 184h32" stroke="var(--accent)" stroke-width="2.5"/>
+<path d="M791 193h32" stroke="var(--accent)" stroke-width="2.5"/>
+<path d="M791 202h32" stroke="var(--accent)" stroke-width="2.5"/>
+<path d="M791 211h32" stroke="var(--accent)" stroke-width="2.5"/>
+<text x="744" y="272" font-size="19" font-weight="700" fill="var(--accent)" text-anchor="middle" xml:space="preserve">压起来</text>
+<text x="744" y="297" font-size="16" font-weight="450" fill="var(--soft)" text-anchor="middle" xml:space="preserve">几百条压成一块，</text>
+<text x="744" y="319" font-size="16" font-weight="450" fill="var(--soft)" text-anchor="middle" xml:space="preserve">还在同一个库</text>
+<polyline points="866,238 902,238" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M910.0 238.0L898.0 244.0L898.0 232.0z" fill="var(--soft)"/>
+<rect x="912" y="136" width="240" height="204" rx="14" fill="var(--card)" stroke="var(--sky)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<path d="M978 166h108l-14 66h-80z" fill="var(--sky-bg)" stroke="var(--sky)" stroke-width="2" stroke-linejoin="round"/><ellipse cx="1032" cy="166" rx="54" ry="10" fill="var(--sky-bg)" stroke="var(--sky)" stroke-width="2"/>
+<text x="1032" y="272" font-size="19" font-weight="700" fill="var(--sky)" text-anchor="middle" xml:space="preserve">搬到便宜的地方</text>
+<text x="1032" y="297" font-size="16" font-weight="450" fill="var(--soft)" text-anchor="middle" xml:space="preserve">桶或另一块盘，</text>
+<text x="1032" y="319" font-size="16" font-weight="450" fill="var(--soft)" text-anchor="middle" xml:space="preserve">备份里有了才搬</text>
+<polyline points="1032,342 1032,374 168,374 168,352" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M168.0 344.0L174.0 356.0L162.0 356.0z" fill="var(--ok)"/>
+<text x="600" y="398" font-size="17" font-weight="650" fill="var(--ok)" text-anchor="middle" xml:space="preserve">要改时再拿回来：一条，或全部</text>
+<path transform="translate(48 424) scale(1)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="443" font-size="17" font-weight="600" fill="var(--ink)" xml:space="preserve">照样打开，按日期照样列出</text>
+<path transform="translate(424 424) scale(1)" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="458" y="443" font-size="17" font-weight="600" fill="var(--ink)" xml:space="preserve">还是只有有权的人看得到</text>
+<path transform="translate(800 424) scale(1)" d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="834" y="443" font-size="17" font-weight="600" fill="var(--ink)" xml:space="preserve">逐项比对过，才从原处拿走</text></svg>

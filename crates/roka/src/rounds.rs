@@ -2,7 +2,7 @@
 //! that, one instance does it at a time, and whoever looks sees since when it has not gone well.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     panic::AssertUnwindSafe,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
@@ -11,10 +11,15 @@ use std::{
 use futures_util::FutureExt;
 use jiff::{SignedDuration, Timestamp};
 use opentelemetry::{KeyValue, global, metrics::Histogram};
-use roka_core::{Action, Caller, Context, Error, Reader, Result, Round, When};
+use roka_core::{
+    Action, Caller, Context, Error, Reader, Result, Round, When, Within, outside::as_of,
+};
 use roka_tasks::Late;
+use serde_json::Value;
 use tokio::{sync::watch, task::JoinSet};
 use tokio_postgres::types::ToSql;
+
+use crate::clock::Timing;
 
 /// So many of the system's at once in an instance, and so many of Roka's own beside them: what a system has done at night does not keep
 /// back what sends webhooks and reminds. What takes long is put in as a task.
@@ -45,6 +50,8 @@ pub(crate) struct Rounds {
     pub all: Vec<Round>,
     /// So many of them, the first, are Roka's own.
     own: usize,
+    /// Of which module each of the others is, by its name.
+    whose: BTreeMap<&'static str, &'static str>,
 }
 
 /// One this instance does now.
@@ -56,22 +63,40 @@ struct Taken {
     until: Timestamp,
     tries: i64,
     silent: i64,
+    turn: i64,
 }
 
 impl Rounds {
     /// Each is known by its name, by which it is written down when it is due: two of one name would be one.
-    /// `theirs` names those that the system brings itself.
-    pub fn new(all: Vec<Round>, theirs: &BTreeSet<&'static str>) -> anyhow::Result<Self> {
+    /// `whose` names those that the system brings itself, with their modules.
+    pub fn new(
+        all: Vec<Round>,
+        whose: BTreeMap<&'static str, &'static str>,
+    ) -> anyhow::Result<Self> {
         let mut names = BTreeSet::new();
         let twice = all.iter().find(|job| !names.insert(job.name));
         if let Some(twice) = twice {
             anyhow::bail!("the round {} is there twice", twice.name);
         }
-        let (mut all, of_system): (Vec<_>, Vec<_>) =
-            all.into_iter().partition(|job| !theirs.contains(job.name));
+        let (mut all, of_system): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|job| !whose.contains_key(job.name));
         let own = all.len();
         all.extend(of_system);
-        Ok(Self { all, own })
+        Ok(Self { all, own, whose })
+    }
+
+    /// Whether it rests: the system may only be looked at, or its module is closed. Those of Roka never do.
+    pub fn rests(&self, round: &Round, within: &Within) -> bool {
+        let module = self.whose.get(round.name);
+        module.is_some_and(|module| within.lets(module, round.always).is_err())
+    }
+
+    /// Those of these that do not rest now.
+    async fn awake(&self, rounds: &[Round], cx: &Context) -> Result<Vec<Round>> {
+        let within = cx.within().await?;
+        let awake = rounds.iter().filter(|round| !self.rests(round, &within));
+        Ok(awake.cloned().collect())
     }
 
     /// Writes down those that are new: due by their calendar, or at once.
@@ -116,8 +141,8 @@ impl Rounds {
         }
         let (of_roka, of_system) = self.all.split_at(self.own);
         tokio::join!(
-            keep_doing(of_roka, OF_ROKA, &cx, stop.clone()),
-            keep_doing(of_system, AT_ONCE, &cx, stop)
+            self.keep_doing(of_roka, OF_ROKA, &cx, stop.clone()),
+            self.keep_doing(of_system, AT_ONCE, &cx, stop)
         );
     }
 
@@ -126,7 +151,9 @@ impl Rounds {
         self.known(cx).await?;
         loop {
             // What was missed is made up for one after the other.
-            let taken = take(&self.all, cx, self.all.len()).await?.0;
+            let taken = take(&self.awake(&self.all, cx).await?, cx, self.all.len())
+                .await?
+                .0;
             if taken.is_empty() {
                 return Ok(());
             }
@@ -138,77 +165,93 @@ impl Rounds {
 
     /// What nobody takes up, and what has not gone well for longer than a moment.
     pub async fn late(&self, cx: &Context) -> Result<Vec<Late>> {
-        let names = names_of(&self.all);
-        let sql = "SELECT count(*) FILTER (WHERE late), coalesce(extract(epoch FROM $2 - min(at) FILTER (WHERE late)), 0)::float8, array_agg(name ORDER BY name) FILTER (WHERE bad), array_agg(extract(epoch FROM $2 - since)::float8 ORDER BY name) FILTER (WHERE bad), array_agg(failed ORDER BY name) FILTER (WHERE bad)
-FROM roka.round, LATERAL (SELECT failed IS NOT NULL AND since < $3 AS bad, at < $3 AND (until IS NULL OR until < $3) AS late) l WHERE name = ANY ($1) AND paused_at IS NULL";
-        let db = cx.write.get().await?;
-        let row = db
-            .query_one(sql, &[&names, &cx.now(), &(cx.now() - LONG)])
-            .await?;
-        let mut all = Vec::new();
+        let awake = self.awake(&self.all, cx).await?;
+        let sql = "SELECT count(*), coalesce(extract(epoch FROM $2 - min(at)), 0)::float8 FROM roka.round WHERE name = ANY ($1) AND paused_at IS NULL AND at < $3 AND (until IS NULL OR until < $3)";
+        let with: [&(dyn ToSql + Sync); 3] = [&names_of(&awake), &cx.now(), &(cx.now() - LONG)];
+        let row = cx.write.get().await?.query_one(sql, &with).await?;
         let due: i64 = row.try_get(0)?;
+        let mut all = self.failing(cx).await?;
         if due > 0 {
-            all.push(Late {
-                what: "rounds".to_owned(),
-                due,
-                oldest: row.try_get(1)?,
-                why: "no instance does what is done at its time: none has `rounds` in APP_DOES"
-                    .into(),
-            });
+            all.insert(
+                0,
+                Late {
+                    what: "rounds".to_owned(),
+                    due,
+                    oldest: row.try_get(1)?,
+                    why: "no instance does what is done at its time: none has `rounds` in APP_DOES"
+                        .into(),
+                },
+            );
         }
-        let bad: Option<Vec<String>> = row.try_get(2)?;
-        let since: Option<Vec<f64>> = row.try_get(3)?;
-        let why: Option<Vec<String>> = row.try_get(4)?;
-        let bad = bad.into_iter().flatten().zip(since.into_iter().flatten());
-        for ((name, oldest), why) in bad.zip(why.into_iter().flatten()) {
-            all.push(Late {
-                what: format!("the round {name}"),
-                due: 1,
-                oldest,
-                why: format!("it goes wrong each time: {why}").into(),
-            });
+        for one in &mut all[usize::from(due > 0)..] {
+            one.what = format!("the round {}", one.what);
         }
         Ok(all)
+    }
+
+    /// Those that have gone wrong each time for longer than a moment, by their names.
+    pub async fn failing(&self, cx: &Context) -> Result<Vec<Late>> {
+        let awake = self.awake(&self.all, cx).await?;
+        let sql = "SELECT name, extract(epoch FROM $2 - since)::float8, failed FROM roka.round WHERE name = ANY ($1) AND paused_at IS NULL AND failed IS NOT NULL AND since < $3 ORDER BY name";
+        let with: [&(dyn ToSql + Sync); 3] = [&names_of(&awake), &cx.now(), &(cx.now() - LONG)];
+        let rows = cx.write.get().await?.query(sql, &with).await?;
+        let each = rows.iter().map(|row| {
+            let why: String = row.try_get(2)?;
+            Ok(Late {
+                what: row.try_get(0)?,
+                due: 1,
+                oldest: row.try_get(1)?,
+                why: format!("it goes wrong each time: {why}").into(),
+            })
+        });
+        each.collect()
+    }
+
+    /// Does each of these when it is due, `most` at once.
+    async fn keep_doing(
+        &self,
+        rounds: &[Round],
+        most: usize,
+        cx: &Context,
+        mut stop: watch::Receiver<bool>,
+    ) {
+        if rounds.is_empty() {
+            return;
+        }
+        let (mut under_way, mut woken) = (JoinSet::new(), cx.woken.subscribe());
+        while !*stop.borrow_and_update() {
+            woken.borrow_and_update(); // whoever has one done now wakes it again
+            let free = most - under_way.len();
+            let mut wait = LOOKED;
+            if free > 0 {
+                let taken = async { take(&self.awake(rounds, cx).await?, cx, free).await };
+                match taken.await {
+                    Ok((taken, next)) => {
+                        if let Some(next) = next {
+                            wait = Duration::try_from(next - cx.now()).unwrap_or_default();
+                            wait = wait.clamp(Duration::from_millis(100), LOOKED);
+                        }
+                        for one in taken {
+                            let cx = cx.clone();
+                            under_way.spawn(async move { one.go(&cx).await });
+                        }
+                    }
+                    Err(error) => tracing::error!(%error, "rounds"),
+                }
+            }
+            tokio::select! {
+                _ = stop.changed() => {}
+                _ = woken.changed(), if under_way.len() < most => {}
+                Some(_) = under_way.join_next() => {}
+                () = tokio::time::sleep(wait), if under_way.len() < most => {}
+            }
+        }
+        while under_way.join_next().await.is_some() {}
     }
 }
 
 fn names_of(rounds: &[Round]) -> Vec<&str> {
     rounds.iter().map(|job| job.name).collect()
-}
-
-/// Does each of these when it is due, `most` at once.
-async fn keep_doing(rounds: &[Round], most: usize, cx: &Context, mut stop: watch::Receiver<bool>) {
-    if rounds.is_empty() {
-        return;
-    }
-    let (mut under_way, mut woken) = (JoinSet::new(), cx.woken.subscribe());
-    while !*stop.borrow_and_update() {
-        woken.borrow_and_update(); // whoever has one done now wakes it again
-        let free = most - under_way.len();
-        let mut wait = LOOKED;
-        if free > 0 {
-            match take(rounds, cx, free).await {
-                Ok((taken, next)) => {
-                    if let Some(next) = next {
-                        wait = Duration::try_from(next - cx.now()).unwrap_or_default();
-                        wait = wait.clamp(Duration::from_millis(100), LOOKED);
-                    }
-                    for one in taken {
-                        let cx = cx.clone();
-                        under_way.spawn(async move { one.go(&cx).await });
-                    }
-                }
-                Err(error) => tracing::error!(%error, "rounds"),
-            }
-        }
-        tokio::select! {
-            _ = stop.changed() => {}
-            _ = woken.changed(), if under_way.len() < most => {}
-            Some(_) = under_way.join_next() => {}
-            () = tokio::time::sleep(wait), if under_way.len() < most => {}
-        }
-    }
-    while under_way.join_next().await.is_some() {}
 }
 
 /// Takes so many of what is due, and gives when the next is.
@@ -221,19 +264,21 @@ async fn take(
     let (now, most) = (cx.now(), i64::try_from(most).unwrap_or(i64::MAX));
     let until = now + LEASE;
     let db = cx.write.get().await?;
-    let rows = roka_database::rows(&db, "WITH due AS MATERIALIZED (SELECT name, due FROM roka.round WHERE name = ANY ($1) AND at <= $2 AND paused_at IS NULL AND (until IS NULL OR until <= $2) ORDER BY at, name LIMIT $4 FOR UPDATE SKIP LOCKED) UPDATE roka.round r SET until = $3, tries = tries + 1, silent = silent + 1 FROM due WHERE r.name = due.name RETURNING r.name, due.due, r.tries, r.silent", &[&names, &now, &until, &most]).await?;
+    let rows = roka_database::rows(&db, "WITH due AS MATERIALIZED (SELECT name, due FROM roka.round WHERE name = ANY ($1) AND at <= $2 AND paused_at IS NULL AND (until IS NULL OR until <= $2) ORDER BY at, name LIMIT $4 FOR UPDATE SKIP LOCKED) UPDATE roka.round r SET until = $3, tries = tries + 1, silent = silent + 1, turn = coalesce(turn, roka.outside_turn()) FROM due WHERE r.name = due.name RETURNING r.name, due.due, r.tries, r.silent, r.chosen, r.turn", &[&names, &now, &until, &most]).await?;
     let mut taken = Vec::with_capacity(rows.len());
     for row in &rows {
         let name: &str = row.try_get(0)?;
         let Some(round) = rounds.iter().find(|job| job.name == name) else {
             continue; // it was asked for by name
         };
+        let chosen: Option<Value> = row.try_get(4)?;
         taken.push(Taken {
-            round: round.clone(),
+            round: round.as_chosen(chosen.and_then(Timing::kept)),
             due: row.try_get(1)?,
             until,
             tries: row.try_get(2)?,
             silent: row.try_get(3)?,
+            turn: row.try_get(5)?,
         });
     }
     let next = "SELECT min(greatest(at, until)) FROM roka.round WHERE name = ANY ($1) AND paused_at IS NULL";
@@ -274,7 +319,7 @@ impl Taken {
         let done = if self.silent > SILENT {
             Err(anyhow::anyhow!("the program ended {SILENT} times on end while it did it").into())
         } else {
-            let doing = AssertUnwindSafe(self.does(cx)).catch_unwind();
+            let doing = AssertUnwindSafe(as_of(self.turn, self.does(cx))).catch_unwind();
             let doing = said_after(self.round.name, doing);
             match tokio::time::timeout(WITHIN, doing).await {
                 Ok(Ok(done)) => done,
@@ -342,7 +387,7 @@ impl Taken {
             now
         };
         let next = self.round.after(from, &cx.zone);
-        let sql = "UPDATE roka.round SET due = $3, at = $3, until = NULL, tries = 0, silent = 0, failed = NULL, away = NULL, since = NULL, went = $4, took = $5 WHERE name = $1 AND until = $2";
+        let sql = "UPDATE roka.round SET due = $3, at = $3, until = NULL, tries = 0, silent = 0, failed = NULL, away = NULL, since = NULL, turn = NULL, went = $4, took = $5 WHERE name = $1 AND until = $2";
         let db = cx.write.get().await?;
         let with: [&(dyn ToSql + Sync); 5] = [
             &self.round.name,
@@ -376,7 +421,7 @@ impl Taken {
                 again.is_some(),
             )
         };
-        let sql = "UPDATE roka.round SET at = $3, due = $8, until = NULL, tries = CASE WHEN $4 THEN tries ELSE 0 END, silent = 0, failed = $5, away = $7, since = coalesce(since, $6) WHERE name = $1 AND until = $2";
+        let sql = "UPDATE roka.round SET at = $3, due = $8, until = NULL, tries = CASE WHEN $4 THEN tries ELSE 0 END, turn = CASE WHEN $4 THEN turn END, silent = 0, failed = $5, away = $7, since = coalesce(since, $6) WHERE name = $1 AND until = $2";
         let (why, away) = (Error::to_string(error), roka_tasks::away(error));
         let db = cx.write.get().await?;
         let with: [&(dyn ToSql + Sync); 8] =

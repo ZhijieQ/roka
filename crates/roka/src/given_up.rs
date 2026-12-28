@@ -13,16 +13,23 @@ use uuid::Uuid;
 use crate::rounds::Rounds;
 
 /// To look after the work the system gave up: over everything or not at all.
-pub const MANAGE_TASKS: Permission =
-    Permission::new("tasks.manage", "Look after the work the system gave up");
+pub const MANAGE_TASKS: Permission = Permission::new(
+    "tasks.manage",
+    "Look after what the system does by itself: what it does by the clock, and the work it gave up",
+);
 
 pub(crate) fn module() -> Module {
     Module::new("tasks").routes([
         get("/api/tasks/stopped", MANAGE_TASKS, stopped),
         get("/api/tasks/failing", MANAGE_TASKS, failing),
-        post("/api/tasks/{id}/retry", MANAGE_TASKS, retry).named("retry"),
-        post("/api/tasks/retry", MANAGE_TASKS, retry_these).named("retry_these"),
+        post("/api/tasks/{id}/retry", MANAGE_TASKS, retry)
+            .always("what was begun is brought to its end")
+            .named("retry"),
+        post("/api/tasks/retry", MANAGE_TASKS, retry_these)
+            .always("what was begun is brought to its end")
+            .named("retry_these"),
         post("/api/tasks/{id}/drop", MANAGE_TASKS, let_go)
+            .always("what was begun is brought to its end")
             .named("drop")
             .confirmed(),
     ])

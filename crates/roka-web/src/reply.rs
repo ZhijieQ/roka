@@ -14,8 +14,12 @@ use roka_core::{
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::Problem;
+
+/// So many that went into the bin are named in one answer.
+const AT_MOST_SAID: usize = 50;
 
 /// An answer, ready to be sent: what an [`Output`] makes of itself.
 #[derive(Clone, Debug, Default)]
@@ -26,6 +30,8 @@ pub struct Reply {
     /// What is in it is shown this once: it is not kept for the same request.
     pub(crate) secret: bool,
     pub(crate) replayed: bool,
+    /// What went into the bin with it, for who wants to take it back at once: `order/0197…`, one after another.
+    in_bin: Option<String>,
     /// Instead of a body: a file, sent as it is made. Only of what is asked for (GET), which is kept for nobody.
     pub(crate) file: Option<File>,
     /// Records it names, whose labels are still to be asked for ([`Reply::labelled`]): until then nothing stands there.
@@ -92,6 +98,25 @@ impl Reply {
             ..Self::default()
         })
     }
+    /// What is JSON already.
+    pub fn written(status: u16, body: Bytes) -> Self {
+        Self {
+            status,
+            body,
+            ..Self::default()
+        }
+    }
+    /// Many at once are looked for in the bin itself. `himself`: he sits in the seat of another, and this was not done as that one.
+    pub(crate) fn says_in_bin(&mut self, these: &[(&'static str, Uuid)], himself: bool) {
+        let so = if himself { ";himself" } else { "" };
+        if (1..=AT_MOST_SAID).contains(&these.len()) {
+            let all: Vec<_> = these
+                .iter()
+                .map(|(kind, id)| format!("{kind}/{id}{so}"))
+                .collect();
+            self.in_bin = Some(all.join(", "));
+        }
+    }
     /// With what the records are called that it names.
     pub(crate) async fn labelled(mut self, by: &Reader) -> Result<Self> {
         if !self.refs.is_empty() {
@@ -135,6 +160,12 @@ impl IntoResponse for Reply {
         if let Some(cookie) = self.cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
             headers.insert(header::SET_COOKIE, cookie);
         }
+        if let Some(these) = self
+            .in_bin
+            .and_then(|these| HeaderValue::from_str(&these).ok())
+        {
+            headers.insert("in-bin", these);
+        }
         if self.replayed {
             headers.insert("idempotent-replayed", HeaderValue::from_static("true"));
         }
@@ -150,6 +181,8 @@ struct Kept {
     body: Option<Value>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     secret: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    in_bin: Option<String>,
 }
 
 impl Serialize for Reply {
@@ -162,6 +195,7 @@ impl Serialize for Reply {
             status: self.status,
             body,
             secret: self.secret,
+            in_bin: self.in_bin.clone(),
         }
         .serialize(s)
     }
@@ -177,6 +211,7 @@ impl<'de> Deserialize<'de> for Reply {
             status: kept.status,
             body: body.into(),
             secret: kept.secret,
+            in_bin: kept.in_bin,
             ..Self::default()
         })
     }

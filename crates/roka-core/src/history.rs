@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     Account, Id, Params, PartAsked, Pointer, Reader, Reads, Refusal, Resource, Result, Schema,
-    label::shown, part::Cut, tx::PARTS,
+    TAKE_BACK, label::shown, part::Cut, tx::PARTS,
 };
 
 /// Something that was done to a record.
@@ -159,7 +159,8 @@ impl Reader {
         let with: Vec<_> = params.refs().collect();
         let rows = self.rows_about(T::TABLE, &[id.into()], &sql, &with).await?;
         self.undo_rows("audit", id.into()).await?;
-        let row = rows.first().ok_or_else(Refusal::not_found)?;
+        let row = rows.first();
+        let row = row.ok_or_else(|| Refusal::unseen(T::NAME, [id.uuid()]))?;
         if !row.try_get::<_, bool>(0)? {
             return Err(self.lacking(&who).into());
         }
@@ -190,7 +191,7 @@ impl Reader {
                     Some(does) => format!("starts_with(action, {})", params.add(*does)),
                 };
                 format!(
-                    "(SELECT id, at, action, op, account_id, acting_id, way, CASE WHEN op = 'insert' THEN ({began}) ELSE changes END AS changes, detail FROM roka.audit
+                    "(SELECT id, at, action, op, account_id, acting_id, way, CASE WHEN op = 'insert' AND NOT starts_with(action, '{TAKE_BACK}') THEN ({began}) ELSE changes END AS changes, detail FROM roka.audit
                      WHERE record_id = {of} AND kind = {kind} AND {these} AND outcome = 'done' AND id {how} {from} ORDER BY id{way} LIMIT {most})"
                 )
             });

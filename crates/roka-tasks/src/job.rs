@@ -10,12 +10,14 @@ use std::{
 
 use jiff::{SignedDuration, Timestamp};
 use roka_calls::Twice;
-use roka_core::{AtWork, Context, Error, Refusal, Result, Tx};
+use roka_core::{AtWork, Context, Error, Record, Refusal, Result, Tx};
 use roka_database::{Batch, Got};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 use tokio::{sync::watch, time::Instant};
 use uuid::Uuid;
+
+use crate::look::LONGER;
 
 /// It is given back for another instance to go on with: this one is to stop, or it is not this one's any more.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
@@ -48,6 +50,11 @@ pub fn not_called(error: &Error) -> bool {
     matches!(why_away(error), Some(Away::Down(_)))
 }
 
+/// What a task ends with that could not begin here after all: it is due as before, for whoever has a place for it, and no try is used up.
+pub fn given_back() -> Error {
+    GivenBack.into()
+}
+
 /// Which other system it was that could not be reached, or did not answer as it should, where that is why something came to nothing.
 pub fn away(error: &Error) -> Option<&str> {
     why_away(error).map(|(Away::Down(side) | Away::Slow(side) | Away::Unwell(side))| side.as_str())
@@ -69,6 +76,10 @@ pub(crate) struct Inner {
     pub id: i64,
     pub run: Uuid,
     pub tries: i64,
+    /// Whose the task is: another each time it is taken up.
+    pub hold: Uuid,
+    /// Of its kind there may only be so many, or so many in a while.
+    pub limited: bool,
     pub so_far: Json,
     pub within: Duration,
     pub ends: Mutex<Instant>,
@@ -105,17 +116,20 @@ impl Job {
         F: Fn(Tx) -> Fut,
         Fut: Future<Output = Result<O>>,
     {
-        let (id, tries) = (self.0.id, self.0.tries);
+        let (id, hold, limited) = (self.0.id, self.0.hold, self.0.limited);
         let (done, anew) = self
             .transaction(|tx| {
+                if !limited {
+                    tx.may_be_done_again();
+                }
                 let work = work(tx.clone());
                 async move {
                     let done = work.await?;
                     // Put in again while it was done, it may not have seen what that was for. Another's meanwhile, it is not done here.
-                    let anew = if tx.execute(DONE, &[&id, &tries]).await? > 0 {
-                        false
-                    } else if tx.execute(ANEW, &[&id, &tries]).await? > 0 {
-                        true
+                    let anew = if tx.execute(DONE, &[&id, &hold]).await? > 0 {
+                        None
+                    } else if let Some(Due { at }) = tx.maybe(ANEW, &[&id, &hold]).await? {
+                        Some(at)
                     } else {
                         return Err(GivenBack.into());
                     };
@@ -124,8 +138,8 @@ impl Job {
             })
             .await?;
         self.0.finished.store(true, Ordering::Release);
-        if anew {
-            self.context().woken.send_modify(|n| *n += 1);
+        if let Some(at) = anew {
+            self.context().wake_from(at);
         }
         Ok(done)
     }
@@ -173,10 +187,10 @@ impl Job {
 
     async fn write_down(&self, asked: &str, side: &str) -> Result<()> {
         self.update(
-            format!("UPDATE roka_tasks.task SET asked = {asked} WHERE id = $1 AND tries = $2 AND NOT stopped"),
+            format!("UPDATE roka_tasks.task SET asked = {asked} WHERE id = $1 AND hold = $2 AND NOT stopped"),
             vec![
                 Box::new(self.0.id),
-                Box::new(self.0.tries),
+                Box::new(self.0.hold),
                 Box::new(side.to_owned()),
             ],
         )
@@ -206,10 +220,10 @@ impl Job {
     /// batch was cancelled, too.
     pub async fn step(&self, done: i64, parts: i64, so_far: &impl Serialize) -> Result<()> {
         self.update(
-            "UPDATE roka_tasks.task SET done = $3, parts = $4, so_far = $5, at = $6, silent = 0, asked = '{}' WHERE id = $1 AND tries = $2 AND NOT stopped AND (batch IS NULL OR EXISTS (SELECT FROM roka_tasks.batch b WHERE b.id = batch AND b.cancelled_at IS NULL))",
+            "WITH low AS (UPDATE roka_tasks.look SET ended = least(ended, $6), next_at = least(next_at, $6) WHERE greatest(ended, next_at) > $6) UPDATE roka_tasks.task SET done = $3, parts = $4, so_far = $5, until = $6, silent = 0, asked = '{}' WHERE id = $1 AND hold = $2 AND NOT stopped AND (batch IS NULL OR EXISTS (SELECT FROM roka_tasks.batch b WHERE b.id = batch AND b.cancelled_at IS NULL))",
             vec![
                 Box::new(self.0.id),
-                Box::new(self.0.tries),
+                Box::new(self.0.hold),
                 Box::new(done),
                 Box::new(parts),
                 Box::new(serde_json::to_value(so_far)?),
@@ -245,16 +259,21 @@ impl Job {
     }
 }
 
-/// $1 is the task, $2 the try it is.
-pub(crate) const DONE: &str =
-    "DELETE FROM roka_tasks.task WHERE id = $1 AND tries = $2 AND NOT stopped AND again IS NULL";
-/// Put in again while it was done: it is as new.
-pub(crate) const ANEW: &str = "UPDATE roka_tasks.task SET run = gen_random_uuid(), at = again, again = NULL, doing = false, tries = 0, silent = 0, failed = NULL, refusal = NULL, away = NULL, since = NULL, done = NULL, parts = NULL, so_far = NULL, asked = '{}' WHERE id = $1 AND tries = $2 AND NOT stopped AND again IS NOT NULL";
+/// Since when one is due that is as new.
+#[derive(Debug, Record)]
+struct Due {
+    at: Timestamp,
+}
+
+/// $1 is the task, $2 whose it is.
+const DONE: &str =
+    "DELETE FROM roka_tasks.task WHERE id = $1 AND hold = $2 AND NOT stopped AND again IS NULL";
+/// Put in again while it was done: it is as new, and due at what this gives.
+pub(crate) const ANEW: &str = "UPDATE roka_tasks.task SET run = gen_random_uuid(), at = again, again = NULL, until = NULL, hold = NULL, tries = 0, silent = 0, failed = NULL, refusal = NULL, away = NULL, since = NULL, done = NULL, parts = NULL, so_far = NULL, asked = '{}' WHERE id = $1 AND hold = $2 AND NOT stopped AND again IS NOT NULL RETURNING at";
 
 /// Until when something that may take so long is not for another.
 pub(crate) fn until(cx: &Context, within: Duration) -> Timestamp {
-    let more = SignedDuration::try_from(within + Duration::from_mins(1));
-    cx.now() + more.unwrap_or(SignedDuration::from_mins(2))
+    cx.now() + SignedDuration::try_from(within).unwrap_or(LONGER) + LONGER
 }
 
 fn not_known(side: &str, said: impl std::fmt::Display) -> Error {

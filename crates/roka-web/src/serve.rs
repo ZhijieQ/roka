@@ -8,12 +8,15 @@ use std::{
     time::Duration,
 };
 
-use axum::{Router, extract::ConnectInfo};
-use hyper::server::conn::http1;
-use hyper_util::{
-    rt::{TokioIo, TokioTimer},
-    service::TowerToHyperService,
+use axum::{
+    Router,
+    extract::ConnectInfo,
+    http::{HeaderValue, Version, header::HOST},
 };
+#[cfg(feature = "http2")]
+use bytes::Bytes;
+use hyper::server::conn::http1;
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
@@ -22,8 +25,7 @@ use tokio::{
 };
 use tower::ServiceExt;
 
-/// How long a client may take to send the head of a request, also the next one on the same connection.
-const HEAD: Duration = Duration::from_secs(10);
+use crate::quiet::{KEPT, Quiet};
 
 /// How long what is sent may wait for whoever asked for it to take any of it.
 const TAKES: Duration = Duration::from_secs(30);
@@ -31,25 +33,34 @@ const TAKES: Duration = Duration::from_secs(30);
 const MOST: usize = 20_000;
 const BESIDE: usize = 200;
 
+/// Who comes, and by what.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Comes {
+    /// Those who ask come by themselves, so none of them gets more than a quarter of the connections there may be; behind a proxy all
+    /// come from its one address.
+    pub direct: bool,
+    /// Also by HTTP/2 without TLS, as a proxy or a client begins it that knows of it: only where the feature `http2` is in.
+    pub http2: bool,
+}
+
 /// Answers on a listener until `stop` says so; then takes no new connection, and gives those under way as long as `last` to
-/// finish. `direct`: those who ask come by themselves, so none of them gets more than a quarter of the connections there may be;
-/// behind a proxy all come from its one address.
+/// finish.
 pub async fn serve(
     listener: TcpListener,
     router: Router,
     mut stop: watch::Receiver<bool>,
     last: Duration,
-    direct: bool,
+    comes: Comes,
 ) {
     let mut http = http1::Builder::new();
-    http.timer(TokioTimer::new()).header_read_timeout(HEAD);
+    http.header_read_timeout(KEPT);
     let most = most();
     let room = Arc::new(Semaphore::new(most));
     let from_each = Arc::new(FromEach::default());
     // Held by every connection under way, so that it is known when the last is over.
     let (going, mut gone) = mpsc::channel::<()>(1);
     loop {
-        // One more than there may be waits outside: those there are go on, and one that says nothing is over in [`HEAD`].
+        // One more than there may be waits outside: those there are go on, and one that says nothing is over soon, as so few places are left.
         let taken = async {
             let place = room.clone().acquire_owned().await;
             (place.ok(), listener.accept().await)
@@ -68,7 +79,7 @@ pub async fn serve(
             }
         };
         let from_here = from_each.one_more(from.ip().to_canonical());
-        if direct && from_here.1 > most / 4 {
+        if comes.direct && from_here.1 > most / 4 {
             continue;
         }
         // An answer goes out at once, not when the next one fills the packet.
@@ -76,28 +87,41 @@ pub async fn serve(
         let service = router.clone().map_request(
             move |mut request: hyper::Request<hyper::body::Incoming>| {
                 request.extensions_mut().insert(ConnectInfo(from));
+                names_its_host(&mut request);
                 request
             },
         );
+        let quiet = Quiet::new(room.clone(), most);
+        http.timer(quiet.clone());
         let line = Line {
             stream,
+            quiet,
+            #[cfg(feature = "http2")]
+            begun: Bytes::new(),
             waits: None,
             _place: (place, from_here.0),
         };
-        // What goes on as another (a WebSocket) goes on by the same line, with its place.
-        let connection = http
-            .serve_connection(TokioIo::new(line), TowerToHyperService::new(service))
-            .with_upgrades();
-        let (mut stop, going) = (stop.clone(), going.clone());
+        let service = TowerToHyperService::new(service);
+        let (stop, going, http) = (stop.clone(), going.clone(), http.clone());
         tokio::spawn(async move {
-            let mut connection = std::pin::pin!(connection);
-            // What goes wrong with a connection is the client's: he went away, or sent what is no request.
-            tokio::select! {
-                _ = &mut connection => return,
-                _ = stop.wait_for(|stop| *stop) => {}
-            }
-            connection.as_mut().graceful_shutdown();
-            let _ = connection.await;
+            #[cfg(feature = "http2")]
+            let line = if comes.http2 {
+                match line.begins().await {
+                    None => return,
+                    Some((line, false)) => line,
+                    Some((line, true)) => {
+                        let connection = second().serve_connection(TokioIo::new(line), service);
+                        to_its_end(connection, |c| c.graceful_shutdown(), stop).await;
+                        return drop(going);
+                    }
+                }
+            } else {
+                line
+            };
+            // What goes on as another (a WebSocket) goes on by the same line, with its place.
+            let connection = http.serve_connection(TokioIo::new(line), service);
+            let connection = connection.with_upgrades();
+            to_its_end(connection, |c| c.graceful_shutdown(), stop).await;
             drop(going);
         });
     }
@@ -106,6 +130,88 @@ pub async fn serve(
         tracing::error!("requests under way did not finish in time");
     }
 }
+
+/// What goes wrong with a connection is the client's: he went away, or sent what is no request.
+async fn to_its_end<C: Future>(
+    connection: C,
+    takes_no_more: fn(Pin<&mut C>),
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut connection = std::pin::pin!(connection);
+    tokio::select! {
+        _ = &mut connection => return,
+        _ = stop.wait_for(|stop| *stop) => {}
+    }
+    takes_no_more(connection.as_mut());
+    let _ = connection.await;
+}
+
+/// By HTTP/2 the host stands with the address: it is put where HTTP/1 has it.
+fn names_its_host(request: &mut hyper::Request<hyper::body::Incoming>) {
+    if request.version() == Version::HTTP_2
+        && !request.headers().contains_key(HOST)
+        && let Some(host) = request.uri().authority()
+        && let Ok(host) = HeaderValue::from_str(host.as_str())
+    {
+        request.headers_mut().insert(HOST, host);
+    }
+}
+
+#[cfg(feature = "http2")]
+mod second {
+    use hyper::{rt::Timer as _, server::conn::http2};
+    use hyper_util::rt::{TokioExecutor, TokioTimer};
+
+    use super::{Bytes, Duration, KEPT, Line};
+
+    /// What a connection by HTTP/2 begins with (RFC 9113, 3.4).
+    const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    /// How many requests at once by one connection.
+    const AT_ONCE: u32 = 100;
+    /// Whoever says nothing is asked after so long whether he is there, and has as long to say so.
+    const THERE: Duration = Duration::from_secs(20);
+
+    pub(super) fn second() -> http2::Builder<TokioExecutor> {
+        let mut http = http2::Builder::new(TokioExecutor::new());
+        http.timer(TokioTimer::new())
+            .max_concurrent_streams(AT_ONCE)
+            .keep_alive_interval(THERE)
+            .keep_alive_timeout(THERE);
+        http
+    }
+
+    impl Line {
+        /// Whether what comes begins as HTTP/2 does; none where nobody says anything.
+        pub(super) async fn begins(mut self) -> Option<(Self, bool)> {
+            use tokio::io::AsyncReadExt as _;
+            let mut first = [0; PREFACE.len()];
+            let mut n = 0;
+            let quiet = self.quiet.sleep(KEPT);
+            let reads = async {
+                while n < first.len() && PREFACE.starts_with(first.get(..n)?) {
+                    match self.stream.read(first.get_mut(n..)?).await {
+                        Ok(more) if more > 0 => {
+                            n += more;
+                            self.quiet.hears();
+                        }
+                        Ok(_) | Err(_) => return None,
+                    }
+                }
+                Some(())
+            };
+            tokio::select! {
+                biased;
+                read = reads => read?,
+                () = quiet => return None,
+            }
+            self.begun = Bytes::copy_from_slice(first.get(..n)?);
+            let second = &*self.begun == PREFACE;
+            Some((self, second))
+        }
+    }
+}
+#[cfg(feature = "http2")]
+use second::second;
 
 /// How many connections there may be: what the system lets the program open, less what it needs beside them.
 fn most() -> usize {
@@ -153,6 +259,10 @@ impl Drop for FromHere {
 /// it would be kept for him for ever.
 struct Line {
     stream: TcpStream,
+    quiet: Quiet,
+    /// What was read of it to see how it begins.
+    #[cfg(feature = "http2")]
+    begun: Bytes,
     /// Since something waits for him to take it.
     waits: Option<Pin<Box<Sleep>>>,
     _place: (Option<OwnedSemaphorePermit>, FromHere),
@@ -178,7 +288,19 @@ impl AsyncRead for Line {
         cx: &mut Context<'_>,
         into: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(cx, into)
+        #[cfg(feature = "http2")]
+        if !self.begun.is_empty() {
+            let n = self.begun.len().min(into.remaining());
+            into.put_slice(&self.begun.split_to(n));
+            self.quiet.hears();
+            return Poll::Ready(Ok(()));
+        }
+        let before = into.filled().len();
+        let read = Pin::new(&mut self.stream).poll_read(cx, into);
+        if into.filled().len() > before {
+            self.quiet.hears();
+        }
+        read
     }
 }
 

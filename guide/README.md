@@ -5,22 +5,42 @@
 
 | To do | Read |
 | --- | --- |
-| a kind of record, its fields, who sees it; read, change, count; rows, numbers, money, migrations | [data](data.md) |
-| files sent by people or made by the system | [files](files.md) |
+| a kind of record, who sees it; read, change, count; rows, records that go with another | [data](data.md) |
+| what a field can hold; ids, days, numbers, money | [values](values.md) |
+| transactions, reports, migrations | [database](database.md) |
+| files sent by people or made by the system | [uploads](uploads.md) |
+| where files lie, and how they are moved | [files](files.md) |
 | files looked at for viruses | [virus](virus.md) |
-| a route, its input, its refusals, what may be done; lists, search, live answers, glances; tools for assistants | [interface](interface.md) |
+| a route, its input, its refusals, what may be done; tools for assistants | [interface](interface.md) |
+| a request that comes twice, or is only tried; what has to be filled in, with what there is to choose from; to change some fields only | [requests](requests.md) |
+| lists: filters, orders, views, search | [lists](lists.md) |
+| live answers, glances | [live](live.md) |
 | how the interface is asked from outside: its description, headers, lists, refusal codes | [calling](calling.md) |
-| permissions, places, roles; grants and shares by code; two steps by two people; fields only some see | [rights](rights.md) |
-| accounts by code; other ways to sign in; keys that others have | [accounts](accounts.md) |
+| several addresses in one question, each with the fields that are wanted | [graphql](graphql.md) |
+| programs of others call it, by a client made of a `.proto` | [grpc](grpc.md) |
+| permissions, places, roles; two steps by two people; fields only some see | [rights](rights.md) |
+| roles and shares given by code, held back for a time; by which grant; standing in for somebody | [grants](grants.md) |
+| accounts by code; guests; what pages remember for somebody | [accounts](accounts.md) |
+| other ways to sign in; looking as somebody else | [login](login.md) |
+| other systems that sign people in by their accounts here | [provider](provider.md) |
+| keys that others have | [passes](passes.md) |
+| what was deleted: taken back, cleared | [the bin](bin.md) |
 | what is old: put aside, looked at, brought back | [warm](warm.md) |
 | what is older still: pressed into blocks, and read as ever | [cold](cold.md) |
 | a system for trying: filled with what is made up, seen from every seat, emptied at any time | [a system for trying](develop.md) |
 | tasks, times that are over, the clock, running a program | [tasks](tasks.md) |
-| calling other systems, what they send, Kafka and RabbitMQ | [outside](outside.md) |
-| asking and telling between modules, telling that something changed, caches | [background](background.md) |
-| settings that are changed while it runs, the calendar of who works | [settings](settings.md) |
+| a program that stays there beside this one, and is asked by tasks | [beside](beside.md) |
+| what follows as soon as a condition holds; asking and telling between modules | [follows](follows.md) |
+| calling other systems, Kafka and RabbitMQ | [outside](outside.md) |
+| databases of others: looked at, written to | [sources](sources.md) |
+| what other systems send here | [hooks](hooks.md) |
+| the people of a firm as its own directory has them, SCIM 2.0 | [directory](directory.md) |
+| telling that something changed, caches; several machines, and what each does | [instances](instances.md) |
+| settings that are changed while it runs, a system that may only be looked at, the calendar of who works | [settings](settings.md) |
 | settings of the deployment, commands, addresses people type | [deployment](deployment.md) |
-| the audit, notices, reminders, mail, words in several languages | [traces](traces.md) |
+| the audit, measures | [traces](traces.md) |
+| notices, reminders, mail, words in several languages | [notices](notices.md) |
+| that something is wrong with the system, and who is told | [watch](watch.md) |
 
 ## A system
 
@@ -48,6 +68,9 @@ edition = "2024"
 roka = { git = "https://github.com/ZhijieQ/roka" }
 serde = { version = "1", features = ["derive"] }
 
+[build-dependencies]
+roka-build = { git = "https://github.com/ZhijieQ/roka" }
+
 [dev-dependencies]
 roka-testing = { git = "https://github.com/ZhijieQ/roka" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -59,8 +82,8 @@ debug = false
 
 - Begin with Roka's `Cargo.lock` beside it: then all is in the versions Roka is tested with. `jiff` and `tokio` are put in where the system names
   them itself, in the version of Roka: another `jiff` has other days.
-- Features: `mail`, `files`, `cache`, `passkeys`, `oidc`, `hooks` are on; `kafka`, `rabbitmq`, `redis`, `assistants`, `programs`, `profiling` are
-  asked for.
+- Features: `mail`, `files`, `cache`, `passkeys`, `oidc`, `hooks` are on; `kafka`, `rabbitmq`, `redis`, `sources`, `mysql`, `assistants`, `graphql`, `grpc`,
+  `provider`, `programs`, `profiling` are asked for.
 
 A module has its file, and one function that says all it brings:
 

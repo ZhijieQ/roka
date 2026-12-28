@@ -365,6 +365,7 @@ async fn let_in(
     code: Option<&str>,
     now: Timestamp,
 ) -> Result<Came> {
+    let proves = cx.proves().await?;
     let tx = Db::begin(&cx.write, Mode::Write).await?;
     // Whoever sets another password meanwhile is waited for, and then this one is no longer the one that was checked.
     let Some(admitted) = admit(&tx, account, By::Password(hash.to_owned())).await? else {
@@ -408,7 +409,7 @@ async fn let_in(
         }
     }
     forget(&mut last);
-    Event::new(purpose.action(), Outcome::Done).write(&mut last, who, now);
+    Event::new(purpose.action(), Outcome::Done).write(&mut last, who, now, &proves);
     tx.commit(last).await?;
     Ok(Came::In)
 }

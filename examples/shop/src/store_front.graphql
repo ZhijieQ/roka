@@ -1,0 +1,15 @@
+query StoreFront($store: String!, $first: Int = 10) {
+  stores(id: $store) {
+    data {
+      name
+      products(limit: $first) {
+        total
+        data {
+          id
+          name
+          price { amount currency }
+        }
+      }
+    }
+  }
+}

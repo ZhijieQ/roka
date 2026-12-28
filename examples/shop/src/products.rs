@@ -56,6 +56,7 @@ pub fn module() -> Module {
             PUBLIC,
             Listing::<Product>::new()
                 .filter(Product::store_id)
+                .group(Product::store_id)
                 .filter(Product::price)
                 .search(Product::name)
                 .sort(Product::name)

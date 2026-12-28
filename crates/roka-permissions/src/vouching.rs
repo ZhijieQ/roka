@@ -9,7 +9,7 @@ use std::{
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, Held, Id, Pass, Passes, Places, Record, Refusal, Result, RoleNow, Tx, Vouched,
+    Account, Held, Id, Pass, Passes, Record, Refusal, Result, RoleNow, Trees, Tx, Vouched,
 };
 use tokio_postgres::types::Json;
 use uuid::Uuid;
@@ -138,7 +138,7 @@ struct His {
 /// What of it counts for as long as that.
 fn held_as_long(
     roles: &Roles,
-    places: &Arc<Places>,
+    places: &Arc<Trees>,
     parts: &[Part],
     until: Option<Timestamp>,
 ) -> Held {
@@ -151,7 +151,7 @@ fn held_as_long(
 
 async fn weigh(
     tx: &Tx,
-    places: &Arc<Places>,
+    places: &Arc<Trees>,
     passes: Vec<Pass>,
     each: &[More],
     vouches_for: &[Uuid],

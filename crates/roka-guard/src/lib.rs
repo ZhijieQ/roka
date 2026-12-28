@@ -3,14 +3,18 @@
 //! Counts what each asks for ([`Rates`]). And keeps what nobody may read or change: seals, signatures, and the keys to them ([`Keys`]).
 
 mod breaker;
+mod der;
 mod gate;
 mod keys;
+mod proof;
 mod rate;
 mod stream;
 
 pub use breaker::Breaker;
+pub use der::der;
 pub use gate::{Busy, Gate, Pass, What};
 pub use keys::{Keys, MARK, Place, Purpose, Shut};
+pub use proof::{ProofKey, chance};
 pub use rate::Rates;
 pub use stream::{Opening, Sealing, Unsealed};
 

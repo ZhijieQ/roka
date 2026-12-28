@@ -446,6 +446,36 @@ impl Resource for Hall {
     fn visible() -> Rule<Self> {
         may(KEEP)
     }
+    fn label() -> Option<Label<Self>> {
+        Some(Hall::name.into())
+    }
+}
+
+/// Whom or what it names is called as it is when it is said: in the list, and in the morning by what it names then.
+#[tokio::test]
+async fn what_it_names_is_looked_up_when_it_is_said() {
+    let hall = |note: &str| Id::<Hall>::new(note.parse().unwrap_or_default());
+    let names = waits().with(move |loan| json!({"note": Text::called(hall(&loan.note))}));
+    let loans = loans().resource::<Hall>().role(PORTER).reminder(names);
+    let bank = Bank::with(loans).await;
+    let (ann, ben) = (
+        bank.person("ann", "banker").await,
+        bank.on_paper("ben", "banker").await,
+    );
+    let his = ben.account().await;
+    let north = Some(("office", NORTH));
+    bank.app.grant(&his, "boss", north).await;
+    let quiet = json!({"starts": "08:00", "ends": "14:00", "zone": "UTC"});
+    ben.put("/api/me/notices/quiet", quiet).await.ok();
+    let sql = "INSERT INTO through.hall SELECT gen_random_uuid(), NULL, name FROM unnest($1::text[]) AS name RETURNING id::text";
+    let halls = bank.app.sql::<String>(sql, &[&vec!["east", "west"]]).await;
+    made(&ann, json!({"note": halls[0]})).await;
+    assert!(bank.after(1).await.is_empty());
+    assert_eq!(list(&ben).await, [to_be_approved("east")]);
+    let sql = "UPDATE through.loan SET note = $1 RETURNING 1";
+    assert_eq!(bank.app.sql::<i32>(sql, &[&halls[1]]).await, [1]);
+    let out = bank.after(6 * 60).await;
+    assert_eq!(out, [(his, to_be_approved("west"))]);
 }
 
 /// There may be hundreds of sorts: each time one record of one of them changes, the others are left as they were.

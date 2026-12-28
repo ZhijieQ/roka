@@ -461,7 +461,7 @@ async fn go(visit: &Visit, name: &str, next: &str, purpose: &For) -> Result<(Url
 }
 
 /// The longest way back that is kept while he is away: a browser drops a cookie of more than 4096 bytes.
-const LONGEST_WAY: usize = 1000;
+const LONGEST_WAY: usize = 2200;
 
 /// Only a path of this site: no `//host`, nor anything a browser reads as one.
 fn here(to: &str) -> bool {

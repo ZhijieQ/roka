@@ -21,6 +21,8 @@ use roka::{
 };
 use roka_testing::{SignedDuration, TestApp, json};
 
+use crate::until;
+
 fn heard_by(topic: &'static str, heard: &Arc<Mutex<Vec<String>>>) -> Ear {
     let heard = heard.clone();
     Ear::new(topic, "warehouse", move |_tx, all| {
@@ -77,7 +79,7 @@ async fn rabbitmq_lets_nothing_go_however_often_it_was_given() {
         let (streams, cx) = (streams.clone(), cx.clone());
         let runs = tokio::spawn(async move { streams.run(&cx, &stops).await });
         if !std::mem::replace(&mut said, true) {
-            tokio::time::sleep(Duration::from_secs(2)).await; // a queue is there once somebody listens
+            listened_to(&url, topic, 1).await;
             let (who, action) = (Caller::system("test"), Action::new("test.say"));
             let say = |tx: Tx| async move { tx.say(topic, "a", json!({"n": 1})) };
             app.context().transaction(&who, &action, say).await.unwrap();
@@ -94,6 +96,26 @@ async fn rabbitmq_lets_nothing_go_however_often_it_was_given() {
     }
     assert_eq!(*heard.lock().unwrap(), [r#"{"n": 1}"#]);
     assert_eq!(tries.load(SeqCst), 26);
+}
+
+async fn listened_to(url: &str, topic: &str, by: u32) {
+    let how = lapin::ConnectionProperties::default();
+    let asks = lapin::Connection::connect(url, how).await.unwrap();
+    let queue = format!("{topic}.warehouse");
+    let only_look = lapin::options::QueueDeclareOptions {
+        passive: true,
+        ..Default::default()
+    };
+    until::holds("a queue that is listened to", async || {
+        let channel = asks.create_channel().await.unwrap();
+        let there = channel.queue_declare(
+            queue.as_str().into(),
+            only_look,
+            lapin::types::FieldTable::default(),
+        );
+        there.await.is_ok_and(|queue| queue.consumer_count() == by)
+    })
+    .await;
 }
 
 const RABBIT: &str = "amqp://guest:guest@127.0.0.1:15673/%2f";
@@ -114,7 +136,9 @@ async fn all_of_it(url: &str, topic: &'static str) {
         );
         tokio::spawn(async move { streams.run(&cx, &stops).await });
     }
-    tokio::time::sleep(Duration::from_secs(2)).await; // a queue is there once somebody listens
+    if url.starts_with("amqp") {
+        listened_to(url, topic, 2).await;
+    }
     let admin = one.admin().await;
     let site = admin
         .post("/api/sites", json!({"name": "North"}))

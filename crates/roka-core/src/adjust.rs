@@ -11,18 +11,32 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
-use crate::{Fault, PlaceAt, Reader, Result, Schema, Shape, memory::InMemory};
+use crate::{Fault, Memory, PlaceAt, Reader, Result, Schema, Shape, memory::InMemory};
 use roka_schema::{InRange, in_place, limit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SettingGroup {
     pub name: &'static str,
     pub title: &'static str,
+    /// Those in it are changed also while the system may only be looked at.
+    pub always: bool,
 }
 
 impl SettingGroup {
     pub const fn new(name: &'static str, title: &'static str) -> Self {
-        Self { name, title }
+        Self {
+            name,
+            title,
+            always: false,
+        }
+    }
+    /// Those in it are changed also while the system as a whole may only be looked at ([`crate::Bounds`]), for the reason given.
+    #[must_use]
+    pub const fn always(self, _why: &'static str) -> Self {
+        Self {
+            always: true,
+            ..self
+        }
     }
 }
 
@@ -212,7 +226,7 @@ impl Usual {
 /// Where it is told that a setting was changed.
 pub const SETTINGS_CHANGED: &str = "roka.settings";
 
-/// What is set, by name: for everything, and for some places. Read from the database when something was changed.
+/// What is set, by name: for everything, and for some places. Kept in memory, and read anew when something was changed.
 pub struct Values {
     kept: InMemory<Set>,
     /// The names of those there are.
@@ -231,15 +245,10 @@ impl Values {
         }
     }
 
-    /// Something was changed: read anew before it is asked next.
-    pub fn changed(&self) {
-        self.kept.changed();
-    }
-
     async fn now(&self, db: &Reader) -> Result<Arc<Set>> {
-        if let Some(kept) = self.kept.get() {
-            return Ok(kept);
-        }
+        db.in_memory(Memory::Settings, &self.kept, Self::read).await
+    }
+    async fn read(db: &Reader) -> Result<Set> {
         let rows: Vec<Row> = db
             .all(
                 "SELECT name, place_kind, place_id, value FROM roka.setting",
@@ -251,7 +260,7 @@ impl Values {
             let at = row.place_kind.zip(row.place_id);
             set.0.entry(row.name).or_default().push((at, row.value));
         }
-        Ok(self.kept.keep_of(db, set))
+        Ok(set)
     }
 }
 
@@ -299,7 +308,7 @@ impl Reader {
         let values = values.now(self).await?;
         let at = at.filter(|_| !setting.for_all);
         let above = match at {
-            Some(at) => self.context().places.above_in(self, at).await?,
+            Some(at) => self.trees().await?.above(at),
             None => Vec::new(),
         };
         let usual = || {

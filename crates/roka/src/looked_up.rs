@@ -26,10 +26,10 @@ pub const READ_AUDIT: Permission =
 const SEARCH: &str = "audit.search";
 
 pub(crate) fn module() -> Module {
-    Module::new("audit").routes([
+    crate::proof::added_to(Module::new("audit").routes([
         get("/api/audit", READ_AUDIT, search).named("search"),
         get("/api/history", SIGNED_IN, history),
-    ])
+    ]))
 }
 
 /// Of which record.

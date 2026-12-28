@@ -12,6 +12,7 @@ mod company;
 mod database_of;
 
 pub use database_of::{migrations_block_nobody, server};
+pub use tokio_postgres::Client as DatabaseClient;
 mod device;
 mod receiver;
 mod sessions;
@@ -76,6 +77,12 @@ fn on_heap<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
 }
 
+fn system_of(settings: &[(&str, &str)]) -> roka::core::System {
+    let system = settings.iter().find(|(name, _)| *name == "APP_SYSTEM");
+    let system = system.and_then(|(_, value)| roka::core::System::of(value));
+    system.unwrap_or_default()
+}
+
 impl Left {
     /// The system goes on from there, on a copy of its database and its files, with the clock standing where it stood and the mail
     /// nobody has looked at; `settings` are those that are others now. What it kept in memory is gone, as when a program starts
@@ -95,6 +102,23 @@ impl TestApp {
     /// Puts the system together on a new database that has all its tables, with the clock standing at the beginning of 2027 and
     /// the mail kept. `settings` are those of a deployment the test wants besides: `[("APP_REGISTRATION", "open")]`.
     pub async fn start(app: App, settings: &[(&str, &str)]) -> Self {
+        let new = database_of::new(&app, system_of(settings)).await;
+        Self::begin(app, settings, new).await
+    }
+
+    /// The same on a database that stood before a migration was written (`("roka_tasks", "20261228131410_until.sql")`), had in it what
+    /// `filled` puts there, and was brought up to date: what an upgrade does to a system in use.
+    pub async fn upgraded(
+        app: App,
+        settings: &[(&str, &str)],
+        before: (&'static str, &'static str),
+        filled: &str,
+    ) -> Self {
+        let new = database_of::upgraded(&app, system_of(settings), before, filled).await;
+        Self::begin(app, settings, new).await
+    }
+
+    async fn begin(app: App, settings: &[(&str, &str)], new: String) -> Self {
         // What goes wrong inside is in the log, which the test shows where it fails.
         static LOG: OnceLock<()> = OnceLock::new();
         LOG.get_or_init(|| {
@@ -106,9 +130,6 @@ impl TestApp {
             memory: 64,
             passes: 1,
         }));
-        let system = settings.iter().find(|(name, _)| *name == "APP_SYSTEM");
-        let system = system.and_then(|(_, value)| roka::core::System::of(value));
-        let new = database_of::new(&app, system.unwrap_or_default()).await;
         let made = Arc::new(database_of::Made(new));
         std::fs::create_dir_all(made.files()).unwrap();
         let keys = format!("test:{}", "ab".repeat(32));
@@ -135,7 +156,7 @@ impl TestApp {
         mails: Vec<Sent>,
     ) -> Self {
         let program = program_of(app, &all, mails).await;
-        let router = program.server.router().unwrap();
+        let router = program.router().unwrap();
         let listening = listening(&program).await;
         // A daily one is due from now on, as in a running system: a test that turns the clock sees it done.
         program.know_rounds().await.unwrap();
@@ -398,7 +419,7 @@ impl TestApp {
         let mut all = self.settings_given.clone();
         all.extend(given(settings));
         let program = program_of(app, &all, Vec::new()).await;
-        let router = program.server.router().unwrap();
+        let router = program.router().unwrap();
         let listening = listening(&program).await;
         Self {
             program,
@@ -495,8 +516,15 @@ async fn program_of(app: App, all: &[(String, String)], mails: Vec<Sent>) -> Pro
     };
     let read = Settings::read(&get, &app_settings(&app));
     let read = read.unwrap_or_else(|wrong| panic!("the settings of the test: {wrong}"));
-    let program = Program::new(app.mailer(Mailer::Kept(mails.into())), read).await;
+    // Many tests share one database server and one disk: what those are short of is nothing the system under test is to tell anybody of.
+    let app = app
+        .usual(&roka::CONNECTIONS, 100)
+        .usual(&roka::DISK_LEFT, 1)
+        .usual(&roka::DISK_DAYS, 1);
+    let program = Program::new(app.mailer(Mailer::kept(mails)), read).await;
     let program = program.unwrap_or_else(|e| panic!("the system does not go together: {e:#}"));
+    let known = program.know_simulated().await;
+    known.unwrap_or_else(|e| panic!("what is simulated is not written down: {e:#}"));
     program
         .check_tables()
         .await

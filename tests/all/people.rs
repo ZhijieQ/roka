@@ -6,8 +6,13 @@
     reason = "a test stops where something is not as it should be"
 )]
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
+use futures_util::future::join_all;
+use jiff::Timestamp;
 use roka::{
     permissions::Permit as _,
     prelude::{Departure, Leaves, Module, Tx, Verified},
@@ -601,7 +606,7 @@ async fn a_program_of_an_assistant_nobody_let_in_is_let_go_of() {
     let nobodys =
         json!({"client_name": "Nobody's", "redirect_uris": ["https://assistant.example/cb"]});
     app.anyone().post("/api/oauth/register", nobodys).await.ok();
-    let names = "SELECT name FROM roka_mcp.client ORDER BY name";
+    let names = "SELECT name FROM roka_oauth.client ORDER BY name";
     app.later(SignedDuration::from_hours(23));
     app.rounds().await;
     assert_eq!(app.sql::<String>(names, &[]).await, ["Helper", "Nobody's"]);
@@ -666,6 +671,28 @@ async fn one_ends_all_his_other_sessions_and_stays_himself() {
     telephone.get("/api/me").await.refused(401, "not_signed_in");
     let left = ann.get("/api/me/sessions").await.ok();
     assert_eq!(left.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn while_one_request_writes_that_he_is_there_the_others_go_on() {
+    let app = shop().await;
+    let ann = app.sign_up("ann@example.com").await;
+    app.away(SignedDuration::from_mins(2));
+    let seen = "SELECT max(seen_at) FROM roka_accounts.session";
+    let before = app.sql::<Timestamp>(seen, &[]).await;
+    let one = app.owner_connection().await;
+    one.batch_execute("BEGIN; UPDATE roka_accounts.session SET seen_at = seen_at")
+        .await
+        .unwrap();
+    let others = join_all((0..9).map(|_| ann.get("/api/me")));
+    let others = tokio::time::timeout(Duration::from_secs(20), others).await;
+    for answer in others.unwrap() {
+        answer.ok();
+    }
+    assert_eq!(app.sql::<Timestamp>(seen, &[]).await, before);
+    one.batch_execute("ROLLBACK").await.unwrap();
+    ann.get("/api/me").await.ok();
+    assert_eq!(app.sql::<Timestamp>(seen, &[]).await, [app.now()]);
 }
 
 /// Whoever may see all that happens looks it up; what he asked is in the audit before he is shown anything.
@@ -947,10 +974,7 @@ async fn as_many_at_once_as_like_look_into_accounts_with_few_connections() {
     let close = format!("/api/accounts/{bob}/close");
     let gives = (0..12).map(|_| admin.post(&link, json!({})));
     let looks = (0..12).map(|_| admin.get(&close));
-    let (gave, looked) = tokio::join!(
-        futures_util::future::join_all(gives),
-        futures_util::future::join_all(looks)
-    );
+    let (gave, looked) = tokio::join!(join_all(gives), join_all(looks));
     for answer in gave.into_iter().chain(looked) {
         answer.ok();
     }

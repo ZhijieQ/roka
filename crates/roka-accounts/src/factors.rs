@@ -181,7 +181,7 @@ pub(crate) async fn may_add(tx: &Tx) -> Result<Id<Account>> {
 /// How he shows that it is he is another now.
 pub(crate) fn only_this_session(tx: &Tx) -> Result<()> {
     let (account, session) = (tx.account()?, tx.caller().session.clone());
-    tx.with_commit(|last| sessions::end(last, account, session));
+    sessions::end(tx, account, session);
     Ok(())
 }
 

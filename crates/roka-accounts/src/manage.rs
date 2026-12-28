@@ -193,6 +193,7 @@ pub(crate) async fn closing(tx: &Tx, account: Id<Account>) -> Result<()> {
         beside::standing(tx, account).await?.is_some(),
         "account_unknown",
     )?;
+    tx.deletes_for_good();
     tx.tell(Leaves {
         account,
         how: Departure::Closed,
@@ -230,7 +231,7 @@ pub(crate) async fn closing(tx: &Tx, account: Id<Account>) -> Result<()> {
     }
     forget_every_way(tx, account).await?;
     forget(tx, account, &OF_THE_NUMBER).await?;
-    tx.with_commit(|last| sessions::end(last, account, None));
+    sessions::end(tx, account, None);
     // Where he came from and with what is no more in the audit, this too; what he did stays, by his number.
     tx.enqueue(Forget { account })?;
     tx.about("account", account);
@@ -603,10 +604,8 @@ pub(crate) async fn shutting(tx: &Tx, account: Id<Account>) -> Result<()> {
     })
     .await?;
     void(tx, account);
-    tx.with_commit(|last| {
-        sessions::end(last, account, None);
-        sessions::unseen(last, account);
-    });
+    sessions::end(tx, account, None);
+    tx.with_commit(|last| sessions::unseen(last, account));
     shut_from_now(tx, account).await?;
     let changed = tx
         .execute(
@@ -648,9 +647,14 @@ pub(crate) async fn disable(tx: Tx, Path(account): Path<Id<Account>>) -> Result<
 
 /// Lets somebody in again who was shut out.
 pub(crate) async fn enable(tx: Tx, Path(account): Path<Id<Account>>) -> Result<Json<AccountSeen>> {
+    letting_in(&tx, account).await?;
+    standing(&tx, account).await
+}
+
+pub(crate) async fn letting_in(tx: &Tx, account: Id<Account>) -> Result<()> {
     tx.require_everywhere(MANAGE_ACCOUNTS)?;
-    not_above(&tx, account).await?;
-    alone(&tx, account).await?;
+    not_above(tx, account).await?;
+    alone(tx, account).await?;
     let let_in =
         "UPDATE roka_accounts.account SET state = 'active' WHERE id = $1 AND state = 'disabled'";
     if tx.execute(let_in, &[&account]).await? > 0 {
@@ -659,7 +663,7 @@ pub(crate) async fn enable(tx: Tx, Path(account): Path<Id<Account>>) -> Result<J
     let sql = "UPDATE roka_accounts.shut SET ended_at = $2 WHERE account_id = $1 AND ended_at IS NULL AND EXISTS (SELECT FROM roka_accounts.account WHERE id = $1 AND state = 'active')";
     tx.execute(sql, &[&account, &tx.now()]).await?;
     tx.about("account", account);
-    standing(&tx, account).await
+    Ok(())
 }
 
 /// How an account stands now; one that is closed, or none, is not there.

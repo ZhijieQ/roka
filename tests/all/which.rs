@@ -13,7 +13,7 @@ use roka::{
 };
 use roka_testing::TestApp;
 
-use crate::none_begins_with_a_database;
+use crate::{none_begins_with_a_database, until};
 
 const HALL: Place = Place::new("hall");
 const KEEP: Permission =
@@ -372,6 +372,7 @@ async fn fields_are_compared_as_everybody_does_and_an_empty_one_is_nothing() {
 async fn many_are_changed_in_as_many_trips_as_one() {
     let halls = Halls::open().await;
     let all = halls.goods(halls.one, "a", 100).await;
+    halls.goods(halls.one, "m", 100).await;
     let mut trips = Vec::new();
     for some in [&all[..2], &all[..]] {
         let work = halls.does(|tx| {
@@ -639,13 +640,14 @@ async fn parts_of_many_are_read_with_those_he_sees_and_records_found_by_them() {
 #[tokio::test]
 async fn places_moved_at_once_never_come_to_lie_within_themselves() {
     let halls = Halls::open().await;
+    let app = &halls.app;
     let moves = |at: Id<Hall>, to: Id<Hall>| {
         halls.does(move |tx| async move {
             let mut hall: Hall = tx.lock(at, anyone()).await?;
             let may = tx.may_lie_within(HALL.at(at), to).await?;
             if may {
                 // The other has asked meanwhile, and waits.
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                until::stand_waiting(app, 1).await;
                 hall.within_id = Some(to);
                 tx.save(&mut hall).await?;
                 tx.places_moved();
@@ -862,7 +864,7 @@ async fn what_hangs_on_the_parts_is_asked_when_the_record_is_locked() {
         let code = format!("c{nth}");
         let id = halls.goods(halls.one, &code, 1).await[0].id;
         let locked = Arc::new(tokio::sync::Notify::new());
-        let (first, seen) = (halls.clone(), locked.clone());
+        let (first, seen, app) = (halls.clone(), locked.clone(), &halls.app);
         let first = async move {
             first
                 .does(|tx| {
@@ -870,7 +872,7 @@ async fn what_hangs_on_the_parts_is_asked_when_the_record_is_locked() {
                     async move {
                         tx.unchanged(&tx.lock::<Goods>(id, may(KEEP)).await?)?;
                         seen.notify_one();
-                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        until::stand_waiting(app, 1).await;
                         let sold = Lot {
                             goods_id: id,
                             nth: 1,

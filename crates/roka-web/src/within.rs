@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::http::{HeaderMap, HeaderValue, header};
 use bytes::Bytes;
 use roka_core::{__private::in_place, Action, Caller, Once, Refusal, Result};
 use serde_json::Value;
@@ -91,7 +91,11 @@ impl Endpoint {
     }
     /// It only reads.
     pub fn reads(&self) -> bool {
-        self.method == Method::GET
+        matches!(self.call, Call::Look { .. })
+    }
+    /// It is done too while the system may only be looked at.
+    pub fn is_always(&self) -> bool {
+        self.options.always
     }
     /// What it is for and when to use it, where it is a tool.
     pub fn for_assistants(&self) -> Option<&'static str> {
@@ -174,7 +178,7 @@ impl Endpoint {
     }
 
     /// What it is asked by somebody within, as a request would bring it.
-    async fn asked(
+    pub(crate) async fn asked(
         self: &Arc<Self>,
         server: &Arc<Server>,
         caller: Caller,
@@ -190,7 +194,7 @@ impl Endpoint {
             action: &action,
             ..self.door(true)
         };
-        door.lets_in(server, &caller).await?;
+        door.lets_in(server, &caller, self.reads()).await?;
         let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
         let path: Vec<(String, String)> = asked
             .path

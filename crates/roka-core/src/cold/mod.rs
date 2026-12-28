@@ -16,11 +16,12 @@ use crate::{
     Action, Caller, Column, Context, Error, Field, Kinds, Refusal, Resource, Result, Setting, Tx,
     WarmLink, warm_side,
 };
-pub use anew::{Anew, Behind, forget_in_blocks, still_forgetting};
+pub use anew::{Anew, Behind, forget_in_blocks, seal_deleted, still_forgetting};
 pub(crate) use anew::{Heads, His, Naming};
-use block::Block;
 pub use block::Resealed;
+pub(crate) use block::{Block, Names, Pressed};
 pub use shape::Reshapes;
+pub(crate) use shape::lost;
 pub(crate) use undone::{BLOCKS_AT_ONCE, Look, Reached, Span, Touched, Undone, speaks_of};
 pub use undone::{Blocks, Place, Sought, Way};
 
@@ -211,7 +212,7 @@ struct Made {
     names: Vec<u8>,
 }
 
-async fn aside<T: Send + 'static>(
+pub(crate) async fn aside<T: Send + 'static>(
     does: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T> {
     let done = tokio::task::spawn_blocking(does).await;

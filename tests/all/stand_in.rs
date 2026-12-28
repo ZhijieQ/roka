@@ -541,6 +541,40 @@ async fn what_cannot_be_is_refused_and_who_looks_as_him_has_not_the_other_as_wel
         .refused(404, "not_found");
 }
 
+/// A page can say before he chooses in which roles he may be stood in for, of himself and, for who gives roles everywhere, of another;
+/// whoever stands in reads what they are called. What does not fit is told at its field.
+#[tokio::test]
+async fn it_is_told_in_which_roles_and_where_it_does_not_fit() {
+    let app = TestApp::start(app(), &[]).await;
+    let boss = app.admin().await.copied();
+    let (ann, ben, _) = away(&app).await;
+    let (a, b) = (ann.account().await, ben.account().await);
+    let chief = json!([{"name": "chief", "title": "Chief", "renamed": false}]);
+    assert_eq!(ann.get("/api/stand-ins/roles").await.ok(), chief);
+    // By standing in he has the role, and it is not his to pass on; the administrator's is nobody's to stand in for.
+    assert_eq!(ben.get("/api/stand-ins/roles").await.ok(), json!([]));
+    assert_eq!(boss.get("/api/stand-ins/roles").await.ok(), json!([]));
+    let of_ann = format!("/api/stand-ins/roles?account={a}");
+    assert_eq!(boss.get(&of_ann).await.ok(), chief);
+    ben.get(&of_ann).await.refused(403, "not_allowed");
+    let list = ben.get("/api/stand-ins").await.ok();
+    assert_eq!(list["data"][0]["called"], chief);
+    let until = day(&app, 1);
+    let at = async |body: Value| {
+        let no = ann.post("/api/stand-ins", body).await;
+        assert_eq!(no.status, 422, "{}", no.body);
+        no.body["faults"][0]["field"].clone()
+    };
+    let one = |by: Value, role: &str, until: Timestamp| json!({"by_id": by, "roles": [role], "until": until});
+    assert_eq!(at(one(json!(a), "chief", until)).await, "by_id");
+    assert_eq!(
+        at(one(json!(Uuid::from_u128(7)), "chief", until)).await,
+        "by_id"
+    );
+    assert_eq!(at(one(json!(b), "auditor", until)).await, "roles");
+    assert_eq!(at(one(json!(b), "chief", app.now())).await, "until");
+}
+
 #[tokio::test]
 async fn a_grant_may_begin_later() {
     let app = TestApp::start(app(), &[]).await;

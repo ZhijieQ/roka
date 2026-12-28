@@ -11,7 +11,12 @@ use tokio_postgres::{
 };
 use uuid::Uuid;
 
-use super::{Before, Touched, grants::Grants, its_own, locked, read::only_one};
+use super::{
+    Before, Locked, Touched,
+    grants::Grants,
+    its_own, locked,
+    read::{not_there, only_one},
+};
 use crate::{
     Account, Caller, Column, Fault, Field, Grant, Id, Moves, Operation, Params, Reader, Record,
     Refusal, Resource, Result, Rule, StandsFor, Topic, Tx, Which, WhyNot,
@@ -80,6 +85,7 @@ impl Tx {
     pub(super) async fn hold_one<T: Resource>(&self, which: Which<T>, sight: Sight) -> Result<T> {
         let mut found = self.hold_them(which.only_one(), sight).await?;
         only_one(&found)?;
+        // One named by its id was missed there already.
         found.pop().ok_or_else(|| Refusal::not_found().into())
     }
     pub(super) async fn hold_them<T: Resource>(
@@ -95,7 +101,7 @@ impl Tx {
         if !rows.is_empty() {
             self.takes(T::NAME, false);
         }
-        all_there(rows.len(), which.named())?;
+        all_there(rows.len(), &which)?;
         for row in &rows {
             self.not_old(row)?;
         }
@@ -175,7 +181,7 @@ impl Tx {
         let rows = self
             .kept(&which, sight, "FOR NO KEY UPDATE", columns)
             .await?;
-        all_there(rows.len(), which.named())?;
+        all_there(rows.len(), &which)?;
         self.nothing_first(T::NAME, ids_of(&rows)?).await?;
         rows.iter()
             .map(|row| self.locked(row, operation, sight, why))
@@ -543,9 +549,24 @@ impl Tx {
         changes.before.insert((T::TABLE, id), before);
         self.opened(&it, id, operation.who.asks(), &mut changes);
         changes.not_his.insert((T::TABLE, id), not_his);
-        if !operation.name.is_empty() {
-            let takes = (operation.name, operation.files);
-            changes.takes.insert((T::TABLE, id), takes);
+        let locked = if operation.name.is_empty() {
+            let asks = operation.who.permissions().iter().map(|one| one.name);
+            Locked {
+                asks: asks.collect(),
+                own: !operation.who.own().is_empty(),
+                ..Locked::default()
+            }
+        } else {
+            Locked {
+                name: operation.name,
+                files: operation.files,
+                ..Locked::default()
+            }
+        };
+        match changes.takes.entry((T::TABLE, id)) {
+            Entry::Occupied(_) if locked.name.is_empty() => {}
+            Entry::Occupied(mut before) => drop(before.insert(locked)),
+            Entry::Vacant(none) => drop(none.insert(locked)),
         }
         // One that asks for no right says of nobody by whose it is done.
         if !operation.who.is_open() {
@@ -802,7 +823,7 @@ impl Tx {
                 have[nth] = Some(match made.remove(&id) {
                     Some(made) => made,
                     None if !row.try_get::<_, bool>("roka seen")? => {
-                        return Err(Refusal::not_found().into());
+                        return Err(Refusal::unseen(T::NAME, [id]).into());
                     }
                     None => self.locked(&row, operation, sight, why)?.0,
                 });
@@ -1046,6 +1067,7 @@ impl Tx {
         })
         .await?;
         let (mut ids, mut touched) = (Vec::with_capacity(all.len()), Vec::new());
+        let mut into_bin = Vec::new();
         for it in all {
             let id = identified(it)?;
             let at = (T::TABLE, id);
@@ -1063,6 +1085,9 @@ impl Tx {
             }
             // What it was is in the audit, as what changed would be, whole, whatever he sees of it: secrets as nothing, his
             // personal data his. Of what this transaction made, nobody saw anything.
+            if before.is_some() {
+                into_bin.push((id, changes.takes.remove(&at).unwrap_or_default()));
+            }
             let was = before.map(|before| {
                 let whole = before.whole.unwrap_or(before.seen);
                 crate::audit::gone(&whole, T::SECRET)
@@ -1070,6 +1095,7 @@ impl Tx {
             touched.push((was, owner_of(it)));
             ids.push(id);
         }
+        self.put_in_bin::<T>(into_bin).await?;
         self.go_with::<T>(&ids).await?;
         let mut batch = Batch::default();
         batch.change(
@@ -1155,28 +1181,6 @@ impl Tx {
         }
         self.go_along::<T>(gone.into_iter().map(|one| one.id).collect());
         Ok(())
-    }
-
-    /// What points to them by their kind and id goes with them.
-    fn go_along<T: Resource>(&self, ids: Vec<Uuid>) {
-        if ids.is_empty() {
-            return;
-        }
-        for id in &ids {
-            self.changes().steps.remove(&(T::TABLE, *id));
-        }
-        let kinds = self.context().kinds.clone();
-        self.with_commit(|last| {
-            if !T::apart().is_empty() {
-                let sql = "DELETE FROM roka.step WHERE kind = $1 AND record_id = ANY ($2)";
-                let with: Vec<Param> = vec![Box::new(T::NAME), Box::new(ids.clone())];
-                last.change("steps", None, sql, with);
-            }
-            for along in kinds.along() {
-                let with: Vec<Param> = vec![Box::new(T::NAME), Box::new(ids.clone())];
-                last.change(along.name, None, along.sql, with);
-            }
-        });
     }
 
     fn touched<T: Resource>(
@@ -1283,9 +1287,9 @@ fn looks_elsewhere(sql: &str) -> bool {
         .any(|word| word.eq_ignore_ascii_case(b"select"))
 }
 
-fn all_there(found: usize, named: Option<usize>) -> Result<()> {
-    if named.is_some_and(|named| found < named) {
-        return Err(Refusal::not_found().into());
+fn all_there<T: Resource>(found: usize, which: &Which<T>) -> Result<()> {
+    if which.named().is_some_and(|named| found < named) {
+        return Err(not_there::<T>(which.ids()).into());
     }
     Ok(())
 }

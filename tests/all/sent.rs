@@ -5,13 +5,21 @@
     reason = "a test stops where something is not as it should be"
 )]
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures_util::{StreamExt, future::join_all, stream};
 use roka::prelude::*;
 use roka_testing::{Answer, Body, Method, TestApp, json};
+use tokio::sync::Semaphore;
 
-use crate::shop::{PIXEL, open_store, shop};
+use crate::{
+    picture::PIXEL,
+    shop::{open_store, shop},
+    until,
+};
 
 /// A PDF: what tells it is one, and then enough to be worth reading in parts.
 fn paper(size: usize) -> Vec<u8> {
@@ -642,7 +650,7 @@ async fn a_file_is_read_by_the_rule_of_its_record_and_taken_off_it_is_loose_agai
         get("/api/looks/{id}/names", PUBLIC, names),
     ]);
     let settings = [("APP_REGISTRATION", "open")];
-    let app = TestApp::start(shop::app().module(looks), &settings).await;
+    let app = TestApp::start(shop::system().module(looks), &settings).await;
     let (manager, store, _) = open_store(&app, "manager@example.com", 1).await;
     let anyone = app.anyone();
     let mut photos = Vec::new();
@@ -724,14 +732,21 @@ async fn one_person_does_not_fill_the_disk_nor_take_every_place() {
     assert_eq!(left, [2]);
     ann.upload("c.pdf", paper(10_000)).await.ok();
     // On their way at once.
-    let never = || Body::from_stream(stream::pending::<Result<Vec<u8>, std::io::Error>>());
+    let read = Arc::new(Semaphore::new(0));
+    let never = || {
+        let read = read.clone();
+        Body::from_stream(stream::once(async move {
+            read.add_permits(1);
+            std::future::pending::<Result<Vec<u8>, std::io::Error>>().await
+        }))
+    };
     let slow: Vec<_> = (0..4)
         .map(|_| {
             let (bob, body) = (bob.clone(), never());
             tokio::spawn(async move { bob.raw(Method::POST, "/api/files?name=a", body, "").await })
         })
         .collect();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    until::holds("four that are read", async || read.available_permits() == 4).await;
     let no = bob.upload("d.pdf", paper(10)).await;
     assert!(no.headers.contains_key("retry-after"));
     no.refused(429, "too_many_at_once");
@@ -748,10 +763,15 @@ async fn who_waits_for_the_store_holds_no_connection() {
         ("APP_MAX_REQUESTS", "40"),
     ];
     let app = shop::app();
-    let slow = axum::Router::new().fallback(async || {
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        "late"
-    });
+    let (asked, opens) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+    let slow = {
+        let (asked, opens) = (asked.clone(), opens.clone());
+        axum::Router::new().fallback(async move || {
+            asked.add_permits(1);
+            opens.acquire().await.unwrap().forget();
+            "late"
+        })
+    };
     let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = format!("http://k:s@{}/files", door.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(door, slow).await });
@@ -774,16 +794,15 @@ async fn who_waits_for_the_store_holds_no_connection() {
             tokio::spawn(async move { ann.bytes(&format!("/api/files/{file}")).await })
         })
         .collect();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let begun = Instant::now();
+    until::holds("ten that ask the store", async || {
+        asked.available_permits() == 10
+    })
+    .await;
     for _ in 0..5 {
         ann.get("/api/me").await.ok();
     }
-    assert!(
-        begun.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        begun.elapsed()
-    );
+    assert!(waits.iter().all(|one| !one.is_finished()));
+    opens.add_permits(10);
     for one in waits {
         assert_eq!(one.await.unwrap().0, 200);
     }

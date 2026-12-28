@@ -3,7 +3,10 @@
 
 use anyhow::{Context as _, bail, ensure};
 use jiff::Timestamp;
-use roka_core::{Reader, Result, Schema, System};
+use roka_core::{
+    Reader, Result, Schema, System, Topic,
+    outside::{OUTSIDE_CHANGED, Outside, Why},
+};
 use roka_web::{Json, Module, PUBLIC, get};
 use serde::Serialize;
 use tokio_postgres::Client;
@@ -33,6 +36,15 @@ struct Which {
     /// When what is made up was last put in: its dates go by that week.
     #[serde(skip_serializing_if = "Option::is_none")]
     data_since: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    simulated: Vec<Simulated>,
+}
+
+#[derive(Serialize, Schema)]
+#[schema(name = "SimulatedOutside")]
+struct Simulated {
+    name: String,
+    why: Why,
 }
 
 async fn asked(db: Reader) -> Result<Json<Which>> {
@@ -41,9 +53,23 @@ async fn asked(db: Reader) -> Result<Json<Which>> {
         System::Main => None,
         System::Develop => data_since(&db).await?,
     };
+    db.watch(Topic::new(OUTSIDE_CHANGED));
+    let outside = db.shared::<Outside>()?.all_in(&db).await?;
+    let guest = db.caller().account.is_none();
+    let simulated = outside
+        .into_iter()
+        .filter(|one| one.before_sign_in || !guest)
+        .filter_map(|one| {
+            let why = one.simulated?;
+            Some(Simulated {
+                name: one.name.to_owned(),
+                why,
+            })
+        });
     Ok(Json(Which {
         system: system.to_string(),
         data_since,
+        simulated: simulated.collect(),
     }))
 }
 
@@ -142,6 +168,17 @@ pub(crate) async fn mark(db: &Client, system: System, runs: Option<&str>) -> any
     Ok(())
 }
 
+/// A copy with nothing in it is of the system the database is of that it was made from.
+pub(crate) async fn marked_as_in(from: &Client, copy: &Client) -> anyhow::Result<()> {
+    if marked(from).await? {
+        let sql = "SELECT system FROM roka_system.mark";
+        let system: String = from.query_one(sql, &[]).await?.try_get(0)?;
+        let sql = "INSERT INTO roka_system.mark (system) VALUES ($1) ON CONFLICT DO NOTHING";
+        copy.execute(sql, &[&system]).await?;
+    }
+    Ok(())
+}
+
 async fn marked(db: &Client) -> anyhow::Result<bool> {
     let sql = "SELECT to_regclass('roka_system.mark') IS NOT NULL";
     Ok(db.query_one(sql, &[]).await?.try_get(0)?)
@@ -191,6 +228,7 @@ BEGIN
     EXECUTE 'ALTER SEQUENCE ' || one::regclass || ' RESTART';
   END LOOP;
   DELETE FROM roka.share WHERE kind = ANY (p_kinds);
+  DELETE FROM roka.bin WHERE kind = ANY (p_kinds);
   DELETE FROM roka_tasks.deadline WHERE kind = ANY (p_kinds);
   DELETE FROM roka_cold.forget WHERE kind = ANY (p_kinds);
   DELETE FROM roka_cold.stays WHERE kind = ANY (p_kinds);

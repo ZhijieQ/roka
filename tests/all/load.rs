@@ -121,7 +121,7 @@ async fn orders_and_lists() {
         app.router(),
         stops,
         Duration::from_secs(1),
-        false,
+        roka::web::Comes::default(),
     ));
     let http = reqwest::Client::builder()
         .pool_max_idle_per_host(AT_ONCE)

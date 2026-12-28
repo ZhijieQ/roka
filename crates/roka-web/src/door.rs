@@ -23,6 +23,8 @@ pub(crate) struct Door<'a> {
     pub confirmed: bool,
     /// An assistant may come here: it is their door, or one of the tools it was given.
     pub assistants: bool,
+    /// Done too while the system may only be looked at ([`roka_core::Bounds`]).
+    pub always: bool,
     /// Only who holds the permission over everything comes in: what is behind it does not say over which data it is needed.
     pub everywhere: bool,
 }
@@ -53,12 +55,7 @@ impl Door<'_> {
                 if seen {
                     server.limits.take(&caller)?;
                 }
-                // What is for all is for a guest as for anybody: as nobody, for he holds no more than they do.
-                if caller.guest && !self.for_guests && self.action.access == roka_core::PUBLIC {
-                    Caller::anonymous(origin)
-                } else {
-                    caller
-                }
+                self.stands_as(caller)
             }
         };
         self.same_site(server, headers, &caller)?;
@@ -76,12 +73,28 @@ impl Door<'_> {
                 .await;
             return Err(error);
         }
-        self.lets_in(server, &caller).await?;
+        let looks = self.only_looks(headers);
+        self.lets_in(server, &caller, looks).await?;
         Ok(caller)
     }
 
+    /// What is for all is for a guest as for anybody: as nobody, for he holds no more than they do.
+    pub(crate) fn stands_as(&self, caller: Caller) -> Caller {
+        if caller.guest && !self.for_guests && self.action.access == roka_core::PUBLIC {
+            Caller::anonymous(caller.origin)
+        } else {
+            caller
+        }
+    }
+
     /// Whether somebody who is known already is let in: what is asked of a tool as well, which no request of his own goes to.
-    pub(crate) async fn lets_in(&self, server: &Server, caller: &Caller) -> Result<()> {
+    /// `looks`: nothing is altered by it.
+    pub(crate) async fn lets_in(
+        &self,
+        server: &Server,
+        caller: &Caller,
+        looks: bool,
+    ) -> Result<()> {
         // An assistant reaches only the tools it was given, through the door for it (MCP).
         if caller.way == Way::Assistant && !self.assistants {
             return Err(Refusal::not_allowed("assistants_use_tools", "").into());
@@ -101,6 +114,9 @@ impl Door<'_> {
             }
             return Err(error);
         }
+        let module = self.action.name.split('.').next().unwrap_or_default();
+        let within = server.cx.within_for(caller).await?;
+        within.lets(module, looks || self.always)?;
         if caller.second_factor_missing && !self.before_second_factor {
             return Err(Refusal::new(403, "second_factor_missing").passing().into());
         }

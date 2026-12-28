@@ -48,6 +48,12 @@ fn app() -> App {
     App::new("things", "0.1.0").module(Module::new("things").setting(&MOST).routes(routes))
 }
 
+/// The settings and the working days were altered with SQL: nothing of them that is in memory counts any more.
+async fn altered_by_hand(app: &TestApp) {
+    let sql = "UPDATE roka.in_memory SET settings = gen_random_uuid(), work_days = gen_random_uuid() RETURNING 1";
+    app.sql::<i32>(sql, &[]).await;
+}
+
 async fn looks(app: &TestApp) -> Reader {
     let (caller, action) = (Caller::system("test"), Action::new("test"));
     let db = Reader::begin(app.context(), caller, action).await.unwrap();
@@ -124,9 +130,7 @@ async fn what_an_undone_transaction_read_is_not_kept() {
     )
     .await;
     let bob = app.person("bob").await;
-    let cx = app.context();
-    cx.shared::<roka::core::Values>().unwrap().changed();
-    cx.shared::<roka::core::WorkDays>().unwrap().changed();
+    altered_by_hand(&app).await;
     bob.post("/api/refused", json!({}))
         .await
         .refused(422, "saw_all_changed");
@@ -150,23 +154,20 @@ async fn what_is_set_and_fits_no_more_is_as_the_system_has_it_where_nobody_set_i
         &[],
     )
     .await;
-    app.context()
-        .shared::<roka::core::Values>()
-        .unwrap()
-        .changed();
+    altered_by_hand(&app).await;
     assert_eq!(looks(&app).await.setting(&MOST, None).await.unwrap(), 4);
 }
 
 #[tokio::test]
 async fn a_change_that_could_not_be_read_at_once_is_read_by_the_next() {
     let app = TestApp::start(app(), &[]).await;
-    let broken = looks(&app).await;
-    assert_eq!(broken.setting(&MOST, None).await.unwrap(), 3);
+    assert_eq!(looks(&app).await.setting(&MOST, None).await.unwrap(), 3);
     app.admin()
         .await
         .put("/api/settings/things.most", json!({"value": 5}))
         .await
         .ok();
+    let broken = looks(&app).await;
     assert!(broken.execute_nothing().await.is_err());
     assert!(broken.setting(&MOST, None).await.is_err());
     assert_eq!(

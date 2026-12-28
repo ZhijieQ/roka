@@ -2,9 +2,10 @@
 
 use std::{borrow::Cow, collections::BTreeMap};
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use opentelemetry::{KeyValue, global, metrics::Gauge};
 use roka_core::{Context, Result};
+use roka_database::{Batch, Got, Mode};
 
 use crate::{Lane, Queue};
 
@@ -40,13 +41,20 @@ impl Queue {
             .values()
             .map(|k| (k.lane, Waiting::default()))
             .collect();
-        let rows = {
-            let db = cx.write.get().await?;
-            roka_database::rows(&db, HOW_MUCH, &[&cx.now()]).await?
-        };
+        let (names, firsts): (Vec<String>, Vec<Option<Timestamp>>) =
+            self.look(cx).await?.into_iter().unzip();
+        let mut ask = Batch::default();
+        ask.read(
+            "tasks",
+            HOW_MUCH,
+            vec![Box::new(cx.now()), Box::new(names), Box::new(firsts)],
+        );
+        let tx = roka_database::Tx::begin(&cx.write, Mode::ByIndex).await?;
+        let rows = tx.commit(ask).await?.pop().map(Got::rows);
+        let rows = rows.unwrap_or_default();
         let mut late = Vec::new();
         let long = NOBODY.as_secs_f64();
-        for row in rows {
+        for row in &rows {
             let name: &str = row.try_get(0)?;
             let (due, oldest, stopped): (i64, f64, i64) =
                 (row.try_get(1)?, row.try_get(2)?, row.try_get(3)?);
@@ -81,18 +89,29 @@ impl Queue {
     }
 }
 
-/// Of each kind how many are due at $1, counted up to a hundred thousand, how long the first has been, and how many wait for a
-/// person. The kinds are found by the index, each by itself: there may be a million of one. What a person has wait is not late, and
-/// what may only so often is where none of it was taken up for so long.
-const HOW_MUCH: &str = "WITH RECURSIVE kind AS (
-  (SELECT name FROM roka_tasks.task WHERE NOT stopped ORDER BY name LIMIT 1)
-  UNION ALL SELECT (SELECT t.name FROM roka_tasks.task t WHERE NOT t.stopped AND t.name > kind.name ORDER BY t.name LIMIT 1) FROM kind WHERE kind.name IS NOT NULL
-), due AS (
-  SELECT k.name, (SELECT count(*) FROM (SELECT FROM roka_tasks.task t WHERE t.name = k.name AND NOT t.stopped AND t.at <= $1 LIMIT 100000) t) AS due,
-    (SELECT t.at FROM roka_tasks.task t WHERE t.name = k.name AND NOT t.stopped ORDER BY t.at, t.id LIMIT 1) AS first
-  FROM kind k WHERE k.name IS NOT NULL
+impl Queue {
+    /// How many there are of each kind that this program does not have.
+    pub async fn of_no_program(&self, cx: &Context) -> Result<Vec<(String, i64)>> {
+        let names: Vec<&str> = self.kinds.keys().copied().collect();
+        let sql = "SELECT name, count(*) FROM roka_tasks.task WHERE name <> ALL ($1) GROUP BY name ORDER BY name";
+        let rows = cx.write.get().await?.query(sql, &[&names]).await?;
+        let each = rows
+            .iter()
+            .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)));
+        each.collect()
+    }
+}
+
+/// Of each kind how many are due at $1, counted up to a hundred thousand, how long the first has been, and how many wait for a person.
+/// $2 are all kinds there ever were, known to this program or not, $3 since when the first of each is due. What a person has wait is not
+/// late, and what may only so often is where none of it was taken up for so long.
+const HOW_MUCH: &str = "WITH due AS (
+  SELECT k.name, CASE WHEN f.at <= $1 THEN f.at END AS first,
+    (SELECT count(*) FROM (SELECT FROM roka_tasks.task t WHERE t.name = k.name AND NOT t.stopped AND t.until IS NULL AND t.at >= k.first AND t.at <= $1 LIMIT 100000) t) AS due
+  FROM unnest($2::text[], $3::timestamptz[]) AS k(name, first)
+  LEFT JOIN LATERAL (SELECT t.at FROM roka_tasks.task t WHERE t.name = k.name AND NOT t.stopped AND t.until IS NULL AND t.at >= k.first ORDER BY t.at, t.id LIMIT 1) f ON true
 ), stopped AS (SELECT name, count(*) AS stopped FROM roka_tasks.task WHERE stopped GROUP BY name)
-SELECT name, coalesce(due, 0), CASE WHEN l.paused_at IS NULL AND (l.last IS NULL OR NOT EXISTS (SELECT FROM roka_tasks.task d WHERE d.name = due.name AND d.doing AND NOT d.stopped AND d.at > $1)) THEN greatest(coalesce(extract(epoch FROM $1 - greatest(first, l.last)), 0), 0) ELSE 0 END::float8, coalesce(stopped, 0)
+SELECT name, coalesce(due, 0), CASE WHEN first IS NOT NULL AND l.paused_at IS NULL AND (l.last IS NULL OR NOT EXISTS (SELECT FROM roka_tasks.task d WHERE d.name = due.name AND NOT d.stopped AND d.until > $1)) THEN greatest(extract(epoch FROM $1 - greatest(first, l.last)), 0) ELSE 0 END::float8, coalesce(stopped, 0)
 FROM due FULL JOIN stopped USING (name) LEFT JOIN roka_tasks.kind l USING (name)";
 
 struct Gauges {

@@ -36,6 +36,32 @@ pub trait Question: Send + Sync + 'static {
     type Answer: Send + 'static;
 }
 
+/// What people are called and where they belong, which only the system knows: for what tells another system of them.
+/// It is answered whoever asks: who asks sees to it first that he may know, and passes on no account that a request named.
+#[derive(Clone, Debug)]
+pub struct WhoTheyAre {
+    pub accounts: Vec<Id<Account>>,
+}
+
+/// One of them.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    pub name: Option<String>,
+    /// What the system has him in, as it groups people: the one he is in, and then those that one is within, one after another.
+    pub groups: Vec<OneGroup>,
+}
+#[derive(Clone, Debug)]
+pub struct OneGroup {
+    pub id: Uuid,
+    pub name: String,
+}
+
+impl Question for WhoTheyAre {
+    const NAME: &'static str = "accounts.who_they_are";
+    /// Who is not known has none.
+    type Answer = HashMap<Id<Account>, Known>;
+}
+
 /// Somebody leaves: whoever knows something of him takes it away, or refuses.
 #[derive(Clone, Copy, Debug)]
 pub struct Leaves {

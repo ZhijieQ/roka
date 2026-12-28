@@ -1,7 +1,7 @@
 use std::{future::Future, ops::Deref, sync::Arc, time::Duration};
 
 use futures_util::future::BoxFuture;
-use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, ToSpan, civil::Date, tz::TimeZone};
 
 use crate::{AtWork, Context, Result, When};
 
@@ -14,6 +14,12 @@ pub struct Round {
     pub when: When,
     /// So many times that were missed are made up for, each by itself; none: all of them by the last.
     pub each_missed: Option<usize>,
+    /// It is done too while the system may only be looked at.
+    pub always: bool,
+    /// It is done at the times of the program and at no others, and nobody has it wait.
+    pub never_waits: bool,
+    /// One done every so long is done no less often than this, whatever a person chooses.
+    pub longest: Duration,
     work: Work,
 }
 
@@ -60,7 +66,9 @@ impl Round {
         F: Fn(Due) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        Self::at(When::Every(every), name, work)
+        let mut round = Self::at(When::Every(every), name, work);
+        round.longest = round.longest.max(every);
+        round
     }
 
     /// By the calendar: `When::Daily(time)` in the time zone of the deployment, `When::WorkingDays(time)` on the days the firm works.
@@ -73,6 +81,9 @@ impl Round {
             name,
             when,
             each_missed: None,
+            always: false,
+            never_waits: false,
+            longest: DAY,
             work: Arc::new(move |due| Box::pin(work(due))),
         }
     }
@@ -84,6 +95,90 @@ impl Round {
     pub fn each_missed(mut self, most: usize) -> Self {
         self.each_missed = Some(most.max(1));
         self
+    }
+
+    /// It is done also while the system as a whole may only be looked at ([`crate::Bounds`]), for the reason given: a backup, what
+    /// tells people how it stands. The others rest then, and make up afterwards as after the system was down.
+    #[must_use]
+    pub fn always(mut self, _why: &'static str) -> Self {
+        self.always = true;
+        self
+    }
+
+    /// Nobody can have it wait, nor done at other times, for the reason given: it is what tells people that something is wrong, and
+    /// nobody would be told that it is still.
+    #[must_use]
+    pub fn never_waits(mut self, _why: &'static str) -> Self {
+        self.never_waits = true;
+        self
+    }
+
+    /// For one done every so long: others wait for what it does, so whoever runs the system can have it done less often than the
+    /// program has it, but at least so often. Without this it is once a day.
+    #[must_use]
+    pub fn at_least_every(mut self, longest: Duration) -> Self {
+        self.longest = longest;
+        self
+    }
+
+    /// One done every so long is done no more often than this: each minute, or as the program has it.
+    pub fn shortest(&self) -> Duration {
+        match self.when {
+            When::Every(usual) => usual.min(MINUTE),
+            When::Daily(_) | When::WorkingDays(_) | When::Weekly(..) | When::Monthly(..) => MINUTE,
+        }
+    }
+
+    /// Whether it can be done at these times instead: every so long stays so, within its bounds; by the calendar stays by the
+    /// calendar, and what belongs to its day, week or month stays with it.
+    pub fn may_be(&self, when: When) -> bool {
+        if self.never_waits {
+            return when == self.when;
+        }
+        match (self.when, when) {
+            (When::Every(_), When::Every(long)) => (self.shortest()..=self.longest).contains(&long),
+            (When::Every(_), _) | (_, When::Every(_)) => false,
+            (usual, when) => {
+                let same = std::mem::discriminant(&usual) == std::mem::discriminant(&when);
+                self.each_missed.is_none() || same
+            }
+        }
+    }
+
+    /// The same at the times a person chose; at its own where it cannot be done at those.
+    #[must_use]
+    pub fn as_chosen(&self, when: Option<When>) -> Self {
+        let when = when.filter(|when| self.may_be(*when));
+        Self {
+            when: when.unwrap_or(self.when),
+            ..self.clone()
+        }
+    }
+
+    /// When it is due by these times of its, where it was due at `due` by others. What is missed already stays so. What belongs to its
+    /// day, week or month is done for that one all the same, neither twice nor not at all; the rest at the next of the new times.
+    pub fn moved(&self, due: Timestamp, now: Timestamp, zone: &TimeZone) -> Timestamp {
+        if self.each_missed.is_some() {
+            let day = zone.to_datetime(due).date();
+            let first = match self.when {
+                When::Every(_) => None,
+                When::Daily(_) | When::WorkingDays(_) => Some(day),
+                When::Weekly(..) => {
+                    let into = i64::from(day.weekday().to_monday_zero_offset());
+                    day.checked_sub(into.days()).ok()
+                }
+                When::Monthly(..) => Some(day.first_of_month()),
+            };
+            let begins = first.and_then(|day| zone.to_timestamp(day.at(0, 0, 0, 0)).ok());
+            if let Some(begins) = begins {
+                return self.after(begins - SignedDuration::from_nanos(1), zone);
+            }
+        }
+        if due <= now {
+            due
+        } else {
+            self.after(now, zone)
+        }
     }
 
     /// Its time after this one.
@@ -133,5 +228,7 @@ impl Round {
     }
 }
 
+const MINUTE: Duration = Duration::from_mins(1);
+const DAY: Duration = Duration::from_hours(24);
 /// As far as it is looked back for a day the firm works.
 const MOST: usize = 31;

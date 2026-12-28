@@ -38,7 +38,14 @@ impl Tx {
         &self,
         named: impl Fn(&str) -> Vec<Uuid>,
     ) -> Result<()> {
-        for (kind, table, column) in self.context().kinds.looked_at_by(O::NAME) {
+        self.before_naming_of(O::NAME, named).await
+    }
+    pub(super) async fn before_naming_of(
+        &self,
+        named_by: &str,
+        named: impl Fn(&str) -> Vec<Uuid>,
+    ) -> Result<()> {
+        for (kind, table, column) in self.context().kinds.looked_at_by(named_by) {
             let ids: BTreeSet<Uuid> = named(column).into_iter().collect();
             let ids: Vec<Uuid> = ids.into_iter().collect();
             self.held_before(kind, table, &ids, true).await?;

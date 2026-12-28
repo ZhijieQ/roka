@@ -15,7 +15,7 @@ use std::{
 
 use roka::{
     prelude::*,
-    tasks::{About, Batch, Job, Lane, Pace, Task},
+    tasks::{About, Batch, Job, Lane, Pace, Places, Task},
 };
 use roka_testing::{SignedDuration, TestApp, Value, json};
 use tokio::sync::{Notify, watch};
@@ -231,6 +231,31 @@ async fn how_far_it_is_is_seen_and_what_comes_after_is_done_once() {
     assert_eq!(bob.get("/api/batches").await.ok()["data"], json!([]));
 }
 
+/// Whoever has his open sees another come, get on and be stopped, without asking again; so does whoever has one of them open.
+#[tokio::test]
+async fn how_far_it_is_comes_by_itself() {
+    const WAITS: Duration = Duration::from_secs(5);
+    let kept = Arc::new(Kept::default());
+    let app = TestApp::start(made(&kept), &[]).await;
+    let ann = app.admin().await;
+    let mut his = ann.live("/api/batches").await;
+    assert_eq!(his.next(WAITS).await.unwrap()["data"], json!([]));
+    let put = ann.post("/api/letters", json!({"to": ["a", "b"]})).await;
+    let at = format!("/api/batches/{}", put.ok()["batch"].as_str().unwrap());
+    assert_eq!(
+        counts(&his.next(WAITS).await.unwrap()["data"][0]),
+        [2, 0, 0, 0, 0]
+    );
+    let mut one = ann.live(&at).await;
+    assert_eq!(counts(&one.next(WAITS).await.unwrap()), [2, 0, 0, 0, 0]);
+    ann.post(&format!("{at}/cancel"), json!({})).await.ok();
+    assert_eq!(
+        counts(&his.next(WAITS).await.unwrap()["data"][0]),
+        [2, 0, 0, 2, 0]
+    );
+    assert_eq!(counts(&one.next(WAITS).await.unwrap()), [2, 0, 0, 2, 0]);
+}
+
 /// One given up and then let go of is no more to be done; one of none is over at once.
 #[tokio::test]
 async fn what_is_let_go_of_and_what_was_none() {
@@ -404,14 +429,16 @@ async fn no_more_at_once_than_may_be_over_all_instances() {
         .await
         .ok();
     let (_stop, stops) = watch::channel(false);
+    let (_given, places) = watch::channel(Places::of([(Lane::Io, 4)]));
     for app in [&one, &two] {
         app.program.spawn_events();
-        let (queue, cx, stops) = (
+        let (queue, cx, stops, places) = (
             app.program.queue.clone(),
             app.context().clone(),
             stops.clone(),
+            places.clone(),
         );
-        tokio::spawn(async move { queue.run(&cx, &[(Lane::Io, 4)], &stops).await });
+        tokio::spawn(async move { queue.run(&cx, &places, &stops).await });
     }
     let all = async {
         while kept.done.load(SeqCst) < 40 {

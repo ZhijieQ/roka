@@ -1,10 +1,10 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     time::{Duration, Instant},
 };
 
 use futures_util::future::BoxFuture;
-use tokio_postgres::{GenericClient, error::SqlState};
+use tokio_postgres::{Client, GenericClient, error::SqlState};
 
 use crate::{Doing, Error, Result, open};
 
@@ -25,6 +25,62 @@ pub struct Set {
 /// The first line of a file whose statements cannot run in a transaction (an index made CONCURRENTLY). It has one
 /// statement and is written so that it can be run again: breaking off in it leaves no record that it ran.
 const ALONE: &str = "-- no transaction";
+
+/// What a file does that keeps others waiting for as long as a table is large.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holds {
+    /// `shop/0004_paid.sql`
+    pub file: String,
+    /// The one they wait for.
+    pub table: String,
+    /// All of it is written anew: nobody reads it meanwhile. Otherwise nobody writes to it.
+    pub anew: bool,
+    /// What is read whole meanwhile.
+    pub read: Vec<String>,
+}
+
+impl std::fmt::Display for Holds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            file, table, read, ..
+        } = self;
+        if self.anew {
+            return write!(
+                f,
+                "{file}: all of {table} is written anew, and nobody reads or writes it meanwhile"
+            );
+        }
+        write!(
+            f,
+            "{file}: nobody writes to {table} while {} is read whole: let the reading be a file of its own (NOT VALID, then VALIDATE; an index CONCURRENTLY)",
+            read.join(", ")
+        )
+    }
+}
+
+/// What a file does that the program before it cannot work with, while it runs beside or takes its place again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Apart {
+    pub file: String,
+    pub what: String,
+}
+
+impl std::fmt::Display for Apart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {}, and the program before may go by it: let that be a version later, with a line `-- let go … since <the last file of the version that let go of it>`",
+            self.file, self.what
+        )
+    }
+}
+
+/// What files that ran on tables with nothing in them were seen to do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tried {
+    pub holds: Vec<Holds>,
+    pub apart: Vec<Apart>,
+}
 
 /// Looks at what the files do while they run.
 pub trait Watches: Sync {
@@ -86,8 +142,9 @@ pub async fn migrate_watched(
 /// has grown: where nobody can write to a table while one is read whole, or all of it is written anew. Seen by what the database
 /// did, not by what the file says; nothing need be in the tables. `released` are the last file of each set that is installed
 /// somewhere, `shop/0004_paid.sql`: what comes after them is looked at, and of a set that is not named nothing, for its tables are
-/// new. A line `-- may lock shop.stores: why` in a file lets that be.
-pub async fn what_blocks(url: &str, sets: &[Set], released: &[&str]) -> Result<Vec<String>> {
+/// new. A line `-- may lock shop.stores: why` in a file lets that be. And which of them take away what the program before goes by: a line
+/// `-- let go shop.stores.code since shop/0004_paid.sql` says that no program does that has this file.
+pub async fn what_blocks(url: &str, sets: &[Set], released: &[&str]) -> Result<Tried> {
     let of = |last: &&str| {
         let (set, file) = last.split_once('/')?;
         let set = sets.iter().find(|one| one.name == set)?;
@@ -101,17 +158,179 @@ pub async fn what_blocks(url: &str, sets: &[Set], released: &[&str]) -> Result<V
         known.insert(set, nth);
     }
     let mut watch = Watch {
-        released: known,
-        found: Vec::new(),
+        released: Some(known),
+        ..Watch::default()
     };
     all_through(url, sets, &[], Some(&mut watch), None).await?;
     Ok(watch.found)
 }
 
+/// Writes down in a copy with nothing in it how far the database it was made from is.
+pub async fn ran_as_in(from: &Client, copy: &Client) -> Result<()> {
+    let doing = || "copy how far the migrations are".to_owned();
+    let sql = "SELECT coalesce(json_agg(r), '[]')::text FROM roka_migrations.ran r";
+    let ran: String = from
+        .query_one(sql, &[])
+        .await
+        .and_then(|row| row.try_get(0))
+        .doing(doing)?;
+    let sql = "INSERT INTO roka_migrations.ran
+               SELECT * FROM json_populate_recordset(NULL::roka_migrations.ran, $1::text::json) ON CONFLICT DO NOTHING";
+    copy.execute(sql, &[&ran]).await.doing(doing)?;
+    Ok(())
+}
+
+/// Migrates a copy that has the tables of a database and nothing in them, and says of each file that had not run there what
+/// [`what_blocks`] would, whatever the file lets be: how long it takes is for who knows how large the tables are.
+pub async fn tried(url: &str, sets: &[Set], watches: Option<&dyn Watches>) -> Result<Tried> {
+    let mut watch = Watch::default();
+    all_through(url, sets, &[], Some(&mut watch), watches).await?;
+    Ok(watch.found)
+}
+
+#[derive(Default)]
 struct Watch<'a> {
-    /// Of each set the last file that is installed somewhere.
-    released: HashMap<&'a str, usize>,
-    found: Vec<String>,
+    /// Of each set the last file that is installed somewhere; none: all that runs is looked at.
+    released: Option<HashMap<&'a str, usize>>,
+    /// The files the program before has.
+    had: HashSet<String>,
+    /// What that program finds in the database.
+    knows: HashSet<String>,
+    found: Tried,
+}
+
+impl Watch<'_> {
+    fn looks_at(&self, set: &Set, file: &File) -> bool {
+        let Some(released) = &self.released else {
+            return true;
+        };
+        let nth = set.files.iter().position(|one| one.name == file.name);
+        released.get(set.name).is_some_and(|last| nth > Some(*last))
+    }
+
+    async fn begins(&mut self, db: &Client, sets: &[Set], pending: &[(&Set, &File)]) -> Result<()> {
+        for set in sets {
+            for file in set.files {
+                let ran = !pending
+                    .iter()
+                    .any(|(of, one)| of.name == set.name && one.name == file.name);
+                if ran || (self.released.is_some() && !self.looks_at(set, file)) {
+                    self.had.insert(format!("{}/{}", set.name, file.name));
+                }
+            }
+        }
+        let doing = || "look at what there is".to_owned();
+        self.knows
+            .extend(structure(db).await.doing(doing)?.into_keys());
+        Ok(())
+    }
+
+    fn saw(&mut self, set: &Set, file: &File, before: &Structure, after: &Structure) -> Result<()> {
+        if !self.looks_at(set, file) {
+            self.knows.extend(after.keys().cloned());
+            return Ok(());
+        }
+        let name = format!("{}/{}", set.name, file.name);
+        let let_go = let_go(&name, file.sql)?;
+        let let_go = |what: &str| {
+            let_go
+                .iter()
+                .any(|(one, since)| *one == what && self.had.contains(*since))
+        };
+        let apart = apart(before, after, &self.knows, let_go);
+        let said = file.sql.lines().filter_map(|l| l.strip_prefix(NOT_BESIDE));
+        let said = said.map(|why| why.trim().to_owned());
+        let all = apart.into_iter().chain(said).map(|what| Apart {
+            file: name.clone(),
+            what,
+        });
+        self.found.apart.extend(all.collect::<Vec<_>>());
+        Ok(())
+    }
+}
+
+/// So a file says what of it nobody sees in the tables: the same column means something else from now on.
+const NOT_BESIDE: &str = "-- not beside the program before:";
+
+/// `-- let go shop.stores.code since shop/0004_paid.sql`
+fn let_go<'a>(file: &str, sql: &'a str) -> Result<Vec<(&'a str, &'a str)>> {
+    let lines = sql.lines().filter_map(|l| l.strip_prefix("-- let go "));
+    let said = |line: &'a str| {
+        let (what, since) = line.rsplit_once(" since ").ok_or_else(|| {
+            Error::Wrong(format!(
+                "{file}: `-- let go {line}` does not say since which file: … since shop/0004_paid.sql"
+            ))
+        })?;
+        Ok((what.trim(), since.trim()))
+    };
+    lines.map(said).collect()
+}
+
+/// By what SQL calls it: what it is, and whether nothing may be put in without it.
+type Structure = BTreeMap<String, (String, bool)>;
+
+async fn structure(
+    db: &impl GenericClient,
+) -> std::result::Result<Structure, tokio_postgres::Error> {
+    let sql = "WITH own AS (SELECT oid, nspname FROM pg_namespace WHERE nspname !~ '^(pg_|information_schema)'),
+        rel AS (SELECT c.oid, format('%s.%s', o.nspname, c.relname) AS name, c.relkind IN ('r', 'p') AS filled
+          FROM pg_class c JOIN own o ON o.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S'))
+      SELECT name, 'there', false FROM rel
+      UNION ALL SELECT rel.name || '.' || a.attname, format_type(a.atttypid, a.atttypmod),
+          filled AND a.attnotnull AND NOT a.atthasdef AND a.attidentity = '' AND t.typdefault IS NULL
+        FROM rel JOIN pg_attribute a ON a.attrelid = rel.oid AND a.attnum > 0 AND NOT a.attisdropped JOIN pg_type t ON t.oid = a.atttypid
+      UNION ALL SELECT format('%s.%s(%s)', o.nspname, p.proname, pg_get_function_identity_arguments(p.oid)), pg_get_function_result(p.oid), false
+        FROM pg_proc p JOIN own o ON o.oid = p.pronamespace
+      UNION ALL SELECT DISTINCT format('%s (%s)%s', rel.name,
+            (SELECT string_agg(pg_get_indexdef(i.indexrelid, k, true), ', ' ORDER BY k) FROM generate_series(1, i.indnkeyatts) k),
+            ' where ' || pg_get_expr(i.indpred, i.indrelid)), 'one of each', false
+        FROM pg_index i JOIN rel ON rel.oid = i.indrelid WHERE i.indisunique AND i.indisvalid";
+    let rows = db.query(sql, &[]).await?;
+    let one = |row: &tokio_postgres::Row| {
+        let is: Option<String> = row.try_get(1)?;
+        Ok((
+            row.try_get(0)?,
+            (is.unwrap_or_default(), row.try_get::<_, bool>(2)?),
+        ))
+    };
+    rows.iter().map(one).collect()
+}
+
+/// What of the things the program before knows is not as it was.
+fn apart(
+    before: &Structure,
+    after: &Structure,
+    knows: &HashSet<String>,
+    let_go: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let of = |name: &str| {
+        if let Some((table, _)) = name.split_once(" (").filter(|(one, _)| !one.contains('(')) {
+            return Some(table.to_owned());
+        }
+        let whole = name.split_once('(').map_or(name, |(all, _)| all);
+        let (at, _) = whole.match_indices('.').nth(1)?;
+        Some(name[..at].to_owned())
+    };
+    let mut all = Vec::new();
+    for (name, (was, _)) in before {
+        if !knows.contains(name) || let_go(name) {
+            continue;
+        }
+        match after.get(name) {
+            None if of(name).is_some_and(|table| !after.contains_key(&table)) => {}
+            None => all.push(format!("{name} is gone")),
+            Some((is, _)) if is != was => all.push(format!("{name} is {is} and was {was}")),
+            Some(_) => {}
+        }
+    }
+    for (name, (_, filled)) in after {
+        let was = before.get(name).is_some_and(|(_, filled)| *filled);
+        if *filled && !was && of(name).is_some_and(|table| knows.contains(&table)) && !let_go(name)
+        {
+            all.push(format!("{name} has to be filled"));
+        }
+    }
+    all
 }
 
 async fn all_through(
@@ -140,6 +359,9 @@ async fn all_through(
     }
     db.batch_execute(KEPT).await.doing(doing)?;
     let pending = pending(&db, sets).await?;
+    if let Some(watch) = watch.as_deref_mut() {
+        watch.begins(&db, sets, &pending).await?;
+    }
     if let Some(watches) = watches.filter(|_| !pending.is_empty()) {
         watches.before(&db).await?;
     }
@@ -147,22 +369,19 @@ async fn all_through(
         let what = || format!("migrate {}/{}", set.name, file.name);
         if file.sql.lines().next().map(str::trim_end) == Some(ALONE) {
             without_broken(&db, file).await.doing(what)?;
+            let before = match watch {
+                Some(_) => Some(structure(&db).await.doing(what)?),
+                None => None,
+            };
             db.batch_execute(file.sql).await.doing(what)?;
+            if let (Some(watch), Some(before)) = (watch.as_deref_mut(), before) {
+                watch.saw(set, file, &before, &structure(&db).await.doing(what)?)?;
+            }
             record(&db, set, file).await.doing(what)?;
         } else {
-            let nth = set.files.iter().position(|one| one.name == file.name);
-            let mut found = match watch.as_deref_mut() {
-                Some(w)
-                    if w.released
-                        .get(set.name)
-                        .is_some_and(|last| nth > Some(*last)) =>
-                {
-                    Some(&mut w.found)
-                }
-                _ => None,
-            };
+            let mut looks = watch.as_deref_mut();
             let begun = Instant::now();
-            while !ran_through(&mut db, set, file, found.as_deref_mut(), watches).await? {
+            while !ran_through(&mut db, set, file, looks.as_deref_mut(), watches).await? {
                 if begun.elapsed() > GIVEN_UP {
                     return Err(Error::Wrong(format!(
                         "migrate {}/{}: a table it changes was in use all the time; nothing of the file is done, run it again",
@@ -218,19 +437,27 @@ async fn ran_through(
     db: &mut tokio_postgres::Client,
     set: &Set,
     file: &File,
-    found: Option<&mut Vec<String>>,
+    looks: Option<&mut Watch<'_>>,
     watches: Option<&dyn Watches>,
 ) -> Result<bool> {
     let doing = || format!("migrate {}/{}", set.name, file.name);
     let tx = db.transaction().await.doing(doing)?;
     let ran = async {
         tx.batch_execute(WAITS).await.doing(doing)?;
-        if let Some(found) = found {
+        if let Some(watch) = looks {
+            let was = structure(&tx).await.doing(doing)?;
             let before = tables(&tx).await.doing(doing)?;
             tx.batch_execute(file.sql).await.doing(doing)?;
             let after = tables(&tx).await.doing(doing)?;
-            let told = blocked(&before, &after, file.sql);
-            found.extend(told.map(|why| format!("{}/{}: {why}", set.name, file.name)));
+            watch.saw(set, file, &was, &structure(&tx).await.doing(doing)?)?;
+            if watch.looks_at(set, file) {
+                let lets_be =
+                    |held: &Holds| watch.released.is_some() && lets_be(file.sql, &held.table);
+                let name = format!("{}/{}", set.name, file.name);
+                let mut held = holds(&name, &before, &after);
+                held.retain(|one| !lets_be(one));
+                watch.found.holds.extend(held);
+            }
         } else {
             tx.batch_execute(file.sql).await.doing(doing)?;
         }
@@ -360,49 +587,34 @@ async fn tables(
     rows.iter().map(one).collect()
 }
 
+/// Whether a file says of a table that it may be locked, and why.
+fn lets_be(sql: &str, table: &str) -> bool {
+    let mut lines = sql.lines().filter_map(|l| l.strip_prefix("-- may lock "));
+    lines.any(|l| {
+        l.split_once(':')
+            .is_some_and(|(named, why)| named == table && !why.trim().is_empty())
+    })
+}
+
 /// What of the tables that were there before a file would hold others up for as long as they are large.
-fn blocked<'a>(
-    before: &'a HashMap<u32, Stands>,
-    after: &'a HashMap<u32, Stands>,
-    sql: &'a str,
-) -> impl Iterator<Item = String> + 'a {
-    let let_be = move |name: &str| {
-        let mut lines = sql.lines().filter_map(|l| l.strip_prefix("-- may lock "));
-        lines.any(|l| {
-            l.split_once(':')
-                .is_some_and(|(table, why)| table == name && !why.trim().is_empty())
-        })
-    };
+fn holds(file: &str, before: &HashMap<u32, Stands>, after: &HashMap<u32, Stands>) -> Vec<Holds> {
     let mut there: Vec<_> = before
         .iter()
         .filter_map(|(oid, was)| Some((was, after.get(oid)?)))
         .collect();
     there.sort_by(|a, b| a.0.name.cmp(&b.0.name));
-    let read: Vec<&str> = there
-        .iter()
-        .filter(|(was, is)| is.read > was.read)
-        .map(|(_, is)| is.name.as_str())
-        .collect();
-    let read = read.join(", ");
-    there.into_iter().filter_map(move |(was, is)| {
-        if was.lies != is.lies {
-            (!let_be(&was.name)).then(|| {
-                format!(
-                    "all of {} is written anew, and nobody reads or writes it meanwhile",
-                    was.name
-                )
-            })
-        } else if is.held && !read.is_empty() {
-            (!let_be(&was.name)).then(|| {
-                format!(
-                    "nobody writes to {} while {read} is read whole: let the reading be a file of its own (NOT VALID, then VALIDATE; an index CONCURRENTLY)",
-                    was.name
-                )
-            })
-        } else {
-            None
-        }
-    })
+    let read = there.iter().filter(|(was, is)| is.read > was.read);
+    let read: Vec<String> = read.map(|(_, is)| is.name.clone()).collect();
+    let held = there.into_iter().filter_map(|(was, is)| {
+        let anew = was.lies != is.lies;
+        (anew || (is.held && !read.is_empty())).then(|| Holds {
+            file: file.to_owned(),
+            table: was.name.clone(),
+            anew,
+            read: if anew { Vec::new() } else { read.clone() },
+        })
+    });
+    held.collect()
 }
 
 async fn record(

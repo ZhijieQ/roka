@@ -9,20 +9,10 @@ use std::{
 
 use uuid::Uuid;
 
-use crate::{Place, PlaceAt, Result, memory::InMemory};
+use crate::{Memory, Place, PlaceAt, Reader, Result, memory::InMemory};
 
 /// Where it is told that places were moved within others.
 pub const PLACES_CHANGED: &str = "roka.places";
-
-/// Places of a kind that are within others, however deep: a site within a site, a branch within a branch. Which one each
-/// is directly within is read with SQL that gives the id and the one it is in (`SELECT id, parent_id FROM sites`), and kept in
-/// memory: it is asked at every request of somebody who holds a role there. Whoever moves one tells [`PLACES_CHANGED`].
-pub struct Tree {
-    sql: &'static str,
-    have: InMemory<Parents>,
-    /// One reads it again, the others wait.
-    reading: tokio::sync::Mutex<()>,
-}
 
 #[derive(Default)]
 struct Parents {
@@ -73,125 +63,114 @@ impl Parents {
     }
 }
 
-impl Tree {
-    pub fn new(sql: &'static str) -> Self {
-        Self {
-            sql,
-            have: InMemory::default(),
-            reading: tokio::sync::Mutex::new(()),
-        }
-    }
+/// Which place is within which, of every kind of which some are within others, as it stood at one moment.
+#[derive(Default)]
+pub struct Trees(BTreeMap<&'static str, Parents>);
 
-    async fn fresh(&self, pool: &roka_database::Pool) -> Result<()> {
-        if self.have.get().is_some() {
-            return Ok(());
+impl Trees {
+    /// This place and all within it.
+    pub fn within(&self, kind: &str, id: Uuid) -> Vec<Uuid> {
+        let mut all = vec![id];
+        if let Some(parents) = self.0.get(kind) {
+            all.extend(parents.below(id));
         }
-        let _turn = self.reading.lock().await;
-        if self.have.get().is_some() {
-            return Ok(());
-        }
-        let db = pool.get().await?;
-        let from = Instant::now();
-        let rows = roka_database::rows(&db, self.sql, &[]).await?;
-        self.have.keep(Some(from), Parents::of(rows)?);
-        Ok(())
+        all
     }
-
-    fn now(&self) -> Arc<Parents> {
-        self.have.last().unwrap_or_default()
+    /// Those it is within, the nearest first.
+    pub fn above(&self, at: PlaceAt) -> Vec<Uuid> {
+        let parents = self.0.get(at.place.name);
+        parents.map_or_else(Vec::new, |parents| parents.above(at.id))
     }
 }
 
-/// The kinds of places a system has.
-#[derive(Clone, Default)]
-pub struct Places(BTreeMap<&'static str, Option<Arc<Tree>>>);
+/// The kinds of places a system has. Places of a kind may be within others, however deep: a site within a site, a branch within a
+/// branch. Which one each is directly within is read with SQL that gives the id and the one it is in (`SELECT id, parent_id FROM
+/// sites`), and kept in memory: it is asked at every request of somebody who holds a role there. Whoever moves one says so
+/// ([`crate::Tx::places_moved`]).
+#[derive(Default)]
+pub struct Places {
+    /// Each with that SQL, where they are within each other.
+    kinds: BTreeMap<&'static str, Option<&'static str>>,
+    trees: InMemory<Trees>,
+    /// One reads them again, the others wait.
+    reading: tokio::sync::Mutex<()>,
+}
 
 pub fn places() -> Places {
     Places::default()
 }
 
 impl Places {
-    pub fn add(&mut self, place: Place, tree: Option<Tree>) -> Result<(), String> {
-        match self.0.insert(place.name, tree.map(Arc::new)) {
+    pub fn add(&mut self, place: Place, parents: Option<&'static str>) -> Result<(), String> {
+        match self.kinds.insert(place.name, parents) {
             Some(_) => Err(format!("the kind of place {} is there twice", place.name)),
             None => Ok(()),
         }
     }
     /// The names of the kinds there are.
     pub fn kinds(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.0.keys().copied()
+        self.kinds.keys().copied()
     }
     pub fn knows(&self, name: &str) -> bool {
-        self.0.contains_key(name)
+        self.kinds.contains_key(name)
     }
     /// The kind of this name.
     pub fn named(&self, name: &str) -> Option<Place> {
-        let (name, _) = self.0.get_key_value(name)?;
+        let (name, _) = self.kinds.get_key_value(name)?;
         Some(Place { name })
     }
     /// Whether those of this kind are within each other.
     pub fn nests(&self, name: &str) -> bool {
-        self.tree(name).is_some()
-    }
-    fn tree(&self, name: &str) -> Option<&Tree> {
-        self.0.get(name).and_then(Option::as_deref)
+        self.parents(name).is_some()
     }
     /// The SQL that says which each of a kind is directly within, where they are within each other.
     pub(crate) fn parents(&self, name: &str) -> Option<&'static str> {
-        Some(self.tree(name)?.sql)
+        self.kinds.get(name).copied().flatten()
     }
-    /// This place and all within it.
-    pub fn within(&self, name: &str, id: Uuid) -> Vec<Uuid> {
-        let mut all = vec![id];
-        if let Some(tree) = self.tree(name) {
-            all.extend(tree.now().below(id));
-        }
-        all
-    }
-    /// Those it is within, the nearest first; read on the connection of who asks where they were moved, for he may hold the last.
-    pub async fn above_in(&self, db: &crate::Reader, at: PlaceAt) -> Result<Vec<Uuid>> {
-        let Some(tree) = self.tree(at.place.name) else {
-            return Ok(Vec::new());
-        };
-        let parents = match tree.have.get() {
-            Some(kept) => kept,
-            None => {
-                let rows = db.rows_of(tree.sql, &[]).await?;
-                tree.have.keep_of(db, Parents::of(rows)?)
-            }
-        };
-        Ok(parents.above(at.id))
-    }
-    /// Places were moved: read them anew before they are asked next.
-    pub fn changed(&self) {
-        for tree in self.0.values().flatten() {
-            tree.have.changed();
-        }
-    }
-    /// Reads what was moved, or never read; nothing while all is as it was.
-    pub async fn fresh(&self, pool: &roka_database::Pool) -> Result<()> {
-        for tree in self.0.values().flatten() {
-            tree.fresh(pool).await?;
-        }
-        Ok(())
+    fn nested(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+        let all = self.kinds.iter();
+        all.filter_map(|(kind, parents)| Some((*kind, (*parents)?)))
     }
 
-    /// The same places as one transaction sees them: what it moved itself is where it put it. For a judgement made in it
-    /// (who_may); the places kept in memory are not touched.
-    pub async fn read_in(&self, db: &crate::Reader) -> Result<Self> {
-        let mut all = BTreeMap::new();
-        for (name, tree) in &self.0 {
-            let read = match tree {
-                None => None,
-                Some(tree) => {
-                    let parents = Parents::of(db.rows_of(tree.sql, &[]).await?)?;
-                    let read = Tree::new(tree.sql);
-                    read.have.keep(Some(Instant::now()), parents);
-                    Some(Arc::new(read))
-                }
-            };
-            all.insert(*name, read);
+    /// As they are for who has seen this mark ([`crate::Memory::Places`]) in the database: out of memory where they were read under it.
+    pub async fn as_marked(&self, mark: Uuid, pool: &roka_database::Pool) -> Result<Arc<Trees>> {
+        if let Some(kept) = self.trees.get(mark) {
+            return Ok(kept);
         }
-        Ok(Self(all))
+        let _turn = self.reading.lock().await;
+        if let Some(kept) = self.trees.get(mark) {
+            return Ok(kept);
+        }
+        let db = pool.get().await?;
+        let since = Instant::now();
+        let mut read = Trees::default();
+        for (kind, sql) in self.nested() {
+            let rows = roka_database::rows(&db, sql, &[]).await?;
+            read.0.insert(kind, Parents::of(rows)?);
+        }
+        let read = Arc::new(read);
+        self.trees.keep(mark, since, read.clone());
+        Ok(read)
+    }
+
+    /// As one transaction sees them: what it moved itself is where it put it, whether it has said so or not.
+    pub async fn read_in(&self, db: &Reader) -> Result<Trees> {
+        let mut read = Trees::default();
+        for (kind, sql) in self.nested() {
+            let rows = db.rows_of(sql, &[]).await?;
+            read.0.insert(kind, Parents::of(rows)?);
+        }
+        Ok(read)
+    }
+}
+
+impl Reader {
+    /// Which place is within which, as this sees it.
+    pub async fn trees(&self) -> Result<Arc<Trees>> {
+        let places = &self.context().places;
+        self.in_memory(Memory::Places, &places.trees, async |db: &Self| {
+            places.read_in(db).await
+        })
+        .await
     }
 }

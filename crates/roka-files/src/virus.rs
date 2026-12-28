@@ -451,7 +451,8 @@ async fn found(cx: &Context, id: Uuid, virus: &str) -> Result<()> {
                 ..Event::new("files.virus_found", Outcome::Done)
             };
             let caller = tx.caller().clone();
-            tx.with_commit(|last| event.write(last, &caller, now));
+            let proves = tx.proves().await?;
+            tx.with_commit(|last| event.write(last, &caller, now, &proves));
         }
         let first = "INSERT INTO roka_files.virus_told AS t (account_id, at) VALUES ($1, $2) ON CONFLICT (account_id) DO UPDATE SET at = excluded.at WHERE t.at <= $3";
         let hour = now - SignedDuration::from_hours(1);

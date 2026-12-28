@@ -31,6 +31,9 @@ pub(crate) struct Edition {
     pub shape: Shape,
     #[serde(default)]
     pub becomes: BTreeMap<String, String>,
+    /// Why it is not known what the rows of the one before became.
+    #[serde(default)]
+    lost: Option<String>,
 }
 
 pub(crate) fn quoted(name: &str) -> String {
@@ -113,9 +116,20 @@ fn steps(block: &Block, shapes: &Json, editions: &[Edition]) -> Vec<(String, usi
     all
 }
 
+/// The first table whose rows, written as `shapes` says, are not known to be anything it is made of now.
+pub(crate) fn lost(row: &Row, shapes: &Json) -> Result<Option<String>> {
+    let editions: Option<Json> = row.try_get("steps")?;
+    let editions: Vec<Edition> = serde_json::from_value(editions.unwrap_or_else(|| json!([])))?;
+    let written = |table: &str| shapes.get(table).and_then(Json::as_i64);
+    let mut lost = editions
+        .into_iter()
+        .filter(|one| one.lost.is_some() && written(&one.table).is_some_and(|w| w < one.edition));
+    Ok(lost.next().map(|one| one.table))
+}
+
 impl Reader {
     /// The rows of a block become what their tables are now.
-    pub(super) async fn as_the_tables_are(
+    pub(crate) async fn as_the_tables_are(
         &self,
         row: &Row,
         shapes: &Json,
@@ -274,13 +288,13 @@ fn wrong(why: impl std::fmt::Display) -> roka_database::Error {
 }
 
 async fn is_there(db: &impl GenericClient) -> Did<bool> {
-    let sql = "SELECT to_regclass('roka_cold.shape') IS NOT NULL";
+    let sql = "SELECT to_regclass('roka.bin') IS NOT NULL";
     let row = db.query_one(sql, &[]).await.map_err(doing)?;
     row.try_get(0).map_err(doing)
 }
 
 const LATEST: &str = "SELECT s.\"table\", s.edition, jsonb_build_object('columns', s.columns, 'made', s.made) AS before,
-      EXISTS (SELECT FROM roka_cold.block b WHERE b.shapes ? s.\"table\") AS used, n.columns IS NULL AS gone, jsonb_build_object('columns', n.columns, 'made', n.made) AS now,
+      EXISTS (SELECT FROM roka_cold.block b WHERE b.shapes ? s.\"table\") AS used, EXISTS (SELECT FROM roka.bin b WHERE b.shapes ? s.\"table\") AS deleted, s.lost IS NOT NULL AS lost, n.columns IS NULL AS gone, jsonb_build_object('columns', n.columns, 'made', n.made) AS now,
       n.fills, n.needs, t.becomes AS told
     FROM (SELECT DISTINCT ON (o.\"table\") o.* FROM roka_cold.shape o ORDER BY o.\"table\", o.edition DESC) s
     LEFT JOIN roka_cold.told t ON t.\"table\" = s.\"table\", LATERAL roka.cold_shape(s.\"table\") n ORDER BY 1";
@@ -297,11 +311,21 @@ async fn reshaped(db: &impl GenericClient, sql: &str) -> Did {
 
 async fn reshaped_one(db: &impl GenericClient, sql: &str, table: &str, row: &Row) -> Did {
     let used: bool = row.try_get("used").map_err(doing)?;
+    let deleted: bool = row.try_get("deleted").map_err(doing)?;
     if row.try_get("gone").map_err(doing)? {
         if used {
             return Err(wrong(format_args!(
                 "{table} is gone or has another name, and rows of it are pressed: have all of them come out first (POST /api/old/unpack-all)"
             )));
+        }
+        if deleted {
+            if row.try_get("lost").map_err(doing)? {
+                return Ok(());
+            }
+            let sql = "INSERT INTO roka_cold.shape (\"table\", edition, columns, made, lost) SELECT $1, $2 + 1, '[]', '{}', 'it is gone'";
+            let edition: i32 = row.try_get("edition").map_err(doing)?;
+            let done = db.execute(sql, &[&table, &edition]).await;
+            return done.map_err(doing).map(drop);
         }
         let sql = "DELETE FROM roka_cold.shape WHERE \"table\" = $1";
         return db.execute(sql, &[&table]).await.map_err(doing).map(drop);
@@ -310,7 +334,7 @@ async fn reshaped_one(db: &impl GenericClient, sql: &str, table: &str, row: &Row
     let before: Shape = serde_json::from_value(read("before")?).map_err(wrong)?;
     let now: Shape = serde_json::from_value(read("now")?).map_err(wrong)?;
     let (columns, made) = (json!(now.columns), json!(now.made));
-    if !used {
+    if !used && !deleted {
         // Nothing is pressed yet: how it was does not matter to anybody.
         if before != now {
             let sql = "UPDATE roka_cold.shape SET columns = $2, made = $3 WHERE \"table\" = $1";
@@ -330,22 +354,31 @@ async fn reshaped_one(db: &impl GenericClient, sql: &str, table: &str, row: &Row
         needs: row.try_get("needs").map_err(doing)?,
         written: writes_to(sql, table),
     };
-    let becomes = becomes(&before, &now, &seen).map_err(|why| {
-        wrong(format_args!(
-            "rows of {table} are pressed, and what they become is not said: {why}. Say it in the same file: SELECT roka.pressed_becomes('{table}', '{{\"column\": \"old.column\"}}'), with nothing in it where they stay as they are"
-        ))
-    })?;
-    let Some(becomes) = becomes else {
-        return Ok(());
+    let (becomes, lost) = match becomes(&before, &now, &seen) {
+        Ok(None) => return Ok(()),
+        Ok(Some(becomes)) => (becomes, None),
+        Err(why) if used => {
+            return Err(wrong(format_args!(
+                "rows of {table} are pressed, and what they become is not said: {why}. Say it in the same file: SELECT roka.pressed_becomes('{table}', '{{\"column\": \"old.column\"}}'), with nothing in it where they stay as they are"
+            )));
+        }
+        Err(why) => (BTreeMap::new(), Some(why)),
     };
     // While a block is written nobody says that it is written otherwise from here on.
     let turn = "SELECT pg_advisory_xact_lock(hashtextextended('roka.old', 0))";
     db.query(turn, &[]).await.map_err(doing)?;
     let edition: i32 = row.try_get("edition").map_err(doing)?;
-    let sql = "INSERT INTO roka_cold.shape (\"table\", edition, columns, made, becomes) VALUES ($1, $2, $3, $4, $5)";
+    let sql = "INSERT INTO roka_cold.shape (\"table\", edition, columns, made, becomes, lost) VALUES ($1, $2, $3, $4, $5, $6)";
     db.execute(
         sql,
-        &[&table, &(edition + 1), &columns, &made, &json!(becomes)],
+        &[
+            &table,
+            &(edition + 1),
+            &columns,
+            &made,
+            &json!(becomes),
+            &lost,
+        ],
     )
     .await
     .map_err(doing)?;
@@ -430,7 +463,8 @@ async fn tried(db: &impl GenericClient, table: &str) -> Did {
     let row = db.query_one(sql, &[&table]).await.map_err(doing)?;
     let all: Json = row.try_get(0).map_err(doing)?;
     let all: Vec<Edition> = serde_json::from_value(all).map_err(wrong)?;
-    for (before, one) in all.iter().zip(all.iter().skip(1)) {
+    let steps_of = all.iter().zip(all.iter().skip(1));
+    for (before, one) in steps_of.filter(|(_, one)| one.lost.is_none()) {
         db.query(&one.step(&before.shape), &[&"[]"])
             .await
             .map_err(|error| {

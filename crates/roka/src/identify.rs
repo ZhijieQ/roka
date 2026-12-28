@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use roka_accounts::{Accounts, Session, digest};
-use roka_core::{Caller, Context, Held, Origin, Refusal, Result, Way};
+use roka_accounts::{Accounts, BEHIND, Session, digest};
+use roka_core::{Caller, Context, Held, Marks, Origin, Refusal, Result, Seen, Way};
 use roka_database::Batch;
 use roka_permissions::Permissions;
 use roka_web::{Identify, Proof};
@@ -36,7 +36,7 @@ impl Identify for Identifier {
                 former = true;
                 row = self.row(cx, shown, (former, himself)).await?;
             }
-            let (mut session, mut held) = self.read(cx, row).await?;
+            let (mut session, (mut held, mut marks)) = self.read(cx, row).await?;
             if session.seat.is_some() {
                 // Whether he may is asked of him, and not of whom he sits as: he is himself again at once where he may not any more.
                 let own = if himself {
@@ -45,10 +45,10 @@ impl Identify for Identifier {
                     let row = self.row(cx, shown, (former, true)).await?;
                     Some(self.read(cx, row).await?)
                 };
-                let his = own.as_ref().map_or(&held, |(_, held)| held);
+                let his = own.as_ref().map_or(&held, |(_, (held, _))| held);
                 if !cx.system.is_develop() || !his.reach(crate::seats::TRY_OUT.name).everything {
                     if let Some(own) = own {
-                        (session, held) = own;
+                        (session, (held, marks)) = own;
                     }
                     session.seat = None;
                 }
@@ -93,6 +93,8 @@ impl Identify for Identifier {
                 former,
                 shut: false,
                 guest: session.guest,
+                until: Some(session.until),
+                seen: Some(Seen::now(marks)),
             })
         })
     }
@@ -103,10 +105,10 @@ impl Identifier {
         &self,
         cx: &Context,
         row: Option<tokio_postgres::Row>,
-    ) -> Result<(Session, Held)> {
+    ) -> Result<(Session, (Held, Marks))> {
         let session = self.accounts.found(row.as_ref())?;
         let row = row.ok_or_else(Refusal::not_signed_in)?;
-        let held = self.permissions.held_in(&cx.write, &row, 12).await?;
+        let held = self.permissions.held_in(&cx.write, &row, BEHIND).await?;
         Ok((session, held))
     }
 
@@ -160,7 +162,7 @@ impl roka_core::Callers for Holders {
                 Some(row) => (
                     row.try_get(0)?,
                     row.try_get(1)?,
-                    self.0.held_in(&cx.write, row, 2).await?,
+                    self.0.held_in(&cx.write, row, 2).await?.0,
                 ),
                 None => (true, None, roka_core::Held::default()),
             };

@@ -25,6 +25,10 @@ pub(crate) struct Mine {
     /// Another than before: what the caller may see has become another, by what was shared with him by itself too, and whatever he
     /// keeps of what he fetched is to be fetched anew. The same as in `GET /api/me`.
     sight: String,
+    /// The system as a whole may only be looked at now: whatever would alter something is refused.
+    only_looked_at: bool,
+    /// The modules that are closed, to look at too.
+    closed: Vec<String>,
 }
 
 #[derive(Serialize, Schema)]
@@ -63,10 +67,13 @@ pub(crate) async fn mine(db: Reader) -> Result<Json<Mine>> {
         each.map(|(kind, ids)| (kind.clone(), ids.clone()))
             .collect()
     };
+    let within = db.within().await?;
     Ok(Json(Mine {
         permissions,
         places: places.into_iter().map(by_kind).collect(),
         sight: db.caller().sight(db.context()),
+        only_looked_at: within.only_looked_at,
+        closed: within.closed.iter().cloned().collect(),
     }))
 }
 

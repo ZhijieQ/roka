@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, CallersOf, Cut, Id, PartAsked, Reader, Record, Refusal, Result, RowsOf, Schema, Tx,
-    check, rights_of,
+    Account, CallersOf, Cut, Id, PartAsked, Reader, Record, Refusal, Result, ResultExt as _,
+    RowsOf, Schema, Tx, check, rights_of,
 };
 use roka_web::{Created, Json, Path, Query};
 use serde::{Deserialize, Serialize};
 
-use crate::{InPlaceOf, MANAGE_GRANTS};
+use crate::{InPlaceOf, MANAGE_GRANTS, Permissions};
 
 /// Somebody stands in for somebody else: in these of his roles, from then till then.
 #[derive(Clone, Debug, Serialize, Schema, Record)]
@@ -29,6 +29,105 @@ pub struct StandIn {
     pub given_at: Timestamp,
     /// When it was taken back before its time.
     pub ended_at: Option<Timestamp>,
+}
+
+/// A role as it is called: one that is `renamed` by its title, any other as the words of the pages say.
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+pub(crate) struct RoleCalled {
+    name: String,
+    title: String,
+    /// It was made here, or given another title than the program has for it.
+    renamed: bool,
+}
+
+/// One of the list, with what its roles are called: whoever stands in need not know the roles of the other.
+#[derive(Serialize, Schema)]
+pub(crate) struct StandInSeen {
+    id: Id<StandIn>,
+    /// Who is stood in for.
+    for_id: Id<Account>,
+    /// Who stands in.
+    by_id: Id<Account>,
+    roles: Vec<String>,
+    called: Vec<RoleCalled>,
+    begins_at: Timestamp,
+    until: Timestamp,
+    /// None: the system.
+    given_by: Option<Id<Account>>,
+    given_at: Timestamp,
+    /// When it was taken back before its time.
+    ended_at: Option<Timestamp>,
+}
+
+impl StandInSeen {
+    fn of(one: StandIn, all: &[RoleCalled]) -> Self {
+        let called = all.iter().filter(|role| one.roles.contains(&role.name));
+        Self {
+            called: called.cloned().collect(),
+            id: one.id,
+            for_id: one.for_id,
+            by_id: one.by_id,
+            roles: one.roles,
+            begins_at: one.begins_at,
+            until: one.until,
+            given_by: one.given_by,
+            given_at: one.given_at,
+            ended_at: one.ended_at,
+        }
+    }
+}
+
+/// What these roles are called.
+async fn called(db: &Reader, names: &[String]) -> Result<Vec<RoleCalled>> {
+    let all: Arc<Permissions> = db.shared()?;
+    let sql = "SELECT name, title, false AS renamed FROM roka_permissions.role WHERE name = ANY ($1) ORDER BY name";
+    let mut roles: Vec<RoleCalled> = db.all(sql, &[&names]).await?;
+    for role in &mut roles {
+        role.renamed = all.renamed(&role.name, &role.title);
+    }
+    Ok(roles)
+}
+
+#[derive(Deserialize, Schema)]
+pub(crate) struct Whose {
+    /// Of this account; the caller's own where nothing is said.
+    account: Option<Id<Account>>,
+}
+
+/// The roles in which somebody may be stood in for now: the caller, or, for who gives roles everywhere, one who holds no more than he.
+pub(crate) async fn roles_to_stand_in(
+    db: Reader,
+    Query(Whose { account }): Query<Whose>,
+) -> Result<Json<Vec<RoleCalled>>> {
+    let whose = account.unwrap_or(db.account()?);
+    may_say_for(&db, whose).await?;
+    let sql = "SELECT ARRAY(SELECT name FROM roka_permissions.role WHERE name = ANY ($1) AND NOT everything AND disabled_at IS NULL)";
+    let names: Vec<String> = db.scalar(sql, &[&held_himself(&db, whose).await?]).await?;
+    called(&db, &names).await.map(Json)
+}
+
+/// Of another only who gives roles everywhere says who stands in, and only of one who holds no more than he.
+async fn may_say_for(db: &Reader, whose: Id<Account>) -> Result<()> {
+    if whose == db.account()? {
+        return Ok(());
+    }
+    let own = db.caller().own_reach(MANAGE_GRANTS);
+    if !own.everything {
+        let reason = if own.is_none() {
+            "no_permission"
+        } else {
+            "out_of_scope"
+        };
+        return Err(Refusal::not_allowed(reason, MANAGE_GRANTS.name).into());
+    }
+    let callers: Arc<CallersOf> = db.shared()?;
+    callers.no_more_than_caller(db, whose, MANAGE_GRANTS).await
+}
+
+/// Only what is his by a role he was given himself: what he has by standing in for another is not his to pass on.
+async fn held_himself(db: &Reader, whose: Id<Account>) -> Result<Vec<String>> {
+    let sql = "SELECT ARRAY(SELECT DISTINCT role FROM roka_permissions.held($2) WHERE account_id = $1 AND as_id IS NULL)";
+    db.scalar(sql, &[&whose, &db.now()]).await
 }
 
 #[derive(Deserialize, Schema)]
@@ -50,7 +149,7 @@ pub(crate) struct WhichStandIns {
 pub(crate) async fn stand_ins(
     db: Reader,
     Query(which): Query<WhichStandIns>,
-) -> Result<Json<Cut<StandIn>>> {
+) -> Result<Json<Cut<StandInSeen>>> {
     let all = db.caller().own_reach(MANAGE_GRANTS).everything;
     let (now, me, over) = (db.now(), db.account()?, which.over == Some(true));
     let part = PartAsked {
@@ -66,9 +165,25 @@ pub(crate) async fn stand_ins(
         sql: "SELECT * FROM roka_permissions.stand_in WHERE ($5 OR ended_at IS NULL AND until > $1) AND ($2 OR $3 IN (for_id, by_id)) AND ($4::uuid IS NULL OR $4 IN (for_id, by_id))",
         with: &[&now, &all, &me, &account, &over],
     };
-    db.part_of(rows, &part, |one: &StandIn| one.id.uuid())
-        .await
-        .map(Json)
+    let Cut {
+        data,
+        at,
+        prev_cursor,
+        next_cursor,
+    } = db
+        .part_of(rows, &part, |one: &StandIn| one.id.uuid())
+        .await?;
+    let names: Vec<String> = data.iter().flat_map(|one| one.roles.clone()).collect();
+    let called = called(&db, &names).await?;
+    Ok(Json(Cut {
+        data: data
+            .into_iter()
+            .map(|one| StandInSeen::of(one, &called))
+            .collect(),
+        at,
+        prev_cursor,
+        next_cursor,
+    }))
 }
 
 #[derive(Deserialize, Schema)]
@@ -76,9 +191,11 @@ pub(crate) async fn stand_ins(
 pub(crate) struct Give {
     /// Who is to be stood in for; the caller himself where nothing is said.
     for_id: Option<Id<Account>>,
+    #[form(answered_for)]
     by_id: Id<Account>,
     /// Which of his roles.
     #[check(items = 1..=50)]
+    #[form(answered_for)]
     roles: Vec<String>,
     /// From when on; from now where nothing is said.
     begins_at: Option<Timestamp>,
@@ -87,30 +204,14 @@ pub(crate) struct Give {
 
 /// Has somebody stand in for the caller, or, where he gives roles everywhere, for somebody who holds no more than he does.
 pub(crate) async fn stand_in(tx: Tx, Json(input): Json<Give>) -> Result<Created<StandIn>> {
-    let me = tx.account()?;
-    let whose = input.for_id.unwrap_or(me);
-    if whose != me {
-        let own = tx.caller().own_reach(MANAGE_GRANTS);
-        if !own.everything {
-            let reason = if own.is_none() {
-                "no_permission"
-            } else {
-                "out_of_scope"
-            };
-            return Err(Refusal::not_allowed(reason, MANAGE_GRANTS.name).into());
-        }
-        let callers: Arc<CallersOf> = tx.shared()?;
-        callers
-            .no_more_than_caller(&tx, whose, MANAGE_GRANTS)
-            .await?;
-    }
-    // Only what is his by a role he was given himself: what he has by standing in for another is not his to pass on.
-    let sql = "SELECT ARRAY(SELECT role FROM roka_permissions.held($2) WHERE account_id = $1 AND as_id IS NULL)";
-    let held: Vec<String> = tx.scalar(sql, &[&whose, &tx.now()]).await?;
+    let whose = input.for_id.unwrap_or(tx.account()?);
+    may_say_for(&tx, whose).await?;
+    let held = held_himself(&tx, whose).await?;
     check(
         input.roles.iter().all(|role| held.contains(role)),
         "role_not_held",
-    )?;
+    )
+    .at_field("roles")?;
     let begins = input.begins_at.unwrap_or(tx.now());
     let who = InPlaceOf {
         by: input.by_id,
@@ -129,18 +230,15 @@ pub(crate) async fn stands(
     begins: Timestamp,
     until: Timestamp,
 ) -> Result<StandIn> {
-    check(whose != by, "stands_in_for_himself")?;
+    check(whose != by, "stands_in_for_himself").at_field("by_id")?;
     let begins = begins.max(tx.now());
-    check(until > begins, "until_has_passed")?;
+    check(until > begins, "until_has_passed").at_field("until")?;
     roles.sort_unstable();
     roles.dedup();
-    let there: bool = tx
-        .scalar(
-            "SELECT count(*) = 2 FROM roka_accounts.account WHERE id IN ($1, $2) AND kind = 'person' AND state = 'active'",
-            &[&whose, &by],
-        )
-        .await?;
-    check(there, "account_unknown")?;
+    let sql = "SELECT ARRAY(SELECT id FROM roka_accounts.account WHERE id IN ($1, $2) AND kind = 'person' AND state = 'active')";
+    let there: Vec<Id<Account>> = tx.scalar(sql, &[&whose, &by]).await?;
+    check(there.contains(&whose), "account_unknown").at_field("for_id")?;
+    check(there.contains(&by), "account_unknown").at_field("by_id")?;
     // Whoever may do everything makes another who may, till a day: nobody is it by standing in.
     let fit: bool = tx
         .scalar(
@@ -148,7 +246,7 @@ pub(crate) async fn stands(
             &[&roles],
         )
         .await?;
-    check(fit, "role_not_to_stand_in")?;
+    check(fit, "role_not_to_stand_in").at_field("roles")?;
     let stand_in: StandIn = tx
         .one(
             "INSERT INTO roka_permissions.stand_in (id, for_id, by_id, roles, begins_at, until, given_by, given_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",

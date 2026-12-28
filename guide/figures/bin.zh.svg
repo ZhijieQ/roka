@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 452" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="450.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">删掉的，原样拿得回来</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">每种数据都有，模块里什么也不用写。</text>
+<rect x="48" y="132" width="330" height="176" rx="18" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<text x="72" y="168" font-size="20" font-weight="700" fill="var(--ink)" xml:space="preserve">17 号单</text>
+<path transform="translate(72 186) scale(1)" d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="108" y="204" font-size="17.5" font-weight="550" fill="var(--ink)" xml:space="preserve">它的明细</text>
+<path transform="translate(72 224) scale(1)" d="M6 3h8l4 4v14H6zM14 3v4h4" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="108" y="242" font-size="17.5" font-weight="550" fill="var(--ink)" xml:space="preserve">它的附件</text>
+<path transform="translate(72 262) scale(1)" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-7 8-7s8 3 8 7" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="108" y="280" font-size="17.5" font-weight="550" fill="var(--ink)" xml:space="preserve">分享给了谁</text>
+<polyline points="380,184 774,184" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M782.0 184.0L770.0 190.0L770.0 178.0z" fill="var(--bad)"/>
+<rect x="532" y="150" width="98" height="32" rx="16" fill="var(--bad-bg)"/>
+<text x="581" y="170.5" font-size="16" font-weight="650" fill="var(--bad)" text-anchor="middle" xml:space="preserve">删掉</text>
+<polyline points="782,260 388,260" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M380.0 260.0L392.0 254.0L392.0 266.0z" fill="var(--ok)"/>
+<rect x="520" y="274" width="122" height="32" rx="16" fill="var(--ok-bg)"/>
+<text x="581" y="294.5" font-size="16" font-weight="650" fill="var(--ok)" text-anchor="middle" xml:space="preserve">拿回来</text>
+<rect x="784" y="132" width="368" height="176" rx="18" fill="var(--card)" stroke="var(--warm)" stroke-width="2"/>
+<rect x="806" y="152" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(815.68 161.68) scale(1.0266666666666666)" d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="866" y="182" font-size="20" font-weight="700" fill="var(--ink)" xml:space="preserve">回收站</text>
+<path transform="translate(808 212) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="840" y="229" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">整份在这里，原来的表里没有了</text>
+<path transform="translate(808 252) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="840" y="269" font-size="17" font-weight="550" fill="var(--ink)" xml:space="preserve">编号、单号、版本都不变</text>
+<rect x="48" y="336" width="352" height="84" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="356" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(73.68 365.68) scale(1.0266666666666666)" d="M8 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h10M18 12v4M22 12v3" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="373.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">谁能拿回来？</text>
+<text x="122" y="396.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">有权删它的人</text>
+<rect x="424" y="336" width="352" height="84" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="440" y="356" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(449.68 365.68) scale(1.0266666666666666)" d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="498" y="373.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">单号被别人用了？</text>
+<text x="498" y="396.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">要么整份回来，要么说清为什么</text>
+<rect x="800" y="336" width="352" height="84" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="816" y="356" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(825.68 365.68) scale(1.0266666666666666)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3.5 2" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="874" y="373.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">什么时候清掉？</text>
+<text x="874" y="396.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">只由人清，系统不自动清</text></svg>

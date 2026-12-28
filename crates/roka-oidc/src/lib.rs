@@ -124,6 +124,7 @@ impl Oidc {
             "the issuer is asked over https only"
         );
         let http = reqwest::Client::builder()
+            .http1_only()
             .connect_timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;

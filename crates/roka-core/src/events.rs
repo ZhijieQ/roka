@@ -1,7 +1,7 @@
 //! Tells that something has changed, so that whoever looks at it looks again: never what has changed. It is told once the change
 //! is committed, gathered for a moment, and by each instance for all that it did: a NOTIFY within the transactions themselves
 //! would have each of them wait for the one before it to be committed. What an instance was still to tell when it was killed is
-//! lost: what others keep in memory is read anew after a while all the same ([`crate::OLDEST`]).
+//! lost: what has to count from the next request on hangs on no word ([`crate::Marks`]).
 
 use std::{
     borrow::Cow,

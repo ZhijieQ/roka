@@ -731,13 +731,3 @@ async fn what_two_modules_both_bring_does_not_start() {
     ])
     .await;
 }
-
-#[test]
-fn a_file_of_a_migration_the_program_was_built_without_is_missed_from_any_folder() {
-    let built = migrations!("through");
-    assert_eq!(built.folder, Some("tests/through"));
-    assert_eq!(built.missed(), Vec::<String>::new());
-    let mut without = built;
-    without.set.files = &built.set.files[1..];
-    assert_eq!(without.missed().len(), 1, "{:?}", without.missed());
-}

@@ -15,7 +15,15 @@ pub(crate) struct Unlike {
     pub wrong: Vec<String>,
     /// It fails with some rows, if there are such. Between two releases that is how it has to be: what may no longer be empty
     /// is made so in the table once no older program writes it empty.
-    pub loose: Vec<String>,
+    pub loose: Vec<Loose>,
+}
+
+/// It fails with rows of one sort.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Loose {
+    pub said: String,
+    /// The table, and of its rows which they are, as SQL.
+    pub of: (&'static str, String),
 }
 
 /// A table something keeps its rows in.
@@ -95,11 +103,16 @@ pub(crate) async fn unlike(db: &Connection, kinds: &Kinds) -> anyhow::Result<Unl
         }
     }
     // Two kinds may be looks at one table: what is wrong with it is said once.
-    for said in [&mut unlike.wrong, &mut unlike.loose] {
-        let once: BTreeSet<_> = said.drain(..).collect();
-        said.extend(once);
-    }
+    unlike.wrong = once(unlike.wrong);
+    unlike.loose = once(unlike.loose);
     Ok(unlike)
+}
+
+fn once<T: Ord>(all: Vec<T>) -> Vec<T> {
+    all.into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 async fn there(db: &Connection, tables: &[Table]) -> anyhow::Result<HashMap<usize, There>> {
@@ -166,9 +179,10 @@ async fn compare(
         }
         let (filled, _) = there.columns[&one.column];
         if there.is_table && !one.optional && !filled {
-            unlike
-                .loose
-                .push(format!("{at} may be empty, the field may not"));
+            unlike.loose.push(Loose {
+                said: format!("{at} may be empty, the field may not"),
+                of: (name, format!("\"{}\" IS NULL", one.column)),
+            });
         }
         if there.is_table && one.optional && !one.hidden && filled && !table.shown_only {
             unlike
@@ -178,7 +192,7 @@ async fn compare(
         if !one.words.is_empty()
             && let Some((ty, check)) = there.checks.get(&one.column)
         {
-            words(db, one, (ty, check), (&at, table.shown_only), unlike).await?;
+            words(db, one, (ty, check), (name, table.shown_only), unlike).await?;
         }
     }
     if !there.is_table || table.shown_only {
@@ -208,9 +222,10 @@ async fn words(
     db: &Connection,
     one: &Kept,
     (ty, check): (&str, &str),
-    (at, shown_only): (&str, bool),
+    (table, shown_only): (&'static str, bool),
     unlike: &mut Unlike,
 ) -> anyhow::Result<()> {
+    let at = format!("{table}.{}", one.column);
     let others: Vec<_> = texts_in(check)
         .into_iter()
         .filter(|text| !one.words.contains(&text.as_str()))
@@ -227,9 +242,13 @@ async fn words(
             (true, false) if !shown_only => unlike
                 .wrong
                 .push(format!("the CHECK of {at} does not know '{word}'")),
-            (false, true) => unlike.loose.push(format!(
-                "the CHECK of {at} lets in '{word}', which the code does not know"
-            )),
+            (false, true) => unlike.loose.push(Loose {
+                said: format!("the CHECK of {at} lets in '{word}', which the code does not know"),
+                of: (
+                    table,
+                    format!("\"{}\" = '{}'", one.column, word.replace('\'', "''")),
+                ),
+            }),
             _ => {}
         }
     }

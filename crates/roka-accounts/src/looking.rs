@@ -9,7 +9,7 @@ use roka_core::{
 use roka_web::{Json, Path};
 use serde::{Deserialize, Serialize};
 
-use crate::{Kind, State, beside, signing_in::himself};
+use crate::{Kind, State, beside, sessions::judged_anew, signing_in::himself};
 
 /// To see the system as somebody else sees it, without changing anything.
 pub const LOOK_AS: Permission = Permission::new(
@@ -80,6 +80,8 @@ pub(crate) async fn begin(
     if set != 1 {
         return Err(Refusal::not_signed_in().into());
     }
+    // Whatever else is open in this browser is as the other now.
+    judged_anew(&tx, me);
     tx.about("account", account);
     tx.note("why", input.why.clone());
     tx.tell(Looks {
@@ -116,6 +118,9 @@ pub(crate) async fn end(tx: Tx) -> Result<()> {
         &[&tx.caller().session],
     )
     .await?;
+    if let Some(himself) = tx.caller().acting {
+        judged_anew(&tx, himself);
+    }
     tx.about("account", tx.account()?);
     Ok(())
 }

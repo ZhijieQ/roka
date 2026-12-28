@@ -36,7 +36,8 @@ use crate::{
     door::Door,
     endpoint::Endpoint,
     limits::{Limits, Lives},
-    module::Plain,
+    line,
+    module::{Plain, Standard},
 };
 
 /// Where the interface is, for who works with its routes from within (the tools of an assistant): the system shares one of these,
@@ -92,6 +93,9 @@ pub struct Settings {
     pub cors: Vec<String>,
     /// A folder with the built pages. An address that is none of its files and none of a route is for the page to know.
     pub pages: Option<PathBuf>,
+    /// A folder of folders, each with the assets/ of the pages of another release: a page that was opened before is still given its
+    /// parts, and so is one of a later release that another instance gave.
+    pub other_pages: Option<PathBuf>,
     /// The origins these pages may send to besides their own (`https://files.example.com`).
     pub pages_send_to: Vec<String>,
     /// A route that refuses with a code it does not say ([`crate::Route::refuses`]) answers 500: anywhere but in production.
@@ -102,7 +106,33 @@ pub struct Settings {
 #[derive(Clone)]
 struct Pages {
     folder: PathBuf,
+    others: Option<PathBuf>,
     policy: HeaderValue,
+}
+
+pub struct Needed(pub Box<dyn Fn() -> bool + Send + Sync>);
+/// What of the requests that come an instance takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takes {
+    All,
+    /// It is not to be sent any more; those that still come are answered.
+    Last,
+    /// It never took any: it only says how it stands.
+    None,
+}
+
+pub(crate) struct Ends {
+    draining: watch::Receiver<bool>,
+    turned_away: watch::Receiver<u64>,
+}
+
+impl Ends {
+    pub(crate) async fn come(&mut self) {
+        tokio::select! {
+            _ = self.draining.wait_for(|stops| *stops) => {}
+            _ = self.turned_away.changed() => {}
+        }
+    }
 }
 
 /// The interface, put together.
@@ -119,16 +149,21 @@ pub struct Server {
     pub(crate) cors: Arc<Vec<String>>,
     pages: Option<Pages>,
     pub(crate) strict: bool,
+    answered: Arc<around::Answered>,
     /// Room for answers sent live, and who has some.
     pub(crate) live: Arc<Semaphore>,
     pub(crate) lives: Arc<Lives>,
     /// Says that the program is to stop.
     pub(crate) draining: watch::Sender<bool>,
+    takes: watch::Sender<Takes>,
+    turned_away: watch::Sender<u64>,
     endpoints: Vec<Arc<Endpoint>>,
     /// What plain axum routers say of their addresses.
     described: Vec<(&'static str, Value)>,
     /// The modules of the system, beside those Roka puts in itself.
     own: Vec<&'static str>,
+    /// What belongs to records and is read of many of them at once.
+    pub(crate) rows: Vec<crate::Rows>,
     /// Each with the name it has in the audit.
     routers: Vec<(String, Plain)>,
 }
@@ -182,9 +217,17 @@ impl Server {
         own: Vec<&'static str>,
     ) -> anyhow::Result<Arc<Self>> {
         let (mut endpoints, mut routers, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut names, mut addresses) = (BTreeSet::new(), BTreeMap::new());
-        let mut described = Vec::new();
+        let mut names = BTreeSet::new();
+        let mut addresses = BTreeMap::from([(format!("GET {}", line::AT), "roka")]);
+        let (mut described, mut rows) = (Vec::new(), Vec::new());
         for module in modules {
+            for one in module.rows {
+                let mut one: crate::Rows = one;
+                if let Err(why) = crate::codes::of_kinds(&mut one.schema, &cx.kinds) {
+                    wrong.push(format!("{} of each {}: {why}", one.name, one.of));
+                }
+                rows.push(one);
+            }
             for route in module.routes {
                 let at = route.at();
                 match with_its_form(module.name, route, &cx.kinds) {
@@ -221,11 +264,17 @@ impl Server {
         );
         let pages = settings.pages.map(|folder| {
             let policy = around::of_pages(&settings.pages_send_to)?;
-            anyhow::Ok(Pages { folder, policy })
+            let others = settings.other_pages;
+            anyhow::Ok(Pages {
+                folder,
+                others,
+                policy,
+            })
         });
         let pages = pages.transpose()?;
         let server = Arc::new(Self {
             nowhere: leads_nowhere(&endpoints, &cx.kinds),
+            answered: cx.shared().unwrap_or_default(),
             cx,
             identify,
             gate: Gate::new(settings.most_requests, settings.patience),
@@ -238,9 +287,12 @@ impl Server {
             live: Arc::new(Semaphore::new(MOST_LIVE)),
             lives: Arc::default(),
             draining: watch::Sender::new(false),
+            takes: watch::Sender::new(Takes::All),
+            turned_away: watch::Sender::new(0),
             endpoints,
             described,
             own,
+            rows,
             routers,
         });
         if let Ok(served) = server.cx.shared::<Served>() {
@@ -263,9 +315,41 @@ impl Server {
         &self.endpoints
     }
 
-    /// Says that it takes no more, and ends what is sent live.
+    /// Says that it takes no more, with each answer too, so that its connection is not used again; and ends what is sent live.
     pub fn drain(&self) {
         self.draining.send_replace(true);
+    }
+
+    pub fn takes(&self, takes: Takes) {
+        self.takes.send_replace(takes);
+    }
+
+    /// Ends what is sent live: whoever hears it goes on at another instance.
+    pub fn turn_away(&self) {
+        self.turned_away.send_modify(|n| *n += 1);
+    }
+
+    pub(crate) fn ends(&self) -> Ends {
+        Ends {
+            draining: self.draining.subscribe(),
+            turned_away: self.turned_away.subscribe(),
+        }
+    }
+
+    /// The router as [`Server::takes`] has it at each moment.
+    pub fn as_it_takes(self: &Arc<Self>, router: Router) -> Router {
+        let through = |State((server, health)): State<(Arc<Self>, Router)>,
+                       request: Request,
+                       next: Next| async move {
+            let takes = *server.takes.borrow();
+            if takes == Takes::None {
+                health.oneshot(request).await.into_response()
+            } else {
+                next.run(request).await
+            }
+        };
+        let with = (self.clone(), self.health());
+        router.layer(from_fn_with_state(with, through))
     }
 
     /// All of it as one router.
@@ -300,10 +384,10 @@ impl Server {
                     access: plain.access,
                     ..Action::new(name.clone())
                 },
-                challenge: plain.challenge.clone(),
-                scoped: plain.scoped,
-                for_guests: plain.for_guests,
-                as_himself: plain.as_himself,
+                plain: Arc::new(Plain {
+                    router: Router::new(),
+                    ..plain.clone()
+                }),
             };
             all = all.merge(
                 plain
@@ -313,8 +397,12 @@ impl Server {
             );
         }
         let pages = self.pages.clone();
+        let all = all.layer(from_fn_with_state(self.clone(), around::place));
+        let logged = from_fn_with_state((self.strict, self.answered.clone()), around::logged);
+        let nothing = async || Problem::from(Refusal::not_found());
+        let asked = all.clone().fallback(nothing).layer(logged.clone());
         let all = all
-            .layer(from_fn_with_state(self.clone(), around::place))
+            .merge(line::router(self, asked))
             .merge(self.health())
             .fallback(move |request: Request| pages_or_nothing(pages, request));
         // Packed as it is sent, so as fast as can be: most of what it saves is saved then.
@@ -328,8 +416,9 @@ impl Server {
         Ok(all
             .layer(pack)
             .layer(from_fn(around::headers))
+            .layer(from_fn_with_state(self.clone(), around::leaving))
             .layer(from_fn_with_state(self.cors.clone(), around::cors))
-            .layer(from_fn_with_state(self.strict, around::logged)))
+            .layer(logged))
     }
 
     /// Whether the request comes from the page of a site that may call here (APP_CORS_ORIGINS).
@@ -351,11 +440,24 @@ impl Server {
     /// about to stop. Both are known by the connection this instance listens on, which is over within seconds of the database
     /// being gone: whoever asks costs the database nothing, and takes no connection from who has something to do. The copy for
     /// reports does not count: without it a report reads the database itself.
+    pub fn is_ready(&self) -> bool {
+        self.unready().is_none()
+    }
+
+    fn unready(&self) -> Option<&'static str> {
+        let has_all = !*self.draining.borrow()
+            && self.cx.events.hears()
+            && (self.cx.shared::<Needed>()).map_or(true, |needed| (needed.0)());
+        if !has_all {
+            return Some("not_ready");
+        }
+        (*self.takes.borrow() == Takes::Last).then_some("requests_off")
+    }
+
     fn ready(&self) -> Response {
-        if !*self.draining.borrow() && self.cx.events.hears() {
-            "ok".into_response()
-        } else {
-            Problem::from(Refusal::new(503, "not_ready")).into_response()
+        match self.unready() {
+            None => "ok".into_response(),
+            Some(code) => Problem::from(Refusal::new(503, code)).into_response(),
         }
     }
 
@@ -418,16 +520,46 @@ async fn page_above(folder: &Path, at: &str) -> PathBuf {
     folder.join("index.html")
 }
 
+/// The folder of the pages of this release, or that of another which has the part that is asked for and this one has not.
+async fn with_the_part(own: PathBuf, others: &Path, at: &str) -> PathBuf {
+    let part = Path::new(at.trim_start_matches('/'));
+    let there = async |folder: &Path| {
+        let found = tokio::fs::metadata(folder.join(part)).await;
+        found.is_ok_and(|one| one.is_file())
+    };
+    let plain = |one| matches!(one, std::path::Component::Normal(_));
+    if !part.components().all(plain) || there(&own).await {
+        return own;
+    }
+    let Ok(mut all) = tokio::fs::read_dir(others).await else {
+        return own;
+    };
+    while let Ok(Some(one)) = all.next_entry().await {
+        if there(&one.path()).await {
+            return one.path();
+        }
+    }
+    own
+}
+
 /// A file of the pages; where there is none, the page itself, which knows its own addresses. What begins with /api/ is none.
 /// Pages of another kind may lie in a folder of their own beside them: an address beneath it is theirs, and never brings the others.
 async fn pages_or_nothing(pages: Option<Pages>, request: Request) -> Response {
     let reads = [Method::GET, Method::HEAD].contains(request.method());
     let page = pages.filter(|_| reads && !request.uri().path().starts_with("/api/"));
-    let Some(Pages { folder, policy }) = page else {
+    let Some(Pages {
+        mut folder,
+        others,
+        policy,
+    }) = page
+    else {
         return Problem::from(Refusal::not_found()).into_response();
     };
     // Files under assets/ have a print of what is in them in their name: they never change, and one that is gone is gone.
     let stays = request.uri().path().starts_with("/assets/");
+    if stays && let Some(others) = others {
+        folder = with_the_part(folder, &others, request.uri().path()).await;
+    }
     // As the build packed them, where it did.
     let files = ServeDir::new(&folder)
         .precompressed_br()
@@ -476,11 +608,8 @@ async fn pages_or_nothing(pages: Option<Pages>, request: Request) -> Response {
 struct Through {
     server: Arc<Server>,
     action: Action,
-    /// The door for assistants, with what it tells who is not let in.
-    challenge: Option<String>,
-    scoped: bool,
-    for_guests: bool,
-    as_himself: bool,
+    /// Who it is for, without what answers.
+    plain: Arc<Plain>,
 }
 
 /// What stands before a plain axum router: who is calling and whether he is let in, and whether a write comes from our own pages.
@@ -488,26 +617,36 @@ async fn let_through(State(through): State<Through>, request: Request, next: Nex
     let Through {
         server,
         action,
-        challenge,
-        scoped,
-        for_guests,
-        as_himself,
+        plain,
     } = through;
     let (mut parts, body) = request.into_parts();
     let origin = origin(&server, &parts);
+    let to_any_site = plain.standard == Some(Standard::ForPrograms);
+    if to_any_site && around::is_before(&parts.method, &parts.headers) {
+        return around::from_any_site(StatusCode::NO_CONTENT.into_response());
+    }
+    let challenge = plain.challenge.as_deref();
     let visit = async {
-        let stands = Door {
-            reads: [Method::GET, Method::HEAD, Method::OPTIONS].contains(&parts.method),
-            before_second_factor: false,
-            while_looking: false,
-            as_himself,
-            for_guests,
-            confirmed: false,
-            assistants: challenge.is_some(),
-            everywhere: !scoped,
-            action: &action,
+        let caller = if plain.standard.is_some() {
+            let nobody = Caller::anonymous(origin);
+            server.limits.take(&nobody)?;
+            nobody
+        } else {
+            let stands = Door {
+                reads: [Method::GET, Method::HEAD, Method::OPTIONS].contains(&parts.method),
+                before_second_factor: plain.before_second_factor,
+                while_looking: false,
+                as_himself: plain.as_himself,
+                for_guests: plain.for_guests,
+                confirmed: false,
+                assistants: challenge.is_some(),
+                // What an assistant asks for behind its door is judged there, each by itself.
+                always: plain.always || challenge.is_some(),
+                everywhere: !plain.scoped,
+                action: &action,
+            };
+            stands.opens(&server, &parts.headers, origin, true).await?
         };
-        let caller = stands.opens(&server, &parts.headers, origin, true).await?;
         let coming = parts.extensions.get();
         Ok(Visit::new(coming, server.cx.clone(), caller, action))
     };
@@ -523,11 +662,14 @@ async fn let_through(State(through): State<Through>, request: Request, next: Nex
         Err(error) => Problem(error).into_response(),
     };
     if response.status() == StatusCode::UNAUTHORIZED
-        && let Some(said) = challenge.and_then(|said| HeaderValue::from_str(&said).ok())
+        && let Some(said) = challenge.and_then(|said| HeaderValue::from_str(said).ok())
     {
         response
             .headers_mut()
             .insert(header::WWW_AUTHENTICATE, said);
+    }
+    if to_any_site {
+        return around::from_any_site(response);
     }
     response
 }
@@ -572,18 +714,21 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("roka-pages-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("assets")).unwrap();
         std::fs::create_dir_all(folder.join("practice")).unwrap();
+        std::fs::create_dir_all(folder.join("others/v1/assets")).unwrap();
         for (file, is) in [
             ("practice/index.html", "page beneath"),
             ("index.html", "page"),
             ("index.html.br", "packed page"),
             ("assets/a.js", "script"),
             ("assets/a.js.br", "packed script"),
+            ("others/v1/assets/b.js", "script of before"),
         ] {
             std::fs::write(folder.join(file), is).unwrap();
         }
         let policy = around::of_pages(&["https://files.example.com".to_owned()]).unwrap();
         let pages = Pages {
             folder: folder.clone(),
+            others: Some(folder.join("others")),
             policy,
         };
         let ask = async |at: &str, takes: &str| {
@@ -604,6 +749,9 @@ mod tests {
         assert_eq!(ask("/assets/a.js", "gzip, br").await, packed("script"));
         assert_eq!(ask("/orders/7", "br").await, packed("page"));
         assert_eq!(ask("/assets/a.js", "gzip").await, (false, "script".into()));
+        let before = (false, "script of before".into());
+        assert_eq!(ask("/assets/b.js", "").await, before);
+        assert_eq!(ask("/assets/c.js", "").await, (false, String::new()));
         // What lies beneath a folder with a page of its own is of that page, and not of the one above it.
         let beneath = || (false, "page beneath".into());
         assert_eq!(ask("/practice/", "").await, beneath());

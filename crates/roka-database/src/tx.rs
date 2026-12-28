@@ -4,6 +4,7 @@ use std::{
         Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use futures_util::{
@@ -27,6 +28,9 @@ pub enum Mode {
     Write,
     /// The same by one who sits in the seat of another, in a system for trying: the tables that stay when it is reset refuse it.
     Seated,
+    /// For what finds a few rows by the order of an index in a table that is small now and huge a moment later: how a statement is done is kept
+    /// from the time it was small, when reading all of it, or all that may fit, was the quickest. There is one way, so it is planned once.
+    ByIndex,
     /// For what only reads: it sees one moment throughout.
     Look,
 }
@@ -47,7 +51,9 @@ pub struct Tx {
 /// How far a transaction is.
 struct State {
     /// What it begins with, as long as that is not sent.
-    begins: Option<&'static str>,
+    begins: Option<Cow<'static, str>>,
+    /// How long one statement of it may take, where that is less than usual: said with each beginning.
+    within: String,
     /// It was said that it begins: it has to be ended.
     begun: bool,
     over: bool,
@@ -110,6 +116,10 @@ impl Batch {
     pub fn append(&mut self, mut other: Self) {
         self.all.append(&mut other.all);
         self.after.append(&mut other.after);
+    }
+
+    pub fn is_followed_by_nothing(&self) -> bool {
+        self.after.is_empty()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -208,8 +218,13 @@ impl Batch {
     }
 
     /// Sends all of it outside any transaction, each statement by itself, and waits for all of it: the first that went wrong is the
-    /// error.
+    /// error. There is no commit that something could wait for ([`Batch::after`]).
     pub async fn alone(self, db: &Connection) -> Result<Vec<Got>> {
+        if !self.after.is_empty() {
+            return Err(crate::Error::Wrong(
+                "what is to be done after the commit is sent in no transaction".to_owned(),
+            ));
+        }
         run(db, self.all, None, None).await
     }
 }
@@ -276,7 +291,7 @@ fn run<'a>(
         };
         // Each sends when it is first asked, and they are asked in this order.
         let mut sent: Vec<BoxFuture<'_, std::result::Result<Got, Error>>> = Vec::new();
-        if let Some(begins) = begins {
+        if let Some(begins) = &begins {
             sent.push(word(db, begins).boxed());
         }
         for (s, prepared) in all.iter().zip(&ready) {
@@ -295,7 +310,7 @@ fn run<'a>(
         // with it.
         let under_way = within.as_ref().map(|within| &within.tx.under_way);
         if under_way.is_none_or(|n| n.fetch_add(1, Ordering::AcqRel) == 0) {
-            crate::measure::trip();
+            db.trip();
         }
         let _back = under_way.map(Back);
         let mut sent: Vec<_> = sent.into_iter().map(maybe_done).collect();
@@ -348,7 +363,9 @@ fn run<'a>(
                 MaybeDone::Future(_) | MaybeDone::Gone => None,
             })
             .map(|answer| answer.unwrap_or(Ok(Got::Changed(0))));
-        if let (Some(begins), Some(answer)) = (begins, begins.and_then(|_| answers.next())) {
+        if let Some(begins) = &begins
+            && let Some(answer) = answers.next()
+        {
             answer.map_err(|e| failed("", begins, e))?;
         }
         let mut got = Vec::with_capacity(all.len() + 1);
@@ -380,7 +397,7 @@ fn run<'a>(
 
 /// A word of the transaction itself.
 async fn word(db: &Db, sql: &str) -> std::result::Result<Got, Error> {
-    let said = measured(sql, db.batch_execute(sql));
+    let said = measured(db.whose, sql, db.batch_execute(sql));
     said.await.map(|()| Got::Changed(0))
 }
 
@@ -398,7 +415,7 @@ async fn asked(
             db.execute(prepared, &with).await.map(Got::Changed)
         }
     };
-    measured(sql, asked).await
+    measured(db.whose, sql, asked).await
 }
 
 /// Statements of a transaction that are sent: where nobody waits for their answers, nobody knows what came of them, and it is not
@@ -455,13 +472,17 @@ impl Tx {
         let begins = match mode {
             Mode::Write => "BEGIN",
             Mode::Seated => "BEGIN; SET LOCAL roka.seated = 'yes'",
+            Mode::ByIndex => {
+                "BEGIN; SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off; SET LOCAL plan_cache_mode = force_generic_plan"
+            }
             Mode::Look => "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY",
         };
         Self {
             db,
             mode,
             state: Mutex::new(State {
-                begins: Some(begins),
+                begins: Some(begins.into()),
+                within: String::new(),
                 begun: false,
                 over: false,
                 spoilt: None,
@@ -472,12 +493,26 @@ impl Tx {
         }
     }
 
+    /// Nobody waits for it any longer than this: the database ends a statement that is not done by then. Said before its first.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn no_longer_than(mut self, left: Duration) -> Self {
+        let left = left.min(crate::open::STATEMENT).as_millis().max(1);
+        let state = self.state.get_mut();
+        let state = state.unwrap_or_else(PoisonError::into_inner);
+        state.within = format!("; SET LOCAL statement_timeout = {left}");
+        if let Some(begins) = &mut state.begins {
+            *begins = format!("{begins}{}", state.within).into();
+        }
+        self
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether anything more may be sent, and what it begins with where nothing was yet.
-    fn may_go_on(&self, all: &[Statement]) -> Result<Option<&'static str>> {
+    fn may_go_on(&self, all: &[Statement]) -> Result<Option<Cow<'static, str>>> {
         let mut state = self.state();
         if state.over {
             return Err(crate::Error::Wrong("the transaction is over".to_owned()));
@@ -493,7 +528,7 @@ impl Tx {
             Some(why) => Err(crate::Error::Wrong(format!(
                 "the transaction does nothing more: {why}"
             ))),
-            None => Ok(state.begins),
+            None => Ok(state.begins.clone()),
         }
     }
 
@@ -502,7 +537,8 @@ impl Tx {
     pub fn look_anew(&self) {
         let mut state = self.state();
         if state.begun {
-            state.begins = Some("COMMIT; BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+            let begins = "COMMIT; BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+            state.begins = Some(format!("{begins}{}", state.within).into());
         }
     }
 

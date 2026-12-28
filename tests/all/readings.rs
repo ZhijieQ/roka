@@ -422,18 +422,16 @@ async fn whoever_gives_a_role_gives_no_more_than_he_holds() {
 #[tokio::test]
 async fn a_system_that_gives_assistants_nothing_has_no_door_for_them() {
     let app = TestApp::start(readings::app(), &[]).await;
-    for path in [
-        "/.well-known/oauth-authorization-server",
-        "/api/oauth/token",
+    for (method, path) in [
+        (
+            roka_testing::Method::GET,
+            "/.well-known/oauth-authorization-server",
+        ),
+        (roka_testing::Method::POST, "/api/oauth/token"),
     ] {
         let (answer, _) = app
             .anyone()
-            .raw(
-                roka_testing::Method::POST,
-                path,
-                roka_testing::Body::empty(),
-                "",
-            )
+            .raw(method, path, roka_testing::Body::empty(), "")
             .await;
         assert_eq!(answer.status, 404, "{path}");
     }

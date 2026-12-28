@@ -23,6 +23,7 @@ roka-words.workspace = true
 roka-files = { workspace = true, optional = true }
 roka-tasks.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true

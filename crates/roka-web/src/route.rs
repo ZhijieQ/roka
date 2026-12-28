@@ -26,6 +26,8 @@ pub struct Route {
     pub(crate) needs: Vec<(&'static str, Needs)>,
     /// What has to be filled in for it is asked at its address with `/form` behind it.
     pub(crate) form: Option<form::Its>,
+    /// The kind of record it lists.
+    pub(crate) lists: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -40,6 +42,7 @@ pub(crate) struct Options {
     pub for_guests: bool,
     pub shown_once: bool,
     pub scoped: bool,
+    pub always: bool,
     pub tried: bool,
     pub often: Option<Often>,
     pub body_limit: usize,
@@ -65,6 +68,7 @@ impl Default for Options {
             for_guests: false,
             shown_once: false,
             scoped: false,
+            always: false,
             tried: false,
             often: None,
             body_limit: BODY,
@@ -122,6 +126,7 @@ impl Route {
             prepare: Box::new(prepare),
             needs: Vec::new(),
             form: None,
+            lists: None,
         }
     }
 
@@ -198,6 +203,13 @@ impl Route {
     #[must_use]
     pub fn as_himself(mut self) -> Self {
         self.options.as_himself = true;
+        self
+    }
+    /// Done also while the system as a whole may only be looked at ([`roka_core::Bounds`]), for the reason given: what lets people in, what
+    /// gives them what is there to take away, what ends something begun. Every other that is no GET is refused then.
+    #[must_use]
+    pub fn always(mut self, _why: &'static str) -> Self {
+        self.options.always = true;
         self
     }
     /// Also for guests: accounts that reach the addresses which say this, and no other. Without it a guest is refused where one has to be
@@ -284,6 +296,15 @@ impl Route {
         self.options.deprecated = Some(Old { goes, instead });
         self
     }
+    #[must_use]
+    pub fn asked_with(mut self, parameters: Vec<Value>) -> Self {
+        let prepare = self.prepare;
+        self.prepare = Box::new(move |mut described| {
+            described.parameters.extend(parameters);
+            prepare(described)
+        });
+        self
+    }
     /// How many bytes the body may have; two megabytes where nothing is said.
     #[must_use]
     pub fn body_limit(mut self, bytes: usize) -> Self {
@@ -319,25 +340,38 @@ pub fn get<S: Look, A, H: Handler<S, A>>(
     access: impl Into<Access>,
     handler: H,
 ) -> Route {
-    Route::new(
-        Method::GET,
-        path,
-        access.into(),
-        &name_of(&Method::GET, path),
-        |mut described| {
-            let ready = handler.ready(&mut described)?;
-            Ok(Prepared {
-                described,
-                status: H::Answer::STATUS,
-                answer: H::Answer::schema(),
-                maybe: H::Answer::MAYBE,
-                call: Call::Look {
-                    by_itself: S::BY_ITSELF,
-                    look: Arc::new(move |visit, incoming| S::look(visit, ready.clone(), incoming)),
-                },
-            })
-        },
-    )
+    look(Method::GET, path, access.into(), handler)
+}
+
+/// Answers a question that has no room in an address: a POST that changes nothing, and is held to be a read as a GET is.
+pub fn ask<S: Look, A, H: Handler<S, A>>(
+    path: &str,
+    access: impl Into<Access>,
+    handler: H,
+) -> Route {
+    look(Method::POST, path, access.into(), handler)
+}
+
+fn look<S: Look, A, H: Handler<S, A>>(
+    method: Method,
+    path: &str,
+    access: Access,
+    handler: H,
+) -> Route {
+    let name = name_of(&method, path);
+    Route::new(method, path, access, &name, |mut described| {
+        let ready = handler.ready(&mut described)?;
+        Ok(Prepared {
+            described,
+            status: H::Answer::STATUS,
+            answer: H::Answer::schema(),
+            maybe: H::Answer::MAYBE,
+            call: Call::Look {
+                by_itself: S::BY_ITSELF,
+                look: Arc::new(move |visit, incoming| S::look(visit, ready.clone(), incoming)),
+            },
+        })
+    })
 }
 
 fn act<S: Act, A, H: Handler<S, A>>(
@@ -426,6 +460,7 @@ pub fn list<T: Resource + Schema>(
     let prepare = route.prepare;
     route.name = format!("list_{}", T::NAME);
     route.needs = needs;
+    route.lists = Some(T::NAME);
     route.prepare = Box::new(move |mut described| {
         described.parameters.extend(parameters);
         described.exported = exported;

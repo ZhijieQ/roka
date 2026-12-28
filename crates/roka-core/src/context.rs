@@ -15,7 +15,9 @@ use tokio::sync::watch;
 use futures_util::future::BoxFuture;
 use uuid::Uuid;
 
-use crate::{Code, Events, Id, Places, Pointer, Reader, Resource, Result, Topic};
+use crate::{
+    Code, Events, Id, Places, Pointer, Reader, Resource, Result, TaskDue, Topic, due::Dues,
+};
 
 /// What is told where something was put in to be done in the background, so that nobody waits until he looks by himself.
 pub const WOKEN: &str = "roka.woken";
@@ -46,6 +48,8 @@ pub struct Parts {
     pub shared: Shared,
     /// Goes up when there is something to do in the background.
     pub woken: watch::Sender<u64>,
+    /// Each time a task was put in, or is to be done at another time.
+    pub due: Arc<Dues>,
     /// The kinds of records that something else points to by name: files, shares.
     pub kinds: Arc<Kinds>,
     /// What of what is old was read last out of its blocks.
@@ -73,6 +77,8 @@ pub struct Kind {
     pub sees: fn(Reader, Uuid) -> BoxFuture<'static, Result<bool>>,
     /// Which of these he sees, in one statement.
     pub which: fn(Reader, Vec<Uuid>) -> BoxFuture<'static, Result<Vec<Uuid>>>,
+    /// Which of these are there and out of his sight.
+    pub(crate) unseen: fn(Reader, Vec<Uuid>) -> BoxFuture<'static, Result<Vec<Uuid>>>,
     /// Which of these others see one, in their order ([`Reader::lets_each`]).
     pub seen_by_each: fn(Reader, Uuid, Vec<crate::Caller>) -> BoxFuture<'static, Result<Vec<bool>>>,
     /// Which of these he would have seen as they were, by what the audit kept of them, in one statement: field by field as each was,
@@ -116,6 +122,14 @@ pub struct Kind {
     pub history_by: fn() -> Option<(BTreeSet<&'static str>, BTreeSet<&'static str>)>,
     /// What was done to one, for whom its kind lets see it ([`Resource::history`]).
     pub history: fn(Reader, Uuid, crate::PartAsked) -> BoxFuture<'static, Result<crate::History>>,
+    /// It keeps who did what was done with one ([`crate::Operation::signed`], [`Resource::apart`]).
+    pub(crate) steps: bool,
+    /// What he sees of some that lie in the bin, and who may take which back.
+    pub(crate) judged: fn(
+        Reader,
+        Vec<(String, String)>,
+        Vec<crate::tx::DeletedAsks>,
+    ) -> BoxFuture<'static, Result<Vec<crate::tx::Judged>>>,
     /// What is wrong with how its rule was made ([`crate::Rule::broken`]), or with its operations: the program does not start with it.
     pub broken: fn() -> Option<String>,
 }
@@ -148,6 +162,7 @@ impl Kind {
                 Box::pin(async move { Ok(db.find_maybe(Id::<T>::new(id)).await?.is_some()) })
             },
             which: |db, ids| Box::pin(async move { db.which_visible::<T>(ids).await }),
+            unseen: |db, ids| Box::pin(async move { db.which_unseen::<T>(ids).await }),
             seen_by_each: |db, id, callers| {
                 Box::pin(async move {
                     let one = Id::<T>::new(id);
@@ -190,6 +205,8 @@ impl Kind {
             history: |db, id, asked| {
                 Box::pin(async move { db.history_of::<T>(Id::new(id), asked).await })
             },
+            steps: !T::apart().is_empty() || T::operations().iter().any(|one| one.signed),
+            judged: |db, rows, asks| Box::pin(crate::tx::judged::<T>(db, rows, asks)),
             broken: || {
                 let visible = T::visible();
                 let rule = visible.broken().map(str::to_owned);
@@ -267,8 +284,13 @@ impl PartKind {
 pub struct Along {
     /// What the statement is called where it is measured.
     pub name: &'static str,
-    /// Given the kind (`$1`) and the ids (`$2`, `uuid[]`), sent with the commit.
-    pub sql: &'static str,
+    /// The table, and its columns with the kind and the id of the record.
+    pub table: &'static str,
+    pub kind: &'static str,
+    pub record: &'static str,
+    /// What stays while its record is in the bin, and is let go once that is gone for good: the statement, given the kind (`$1`) and the ids
+    /// (`$2`, `uuid[]`). None: the rows go into the bin with the record, and come back with it.
+    pub lets_go: Option<&'static str>,
 }
 
 /// Records of a kind of their own that are nothing without the record of another kind which one of their fields names: the words written
@@ -491,6 +513,8 @@ pub struct Context(Arc<Whole>);
 
 struct Whole {
     parts: Parts,
+    unseen: crate::audit::Unseen,
+    proving: crate::proof::Kept,
     order: crate::tx::Order,
 }
 
@@ -498,12 +522,20 @@ impl Context {
     pub fn new(parts: Parts) -> Self {
         Self(Arc::new(Whole {
             parts,
+            unseen: crate::audit::Unseen::default(),
+            proving: crate::proof::Kept::default(),
             order: crate::tx::Order::default(),
         }))
     }
     /// In which order its kinds are locked, as it was met.
     pub(crate) fn order(&self) -> &crate::tx::Order {
         &self.0.order
+    }
+    pub(crate) fn unseen(&self) -> &crate::audit::Unseen {
+        &self.0.unseen
+    }
+    pub(crate) fn proving(&self) -> &crate::proof::Kept {
+        &self.0.proving
     }
     /// The one time the whole system goes by.
     pub fn now(&self) -> Timestamp {
@@ -514,6 +546,12 @@ impl Context {
     pub fn wake(&self) {
         self.woken.send_modify(|n| *n += 1);
         self.events.tell([Topic::from(WOKEN)]);
+    }
+    /// The same for a task that is due from this moment on: whoever does them looks at none that was due before it.
+    pub fn wake_from(&self, at: Timestamp) {
+        let at = at.min(self.now()); // of what is due later it is enough to look again from now on
+        self.due.tell(TaskDue::From(at));
+        self.events.tell([TaskDue::topic(at)]);
     }
     /// Something the system was given at the start, by its type.
     pub fn shared<T: Send + Sync + 'static>(&self) -> Result<Arc<T>> {

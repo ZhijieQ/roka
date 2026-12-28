@@ -9,6 +9,7 @@ use std::{
 
 use aws_lc_rs::digest;
 use futures_util::future::BoxFuture;
+use roka_guard::der;
 use rustls::{ClientConfig, pki_types::ServerName};
 use rustls_platform_verifier::ConfigVerifierExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -99,32 +100,10 @@ fn print_of(certificate: &[u8]) -> Option<Vec<u8>> {
 fn algorithm_of(certificate: &[u8]) -> Option<&[u8]> {
     const SEQUENCE: u8 = 0x30;
     const OBJECT_ID: u8 = 0x06;
-    let (all, _) = part(SEQUENCE, certificate)?;
-    let (_, behind) = part(SEQUENCE, all)?;
-    let (algorithm, _) = part(SEQUENCE, behind)?;
-    Some(part(OBJECT_ID, algorithm)?.0)
-}
-
-/// What a value of this kind holds in DER, and what stands behind it.
-fn part(kind: u8, der: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (&[is, length], rest) = der.split_first_chunk()?;
-    if is != kind {
-        return None;
-    }
-    let (length, rest) = if length < 0x80 {
-        (usize::from(length), rest)
-    } else {
-        // So many bytes that say it.
-        let (bytes, rest) = rest.split_at_checked(usize::from(length & 0x7f))?;
-        if bytes.len() > 4 {
-            return None;
-        }
-        let length = bytes
-            .iter()
-            .fold(0_usize, |sum, byte| (sum << 8) | usize::from(*byte));
-        (length, rest)
-    };
-    rest.split_at_checked(length)
+    let (all, _) = der(SEQUENCE, certificate)?;
+    let (_, behind) = der(SEQUENCE, all)?;
+    let (algorithm, _) = der(SEQUENCE, behind)?;
+    Some(der(OBJECT_ID, algorithm)?.0)
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Stream<S> {

@@ -3,13 +3,18 @@
 
 use std::{
     net::SocketAddr,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
 use axum::{
     extract::{ConnectInfo, MatchedPath, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header, request::Parts},
+    http::{
+        HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version, header, request::Parts,
+    },
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -40,6 +45,47 @@ static SHED: LazyLock<Counter<u64>> = LazyLock::new(|| {
         .with_description(what)
         .build()
 });
+
+/// How many requests this program answered since it was last asked, and how many of them it answered that it could not (5xx).
+#[derive(Debug, Default)]
+pub struct Answered {
+    all: AtomicU32,
+    failed: AtomicU32,
+    ever: AtomicU64,
+    under_way: AtomicU32,
+}
+
+struct UnderWay(Arc<Answered>);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.under_way.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Answered {
+    fn count(&self, status: StatusCode) {
+        self.all.fetch_add(1, Ordering::Relaxed);
+        self.ever.fetch_add(1, Ordering::Relaxed);
+        if status.is_server_error() {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    pub fn ever(&self) -> u64 {
+        self.ever.load(Ordering::Relaxed)
+    }
+    pub fn under_way(&self) -> u32 {
+        self.under_way.load(Ordering::Relaxed)
+    }
+    /// All, and those that failed; from here on it counts anew.
+    pub fn take(&self) -> (u32, u32) {
+        let failed = self.failed.swap(0, Ordering::Relaxed);
+        (self.all.swap(0, Ordering::Relaxed), failed)
+    }
+}
+
+/// What is not asked for anybody: whether the program is ready.
+const HEALTH: [&str; 2] = ["/readyz", "/healthz"];
 
 /// Where a request comes from, for the audit and the limits.
 pub(crate) fn origin(server: &Server, parts: &Parts) -> Origin {
@@ -121,7 +167,7 @@ impl Extractor for Headers<'_> {
 /// of its own, named by its route: one from outside that says it belongs to a trace is linked to it, not taken in. What changes
 /// something is done in a task of its own, so it is finished though whoever asked has gone.
 pub(crate) async fn logged(
-    State(development): State<bool>,
+    State((development, answered)): State<(bool, Arc<Answered>)>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -147,6 +193,8 @@ pub(crate) async fn logged(
     roka_telemetry::link(&span, &Headers(request.headers()));
     let begun = Instant::now();
     let reads = method == Method::GET || method == Method::HEAD;
+    answered.under_way.fetch_add(1, Ordering::Relaxed);
+    let under_way = UnderWay(answered.clone());
     let work = async move {
         let done = std::panic::AssertUnwindSafe(next.run(request))
             .catch_unwind()
@@ -157,6 +205,11 @@ pub(crate) async fn logged(
         })
     }
     .instrument(span.clone());
+    let work = async move {
+        let done = work.await;
+        drop(under_way);
+        done
+    };
     let mut response = if reads {
         work.await
     } else {
@@ -170,6 +223,9 @@ pub(crate) async fn logged(
         *response.body_mut() = body.into();
     }
     let (status, took) = (response.status(), begun.elapsed());
+    if !HEALTH.contains(&path.as_str()) {
+        answered.count(status);
+    }
     span.record("http.response.status_code", status.as_u16());
     if status.is_server_error() {
         span.record("otel.status_code", "ERROR");
@@ -200,7 +256,7 @@ const OF_DATA: &str =
 /// A PDF is shown within one of our own pages: in it is nothing that could be pressed for somebody.
 const OF_PDFS: &str =
     "default-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
-const OF_PAGES: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const OF_PAGES: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// The policy of the pages, which may also send to these origins.
 pub(crate) fn of_pages(send_to: &[String]) -> Result<HeaderValue, header::InvalidHeaderValue> {
@@ -209,6 +265,23 @@ pub(crate) fn of_pages(send_to: &[String]) -> Result<HeaderValue, header::Invali
         .iter()
         .fold(own.to_owned(), |all, one| all + " " + one);
     HeaderValue::from_str(&OF_PAGES.replace(own, &all))
+}
+
+/// While the program is about to stop, each answer says that its connection is not to be used again: closed later without a word, it
+/// would take a request with it that was just sent.
+pub(crate) async fn leaving(
+    State(server): State<Arc<Server>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let by_lines = request.version() == Version::HTTP_11;
+    let mut response = next.run(request).await;
+    if by_lines && *server.draining.borrow() && response.status() != StatusCode::SWITCHING_PROTOCOLS
+    {
+        let close = HeaderValue::from_static("close");
+        response.headers_mut().insert(header::CONNECTION, close);
+    }
+    response
 }
 
 /// The headers of every answer. What a handler has set itself stays. That something is still what he has says nothing of what may be done
@@ -269,6 +342,10 @@ pub(crate) fn asked_by_us(headers: &HeaderMap) -> bool {
             .is_some_and(|from| from == "same-origin")
 }
 
+pub(crate) fn print(answer: &[u8]) -> String {
+    hex::encode(&<sha2::Sha256 as sha2::Digest>::digest(answer)[..16])
+}
+
 /// An answer that is the same for all who are nobody: known again by a print of what is in it (`ETag`), "not modified" where the
 /// asker has it already, kept by him only as long as he asks whether it is still the same (`no-cache`), and packed for the way.
 pub(crate) async fn for_all(response: Response, if_none_match: Option<&HeaderValue>) -> Response {
@@ -277,12 +354,7 @@ pub(crate) async fn for_all(response: Response, if_none_match: Option<&HeaderVal
         let broken = anyhow::anyhow!("an answer that is the same for all broke off");
         return Problem::from(roka_core::Error::from(broken)).into_response();
     };
-    let print = format!(
-        "\"{}\"",
-        hex::encode(
-            &sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(&bytes))[..16]
-        )
-    );
+    let print = format!("\"{}\"", print(&bytes));
     let has = if_none_match
         .and_then(|v| v.to_str().ok())
         .is_some_and(|said| {
@@ -317,6 +389,29 @@ impl tower_http::compression::Predicate for WhereItMay {
     }
 }
 
+/// A browser asks whether a page of another site may ask at all (a preflight).
+pub(crate) fn is_before(method: &Method, headers: &HeaderMap) -> bool {
+    method == Method::OPTIONS && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD)
+}
+
+/// The page of any site may read it: nobody is known there by what a browser sends by itself.
+pub(crate) fn from_any_site(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    let all = [
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        (header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST"),
+        (
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "authorization, content-type",
+        ),
+        (header::ACCESS_CONTROL_MAX_AGE, "600"),
+    ];
+    for (name, value) in all {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
 /// Lets the pages of the sites listed call here, with the token of a device: they are told so before they ask (a preflight), and
 /// with each answer. No cookie is taken from them: what a cookie lets in, only our own pages may ask.
 pub(crate) async fn cors(
@@ -333,10 +428,7 @@ pub(crate) async fn cors(
     let Some(site) = site else {
         return next.run(request).await;
     };
-    let before = request.method() == Method::OPTIONS
-        && request
-            .headers()
-            .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    let before = is_before(request.method(), request.headers());
     let mut response = if before {
         let mut asked = StatusCode::NO_CONTENT.into_response();
         let headers = asked.headers_mut();
@@ -360,7 +452,7 @@ pub(crate) async fn cors(
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, site);
     headers.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
-        HeaderValue::from_static("retry-after, idempotent-replayed, etag"),
+        HeaderValue::from_static("retry-after, idempotent-replayed, etag, in-bin"),
     );
     headers.append(header::VARY, HeaderValue::from_static("origin"));
     response

@@ -5,26 +5,49 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The tests that go through the public face of Roka and its two examples, as one program: what they need is linked once."
+description = "The tests that go through the public face of Roka and its two examples, as four programs: one alone takes nearly 5 GB of memory to compile."
 
 [lints]
 workspace = true
 
+[[bin]]
+name = "stand-in"
+path = "stand_in/main.rs"
+test = false
+
 [[test]]
-name = "all"
+name = "shop"
+path = "all/of_the_shop.rs"
+
+[[test]]
+name = "claims"
+path = "all/of_claims.rs"
+
+[[test]]
+name = "rest"
 path = "all/main.rs"
+
+# By itself, for only it has clients that others wrote, and all that belongs to one.
+[[test]]
+name = "grpc"
+path = "grpc/main.rs"
 
 [dev-dependencies]
 base64.workspace = true
 anyhow.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
+lapin.workspace = true
+prost.workspace = true
+prost-reflect.workspace = true
+protox.workspace = true
+mysql_async.workspace = true
 readings = { path = "../examples/readings" }
 reqwest = { workspace = true, features = ["json"] }
 axum.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
-roka = { workspace = true, features = ["default", "kafka", "programs", "rabbitmq", "redis"] }
+roka = { workspace = true, features = ["default", "directory", "kafka", "mysql", "programs", "provider", "rabbitmq", "redis"] }
 roka-database.workspace = true
 roka-guard.workspace = true
 roka-testing.workspace = true
@@ -35,8 +58,17 @@ serde_json.workspace = true
 shop = { path = "../examples/shop" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
+tokio-tungstenite.workspace = true
 totp-rs.workspace = true
+tonic.workspace = true
+tonic-health.workspace = true
+tonic-reflection.workspace = true
+tonic-types.workspace = true
+tower.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dependencies]
 roka-hack = { version = "0.1", path = "../crates/roka-hack" }
+
+[build-dependencies]
+roka-build.workspace = true

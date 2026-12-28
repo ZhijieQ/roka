@@ -24,9 +24,11 @@ fn paper(size: usize) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn the_picture_of_a_product_goes_with_it() {
+async fn the_picture_of_a_product_goes_once_that_is_gone_from_the_bin() {
     let (app, manager, store) = shop(shop::app()).await;
-    let picture = manager.upload("tea.png", crate::shop::PIXEL.to_vec()).await;
+    let picture = manager
+        .upload("tea.png", crate::picture::PIXEL.to_vec())
+        .await;
     let picture = picture.ok()["id"].as_str().unwrap().to_owned();
     let there = || app.files().join(&picture).exists();
     let tea = json!({"name": "Tea", "price": {"amount": 100, "currency": "EUR"}, "stock": 1, "published": true, "photo_id": picture});
@@ -37,12 +39,18 @@ async fn the_picture_of_a_product_goes_with_it() {
     app.later(SignedDuration::from_hours(48));
     app.rounds().await;
     assert!(there(), "it belongs to a product");
-    let tea = format!("/api/products/{}", tea["id"].as_str().unwrap());
+    let id = tea["id"].as_str().unwrap();
+    let tea = format!("/api/products/{id}");
     let manager = app
         .anyone()
         .signed_in("manager@example.com", roka_testing::PASSWORD)
         .await;
     manager.delete(&tea).await.ok();
+    app.later(SignedDuration::from_hours(48));
+    app.rounds().await;
+    assert!(there(), "it lies in the bin with the product");
+    let it = json!({"kind": "product", "record_id": id});
+    app.admin().await.post("/api/bin/clear", it).await.ok();
     app.later(SignedDuration::from_hours(1));
     app.rounds().await;
     assert!(!there());
@@ -87,7 +95,7 @@ async fn the_system_says_what_is_taken_of_files() {
         .await
         .refused(413, "file_too_large");
     manager
-        .upload("tea.png", crate::shop::PIXEL.to_vec())
+        .upload("tea.png", crate::picture::PIXEL.to_vec())
         .await
         .refused(422, "file_type_not_allowed");
 }

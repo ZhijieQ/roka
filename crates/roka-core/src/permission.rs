@@ -9,7 +9,7 @@ use std::{
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::{Account, Id, Places, Topic};
+use crate::{Account, Id, Topic, Trees};
 
 /// Something that can be allowed: `Permission::new("orders.refund", "Give the money of an order back")`. The name stays as it is
 /// once it is out, for roles in the database have it. It is held over everything, and in the kinds of places it says
@@ -228,7 +228,7 @@ pub struct Grant {
 #[derive(Clone, Default)]
 pub struct Held {
     pub(crate) grants: Vec<Grant>,
-    places: Arc<Places>,
+    trees: Arc<Trees>,
     /// With a key that is only for some things, no more than these.
     pub(crate) only: Option<Arc<BTreeSet<String>>>,
     /// What he may do with some record or other that was shared with him, and a mark of with which: another where these are others.
@@ -300,10 +300,10 @@ impl Reach {
 }
 
 impl Held {
-    pub fn new(grants: Vec<Grant>, places: Arc<Places>) -> Self {
+    pub fn new(grants: Vec<Grant>, trees: Arc<Trees>) -> Self {
         Self {
             grants,
-            places,
+            trees,
             only: None,
             shared: BTreeMap::new(),
             reached: Arc::default(),
@@ -366,7 +366,7 @@ impl Held {
         };
         Self {
             grants: one.into_iter().cloned().collect(),
-            places: self.places.clone(),
+            trees: self.trees.clone(),
             only: self.only.clone(),
             shared,
             reached: Arc::default(),
@@ -397,6 +397,11 @@ impl Held {
         Some(given(self).standing_for(others.collect()))
     }
 
+    /// Which place is within which, as it was when it was asked what he holds.
+    pub(crate) fn trees(&self) -> &Trees {
+        &self.trees
+    }
+
     /// Whether whatever it is that lets him do this is open to him at all, with this key.
     pub(crate) fn lets(&self, permission: &str) -> bool {
         self.only
@@ -412,7 +417,7 @@ impl Held {
     /// How many places a grant in one of them goes over.
     pub(crate) fn how_many(&self, kind: &str, id: Uuid, below: bool) -> usize {
         match below {
-            true => self.places.within(kind, id).len(),
+            true => self.trees.within(kind, id).len(),
             false => 1,
         }
     }
@@ -443,7 +448,7 @@ impl Held {
                 Scope::Place { kind, id, below } => {
                     let ids = reach.places.entry(kind.clone()).or_default();
                     if *below {
-                        ids.extend(self.places.within(kind, *id));
+                        ids.extend(self.trees.within(kind, *id));
                     } else {
                         ids.push(*id);
                     }
@@ -524,7 +529,7 @@ impl Held {
             Scope::Place { kind, id, below } => {
                 kind == at.place.name
                     && if *below {
-                        self.places.within(kind, *id).contains(&at.id)
+                        self.trees.within(kind, *id).contains(&at.id)
                     } else {
                         *id == at.id
                     }

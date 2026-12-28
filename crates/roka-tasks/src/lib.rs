@@ -8,8 +8,10 @@ mod batch;
 mod deadline;
 mod job;
 mod kinds;
+mod look;
 mod measured;
 mod people;
+mod places;
 mod queue;
 mod scratch;
 
@@ -18,10 +20,11 @@ pub use deadline::{
     Deadline, Deadlines, DueFirst, GO_ALONG, KEEPS_HOT, Length, ReadDeadlines, Remains,
     SetDeadline, Timed,
 };
-pub use job::{Job, away, not_called, outcome};
+pub use job::{Job, away, given_back, not_called, outcome};
 pub use kinds::{Pace, Stands};
 pub use measured::Late;
 pub use people::{Failing, Stopped};
+pub use places::{Load, Places};
 pub use queue::{Queue, stopped};
 pub use roka_calls::{Failed, No, Side, Twice};
 pub use scratch::Scratch;
@@ -46,6 +49,8 @@ pub enum Lane {
     Cpu,
     /// It waits for a program that is slow itself.
     Heavy,
+    /// Only some machines can do it: `Lane::Own("graphics")`. None takes it unless it is told to, and one kind may fill all its places.
+    Own(&'static str),
 }
 
 impl Lane {
@@ -57,7 +62,27 @@ impl Lane {
             Self::Memory => "memory",
             Self::Cpu => "cpu",
             Self::Heavy => "heavy",
+            Self::Own(name) => name,
         }
+    }
+
+    pub fn is_own(self) -> bool {
+        matches!(self, Self::Own(_))
+    }
+
+    pub fn wrong(self) -> Option<String> {
+        let Self::Own(name) = self else {
+            return None;
+        };
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
+        if name.is_empty() || name.len() > 60 || !name.chars().all(plain) {
+            return Some(format!(
+                "the kind of work {name:?} has another name than small letters, digits, - and _"
+            ));
+        }
+        let taken = Self::ALL.iter().any(|lane| lane.as_str() == name);
+        (taken || ["requests", "rounds"].contains(&name))
+            .then(|| format!("the kind of work {name:?} has a name that is Roka's own"))
     }
 }
 
@@ -129,13 +154,13 @@ pub trait Task: Serialize + DeserializeOwned + Send + Sync + 'static {
 
 /// One with a key that is there already is locked by this until the commit: who takes it up then finds what was committed with it.
 /// They go in the order they are given in here, which is that of their keys.
-const PUT_IN: &str = "INSERT INTO roka_tasks.task AS t (name, key, input, account_id, cause, at, batch, follows)
-SELECT p.name, p.key, p.input, p.account_id, p.cause, p.at, p.batch, p.follows
-FROM unnest($1::text[], $2::text[], $3::jsonb[], $4::uuid[], $5::text[], $6::timestamptz[], $7::uuid[], $8::uuid[]) WITH ORDINALITY AS p(name, key, input, account_id, cause, at, batch, follows, nth)
+const PUT_IN: &str = "INSERT INTO roka_tasks.task AS t (name, key, input, account_id, cause, at, batch, follows, turn)
+SELECT p.name, p.key, p.input, p.account_id, p.cause, p.at, p.batch, p.follows, coalesce(p.turn, (SELECT roka.outside_turn()))
+FROM unnest($1::text[], $2::text[], $3::jsonb[], $4::uuid[], $5::text[], $6::timestamptz[], $7::uuid[], $8::uuid[], $9::bigint[]) WITH ORDINALITY AS p(name, key, input, account_id, cause, at, batch, follows, turn, nth)
 ORDER BY p.nth
 ON CONFLICT (name, key) WHERE key IS NOT NULL DO UPDATE SET
-  again = CASE WHEN t.doing THEN least(t.again, excluded.at) END,
-  at = CASE WHEN t.stopped THEN excluded.at WHEN t.doing OR t.tries > 0 THEN t.at ELSE least(t.at, excluded.at) END,
+  again = CASE WHEN t.until IS NOT NULL THEN least(t.again, excluded.at) END,
+  at = CASE WHEN t.stopped THEN excluded.at WHEN t.until IS NOT NULL OR t.tries > 0 THEN t.at ELSE least(t.at, excluded.at) END,
   run = CASE WHEN t.stopped THEN excluded.run ELSE t.run END,
   tries = CASE WHEN t.stopped THEN 0 ELSE t.tries END,
   failed = CASE WHEN NOT t.stopped THEN t.failed END,
@@ -146,6 +171,7 @@ ON CONFLICT (name, key) WHERE key IS NOT NULL DO UPDATE SET
   parts = CASE WHEN NOT t.stopped THEN t.parts END,
   so_far = CASE WHEN NOT t.stopped THEN t.so_far END,
   asked = CASE WHEN t.stopped THEN '{}' ELSE t.asked END,
+  turn = greatest(t.turn, excluded.turn),
   stopped = false";
 
 /// One put in, until the commit.
@@ -158,6 +184,7 @@ struct Put {
     at: Timestamp,
     batch: Option<Uuid>,
     follows: Option<Uuid>,
+    turn: Option<i64>,
 }
 
 impl Put {
@@ -172,6 +199,7 @@ impl Put {
             at,
             batch: None,
             follows: None,
+            turn: roka_core::outside::turn(),
         })
     }
 }
@@ -191,13 +219,17 @@ impl Together for Put {
             let same = again.key.is_some() && (again.name, &again.key) == (there.name, &there.key);
             if same {
                 there.at = there.at.min(again.at);
+                there.turn = there
+                    .turn
+                    .zip(again.turn)
+                    .map(|(one, other)| one.max(other));
             }
             same
         });
         let rows = all.len() as u64;
         let (mut names, mut keys, mut inputs) = (Vec::new(), Vec::new(), Vec::new());
         let (mut accounts, mut causes, mut moments) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut batches, mut follows) = (Vec::new(), Vec::new());
+        let (mut batches, mut follows, mut turns) = (Vec::new(), Vec::new(), Vec::new());
         for put in all {
             names.push(put.name);
             keys.push(put.key);
@@ -207,6 +239,7 @@ impl Together for Put {
             moments.push(put.at);
             batches.push(put.batch);
             follows.push(put.follows);
+            turns.push(put.turn);
         }
         last.change(
             "tasks",
@@ -221,6 +254,7 @@ impl Together for Put {
                 Box::new(moments),
                 Box::new(batches),
                 Box::new(follows),
+                Box::new(turns),
             ],
         );
     }
@@ -245,7 +279,7 @@ impl Enqueue for Tx {
 
     fn enqueue_at<T: Task>(&self, task: T, at: Timestamp) -> Result<()> {
         self.together(Put::of(self, &task, at)?);
-        self.wakes();
+        self.wakes_from(at);
         Ok(())
     }
 
@@ -255,4 +289,4 @@ impl Enqueue for Tx {
 }
 
 /// The tables of the queue.
-pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "tasks");
+pub const MIGRATIONS: roka_core::Set = roka_core::migrations!("migrations", "tasks");

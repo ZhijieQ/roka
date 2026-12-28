@@ -11,6 +11,41 @@ run the same program; the second has more to it:
 In the real one none of these addresses is there, nor the two permissions `system.try_out` and `system.reset`, nor a role of yours that has one of them.
 `GET /api/system`, for anybody, says which it is, so that a page can show it all the while.
 
+## Services outside
+
+Whatever goes out of the system to somebody (mail, webhooks, Kafka or RabbitMQ, the sign of life, each partner) is simulated or real, each by itself. A simulated one is answered within the
+program: not one byte leaves, whatever address is set. All else is as with the real one: signature, idempotency key, retries, how long it may take. The key it goes with is a
+made-up one, the real one is not taken out.
+
+| Where | It is | `why` |
+| --- | --- | --- |
+| `develop`, no address | simulated | `no_address` |
+| `develop`, an address nobody said is for tests | simulated; it starts all the same | `not_a_test_account` |
+| `develop`, `APP_TEST_ACCOUNTS=mail@smtp.example` | simulated until somebody makes it real | `not_switched` |
+| `develop`, made real, and the address, the key or that line changed since | simulated until somebody looks at it anew | `altered` |
+| `develop`, the sign of life | simulated: that this one lives says nothing of the real one | `only_in_main` |
+| `main` | real | |
+| `main`, `APP_SIMULATED=payments` | simulated | `by_deployment` |
+| `main`, that taken out again | simulated until somebody makes it real | `was_by_deployment` |
+
+- `GET /api/outside` has them all; `PUT /api/outside/{name}` with `{"simulated": false}` makes one real, for whoever holds `settings.manage` and has just shown that it is he,
+  also while the system [may only be looked at](settings.md#while-it-may-only-be-looked-at).
+  `GET /api/system` says to any page which are simulated, `check` says it on the command line.
+- What was put in while it was simulated never goes to the real one: tasks, those they put in, those a person has done again, deliveries, messages, and webhooks of what they
+  changed. Each carries the turn it was put in at, and a service made real begins a new one. What somebody does anew after that goes there, on a record from before as well.
+- What a round begins counts from when the round began, and from when it was asked for by whoever had it done now; what is tried again, from the first time. Notices that wait
+  to go together do not go together with those from after a switch.
+- `roka::outside::turn()` belongs to the task that runs: work of its own that a handler spawns apart from it (`tokio::spawn`) is none of it. Await it in the task.
+- In `develop`, `GET /api/outside/{name}/sent` has what went to a simulated one in the last seven days, and `PUT /api/outside/{name}/answers` says how it answers: `usual`,
+  `refuses`, `slow`, `silent`, `twice`.
+
+What a partner answers is brought by whoever brings the partner: `App::simulates("carrier", answers)`. It is given an `Asked`, which has the `request` as it would go out and
+in `answers` which way is asked for, and gives what the partner would have said, or a `No`.
+
+Slow and silent Roka does itself. One that brings none stops the task that asks it (`<partner>_not_simulated`), and is never asked for real. A service reached by a client
+of its own is put in by `App::outside(Own::new("printer", URL))`, and asks `roka::outside::way(cx, "printer")` before each call.
+A `Channel` that goes by one says which: `Channel::service`.
+
 ## The database knows it too
 
 When the tables of a new database are made it is written down in it of which system it is, and it stays that. A program goes to no database of the other: neither
@@ -94,7 +129,8 @@ Give it by a role of yours: `Role::new("tryer", "Tries it", &[roka::TRY_OUT, rok
 just shown that it is he.
 
 - All records of the modules go, with their files, what is unfinished of them, what is old of them wherever it lies, their history, tasks, notices and deadlines. Their
-  sequences begin again. What was written down is put in anew.
+  sequences begin again. What was written down is put in anew. What [proves the audit](traces.md#whether-it-was-altered) begins
+  again too; what was chosen for it stays.
 - Who may come in, what he may and how the system is set stays. So does what a module says: `Module::keeps(&["staff.unit", "staff.person"])`, tables that are about
   those who try it. What is made up in them is again as it was written. A table that stays and points to one that goes is told by `check`.
 - Where a migration was written anew that only this system had run, make its database anew: `reset --stays` writes the tables to bring along, one a line; `migrate` an empty

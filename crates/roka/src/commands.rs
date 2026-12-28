@@ -7,35 +7,50 @@ use std::{
 
 use anyhow::{Context as _, anyhow, bail, ensure};
 use roka_accounts::first_administrator;
-use roka_core::{Account, Action, Caller, Context, Events, Id, Migrations, Reader, Scope, System};
+use roka_core::{Account, Action, Caller, Context, Events, Id, Reader, Scope, System};
 use roka_database::{Pool, Set};
 use roka_permissions::{ADMINISTRATOR, Permit};
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::{App, EnvSetting, Program, Settings, clock::Does, settings::ALL};
+use crate::{
+    App, EnvSetting, Program, Settings,
+    clock::Does,
+    settings::{ALL, Part},
+};
 
 const HELP: &str = "what there is to do:
-  serve                 answer requests and do what is due (what is done where nothing is said)
+  serve                 answer requests and do what is due (what is done where nothing is said); SIGTERM: stop, SIGUSR1: another is there and takes over, so finish all that is under way and stop
+  serve --tried         only answer: to see whether it stands, before it takes the place of another. It is not among the machines, and does nothing by itself
   prepare               make the logins and the database as the addresses say, with APP_DATABASE_URL_ADMIN
   migrate               bring the tables to what this program needs, with APP_DATABASE_URL_OWNER
+  migrate --try         the same on a copy of the tables with nothing in them, and write of each file, one line of JSON each, what it would keep others waiting for
+  fits                  write as JSON how this program would do with the tables as they are, which may be a later one's: what is wrong, what it cannot read, what waits
   admin <login>         make the first administrator, with the password on stdin; a login with an @ is an address
   seed <name>           fill the database of a system for trying (APP_SYSTEM=develop) by a seed of it. No name: which there are
   reset [--yes]         say what goes when a system for trying is reset and what stays, or do it: what was done in it goes, what is made up is put in anew
   database              write which system the database says it is of, and then the migrations that ran on it, one a line
   reset --stays         write the tables that stay, one a line: what a database made anew is given of the one before, and then reset --yes
   check                 read the settings, and look whether the database is as this program needs it
+  check --settings      only read the settings, as at the start; no database is asked: what a new version says to them before it takes the place of the one that runs
   files try [<setting>]    do once all that is asked of the place APP_FILES names, or of that of another setting, or of the ClamAV of APP_FILES_CLAMAV, and say what to change; no database is needed
   files copy <setting>  copy all that is in the place a setting names to another, whose address is on stdin, while the system goes on; run again, it goes on where it was, and copies what came since. Nothing is taken away
   files clear <setting> [--yes]    say what is still in the place <setting>_WAS names, or take it away
   tables [<kind>]       write the tables of a kind of record, or of all, as a migration would make them: a draft to go through
   openapi               write the description of the interface (OpenAPI 3.1)
   openapi --since <released.json>    what of it was taken away, renamed or made required since that one was written: any fails
+  proto                 write what can be called in gRPC (App::grpc), with the numbers the file of the project keeps
+  proto <file>          write it into that file, with the numbers that stand there, and say what of it breaks a client made of the one before
+  proto --since <released.proto>     what of it was taken away or is another thing since that one was written: any fails
   client                write the interface as a client in TypeScript, one file with all its types
   client roka           write only what is Roka's of it, with what sends
   client <module> <others> <roka>    write only what is that module's: the others are at <others>, their name for its `*`, Roka's at <roka>
   parts                 write what the system is made of, as JSON: operations and who may, records, settings, notices, rounds, tasks
   env                   write all settings with what they are, and new keys: the beginning of a .env
   keys rewrap           seal anew by the first key of APP_KEYS what older ones sealed
+  keys renew-signing    sign from now on by another key who somebody is, for the systems people sign in to from here, and have none before known: where one got out
+  audit check [--from <day>]    read all of the audit that is proved, from the beginning or a day, and say the first place that was altered; it fails where there is one
+  audit restored        say that the database was put back to an earlier day: what was joined since is then not taken for lost
+  watch                 how the system is: what is watched, what is wrong with it, and whether somebody is told; it fails where something is wrong
   rounds                list what is done by the clock: when each is due, and how it last went
   rounds now|pause|resume|skip <name> <who> <why>    have one done now, have it wait, let it go on, pass over the time that is due
   tasks                 list the tasks that wait for a person
@@ -43,6 +58,7 @@ const HELP: &str = "what there is to do:
   tasks drop <id> <who> <why>     give one up, or all of a kind
   tasks kinds           how it stands with each kind of task: due, for later, under way, failing, given up, and whether it waits
   tasks pause|resume <kind> <who> <why>    have a kind wait on all instances, let it go on
+  machines [<name>=<what it begins with, as APP_DOES>]... [--without <name>...]    write as JSON how it would be with these begun and those gone: which of all are there now, what somebody altered of them, and what of it nobody would do any more
   ready [<url>]         whether the running program says it is ready: by default the one listening here (a health check)";
 
 /// The commands every system has.
@@ -102,9 +118,12 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
             env(&app);
             Ok(())
         }
-        [] | ["serve"] => works()?.block_on(serve(app)),
+        [] | ["serve"] => works()?.block_on(serve(app, false)),
+        ["serve", "--tried"] => works()?.block_on(serve(app, true)),
         ["prepare"] => works()?.block_on(prepare(&app)),
         ["migrate"] => works()?.block_on(migrate(&app)),
+        ["migrate", "--try"] => works()?.block_on(try_migrations(&app)),
+        ["fits"] => works()?.block_on(begun.told_after(fits(app))),
         ["admin", login] => works()?.block_on(begun.told_after(admin(app, login))),
         ["seed"] => {
             let names: std::collections::BTreeSet<_> = app.seeds.iter().map(|s| s.name).collect();
@@ -117,6 +136,7 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
         ["reset", "--yes"] => works()?.block_on(begun.told_after(reset(app, true))),
         ["reset", "--stays"] => works()?.block_on(begun.told_after(stays(app))),
         ["check"] => works()?.block_on(begun.told_after(check(app))),
+        ["check", "--settings"] => works()?.block_on(check_settings(app)),
         #[cfg(feature = "files")]
         ["files", "try", rest @ ..] => works()?.block_on(try_files(rest)),
         #[cfg(feature = "files")]
@@ -132,11 +152,18 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
         ["tables", rest @ ..] => works()?.block_on(begun.told_after(tables(app, rest))),
         ["openapi"] => works()?.block_on(openapi(app, None)),
         ["openapi", "--since", released] => works()?.block_on(openapi(app, Some(released))),
+        #[cfg(feature = "grpc")]
+        ["proto", rest @ ..] => works()?.block_on(proto(app, rest)),
         ["client", rest @ ..] => works()?.block_on(client(app, rest)),
         ["parts"] => works()?.block_on(parts(app)),
         ["keys", "rewrap"] => works()?.block_on(begun.told_after(rewrap(app))),
+        #[cfg(feature = "provider")]
+        ["keys", "renew-signing"] => works()?.block_on(begun.told_after(renew_signing(app))),
+        ["audit", rest @ ..] => works()?.block_on(begun.told_after(audit(app, rest))),
+        ["watch"] => works()?.block_on(watch(app)),
         ["rounds", rest @ ..] => works()?.block_on(begun.told_after(rounds(app, rest))),
         ["tasks", rest @ ..] => works()?.block_on(begun.told_after(tasks(app, rest))),
+        ["machines", rest @ ..] => works()?.block_on(machines(app, rest)),
         ["ready"] => works()?.block_on(ready(None)),
         ["ready", url] => works()?.block_on(ready(Some(url))),
         [name, rest @ ..] if app.commands.iter().any(|c| c.name() == *name) => {
@@ -193,11 +220,14 @@ async fn ready(url: Option<&str>) -> anyhow::Result<()> {
         .await
         .map_err(|_| anyhow!("{at}: no answer within two seconds"))?
         .with_context(|| at.clone())?;
-    let first = said.split(|b| *b == b'\n').next().unwrap_or_default();
+    let said = String::from_utf8_lossy(&said);
+    let first = said.lines().next().unwrap_or_default().trim();
+    let body = said.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    let code = serde_json::from_str::<serde_json::Value>(body).ok();
+    let code = code.as_ref().and_then(|body| body["code"].as_str());
     ensure!(
-        String::from_utf8_lossy(first).split_whitespace().nth(1) == Some("200"),
-        "{at}: {}",
-        String::from_utf8_lossy(first).trim()
+        first.split_whitespace().nth(1) == Some("200") || code == Some("requests_off"),
+        "{at}: {first}"
     );
     Ok(())
 }
@@ -210,42 +240,65 @@ async fn program(app: App) -> anyhow::Result<Program> {
     Program::from_env(app).await
 }
 
-async fn serve(app: App) -> anyhow::Result<()> {
-    let settings = settings(&app)?;
+async fn machines(app: App, rest: &[&str]) -> anyhow::Result<()> {
+    let mut parts = rest.splitn(2, |word| *word == "--without");
+    let begun = parts.next().unwrap_or_default().iter().map(|word| {
+        let (name, does) = word
+            .split_once('=')
+            .with_context(|| format!("{word}: <name>=<what it begins with>"))?;
+        let part = match does.trim() {
+            "" => Some(Part::all()),
+            said => Part::read(said),
+        };
+        let part = part.with_context(|| format!("{name}: APP_DOES cannot be {does:?}"))?;
+        Ok((name.to_owned(), part))
+    });
+    let begun = begun.collect::<anyhow::Result<_>>()?;
+    let gone = parts.next().unwrap_or_default();
+    let gone = gone.iter().map(|name| (*name).to_owned()).collect();
+    let with = program(app).await?.machines_with(&begun, &gone).await?;
+    println!("{}", serde_json::to_string(&with)?);
+    Ok(())
+}
+
+async fn serve(app: App, tried: bool) -> anyhow::Result<()> {
+    let mut settings = settings(&app)?;
+    if tried {
+        settings.tried = true;
+        settings.part = Part::read("requests").context("a part that answers")?;
+    }
     let (name, version) = (app.name, app.version);
     let telemetry = roka_telemetry::start(settings.otlp.as_deref(), name, version)?;
-    let done = async { program(app).await?.serve(told_to_stop()).await }.await;
+    let done = async {
+        let program = Program::of_its_own(app, settings).await?;
+        let handed_over = told([SignalKind::user_defined1()]);
+        program.serve_until(told_to_stop(), handed_over).await
+    };
+    let done = done.await;
     telemetry.stop();
     done
 }
 
 /// Until the deployment, or whoever sits at the terminal, says to stop.
 async fn told_to_stop() {
-    let (Ok(mut term), Ok(mut interrupt)) = (
-        signal(SignalKind::terminate()),
-        signal(SignalKind::interrupt()),
-    ) else {
-        // Without signals there is no other way to be told.
+    told([SignalKind::terminate(), SignalKind::interrupt()]).await;
+}
+
+/// Until one of these signals comes. Without signals there is no other way to be told.
+async fn told<const N: usize>(by: [SignalKind; N]) {
+    let mut all: Vec<_> = by
+        .into_iter()
+        .filter_map(|kind| signal(kind).ok())
+        .collect();
+    if all.is_empty() {
         return std::future::pending().await;
-    };
-    tokio::select! {
-        _ = term.recv() => {}
-        _ = interrupt.recv() => {}
     }
+    let each = all.iter_mut().map(|one| Box::pin(one.recv()));
+    futures_util::future::select_all(each).await;
 }
 
 /// The migrations of a system, Roka's first.
-pub(crate) fn sets(migrations: &[Migrations]) -> Vec<Set> {
-    all_of(migrations).iter().map(|m| m.set).collect()
-}
-
-/// The files of migrations that were added since the program was built, which it would go without.
-pub(crate) fn missed(migrations: &[Migrations]) -> Vec<String> {
-    let all = all_of(migrations);
-    all.iter().flat_map(Migrations::missed).collect()
-}
-
-fn all_of(migrations: &[Migrations]) -> Vec<Migrations> {
+pub(crate) fn sets(migrations: &[Set]) -> Vec<Set> {
     let mut all = vec![
         roka_core::MIGRATIONS,
         roka_web::MIGRATIONS,
@@ -260,6 +313,10 @@ fn all_of(migrations: &[Migrations]) -> Vec<Migrations> {
     all.push(roka_files::MIGRATIONS);
     #[cfg(feature = "hooks")]
     all.push(roka_hooks::MIGRATIONS);
+    #[cfg(feature = "directory")]
+    all.push(roka_directory::MIGRATIONS);
+    #[cfg(any(feature = "assistants", feature = "provider"))]
+    all.push(roka_oauth::MIGRATIONS);
     #[cfg(feature = "assistants")]
     all.push(roka_mcp::MIGRATIONS);
     all.extend(migrations);
@@ -297,11 +354,40 @@ async fn migrate(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn try_migrations(app: &App) -> anyhow::Result<()> {
+    let s = settings(app)?;
+    let owner = s
+        .database_owner
+        .as_deref()
+        .context("APP_DATABASE_URL_OWNER is not set")?;
+    let tried = app.tables().tried(owner, &s.database).await?;
+    for held in tried.holds {
+        println!(
+            "{}",
+            serde_json::json!({"file": held.file, "table": held.table, "anew": held.anew, "read": held.read})
+        );
+    }
+    for one in tried.apart {
+        println!(
+            "{}",
+            serde_json::json!({"file": one.file, "apart": one.what})
+        );
+    }
+    Ok(())
+}
+
+async fn fits(app: App) -> anyhow::Result<()> {
+    let fits = program(app).await?.fits().await?;
+    println!("{}", serde_json::to_string(&fits)?);
+    Ok(())
+}
+
 /// What a system needs of its database, for a command that makes a [`Program`] of it and has the tables brought up to date too.
 pub struct Tables {
-    migrations: Vec<Migrations>,
+    migrations: Vec<Set>,
     warm: roka_core::Kinds,
     keeps: Vec<&'static str>,
+    before: Option<(&'static str, &'static str)>,
 }
 
 impl App {
@@ -310,6 +396,7 @@ impl App {
             migrations: self.migrations.clone(),
             warm: self.goes_warm(),
             keeps: self.keeps(),
+            before: None,
         }
     }
 }
@@ -317,13 +404,46 @@ impl App {
 impl Tables {
     /// All migrations, Roka's first.
     pub fn sets(&self) -> Vec<Set> {
-        sets(&self.migrations)
+        let mut all = sets(&self.migrations);
+        if let Some((of, file)) = self.before {
+            for set in all.iter_mut().filter(|set| set.name == of) {
+                let nth = set.files.iter().position(|one| one.name == file);
+                set.files = &set.files[..nth.unwrap_or(set.files.len())];
+            }
+        }
+        all
+    }
+
+    /// As they were before this file of a set was written: for a test of what it does to a database that is in use.
+    #[must_use]
+    pub fn before(mut self, set: &'static str, file: &'static str) -> Self {
+        self.before = Some((set, file));
+        self
     }
 
     /// Brings the tables to what the system needs, as the login that owns them; `runs` is the address the running program has. A new
     /// database says from then on which system it is of; one of the other is refused, and nothing of it is touched.
     pub async fn migrate(&self, owner: &str, runs: &str, system: System) -> anyhow::Result<()> {
         migrate_at(self, owner, runs, system).await
+    }
+
+    /// Migrates a copy that has the tables of a database and nothing in them, and says what each file that had not run there would keep
+    /// others waiting for, and what of it the program before cannot work with. Refused where anything was ever done in it. `runs` is the database it is a copy of: how far that is, and of which
+    /// system, is taken from there.
+    pub async fn tried(&self, owner: &str, runs: &str) -> anyhow::Result<roka_database::Tried> {
+        let db = roka_database::single(owner).await?;
+        let sql = "SELECT to_regclass('roka_accounts.account') IS NOT NULL";
+        if db.query_one(sql, &[]).await?.try_get(0)? {
+            let sql = "SELECT EXISTS (SELECT FROM roka_accounts.account)";
+            ensure!(
+                !db.query_one(sql, &[]).await?.try_get::<_, bool>(0)?,
+                "there are accounts in this database: migrations are tried on a copy with nothing in it"
+            );
+        }
+        let there = roka_database::single(runs).await?;
+        roka_database::ran_as_in(&there, &db).await?;
+        crate::which::marked_as_in(&there, &db).await?;
+        Ok(roka_database::tried(owner, &self.sets(), Some(&roka_core::Reshapes)).await?)
     }
 
     /// All that a database has of these once they are brought to it, as text: who keeps copies of migrated databases names them after it.
@@ -346,12 +466,6 @@ impl Tables {
 
 async fn migrate_at(needs: &Tables, owner: &str, runs: &str, system: System) -> anyhow::Result<()> {
     let (owns, runs) = (login_of(owner)?, login_of(runs)?);
-    let missed = missed(&needs.migrations);
-    ensure!(
-        missed.is_empty(),
-        "migrations that cargo has not seen yet: {}; change a file of the crate and build again",
-        missed.join(", ")
-    );
     let sets = needs.sets();
     let db = roka_database::single(owner).await?;
     if owns == runs {
@@ -370,7 +484,8 @@ async fn migrate_at(needs: &Tables, owner: &str, runs: &str, system: System) -> 
     db.batch_execute(&before).await?;
     roka_database::migrate_watched(owner, &sets, &[&runs], &roka_core::Reshapes).await?;
     db.batch_execute(&format!(
-        "REVOKE UPDATE, DELETE, TRUNCATE ON roka.audit, roka.removal FROM {quoted};
+        "REVOKE UPDATE, DELETE, TRUNCATE ON roka.audit, roka.removal, roka.audit_section FROM {quoted};
+         GRANT UPDATE (sent_at, refused) ON roka.audit_section TO {quoted};
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON roka.warm_link FROM {quoted};
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA roka_cold FROM {quoted}"
     ))
@@ -402,7 +517,7 @@ async fn seed(app: App, name: &str) -> anyhow::Result<()> {
     // It asks for more in a moment than a person in a day, and by a clock that stands.
     settings.rate = (u32::MAX, u32::MAX);
     #[cfg(feature = "mail")]
-    let app = app.mailer(roka_mail::Mailer::Kept(std::sync::Mutex::default()));
+    let app = app.mailer(roka_mail::Mailer::kept(Vec::new()));
     let program = Program::new(app, settings).await?;
     match program.seed(name).await? {
         Some(filled) => {
@@ -493,6 +608,13 @@ impl Program {
 
 async fn check(app: App) -> anyhow::Result<()> {
     program(app).await?.check(|line| println!("{line}")).await
+}
+
+async fn check_settings(app: App) -> anyhow::Result<()> {
+    let settings = settings(&app)?;
+    Program::new(app, settings).await?;
+    println!("ok   the settings can be read");
+    Ok(())
 }
 
 #[cfg(feature = "files")]
@@ -668,6 +790,41 @@ pub(crate) async fn places_of_files(
 }
 
 impl Program {
+    #[cfg(feature = "sources")]
+    async fn check_sources(&self, mut say: impl FnMut(&str)) -> anyhow::Result<()> {
+        let Ok(sources) = self.cx.shared::<roka_sources::Sources>() else {
+            return Ok(());
+        };
+        let within = std::time::Duration::from_secs(5);
+        let all = sources.stand(&self.cx, within).await;
+        let real = all.map_err(roka_core::Error::into_anyhow)?;
+        for one in real.into_iter().filter(|one| !one.is_simulated) {
+            let name = one.name;
+            say(&match &one.version {
+                Ok(version) if one.is_encrypted => {
+                    format!("ok   the source {name} answers: {version}, encrypted")
+                }
+                Ok(version) => format!(
+                    "--   the source {name} answers: {version}, and nothing on the way is encrypted"
+                ),
+                Err(why) => format!("--   the source {name} is away: {why}"),
+            });
+            for unfit in &one.unfit {
+                let (table, why) = (unfit.table, &unfit.why);
+                say(&format!(
+                    "--   the source {name}: {table} is not as was agreed: {why}"
+                ));
+            }
+            if one.version.is_ok() && one.unfit.is_empty() && one.tables > 0 {
+                let tables = one.tables;
+                say(&format!(
+                    "ok   the source {name}: its tables are as was agreed: {tables}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Looks whether all is as this program needs it, as the command `check` does, and says each thing as soon as it is known: `ok` or `--`
     /// and what it is, the second for what goes on but should be seen to. An error: what it cannot go on with.
     pub async fn check(&self, mut say: impl FnMut(&str)) -> anyhow::Result<()> {
@@ -680,6 +837,7 @@ impl Program {
         ));
         self.leads_somewhere()?;
         let routes = self.server.endpoints().len();
+        let _ = self.router()?;
         say(&format!("ok   {routes} routes fit together"));
         let loose = self.check_tables().await?;
         say("ok   the tables are this program's");
@@ -693,6 +851,20 @@ impl Program {
             );
         }
         loose.iter().for_each(|one| say(&format!("--   {one}")));
+        let outside = self.cx.shared::<roka_core::outside::Outside>();
+        let outside = outside.map_err(roka_core::Error::into_anyhow)?;
+        let outside = outside.all(&self.cx).await;
+        for one in outside.map_err(roka_core::Error::into_anyhow)? {
+            say(&match one.simulated {
+                None => format!("ok   {} outside is the real one", one.name),
+                Some(why) if system.is_develop() => {
+                    format!("ok   {} outside is simulated: {why}", one.name)
+                }
+                Some(why) => format!("--   {} outside is simulated: {why}", one.name),
+            });
+        }
+        #[cfg(feature = "sources")]
+        self.check_sources(&mut say).await?;
         #[cfg(feature = "files")]
         for (name, called, looked) in places_of_files(&self.cx).await {
             match looked {
@@ -749,6 +921,19 @@ async fn rewrap(app: App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Who somebody is is signed from now on by another key, and what was signed before is known no more.
+#[cfg(feature = "provider")]
+async fn renew_signing(app: App) -> anyhow::Result<()> {
+    let program = program(app).await?;
+    let caller = Caller::system("command keys renew-signing");
+    let action = Action::new("provider.renew_signing");
+    let work = |tx| async move { roka_oauth::renew_signing(&tx).await };
+    let done = program.cx.transaction(&caller, &action, work).await;
+    done.map_err(roka_core::Error::into_anyhow)?;
+    say("signed by a new key from now on");
+    Ok(())
+}
+
 /// The tables as a migration would make them.
 async fn tables(app: App, rest: &[&str]) -> anyhow::Result<()> {
     let program = Program::described(app).await?;
@@ -784,6 +969,39 @@ async fn openapi(app: App, since: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "grpc")]
+async fn proto(app: App, rest: &[&str]) -> anyhow::Result<()> {
+    let program = Program::described(app).await?;
+    let grpc = program
+        .grpc
+        .context("nothing can be called in gRPC: App::grpc")?;
+    let written = |kept: Option<&str>| grpc.written(&program.server, program.name, kept);
+    match rest {
+        [] => say(written(None)?.proto.trim_end()),
+        ["--since", released] => {
+            let before = std::fs::read_to_string(released).with_context(|| released.to_string())?;
+            let now = written(None)?.proto;
+            let broken = roka_grpc::broken(&before, &now)?;
+            ensure!(
+                broken.is_empty(),
+                "whoever was made for {released} comes to harm:\n{}",
+                broken.join("\n")
+            );
+            println!("nothing that stands in {released} was taken away");
+        }
+        [file] => {
+            let before = std::fs::read_to_string(file).with_context(|| file.to_string())?;
+            let written = written(Some(&before))?;
+            std::fs::write(file, &written.proto).with_context(|| file.to_string())?;
+            for one in written.broken {
+                println!("breaks what was made before: {one}");
+            }
+        }
+        _ => bail!("{HELP}"),
+    }
+    Ok(())
+}
+
 async fn client(app: App, rest: &[&str]) -> anyhow::Result<()> {
     let program = Program::described(app).await?;
     let written = match rest {
@@ -799,6 +1017,22 @@ async fn client(app: App, rest: &[&str]) -> anyhow::Result<()> {
 async fn parts(app: App) -> anyhow::Result<()> {
     let program = Program::described(app).await?;
     say(&serde_json::to_string_pretty(&program.parts()?)?);
+    Ok(())
+}
+
+async fn audit(app: App, rest: &[&str]) -> anyhow::Result<()> {
+    crate::proof::command(program(app).await?, rest).await
+}
+
+async fn watch(app: App) -> anyhow::Result<()> {
+    let program = program(app).await?;
+    let caller = Caller::system("command watch");
+    let db = Reader::begin(&program.cx, caller, Action::new("command.watch")).await;
+    let db = db.map_err(roka_core::Error::into_anyhow)?;
+    let said = crate::watch::said(&db).await;
+    let (lines, wrong) = said.map_err(roka_core::Error::into_anyhow)?;
+    lines.iter().for_each(|line| say(line));
+    ensure!(!wrong, "something is wrong with the system");
     Ok(())
 }
 

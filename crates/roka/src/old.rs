@@ -9,15 +9,13 @@ use std::{
 use anyhow::ensure;
 use jiff::{SignedDuration, Timestamp, civil::Time};
 use roka_core::{
-    Account, Before, Behind, Caller, Context, Due, Event, GoesCold, GoesWarm, HasOld, Id,
-    MANAGE_OLD, OLD_DATA, Outcome, Reader, Refusal, Result, Round, Schema, Scope, Setting, Stretch,
-    Tx, check, forget_in_blocks,
+    Account, AtWork, Before, Behind, Caller, Context, Due, Event, GoesCold, GoesWarm, HasOld, Id,
+    MANAGE_OLD, OLD_DATA, Outcome, Reader, Refusal, Result, Round, Schema, Setting, Stretch, Tx,
+    check, forget_in_blocks,
     packs::{LARGE, Packs, PacksStand, follow_packs},
     refuse, still_forgetting,
 };
-use roka_notices::{Notice, Notify as _};
-use roka_permissions::who_holds;
-use roka_web::{Json, Module, Query, get, post};
+use roka_web::{Found, Json, Module, Query, Said, Trouble, get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -66,7 +64,6 @@ pub const AUDIT_WARM_AFTER: Setting<Option<i64>> = Setting::new(
 const ROUND: &str = "roka.warm";
 const PRESSES: &str = "roka.cold";
 const PACKS: &str = "roka.packs";
-const PACK_WRONG: &str = "roka.old.pack_wrong";
 /// It goes on in its next turn: a round that is stopped with the program is lost by no more than this.
 const AT_MOST: Duration = Duration::from_mins(4);
 /// Counted no further.
@@ -87,10 +84,18 @@ pub(crate) fn module() -> Module {
         .warm(GoesWarm::rows(("audit", "roka.audit"), "at", &AUDIT_WARM_AFTER, "true").only_added())
         .cold(GoesCold::rows("audit", "record_id", &AUDIT_COLD_AFTER))
         .may_be_pressed("roka.audit", "it is read, and nothing is counted by it")
-        .round(Round::every(Duration::from_mins(5), ROUND, moves))
-        .round(Round::every(Duration::from_mins(5), PRESSES, presses))
-        .round(Round::every(Duration::from_mins(5), PACKS, packs))
-        .notices(&[PACK_WRONG])
+        .round(
+            Round::every(Duration::from_mins(5), ROUND, moves)
+                .at_least_every(Duration::from_hours(1)),
+        )
+        .round(
+            Round::every(Duration::from_mins(5), PRESSES, presses)
+                .at_least_every(Duration::from_hours(1)),
+        )
+        .round(
+            Round::every(Duration::from_mins(5), PACKS, packs)
+                .at_least_every(Duration::from_hours(1)),
+        )
         .check("old", async |cx| told(&cx).await)
         .routes([
             get("/api/old", MANAGE_OLD, stands),
@@ -108,11 +113,10 @@ pub(crate) fn module() -> Module {
                 .refuses(&[roka_core::Code::from("old_is_on"), room_too_small()]),
         ]);
     #[cfg(feature = "files")]
-    let module = module.round(Round::every(
-        Duration::from_mins(5),
-        "files.cold",
-        files_follow,
-    ));
+    let module = module.round(
+        Round::every(Duration::from_mins(5), "files.cold", files_follow)
+            .at_least_every(Duration::from_hours(1)),
+    );
     module
 }
 
@@ -154,16 +158,6 @@ async fn packs(due: Due) -> Result<()> {
     let went = follow_packs(cx, begins, || began.elapsed() < AT_MOST).await?;
     let sql = "UPDATE roka.old_state SET packs_away = $1 WHERE packs_away <> $1";
     cx.write.get().await?.execute(sql, &[&went.away]).await?;
-    if !went.wrong.is_empty() {
-        let n = went.wrong.len();
-        due.transaction(async |tx: Tx| {
-            for account in who_holds(&tx, MANAGE_OLD, Scope::Everything).await? {
-                tx.notify(account, Notice::words(PACK_WRONG, json!({"n": n})))?;
-            }
-            Ok(())
-        })
-        .await?;
-    }
     if went.blocks > 0 {
         let mut event = Event::new("old.move_out", Outcome::Done);
         event.detail = Some(json!({"n": went.blocks}));
@@ -885,6 +879,41 @@ async fn stands(db: Reader) -> Result<Json<Seen>> {
     }))
 }
 
+/// Whether the place answers where what is old lies for less, and all that should be there is.
+pub(crate) async fn second_place(at: AtWork) -> Result<Found> {
+    let cx = at.context();
+    let (set, state, packs) = {
+        let db = at.read().await?;
+        (
+            Set::read(&db).await?,
+            state(&db).await?,
+            db.packs_stand().await?,
+        )
+    };
+    let (files, files_lack) = files_stand(cx, &set, &state).await?;
+    let is_away =
+        files_lack == Some("files_away") || packs_lack(cx, &set, &packs) == Some("place_away");
+    if cx.shared::<Packs>().is_err() && !is_away {
+        return Ok(Found::Nothing(Said::new("roka.watch.cold.none", json!({}))));
+    }
+    let away = is_away.then(|| {
+        let trouble = Trouble::new("roka.watch.cold.away").which("away");
+        trouble.once_it_lasts(Duration::from_mins(5))
+    });
+    let wrong = (packs.wrong > 0).then(|| {
+        let trouble = Trouble::new("roka.watch.cold.wrong").which("wrong");
+        trouble.with(json!({"n": packs.wrong}))
+    });
+    let now = Said::new(
+        "roka.watch.cold.now",
+        json!({"files": files, "packs": packs.packs}),
+    );
+    Ok(Found::of(
+        away.into_iter().chain(wrong).collect(),
+        Some(now),
+    ))
+}
+
 /// How many files are in the second place, and what that lacks.
 #[cfg(feature = "files")]
 async fn files_stand(
@@ -1044,8 +1073,11 @@ async fn bring_back(tx: Tx, Json(which): Json<Which>) -> Result<()> {
     let kind = tx.context().kinds.get(&which.kind);
     let kind = kind.ok_or_else(Refusal::not_found)?;
     let goes = tx.context().kinds.warm().any(|one| one.kind == kind.name);
-    if !goes || !(kind.sees)(Reader::clone(&tx), which.id).await? {
+    if !goes {
         return Err(Refusal::not_found().into());
+    }
+    if !(kind.sees)(Reader::clone(&tx), which.id).await? {
+        return Err(Refusal::unseen(kind.name, [which.id]).into());
     }
     let since: Option<Timestamp> = tx
         .scalar("SELECT roka.warm_since($1, $2)", &[&kind.table, &which.id])
@@ -1071,8 +1103,7 @@ async fn has_room(tx: &Tx, set: &Set, needed: i64) -> Result<()> {
 
 /// Has a round begin at once, and not wait for its turn.
 async fn begins(tx: &Tx, round: &str) -> Result<()> {
-    let sql =
-        "UPDATE roka.round SET due = least(due, $2), at = $2 WHERE name = $1 AND until IS NULL";
+    let sql = "UPDATE roka.round SET due = least(due, $2), at = $2, turn = roka.outside_turn() WHERE name = $1 AND until IS NULL";
     tx.execute(sql, &[&round, &tx.now()]).await?;
     tx.wakes();
     Ok(())

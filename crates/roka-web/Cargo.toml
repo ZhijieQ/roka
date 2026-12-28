@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Answers HTTP/2 without TLS too, where the program says so.
+http2 = ["hyper/http2"]
+
 [lints]
 workspace = true
 
@@ -34,6 +38,9 @@ tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[build-dependencies]
+roka-build.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

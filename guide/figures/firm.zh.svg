@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 476" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="474.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">和公司已经有的放在一起</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">每样都是 Cargo 特性，要用时才编进去。</text>
+<rect x="444" y="134" width="312" height="150" rx="20" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/>
+<rect x="578" y="152" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(587.68 161.68) scale(1.0266666666666666)" d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="600" y="228" font-size="21" font-weight="720" fill="var(--ink)" text-anchor="middle" xml:space="preserve">你的系统</text>
+<text x="600" y="256" font-size="16.5" font-weight="500" fill="var(--soft)" text-anchor="middle" xml:space="preserve">站在 Roka 上</text>
+<rect x="48" y="146" width="316" height="126" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="187" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(73.68 196.68) scale(1.0266666666666666)" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-7 8-7s8 3 8 7" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="192.84" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">公司的名单</text>
+<text x="122" y="215.84" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">说现在有哪些人：</text>
+<text x="122" y="238.84" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">SCIM 2.0 送来，或自己去取</text>
+<polyline points="366,209 434,209" fill="none" stroke="var(--sky)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M442.0 209.0L430.0 215.0L430.0 203.0z" fill="var(--sky)"/>
+<rect x="836" y="146" width="316" height="126" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="852" y="187" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(861.68 196.68) scale(1.0266666666666666)" d="M8 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h10M18 12v4M22 12v3" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="910" y="192.84" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">公司别的系统</text>
+<text x="910" y="215.84" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">用这里的账号登录：</text>
+<text x="910" y="238.84" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">OpenID Connect</text>
+<polyline points="834,209 766,209" fill="none" stroke="var(--warm)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M758.0 209.0L770.0 203.0L770.0 215.0z" fill="var(--warm)"/>
+<polyline points="600,344 600,294" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M600.0 286.0L606.0 298.0L594.0 298.0z" fill="var(--ok)"/>
+<polyline points="600,286 600,336" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M600.0 344.0L594.0 332.0L606.0 332.0z" fill="var(--ok)"/>
+<rect x="240" y="346" width="720" height="96" rx="18" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="262" y="372" width="44" height="44" rx="12.32" fill="var(--ok-bg)"/>
+<path transform="translate(271.68 381.68) scale(1.0266666666666666)" d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" fill="none" stroke="var(--ok)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="322" y="388" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">公司别的数据库</text>
+<text x="322" y="416" font-size="16" font-weight="500" fill="var(--soft)" xml:space="preserve">照这里的权限列出来、改</text>
+<rect x="634" y="374" width="98" height="40" rx="10" fill="var(--ok-bg)"/>
+<text x="683" y="400" font-size="15" font-weight="650" fill="var(--ok)" text-anchor="middle" xml:space="preserve">PostgreSQL</text>
+<rect x="740" y="374" width="98" height="40" rx="10" fill="var(--ok-bg)"/>
+<text x="789" y="400" font-size="15" font-weight="650" fill="var(--ok)" text-anchor="middle" xml:space="preserve">MySQL</text>
+<rect x="846" y="374" width="98" height="40" rx="10" fill="var(--ok-bg)"/>
+<text x="895" y="400" font-size="15" font-weight="650" fill="var(--ok)" text-anchor="middle" xml:space="preserve">MariaDB</text></svg>

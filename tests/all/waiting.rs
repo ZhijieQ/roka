@@ -105,7 +105,9 @@ fn app() -> App {
             list(
                 "/api/papers",
                 SIGNED_IN,
-                Listing::<Paper>::new().can(["approve", "pay"]),
+                Listing::<Paper>::new()
+                    .can(["approve", "pay"])
+                    .exported("papers", 100),
             ),
             get(
                 "/api/papers/{id}",
@@ -223,6 +225,13 @@ async fn what_waits_for_him_is_what_he_can_do() {
     app.later(SignedDuration::from_hours(2));
     assert_eq!(alike(&ben, &all, "approve").await.len(), 1);
     ben.get("/api/papers?can=burn")
+        .await
+        .refused(400, "query_invalid");
+    // In a file no row says what he can do with it, and nobody is left to believe that it did.
+    ben.get("/api/papers?can=approve&tells=can").await.ok();
+    ben.copied()
+        .with_header("accept", "text/csv")
+        .get("/api/papers?can=approve&tells=can")
         .await
         .refused(400, "query_invalid");
 }

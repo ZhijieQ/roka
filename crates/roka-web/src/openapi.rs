@@ -3,13 +3,13 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use roka_core::{
-    __private::{ABOUT, AMOUNT, IN, is_nullable},
+    __private::{ABOUT, AMOUNT, ANSWERED_FOR, IN, is_nullable},
     Access, By, Code, Did, Kinds, Money, Old, OldInList, Quantity, Schema as _, WhyNot,
 };
 use serde_json::{Map, Value, json};
 
 use crate::{
-    codes::{GENERAL, of_kinds},
+    codes::{GENERAL, of_kinds, telling},
     endpoint::Endpoint,
 };
 
@@ -50,7 +50,9 @@ pub(crate) fn openapi(
         .chain(GENERAL.iter().copied());
     let any: BTreeSet<_> = any.collect();
     let mut any = json!({"type": "string", "description": "What any address may be refused with.", "enum": any});
-    if let Some(values) = values(goes_on, &mut schemas, modules) {
+    let telling = telling();
+    let told = goes_on.into_iter().chain(&telling);
+    if let Some(values) = values(told, &mut schemas, modules) {
         any["x-values"] = values;
     }
     schemas.insert("AnyCode".to_owned(), any);
@@ -179,6 +181,9 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>, modules: &[&
     if endpoint.options.for_guests {
         all["x-for-guests"] = true.into();
     }
+    if endpoint.options.always {
+        all["x-always"] = true.into();
+    }
     let signed_in = json!([{"session": []}, {"key": []}]);
     match endpoint.action.access {
         Access::Public => {}
@@ -261,6 +266,8 @@ fn named(
                 *inner = named(inner.take(), schemas, behind, modules);
             }
             let (about, amount) = (all.remove(ABOUT), all.remove(AMOUNT));
+            let named = all.contains_key("title");
+            let answered = named.then(|| all.remove(ANSWERED_FOR)).flatten();
             let at = all.remove(IN);
             let there = |name: &str| {
                 let mut one = reference(name);
@@ -269,6 +276,9 @@ fn named(
                 }
                 if let Some(amount) = &amount {
                     one["properties"] = json!({"amount": amount});
+                }
+                if let Some(answered) = &answered {
+                    one[ANSWERED_FOR] = answered.clone();
                 }
                 one
             };

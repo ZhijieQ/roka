@@ -39,14 +39,16 @@
 <path transform="translate(682 399) scale(1)" d="M6 6l12 12M18 6L6 18" fill="none" stroke="var(--soft)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="806" y="134" width="346" height="304" rx="18" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
 <text x="830" y="170" font-size="18" font-weight="700" fill="var(--accent)" xml:space="preserve">还有这些</text>
-<path transform="translate(828 192) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="858" y="209" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">把一条单独分享给一个人</text>
-<path transform="translate(828 238) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="858" y="255" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">请假时有人代班</text>
-<path transform="translate(828 284) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="858" y="301" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">先停一下，再恢复</text>
-<path transform="translate(828 330) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="858" y="347" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">角色在运行中就能改</text>
-<path transform="translate(828 376) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="858" y="393" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">记着他当时凭的是哪一条</text>
+<path transform="translate(828 190) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="207" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">把一条单独分享给一个人</text>
+<path transform="translate(828 230) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="247" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">请假时有人代班</text>
+<path transform="translate(828 270) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="287" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">先停一下，再恢复</text>
+<path transform="translate(828 310) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="327" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">角色在运行中就能改</text>
+<path transform="translate(828 350) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="367" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">记着他当时凭的是哪一条</text>
+<path transform="translate(828 390) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="858" y="407" font-size="16.5" font-weight="550" fill="var(--ink)" xml:space="preserve">整个系统先只许看</text>
 <text x="48" y="470" font-size="17.5" font-weight="500" fill="var(--soft)" xml:space="preserve">权限生效或失效的那一刻，开着的页面马上重新判断。</text></svg>

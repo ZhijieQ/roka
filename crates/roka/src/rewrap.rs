@@ -33,17 +33,23 @@ impl Program {
             .await
             .map_err(Error::into_anyhow)?
         {
-            for (place, done) in &mut all {
-                let its = block.done.iter().filter(|(at, _)| at == place);
-                done.rows += its.map(|(_, n)| n).sum::<u64>();
-                let shut = block.shut.iter().filter(|(at, _)| at == place);
-                done.shut.extend(shut.map(|(_, id)| *id));
-            }
+            add(&mut all, &block);
             if !block.shut.is_empty() {
                 tracing::error!(
                     block = id,
                     "something in a block is sealed by no key there is"
                 );
+                left.push(id);
+            }
+        }
+        let mut left: Vec<Uuid> = Vec::new();
+        while let Some((id, one)) = roka_core::seal_deleted(&self.cx, &left)
+            .await
+            .map_err(Error::into_anyhow)?
+        {
+            add(&mut all, &one);
+            if !one.shut.is_empty() {
+                tracing::error!(%id, "something that was deleted is sealed by no key there is");
                 left.push(id);
             }
         }
@@ -58,6 +64,15 @@ impl Program {
         }
         let behind = Behind::Keys.count(&self.cx).await;
         Ok((older, behind.map_err(Error::into_anyhow)?))
+    }
+}
+
+fn add(all: &mut [(Place, Resealed)], block: &roka_core::Resealed) {
+    for (place, done) in all {
+        let its = block.done.iter().filter(|(at, _)| at == place);
+        done.rows += its.map(|(_, n)| n).sum::<u64>();
+        let shut = block.shut.iter().filter(|(at, _)| at == place);
+        done.shut.extend(shut.map(|(_, id)| *id));
     }
 }
 

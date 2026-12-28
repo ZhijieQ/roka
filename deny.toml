@@ -18,7 +18,11 @@ version = 2
 # Unicode-3.0 is in every Rust program by way of unicode-ident; 0BSD is what the pages bring (tslib); BSL-1.0 is that of Boost, not the business one. All as permissive as MIT.
 allow = ["MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "Zlib", "CC0-1.0", "Unlicense", "Unicode-3.0", "0BSD", "BSL-1.0", "Apache-2.0 WITH LLVM-exception"]
 private = { ignore = true }
-exceptions = []
+exceptions = [
+  # The certificates browsers trust, as a list; the library for MySQL names it where TLS is on, and there is no way to have the one
+  # without the other. It is a licence for data, permissive as MIT. The list itself is turned off: the machine's own is asked.
+  { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 # What we use ourselves is in one version, written once (Cargo.toml, workspace.dependencies). What those bring with them may be

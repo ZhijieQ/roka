@@ -44,7 +44,7 @@ pub struct Failing {
 }
 
 /// Which rows wait for a person: $1 are the kinds this program knows, $2 since when one it does not know has been due.
-const WAITS: &str = "stopped OR (at <= $2 AND name <> ALL ($1))";
+const WAITS: &str = "stopped OR ((until IS NULL AND at <= $2 OR until <= $2) AND name <> ALL ($1))";
 
 impl Queue {
     /// What waits for a person, the oldest first.
@@ -57,7 +57,7 @@ impl Queue {
 
     /// What did not go well and is tried again by itself, what has gone wrong longest first.
     pub async fn failing(&self, db: &Reader) -> Result<Vec<Failing>> {
-        let sql = "SELECT id, name, input, failed, away, since, tries, CASE WHEN NOT doing THEN at END AS next FROM roka_tasks.task WHERE failed IS NOT NULL AND NOT stopped AND name = ANY ($1) ORDER BY since, id LIMIT 1000";
+        let sql = "SELECT id, name, input, failed, away, since, tries, CASE WHEN until IS NULL THEN at END AS next FROM roka_tasks.task WHERE failed IS NOT NULL AND NOT stopped AND name = ANY ($1) ORDER BY since, id LIMIT 1000";
         db.all(sql, &[&self.names()]).await
     }
 
@@ -119,8 +119,8 @@ impl Queue {
     ) -> Result<Vec<Resolved>> {
         let (does, which) = if again {
             (
-                "UPDATE roka_tasks.task SET stopped = false, doing = false, tries = 0, silent = 0, asked = '{}', at = $4",
-                format!("{WAITS} OR (failed IS NOT NULL AND NOT doing AND at > $4)"),
+                "UPDATE roka_tasks.task SET stopped = false, until = NULL, hold = NULL, tries = 0, silent = 0, asked = '{}', at = $4",
+                format!("{WAITS} OR (failed IS NOT NULL AND until IS NULL AND at > $4)"),
             )
         } else {
             ("DELETE FROM roka_tasks.task", WAITS.to_owned())
@@ -146,7 +146,7 @@ impl Queue {
             .await?;
         if !gone.is_empty() {
             tx.note("why", why);
-            tx.wakes();
+            tx.wakes_from(now);
             let mut batches: Vec<_> = gone.iter().flat_map(|of| of.batches.clone()).collect();
             batches.sort_unstable();
             batches.dedup();

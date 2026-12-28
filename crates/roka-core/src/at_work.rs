@@ -40,7 +40,8 @@ impl AtWork {
         self.cx.shared()
     }
 
-    fn caller(&self) -> Caller {
+    #[doc(hidden)]
+    pub fn caller(&self) -> Caller {
         Caller::system(&*self.cause)
     }
 

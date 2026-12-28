@@ -226,10 +226,16 @@ impl Act for Tx {
     ) -> BoxFuture<'static, Result<Reply>> {
         Box::pin(async move {
             let work = |tx: Self| {
-                let reader = Reader::clone(&tx);
+                let here = tx.clone();
                 let work = ready(tx, &incoming);
                 // Before it is committed: what is kept for the same request again is the whole answer.
-                async move { work?.await?.labelled(&reader).await }
+                async move {
+                    let mut reply = work?.await?.labelled(&here).await?;
+                    let who = here.caller();
+                    let himself = who.seat.is_some() && !who.is_seated();
+                    reply.says_in_bin(&here.went_into_bin(), himself);
+                    Ok(reply)
+                }
             };
             let Some(once) = once else {
                 return visit.transaction(work).await;

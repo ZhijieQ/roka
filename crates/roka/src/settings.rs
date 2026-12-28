@@ -83,7 +83,10 @@ pub struct Part {
     pub requests: bool,
     /// Rounds that are done again and again, by one instance at a time.
     pub rounds: bool,
-    pub lanes: Vec<(roka_tasks::Lane, usize)>,
+    /// How many of each kind of work at once, and how many of each program beside this one at the most, by its name.
+    pub places: BTreeMap<String, usize>,
+    /// The deployment says it (APP_DOES).
+    pub said: bool,
 }
 
 /// One who vouches for people here as OpenID Connect has it: the one login of a company, or Google's.
@@ -149,6 +152,7 @@ pub struct Settings {
     pub otlp: Option<String>,
     pub drain: Duration,
     pub pages: Option<PathBuf>,
+    pub other_pages: Option<PathBuf>,
     #[cfg(feature = "files")]
     pub files: String,
     /// How large one may be, and how much one person may have here that no record has yet; none: as the system says.
@@ -176,7 +180,14 @@ pub struct Settings {
     pub admin_listen: Option<std::net::SocketAddr>,
     /// Hosts of the inner network that addresses given from outside may lead to all the same.
     pub outgoing_allow: Vec<String>,
+    pub simulated: Vec<String>,
+    pub test_accounts: Vec<(String, String)>,
     pub part: Part,
+    /// It is only looked at whether it stands: it is not among the machines, and answers what it is asked.
+    pub tried: bool,
+    pub machine: String,
+    #[cfg(feature = "programs")]
+    pub beside_memory: Option<usize>,
     pub clock: Clock,
     pub zone: jiff::tz::TimeZone,
     /// The language of what the program says to people who chose none and asked for none there are words in.
@@ -232,6 +243,7 @@ pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_OTLP_ENDPOINT", "Where spans and metrics go, an OTLP/HTTP collector: http://collector:4318, with no login in it. Left out, they are not sent.").optional(),
     EnvSetting::new("APP_DRAIN", "How long the program says it is not ready before it stops taking requests. 5s.").optional(),
     EnvSetting::new("APP_WEB_DIR", "The folder of the built pages. Left out, none.").optional(),
+    EnvSetting::new("APP_WEB_OTHERS", "A folder with one for each other release, in it the assets/ of its pages: a page opened before an upgrade is still given its parts. Left out, none.").optional(),
     EnvSetting::new("APP_FILES", "Where the files people send and the system makes are kept: a folder that is there, or a bucket by the address its store gives it, with KEY:SECRET@ before the host: https://KEY:SECRET@s3.example.com/files, or https://KEY:SECRET@files.s3.eu-central-1.amazonaws.com. `files try` says whether it does all that is asked of it. Needed, unless the program is built without the feature `files`.").needed(cfg!(feature = "files")).secret(),
     EnvSetting::new("APP_FILES_LARGEST", "How large one file may be that somebody sends, such as 200MB or 4GB, no more than 80GB. 1GB.").optional(),
     EnvSetting::new("APP_FILES_LOOSE", "How much one person may have sent that no record has yet, all of it together and said the same way; no less than one file may have. 5GB.").optional(),
@@ -244,13 +256,18 @@ pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_STREAMS_URL", "Where the system tells others and hears them: kafka://host:9092 or amqp://user:password@host:5672. Left out, nothing is told or heard.").optional().secret(),
     EnvSetting::new("APP_ADMIN_LISTEN", "Where what the program spends its time and memory on is given, apart from the program's own address: an address of this machine or the inner network with a port, 127.0.0.1:6060. Left out, nowhere.").optional(),
     EnvSetting::new("APP_OUTGOING_ALLOW", "Hosts of the inner network that an address a person typed may lead to all the same (a webhook to the company's own system): erp.local,10.0.0.7:8443, http://legacy.local:8080 for one without a certificate. Left out, only https on port 443 to the open internet.").optional(),
-    EnvSetting::new("APP_DOES", "What this instance does: requests rounds io=8 memory=1 cpu=4 heavy=2. Left out, all of it.").optional(),
+    EnvSetting::new("APP_SIMULATED", "Only in the real system: the services outside that are simulated there, by their names (mail, hooks, streams, those of the system): payments,mail. Nothing goes to them. Taken out again, one stays simulated until somebody who manages the settings makes it real. Left out, all are real.").optional(),
+    EnvSetting::new("APP_TEST_ACCOUNTS", "Only in a system for trying: the services outside whose address here is one the other side has for tests, each with its host: mail@smtp.sandbox.example,payments@api.sandbox.example; of hooks one for each host. Such a one may be made real in the settings; every other is simulated, whatever address it has. Left out, all are.").optional(),
+    EnvSetting::new("APP_DOES", "What this instance does when it starts: requests rounds io=8 memory=1 cpu=4 heavy=2, the kinds of work of the system's own (graphics=1), and how many of a program beside this one at the most (recogniser=2). Left out, all but the kinds of its own. Who runs the system alters it while it runs.").optional(),
+    EnvSetting::new("APP_MACHINE", "What this instance is called where all are looked after, another for each: 1 to 60 letters, digits, dots, - and _. What is altered there stays with the name. Left out, the name of the host, which for a container is another each time it is made.").optional(),
+    EnvSetting::new("APP_BESIDE_MEMORY", "How much memory the programs beside this one may hold in all, such as 512MB or 8GB. Half of what the machine has.").optional(),
     EnvSetting::new("APP_CLOCK", "Only in development: the clock stands at this moment, such as 2026-12-16T10:00:00Z.").optional(),
 ];
 
 /// The settings of what a program may be built without, the feature of roka that gives it, and whether this one has it.
 const PARTS: &[(&str, &str, bool)] = &[
     ("APP_ADMIN_LISTEN", "profiling", cfg!(feature = "profiling")),
+    ("APP_BESIDE_MEMORY", "programs", cfg!(feature = "programs")),
     ("APP_CACHE_URL", "redis", cfg!(feature = "redis")),
     ("APP_FILES", "files", cfg!(feature = "files")),
     ("APP_FILES_LARGEST", "files", cfg!(feature = "files")),
@@ -333,10 +350,10 @@ impl Reader<'_> {
 fn number(least: u32) -> impl Fn(&str) -> Option<u32> {
     move |said| said.parse().ok().filter(|n| *n >= least)
 }
-#[cfg(feature = "files")]
+#[cfg(any(feature = "files", feature = "programs"))]
 const LIKE_A_SIZE: &str = "a size such as 200MB or 4GB";
 /// As those who look at files see it: a GB has 1024 MB.
-#[cfg(feature = "files")]
+#[cfg(any(feature = "files", feature = "programs"))]
 pub(crate) fn size(said: &str) -> Option<usize> {
     let units = [("MB", 20), ("GB", 30)];
     units.iter().find_map(|(unit, bits)| {
@@ -474,6 +491,41 @@ impl Settings {
         let mail = r
             .maybe("APP_SMTP_URL")
             .map(|url| (url, r.must("APP_SMTP_FROM")));
+        let simulated = r.or(
+            "APP_SIMULATED",
+            Vec::new(),
+            "names such as payments,mail",
+            |said| {
+                let names = said.split(',').map(|one| one.trim().to_owned());
+                Some(names.filter(|one| !one.is_empty()).collect::<Vec<_>>())
+            },
+        );
+        if system.is_develop() && !simulated.is_empty() {
+            r.wrong.push(
+                "APP_SIMULATED is of the real system: in one for trying every service outside is simulated that is not in APP_TEST_ACCOUNTS".into(),
+            );
+        }
+        let test_accounts = r.or(
+            "APP_TEST_ACCOUNTS",
+            Vec::new(),
+            "each as name@host, such as mail@smtp.sandbox.example",
+            |said| {
+                let all = said.split(',').map(str::trim).filter(|one| !one.is_empty());
+                let one = |one: &str| {
+                    let (name, host) = one.split_once('@')?;
+                    let plain = !name.is_empty()
+                        && !host.is_empty()
+                        && !host.contains(['/', '@', '*', ' ']);
+                    plain.then(|| (name.to_owned(), host.to_owned()))
+                };
+                all.map(one).collect::<Option<Vec<_>>>()
+            },
+        );
+        if !system.is_develop() && !test_accounts.is_empty() {
+            r.wrong.push(
+                "APP_TEST_ACCOUNTS is of a system for trying: in the real one APP_SIMULATED says what is simulated".into(),
+            );
+        }
         let clock = match r.maybe("APP_CLOCK") {
             None => Clock::default(),
             Some(_) if production => {
@@ -511,7 +563,7 @@ impl Settings {
         let part = r.or(
             "APP_DOES",
             Part::all(),
-            "some of requests, rounds, io=, memory=, cpu=, heavy=, each once",
+            "some of requests, rounds, io=, memory=, cpu=, heavy= and those of the system, each once and with a number from 1 to 1000",
             Part::read,
         );
         for (name, part, built) in PARTS {
@@ -649,6 +701,9 @@ impl Settings {
                     folder.join("index.html").is_file().then_some(Some(folder))
                 },
             ),
+            other_pages: r.or("APP_WEB_OTHERS", None, "a folder", |said| {
+                Some(Some(PathBuf::from(said)))
+            }),
             #[cfg(feature = "files")]
             files: r.must("APP_FILES"),
             #[cfg(feature = "files")]
@@ -678,7 +733,20 @@ impl Settings {
                     .filter(|one| !one.is_empty())
                     .collect()
             }),
+            simulated,
+            test_accounts,
             part,
+            tried: false,
+            machine: r.or(
+                "APP_MACHINE",
+                host(),
+                "1 to 60 letters, digits, dots, - and _",
+                machine,
+            ),
+            #[cfg(feature = "programs")]
+            beside_memory: r.or("APP_BESIDE_MEMORY", None, LIKE_A_SIZE, |said| {
+                size(said).map(Some)
+            }),
             clock,
             zone,
             language,
@@ -927,46 +995,57 @@ fn dot_env() -> BTreeMap<String, String> {
 }
 
 impl Part {
-    /// All of it, as one instance alone does: half of the cores at most for reckoning, so that requests are answered meanwhile.
-    fn all() -> Self {
+    pub(crate) fn all() -> Self {
         use roka_tasks::Lane;
         let cores = std::thread::available_parallelism().map_or(2, usize::from);
+        let places = [
+            (Lane::Io, 8),
+            (Lane::Memory, 1),
+            (Lane::Cpu, (cores / 2).max(1)),
+            (Lane::Heavy, 2),
+        ];
+        let places = places.map(|(lane, n)| (lane.as_str().to_owned(), n));
         Self {
             requests: true,
             rounds: true,
-            lanes: vec![
-                (Lane::Io, 8),
-                (Lane::Memory, 1),
-                (Lane::Cpu, (cores / 2).max(1)),
-                (Lane::Heavy, 2),
-            ],
+            places: places.into(),
+            said: false,
         }
     }
 
-    /// Words such as `requests rounds io=8 cpu=4`.
-    fn read(said: &str) -> Option<Self> {
+    pub(crate) fn read(said: &str) -> Option<Self> {
         let mut part = Self {
             requests: false,
             rounds: false,
-            lanes: Vec::new(),
+            places: BTreeMap::new(),
+            said: true,
         };
         for word in said.split_whitespace() {
             match word.split_once('=') {
-                None if word == "requests" => part.requests = true,
-                None if word == "rounds" => part.rounds = true,
-                Some((lane, most)) => {
-                    let lane = *roka_tasks::Lane::ALL.iter().find(|l| l.as_str() == lane)?;
-                    if part.lanes.iter().any(|(l, _)| *l == lane) {
+                None if word == "requests" && !part.requests => part.requests = true,
+                None if word == "rounds" && !part.rounds => part.rounds = true,
+                Some((name, most)) => {
+                    let most = most.parse().ok().filter(|n| (1..=1000).contains(n))?;
+                    if part.places.insert(name.to_owned(), most).is_some() {
                         return None;
                     }
-                    part.lanes
-                        .push((lane, most.parse().ok().filter(|n| (1..=1000).contains(n))?));
                 }
                 None => return None,
             }
         }
-        (part.requests || part.rounds || !part.lanes.is_empty()).then_some(part)
+        (part.requests || part.rounds || !part.places.is_empty()).then_some(part)
     }
+}
+
+fn machine(said: &str) -> Option<String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    let fits = (1..=60).contains(&said.len()) && said.chars().all(plain);
+    fits.then(|| said.to_owned())
+}
+
+fn host() -> String {
+    let said = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    machine(said.trim()).unwrap_or_else(|| "machine".to_owned())
 }
 
 #[cfg(test)]

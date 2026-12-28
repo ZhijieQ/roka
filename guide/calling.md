@@ -35,7 +35,9 @@ if (!came.done && came.no.code === 'order_not_paid') …              // the cod
 ```
 
 An address that is not there, a field that is missing and an answer read wrongly do not compile. It sends the key of each request, waits where it is told to come again within three seconds, and asks
-`around.confirm` where he has to show anew that it is he. `api.every` reads a list to its end, `api.follow` hears a live answer, `api.any` asks what is known only as the page runs. A file comes back as a `File`.
+`around.confirm` where he has to show anew that it is he. `api.every` reads a list to its end, `api.follow` hears a live answer, all of a page [over one line](#many-live-answers-over-one-line), until it is told to stop:
+what ends on its way it takes up again by itself, some seconds later. Refused (not signed in, not his, not there) it throws as `get` does and is over: what was shown is taken away. A last argument
+`fails` hears that it cannot be had just now. `api.any` asks what is known only as the page runs. A file comes back as a `File`.
 
 Two things are there as the page runs too, where the types are gone: `forms`, the addresses that say at `/form` what has to be filled in, and `refs`, which field of a record is the id of another, and of
 what kind (`'order.store_id': 'store'`). Each file has those of its own.
@@ -59,6 +61,7 @@ Where the description has an address with `/form` behind that of something that 
 - `type` is what is written there: `text`, `integer`, `money`, `date`, `choice`, `id` (a record, of the kind `of`), `row` (with `fields` of its own)…; the description has them all. `many`: a list of them.
 - `least` and `most` bound the value, `length` its letters, `count` how many there are. `usual` is what stands there before he writes; what records in it are called is in `labels`, by their kind and id.
 - `again`: what else is asked hangs on this field. When it has changed, ask again with it: `given.store_id=…`. Of the other fields nothing goes into the address.
+- `answered_for`: somebody answers for what is chosen here. Nothing is chosen beforehand, not even where there is only one; anywhere else a needed field with one option may be filled in for him.
 - `more`: there are more to choose from than the two hundred that are given; `like.lines.product_id=tea` finds them by some letters.
 - With `Accept: text/event-stream` it comes again when anything of it has changed. Asking it does nothing, and is not in the audit.
 
@@ -75,7 +78,7 @@ const heard = (now) => {                                             // sent aga
   for (const one of now.data) forget(one.kind, one.id);              // all since `after`: from time to time anew from `now.after`
   sight = now.sight;
 };
-void api.follow('/api/changes', { kinds, after: from.after }, heard, closed);
+await api.follow('/api/changes', { kinds, after: from.after }, heard, closed);   // until `closed`; throws where he may not have it any more
 ```
 
 It says that something is another and not what. Two people never have the same one, and it is no secret. It may once be another for no reason (the keys of the system were changed); it never stays where something is.
@@ -87,9 +90,31 @@ Not in it is a record that comes to him or leaves him by what it says itself (an
 | --- | --- |
 | `Idempotency-Key` | most `POST` and `PATCH`: the description says which, and without it they are a 400. A `PUT` or `DELETE` may have one. Made when the form opens; the same again while there was no answer; a new one after an answer, whatever it was. Kept for a day |
 | `If-Match: "3"` | the version he saw, where the record has one: changed since by another, it is a 409 `changed_meanwhile` |
-| `Accept: text/event-stream` | a `get` that is `.live()`: the whole answer at once, and again whenever it has changed; an event `end` with the refusal when it is no longer for him |
+| `Accept: text/event-stream` | a `get` that is `.live()`: the whole answer at once, and again whenever it has changed; an event `end` with the refusal when it is no longer for him. For who hears one: a page that hears many takes [one line](#many-live-answers-over-one-line) |
 | `try: true` | what would come of it, with nothing left behind: 204, or why not; only of an address whose description has it, any other is a 400 `cannot_be_tried` |
 | `Authorization: Bearer …` | the key of a program, or the token of a device; a browser has its cookie |
+
+## Many live answers over one line
+
+A browser opens six connections to one address over HTTP/1.1, over all its windows, and an answer that is sent live keeps one. `GET /api/live` is a WebSocket, which is not one of the six, and
+carries all that a page hears. The generated client does all of this by itself, and goes on listening to what was ended and is still his; the line is not in the description. What is said on it is JSON, one message each:
+
+| Who | Says | |
+| --- | --- | --- |
+| you | `{"hear": 1, "at": "/api/orders?status=paid", "has": "9f…"}` | hear this one, by a number of your own; a number in use is another from now on. `has`, where you have an answer of it: its `print`, or the header ETag, without its quotes, of a plain `GET`. Every `get` that is `.live()` has one |
+| you | `{"leave": 1}` | no more of it |
+| the server | `{"of": 1, "print": "9f…", "is": …}` | the whole answer, at first and whenever it has changed; nothing where it is the one you have |
+| the server | `{"of": 1, "end": {"status": 403, "code": "not_allowed", …}}` | the last of this one; the others go on. `not_live`: that address is asked in the usual way only |
+| the server | an empty message | every 15 s: the line is there |
+
+- Each is asked for as by a request of its own, with who you are and what you may at that moment, and counts as one for every limit. Where the first is refused with a `Retry-After` of three seconds or less (`busy`, `too_many_requests`,
+  `database_away`) the line asks again by itself after that time and up to a second more, so that not all come at once: three times at most, before it ends.
+- Who you are is what the line was opened with: a cookie, or `Authorization`. After signing in as another open another line. `"headers": {"authorization": …, "accept-language": …}` beside `hear` is for that one alone;
+  the pages of a site in `APP_CORS_ORIGINS` have to name a token there, for their cookie does not count.
+- It ends where nothing was heard of you for 45 s (answering a ping is enough), 10 s after the last was left, and when the program stops: open it again, and say what you `has`. Nothing in between is missed.
+- At most 200 on one line, one more ends at once with `line_full`; a message of 64 KB.
+- A proxy in front has to let WebSockets through (nginx: `proxy_http_version 1.1` and the headers Upgrade and Connection passed on). Where none comes about, the client asks for what it follows every half minute.
+- A line that broke off is made again after a wait that grows to half a minute, and at once when an ordinary request is answered again or the browser says that it is online.
 
 ## Asking a list
 
@@ -146,6 +171,18 @@ At most 200 at once; more, or a field the list does not name, is a 400 `query_in
 `value` and `code`, one of them null. `not_allowed`: not for him, show nothing. `took_too_long`: ask again in a while. `failed`: the program's mistake. `unknown`: there is none of that name. The others are
 there all the same, and the answer is a 200. It is not there in a system that has none.
 
+## Who else has it open
+
+A page says which records it has open, and hears of the others who have one of them open too:
+
+- `PUT /api/present {"page": "…", "at": [{"kind": "order", "id": "…", "field": "note"}]}`: all it has open now, twenty at most, empty when it is nothing any more. `page` is a UUID the page
+  has made for itself. `field`, where he is at one, is a field of the kind; any other word is left out. It holds for 45 seconds: say it again every 20 while there are others,
+  and not at all while there is nobody.
+- `GET /api/present?at=order:…,product:…`, best live: `{"data": [{"kind", "id", "people": [{"account_id", "field", "since"}], "more"}]}`, those records only where somebody else is.
+
+Only who sees a record counts at it and hears of the others; what he does not see is left out and not refused. Of many at one record the first eight are told, `more` says that there
+are others, and where each of them is is not told then. Who looks as another is not at it. Nothing of it is in the audit or kept.
+
 ## Refusals
 
 `application/problem+json` with `status` and `code`; the code never changes its meaning. `faults` say the field (`lines.0.quantity`) and what is wrong with it: `required`, `invalid`, `too_long`,
@@ -171,17 +208,24 @@ the description says which, `x-values`. `others`: why not by the rights of those
 | 409 | `changed_meanwhile` | by somebody else since |
 | 409 | `due_first` | something that was due of the record by now came to nothing just now; it is tried again, so come again a little later (`Retry-After`) |
 | 409 | `passes_of_others` | an account was to get more, and somebody who does not hold that has a key of it, or a webhook or a source that acts as it: `about` lists them (`kind`, `id`, `account_id`, `name`, `by`: who stands for it) |
+| 409 | `bin_taken`, `bin_points_to_gone`, `bin_altered` | what was deleted cannot come back, and why ([what was deleted](bin.md#taken-back)) |
 | 409 | `already_exists` | a unique constraint, with the field where that is known |
 | 409 | `idempotency_conflict`, `shown_once` | the same key with something else; the secret was given before |
 | 422 | `input_invalid`, `reference_unknown` | see `faults`; it points to what is not there |
+| 422 | `not_switchable` | a service outside that is not to be made real, or simulated, here: `GET /api/outside` says why |
 | 422 | `record_is_old` | it was put aside for being old, and is only looked at until somebody brings it back; an opened one has `old`, which says whether he may |
 | 422 | a code of the system | what the business does not allow now; the description names those of each address |
 | 429 | `too_many_requests`, `too_many_attempts`, `letter_just_sent` | |
-| 429 | `too_many_live` | only in the event `end`: he had more sent live than he may, and this was the oldest |
+| 429 | `too_many_live` | only as the `end` of a live answer: he had more sent live than he may, and this was the oldest |
+| 429 | `line_full` | only as the `end` of one asked for on `/api/live`: that line has 200 already; the others on it go on |
+| 406, 400 | `not_live`, `no_websocket` | only of `/api/live`: what is asked for there is not sent live; it was opened by something that is no WebSocket |
 | 500 | none, but `trace` | the program's mistake: the log has it under that number. In development `cause` says it at once: each layer of the error, and the statement the database refused, without what was given to it |
 | 503 | `old_away`, `old_damaged` | what is asked for lies in a block that is not to be had just now, or is broken: it is there all the same |
 | 503 | `file_away` | the place where this file is kept does not answer: the file is still there, ask again after what `Retry-After` says. One that is lost is a 500 |
 | 503 | `file_not_kept` | the place files are kept in did not take this one: nothing of it is there; send it again, after what `Retry-After` says |
+| 422 | `source_too_wide` | he sees too much of a [database of others](sources.md) for one question to it |
+| 502 | `source_unfit`, `source_write_unknown` | the database of others with this `name` is not as was agreed; or it broke off as it was told to keep something, and nobody knows whether it did |
+| 503 | `source_away` | the database of others with this `name` is not to be reached just now; all else goes on |
 | 503 | `busy`, `took_too_long`, `database_away`, `not_ready` | again later, with the same key |
 
 Why it is `not_allowed`, by its `reason`:
@@ -200,6 +244,8 @@ Why it is `not_allowed`, by its `reason`:
 | `guests_not_here` | it is not for guests | to sign in as who he is besides, if he is |
 | `seated` | he sits in the seat of somebody who is made up, and what he asks changes what stays when the system is reset | to be himself again (`POST /api/seats/leave`) |
 | `assistants_use_tools` | an assistant asks an address that is no tool | the tool |
+| `nothing_new` | the system as a whole may only be looked at for now; `GET /api/me/permissions` says so too (`only_looked_at`), and `x-always` in the description which addresses go on all the same | to wait until it goes on |
+| `not_opened` | the module is closed, to look at too (`closed` of `GET /api/me/permissions`) | that it is opened |
 
 Roka's own addresses refuse with these besides, 422 where nothing is said:
 
@@ -216,11 +262,15 @@ Roka's own addresses refuse with these besides, 422 where nothing is said:
 | a telephone number | `number_invalid`, `number_not_reached`, `no_number` (404), `text_sign_in_off` (403), `no_way_to_send` (501) |
 | signing in elsewhere | `login_over` (400), `not_known_here`, `sign_in_here_first`, `somebody_else` (403), `tied_already` |
 | roles, grants, shares, standing in | `held_already`, `role_not_held`, `role_not_to_stand_in`, `stands_in_for_himself`, `role_unknown`, `role_exists` (409), `role_name_invalid`, `role_not_for_place`, `permission_unknown`, `permissions_missing`, `place_unknown`, `place_missing`, `place_not_wanted`, `administrator_stays`, `last_administrator`, `kind_not_shareable`, `until_has_passed`, `until_too_late`, `at_is_to_come` |
-| settings, notices, language | `setting_does_not_fit`, `setting_is_for_all`, `hours_invalid`, `range_invalid`, `kind_unknown`, `channel_unknown`, `quiet_empty`, `language_unknown`, `zone_unknown` |
+| settings, notices, language | `setting_does_not_fit`, `setting_is_for_all`, `hours_invalid`, `range_invalid`, `notice_unknown`, `channel_unknown`, `quiet_empty`, `language_unknown`, `zone_unknown` |
+| the audit | `no_keys` |
 | files | `file_unknown`, `file_too_large` (413), `file_type_not_allowed`, `file_has_virus` (422 as it is sent or put on a record, 409 as it is asked for), `file_not_checked_yet` and `file_not_checked` (409), `file_not_held`, `scanner_not_set`, `file_being_looked_at` (409), `picture_unreadable`, `upload_broken`, `part_unknown`, `parts_missing` (`about` has which), `too_many_unsent`, `too_many_loose`, `too_many_at_once` (429), `file_not_kept` (503) |
 | what a letter takes along, a file that is made | `mail_invalid`, `mail_too_large`, `mail_file_gone`, `mail_file_held`, `file_type_not_kept` |
 | changes, webhooks, what others send | `kind_unknown`, `after_invalid`, `delivery_waiting`, `source_unknown`, `not_stuck`, `event_unknown`, `body_invalid`, `not_from_there` (401) |
 | what a task does (`tasks`), a message of a stream | `scratch_full`: what it puts by for the while is more than it said; `key_not_words` |
 | what is old | `record_is_not_old`, `old_is_on` (also of `POST /api/old/unpack-all`, by `cold.on`), `room_too_small` (`values` have `needed` and `left`, in bytes) |
-| what the clock does | `round_paused`, `round_under_way`, `round_not_due` |
-| assistants | `client_unknown`, `redirect_unknown`, `challenge_method_unknown`; `not_waiting`, `tool_gone` where he says yes to a change that waited |
+| what the clock does | `round_paused`, `round_rests`, `round_never_waits`, `round_under_way`, `round_not_due` |
+| GraphQL | `question_invalid`, `question_too_large`, `question_unknown` (400); with a part of an answer `not_told` (403), `not_sent_live` and `question_too_large` ([there](graphql.md#what-comes-back)) |
+| what a machine does | `last_for_requests`, `last_for_rounds`: no other one would be left that does it |
+| who is let in: an assistant, another system | `client_unknown`, `redirect_unknown`, `challenge_method_unknown`; `system_off`, `not_let_in`, `asked_too_long_ago`; `no_secret` where a public one is to have one |
+| assistants | `not_waiting`, `tool_gone` where he says yes to a change that waited |

@@ -41,7 +41,7 @@ fn of_roka() -> Vec<Personal> {
         },
         Personal {
             name: "audit",
-            about: "What you did",
+            about: "What you did, without what you asked for that is not for you to see",
             stays: Some(
                 "It stays under your number, without where you came from or with what: what was done has to be known later",
             ),
@@ -71,12 +71,14 @@ pub(crate) fn module() -> Module {
             get("/api/me/close", SIGNED_IN, preview_mine).named("preview_mine"),
             // What is given is not kept as the answer to the same request: it would be one more copy of it.
             post("/api/me/known", SIGNED_IN, export_mine)
+                .always("what is known is given out at any time")
                 .named("export_mine")
                 .confirmed()
                 .shown_once()
                 .repeatable("it gives what there is"),
             get("/api/accounts/{id}/close", MANAGE_ACCOUNTS, preview_of).named("preview_of"),
             post("/api/accounts/{id}/known", MANAGE_ACCOUNTS, export_of)
+                .always("what is known is given out at any time")
                 .named("export_of")
                 .confirmed()
                 .shown_once()
@@ -456,7 +458,7 @@ async fn done_by(db: Reader, account: Id<Account>) -> Result<Value> {
         stops: false,
         ..Sought::newest("audit", MOST_DONE as usize + 1)
     };
-    let sql = "SELECT id, at, action, outcome, kind, record_id FROM roka.audit WHERE account_id = $1 AND ($3::uuid IS NULL OR id < $3) ORDER BY id DESC LIMIT $2";
+    let sql = "SELECT id, at, action, outcome, kind, record_id FROM roka.audit WHERE account_id = $1 AND NOT (outcome = 'refused' AND codes = ARRAY['not_found'] AND record_id IS NOT NULL) AND ($3::uuid IS NULL OR id < $3) ORDER BY id DESC LIMIT $2";
     let place = |one: &Done| (0, one.id);
     let (done, _) = db
         .in_order(sought, place, (sql, &[&account, &(MOST_DONE + 1)]))

@@ -21,7 +21,7 @@
 <rect x="444" y="270" width="312" height="42" rx="10" fill="var(--accent-bg)"/>
 <text x="460" y="297" font-size="16.5" font-weight="580" fill="var(--ink)" xml:space="preserve">规则要的索引没建</text>
 <rect x="444" y="322" width="312" height="42" rx="10" fill="var(--accent-bg)"/>
-<text x="460" y="349" font-size="16.5" font-weight="580" fill="var(--ink)" xml:space="preserve">设置写得不对</text>
+<text x="460" y="349" font-size="16.5" font-weight="580" fill="var(--ink)" xml:space="preserve">部署参数写得不对</text>
 <polyline points="778,262 790,262" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
 <path d="M798.0 262.0L786.0 268.0L786.0 256.0z" fill="var(--soft)"/>
 <rect x="800" y="134" width="352" height="256" rx="18" fill="var(--card)" stroke="var(--warm)" stroke-width="1.5"/>

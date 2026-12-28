@@ -70,6 +70,12 @@ impl Limits {
         self.counts(who, weight)
     }
 
+    /// Counts so many more.
+    pub fn take_more(&self, caller: &Caller, more: u32) -> Result<()> {
+        let (who, weight) = Who::of(caller);
+        self.counts(who, weight.saturating_mul(more))
+    }
+
     /// Whether what is shown from there is looked at: where too much came that proved nothing, the database is asked only about
     /// what proved somebody lately, so that one who guesses does not shut out the office he is in.
     pub fn looks_at(&self, origin: &Origin, shown: &str) -> Result<()> {

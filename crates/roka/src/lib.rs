@@ -22,12 +22,19 @@ extern crate self as roka;
 mod adjust;
 mod app;
 mod at;
+#[cfg(feature = "programs")]
+pub mod beside;
+mod bin;
 mod client;
 mod clock;
 mod commands;
 mod described;
 mod gathered;
 mod given_up;
+#[cfg(feature = "programs")]
+mod groups;
+#[cfg(feature = "grpc")]
+pub mod grpc;
 mod identify;
 mod indexes;
 mod known;
@@ -35,9 +42,12 @@ mod late;
 #[cfg(feature = "mail")]
 mod letters;
 mod looked_up;
+mod machines;
 mod old;
+pub mod outside;
 pub mod partners;
 mod parts;
+mod present;
 #[cfg(feature = "profiling")]
 mod profile_file;
 #[cfg(feature = "profiling")]
@@ -45,6 +55,7 @@ mod profiling;
 mod program;
 #[cfg(feature = "programs")]
 pub mod programs;
+mod proof;
 mod reset;
 mod rewrap;
 mod rounds;
@@ -55,6 +66,7 @@ mod since;
 mod tables;
 pub mod tokens;
 pub mod visitor;
+mod watch;
 mod which;
 mod work;
 mod work_days;
@@ -65,15 +77,21 @@ pub use commands::Tables;
 pub use commands::password_from_stdin;
 pub use given_up::MANAGE_TASKS;
 pub use looked_up::READ_AUDIT;
+pub use machines::MANAGE_MACHINES;
 pub use old::{AUDIT_WARM_AFTER, DATABASE_MOST, HOURS as OLD_HOURS, WARM};
 #[cfg(feature = "profiling")]
 pub use profiling::Allocator;
-pub use program::Program;
+pub use program::{Fits, Program};
 pub use reset::{RESET, WasReset};
 pub use rewrap::Resealed;
+pub use roka_web::LOOK_AFTER_SYSTEM;
 pub use seats::TRY_OUT;
 pub use seed::{Filled, Putting, Seeded, Seeding};
 pub use settings::{Env, EnvSetting, Environment, Login, Settings};
+pub use watch::{
+    CONNECTIONS, DISK_DAYS, DISK_LEFT, ENDS, ERRORS_LEAST, ERRORS_SHARE, REPLICA, SIGN_TO,
+    TRANSACTION, WAITS, WATCHING,
+};
 pub use work_days::MANAGE_WORK_DAYS;
 
 #[cfg(feature = "mail")]
@@ -83,8 +101,12 @@ pub use roka_accounts as accounts;
 pub use roka_cache as cache;
 pub use roka_calls as calls;
 pub use roka_core as core;
+#[cfg(feature = "directory")]
+pub use roka_directory as directory;
 #[cfg(feature = "files")]
 pub use roka_files as files;
+#[cfg(feature = "graphql")]
+pub use roka_graphql as graphql;
 #[cfg(feature = "hooks")]
 pub use roka_hooks as hooks;
 #[cfg(feature = "mail")]
@@ -92,7 +114,11 @@ pub use roka_mail as mail;
 #[cfg(feature = "assistants")]
 pub use roka_mcp as assistants;
 pub use roka_notices as notices;
+#[cfg(feature = "provider")]
+pub use roka_oauth as provider;
 pub use roka_permissions as permissions;
+#[cfg(feature = "sources")]
+pub use roka_sources as sources;
 #[cfg(feature = "streams")]
 pub use roka_streams as streams;
 pub use roka_tasks as tasks;
@@ -133,8 +159,8 @@ pub mod prelude {
         SetDeadline as _, Task,
     };
     pub use roka_web::{
-        Created, Glance, Json, Module, PUBLIC, Path, Query, Reminder, Report, Route, SIGNED_IN,
-        Visit, delete, get, list, operation, patch, post, put,
+        Created, Found, Glance, Json, Lookout, Module, PUBLIC, Path, Query, Reminder, Report,
+        Route, SIGNED_IN, Said, Trouble, Visit, delete, get, list, operation, patch, post, put,
     };
     pub use roka_words::Text;
     pub use serde::{Deserialize, Serialize};

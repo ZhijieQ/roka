@@ -392,6 +392,7 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Sign
     let accounts: Arc<Accounts> = cx.shared()?;
     accounts.reach()?;
     let now = cx.now();
+    let proves = cx.proves().await?;
     let tx = Db::begin(&cx.write, Mode::Write).await?;
     let shown = look(cx, &tx, Purpose::SignIn, input.id, &input.sent, now).await?;
     let who = Caller {
@@ -438,7 +439,7 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Sign
     };
     sessions::begin(&mut last, &opening, admitted, now, showed);
     used(&mut last, account, now);
-    Event::new("accounts.text_login", Outcome::Done).write(&mut last, &who, now);
+    Event::new("accounts.text_login", Outcome::Done).write(&mut last, &who, now, &proves);
     tx.commit(last).await?;
     Ok(opening.done())
 }

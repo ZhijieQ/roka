@@ -259,7 +259,7 @@ impl Tx {
                 .filter_map(|one| it.uuid_in(one))
                 .collect();
             let within = |at: &PlaceAt| {
-                let all = self.context().places.within(at.place.name, at.id);
+                let all = self.caller().held.trees().within(at.place.name, at.id);
                 all.iter().any(|one| ids.contains(one))
             };
             if is_his || looks.may.iter().any(within) {

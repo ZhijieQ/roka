@@ -22,3 +22,6 @@ workspace = true
 roka = { workspace = true, features = ["default", "kafka", "profiling"] }
 serde.workspace = true
 tokio.workspace = true
+
+[build-dependencies]
+roka-build.workspace = true

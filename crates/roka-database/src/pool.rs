@@ -21,7 +21,7 @@ use tokio::{
 };
 use tokio_postgres::{Client, Config, Statement};
 
-use crate::{Error, tls::Tls};
+use crate::{Error, measure::Whose, tls::Tls};
 
 /// So many statements stay prepared on a connection. How many different ones there are has no bound: a list narrowed by any of
 /// its fields is another statement for each choice of them, and what the database keeps of each is some hundred KB.
@@ -34,6 +34,7 @@ pub struct Pool(Arc<Connections>);
 struct Connections {
     config: Config,
     tls: Tls,
+    whose: Whose,
     /// How long is waited for one to come free, and for one to be made.
     wait: Duration,
     most: usize,
@@ -75,10 +76,11 @@ impl Drop for Counted<'_> {
 }
 
 impl Pool {
-    pub(crate) fn new(config: Config, tls: Tls, most: usize, wait: Duration) -> Self {
+    pub(crate) fn new(config: Config, tls: Tls, whose: Whose, most: usize, wait: Duration) -> Self {
         Self(Arc::new(Connections {
             config,
             tls,
+            whose,
             wait,
             most,
             places: Arc::new(Semaphore::new(most)),
@@ -135,7 +137,7 @@ impl Pool {
             if let Some(db) = self.idle_one() {
                 return Ok(self.lend(db, place));
             }
-            let made = timeout(all.wait, Db::open(&all.config, &all.tls)).await;
+            let made = timeout(all.wait, Db::open(&all.config, &all.tls, all.whose)).await;
             let made = made.map_err(|_| Error::Unreached(all.wait))?;
             Ok(self.lend(Arc::new(made.map_err(Error::Connect)?), place))
         })
@@ -244,6 +246,7 @@ impl Drop for Connection {
 /// A connection to the database and what it has prepared.
 pub struct Db {
     client: Client,
+    pub(crate) whose: Whose,
     task: JoinHandle<()>,
     prepared: Mutex<Prepared>,
     /// Something was asked on it, and whoever asked went away before the answer.
@@ -251,7 +254,7 @@ pub struct Db {
 }
 
 impl Db {
-    async fn open(config: &Config, tls: &Tls) -> Result<Self, tokio_postgres::Error> {
+    async fn open(config: &Config, tls: &Tls, whose: Whose) -> Result<Self, tokio_postgres::Error> {
         let (client, connection) = config.connect(tls.clone()).await?;
         // What breaks it is told to whoever asks the client next.
         let task = tokio::spawn(async move {
@@ -259,6 +262,7 @@ impl Db {
         });
         Ok(Self {
             client,
+            whose,
             task,
             prepared: Mutex::default(),
             left: AtomicBool::new(false),
@@ -279,6 +283,12 @@ impl Db {
     pub(crate) fn went_wrong(&self, sql: &str, error: &tokio_postgres::Error) {
         if crate::is_another_table(error) {
             self.kept().all.remove(sql);
+        }
+    }
+
+    pub(crate) fn trip(&self) {
+        if self.whose.source.is_none() {
+            crate::measure::trip();
         }
     }
 

@@ -128,7 +128,10 @@ fn albums() -> App {
 }
 
 async fn picture(who: &Client) -> String {
-    let sent = who.upload("a.png", crate::shop::PIXEL.to_vec()).await.ok();
+    let sent = who
+        .upload("a.png", crate::picture::PIXEL.to_vec())
+        .await
+        .ok();
     sent["id"].as_str().unwrap().to_owned()
 }
 
@@ -179,8 +182,11 @@ async fn a_file_is_the_record_s_while_a_field_names_it() {
     assert_eq!(whose(&app, &[&cover]).await, [its.as_str()]);
     ann.delete(&like).await.ok();
     assert_eq!(whose(&app, &[&cover]).await, [its.as_str()]);
+    // They lie in the bin with it.
     ann.delete(&at).await.ok();
-    assert_eq!(whose(&app, &all).await, ["", "", "", ""]);
+    assert_eq!(whose(&app, &all).await, [&its, "", "", &its]);
+    let held = "SELECT count(*) FROM roka.bin WHERE kind = 'album'";
+    assert_eq!(app.sql::<i64>(held, &[]).await, [2]);
 }
 
 #[tokio::test]

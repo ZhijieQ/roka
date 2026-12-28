@@ -171,12 +171,15 @@ enum Size {
 
 #[derive(Debug, Serialize, Deserialize, Schema, Fields)]
 struct Begin {
+    #[form(answered_for)]
     branch: Uuid,
     #[check(length = 1..)]
     title: String,
     worker: Option<Id<Worker>>,
+    resting: Option<Id<Worker>>,
     size: Option<Size>,
     #[check(range = 1..)]
+    #[form(answered_for)]
     budget: Option<Money>,
 }
 impl Asks for Begin {
@@ -186,7 +189,15 @@ impl Asks for Begin {
         let branch: Uuid = form.given(Begin::branch).unwrap_or_default();
         form.among(Begin::worker, Worker::branch.is(branch))
             .one_of(Begin::size, [Size::Small, Size::Large])
+            .not_now(
+                Begin::size,
+                Size::Large,
+                roka::core::WhyNot::new("yard_full").telling("until", "2026-05-04"),
+            )
             .most(Begin::budget, Money::new(5_000, "EUR"));
+        if let Some(resting) = form.given::<_, Id<Worker>>(Begin::resting) {
+            form.not_now(Begin::worker, resting, "resting");
+        }
         Ok(())
     }
 }
@@ -529,6 +540,13 @@ async fn what_is_made_is_asked_for_too() {
         .refused(403, "not_allowed");
     let form = one.get("/api/jobs/form").await.ok();
     assert_eq!(field(&form, "branch")["again"], true);
+    for (name, is) in [
+        ("branch", json!(true)),
+        ("budget", json!(true)),
+        ("title", Value::Null),
+    ] {
+        assert_eq!(field(&form, name)["answered_for"], is, "{name}");
+    }
     assert_eq!(field(&form, "worker")["options"], json!([]));
     let at = |branch| format!("/api/jobs/form?given.branch={branch}");
     let form = one.get(&at(yard.north)).await.ok();
@@ -544,8 +562,30 @@ async fn what_is_made_is_asked_for_too() {
         json!([{"field": "worker", "code": "not_among"}])
     );
     // Some of the words, and an amount in one currency.
-    let small = json!([{"value": "small"}, {"value": "large"}]);
-    assert_eq!(field(&form, "size")["options"], small);
+    let full = json!({"value": "large", "code": "yard_full", "values": {"until": "2026-05-04"}});
+    assert_eq!(
+        field(&form, "size")["options"],
+        json!([{"value": "small"}, full])
+    );
+    // One of the records that cannot be chosen now stands there with the reason, and is refused all the same.
+    let path = format!("{}&given.resting={nora}", at(yard.north));
+    let resting = one.get(&path).await.ok();
+    let options = field(&resting, "worker")["options"].as_array().unwrap();
+    let of = |id: Uuid| {
+        options
+            .iter()
+            .find(|one| one["value"] == json!(id))
+            .unwrap()
+    };
+    assert_eq!((options.len(), &of(nora)["code"]), (2, &json!("resting")));
+    assert!(options.iter().filter(|one| one["code"].is_null()).count() == 1);
+    let mut sent = job(nora);
+    sent["resting"] = json!(nora);
+    let refusal = no(one.post("/api/jobs", sent).await, 422, "input_invalid");
+    assert_eq!(
+        refusal["faults"],
+        json!([{"field": "worker", "code": "not_among"}])
+    );
     let most = json!({"amount": 5000, "currency": "EUR"});
     assert_eq!(field(&form, "budget")["most"], most);
     // What is written at the field holds in any currency.
@@ -562,14 +602,18 @@ async fn what_is_made_is_asked_for_too() {
     ] {
         let mut sent = job(nora);
         sent["budget"] = budget;
-        sent["size"] = json!("huge");
+        sent["size"] = json!(if fault["code"] == "invalid" {
+            "large"
+        } else {
+            "huge"
+        });
         let refusal = no(one.post("/api/jobs", sent).await, 422, "input_invalid");
         let of_size = json!({"field": "size", "code": "not_among"});
         assert_eq!(sorted(&refusal["faults"]), sorted(&json!([fault, of_size])));
     }
     let mut sent = job(nora);
     sent["budget"] = most;
-    sent["size"] = json!("large");
+    sent["size"] = json!("small");
     let made = one.post_with_key("/api/jobs", sent.clone(), "k1").await;
     assert_eq!(made.status, 201, "{}", made.body);
     // The same again has the same answer, though it could not be chosen any more.
@@ -713,6 +757,56 @@ async fn a_form_does_nothing_and_is_described() {
     ] {
         assert!(client.contains(line), "{line}: {client}");
     }
+}
+
+/// Where somebody answers for what is chosen, the page is told so; and nothing can be said to stand there usually.
+#[tokio::test]
+async fn what_somebody_answers_for_is_not_chosen_for_him() {
+    #[derive(Debug, Serialize, Deserialize, Schema, Fields)]
+    struct Pay {
+        #[form(answered_for)]
+        amount: Money,
+        tip: Money,
+    }
+    impl Asks for Pay {
+        type Of = Job;
+        fn operation() -> Operation<Job> {
+            giving()
+        }
+        async fn form(form: &mut Form<Self>, job: &Job, _: &Reader) -> Result<()> {
+            let usual = Money::new(5, "EUR");
+            form.usual(Pay::tip, usual.clone());
+            if job.closed {
+                form.usual(Pay::amount, usual);
+            }
+            Ok(())
+        }
+    }
+    async fn pay(tx: Tx, Path(id): Path<Id<Job>>, Json(input): Json<Pay>) -> Result<()> {
+        tx.lock_for(id, &input).await?;
+        Ok(())
+    }
+    let route = post("/api/jobs/{id}/give", SIGNED_IN, pay).asks::<Pay>();
+    let app = TestApp::start(app(jobs().routes([route])), &[]).await;
+    let [branch, open, closed] = [(); 3].map(|()| Uuid::new_v4());
+    let sql = "INSERT INTO through.job (id, branch, title, hours, closed) VALUES ($1, $3, 'Roof', 6, false), ($2, $3, 'Roof', 6, true) RETURNING 1";
+    app.sql::<i32>(sql, &[&open, &closed, &branch]).await;
+    let one = app.person("one").await;
+    app.grant(&one.account().await, "giver", None).await;
+    let form = |id| format!("/api/jobs/{id}/give/form");
+    let asked = one.get(&form(open)).await.ok();
+    assert_eq!(field(&asked, "amount")["answered_for"], true);
+    assert!(field(&asked, "tip")["answered_for"].is_null());
+    let answer = one.get(&form(closed)).await;
+    assert_eq!(answer.status, 500, "{}", answer.body);
+    let cause = answer.body["cause"].as_str().unwrap();
+    assert!(cause.contains("somebody answers for amount"), "{cause}");
+
+    // Both are the same money, and what is said of one is said beside it.
+    let all = app.admin().await.get("/api/openapi.json").await.ok();
+    let of = &all["components"]["schemas"]["Pay"]["properties"];
+    assert_eq!(of["amount"]["$ref"], of["tip"]["$ref"]);
+    assert_eq!(of["amount"]["x-answered-for"], true);
 }
 
 /// Code that takes what was sent and never asks its form would let through what no page offers.

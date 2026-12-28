@@ -15,6 +15,7 @@ futures-util.workspace = true
 hex.workspace = true
 opentelemetry.workspace = true
 postgres-protocol.workspace = true
+roka-guard.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 thiserror.workspace = true

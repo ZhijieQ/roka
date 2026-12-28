@@ -29,28 +29,43 @@ fn verb(sql: &str) -> &'static str {
     .unwrap_or("other")
 }
 
-pub(crate) async fn measured<O>(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Whose {
+    pub system: &'static str,
+    pub source: Option<&'static str>,
+}
+
+pub(crate) const OWN: Whose = Whose {
+    system: "postgresql",
+    source: None,
+};
+
+pub async fn measured<O, E>(
+    whose: Whose,
     sql: &str,
-    work: impl Future<Output = Result<O, Error>>,
-) -> Result<O, Error> {
+    work: impl Future<Output = Result<O, E>>,
+) -> Result<O, E> {
     let verb = verb(sql);
     let span = if Span::current().is_none() {
         Span::none()
     } else {
-        tracing::info_span!(target: "statement", "statement", otel.name = format!("db {verb}"), otel.kind = "client", db.system.name = "postgresql", db.query.text = sql, otel.status_code = Empty)
+        let name = match whose.source {
+            None => format!("db {verb}"),
+            Some(source) => format!("{source} {verb}"),
+        };
+        tracing::info_span!(target: "statement", "statement", otel.name = name, otel.kind = "client", db.system.name = whose.system, db.source = whose.source, db.query.text = sql, otel.status_code = Empty)
     };
     let begun = Instant::now();
     let done = work.instrument(span.clone()).await;
     if done.is_err() {
         span.record("otel.status_code", "ERROR");
     }
-    TOOK.record(
-        begun.elapsed().as_secs_f64(),
-        &[
-            KeyValue::new("operation", verb),
-            KeyValue::new("failed", done.is_err()),
-        ],
-    );
+    let mut by = vec![
+        KeyValue::new("operation", verb),
+        KeyValue::new("failed", done.is_err()),
+    ];
+    by.extend(whose.source.map(|source| KeyValue::new("source", source)));
+    TOOK.record(begun.elapsed().as_secs_f64(), &by);
     done
 }
 
@@ -64,8 +79,8 @@ pub fn rows<'a>(
         let asking = db.asking();
         let done = async {
             let prepared = db.prepared(sql).await?;
-            trip();
-            measured(sql, db.query(&prepared, with)).await
+            db.trip();
+            measured(db.whose, sql, db.query(&prepared, with)).await
         };
         let done = done.await;
         asking.answered();
@@ -91,14 +106,19 @@ pub fn trips() -> u64 {
 
 /// Measures how the connections of a pool stand, for as long as the program runs.
 pub fn watch(pool: &Pool, name: &'static str) {
+    let pool = pool.clone();
+    watch_by(name, move || pool.status());
+}
+
+pub fn watch_by(name: &'static str, status: impl Fn() -> Status + Clone + Send + Sync + 'static) {
     let meter = global::meter("app");
     let gauge = |called: &'static str, what: &'static str, read: fn(Status) -> usize| {
-        let pool = pool.clone();
+        let status = status.clone();
         meter
             .u64_observable_gauge(called)
             .with_description(what)
             .with_callback(move |to| {
-                to.observe(read(pool.status()) as u64, &[KeyValue::new("pool", name)]);
+                to.observe(read(status()) as u64, &[KeyValue::new("pool", name)]);
             })
             .build();
     };

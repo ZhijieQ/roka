@@ -117,7 +117,7 @@ impl Task for Vault {
                     .map(drop);
             }
             Self::Poll { .. } => {
-                let there = partners::access(&job, &VAULT)?;
+                let there = partners::access(&job, &VAULT).await?;
                 Request::get(format!("{}/papers/7", there.at("poll")?)).body(().into())?
             }
         };

@@ -8,11 +8,15 @@ mod roles;
 mod tls;
 mod tx;
 
-pub use measure::{rows, trips, watch};
+pub use measure::{Whose, measured, rows, trips, watch, watch_by};
 pub use migrate::{
-    File, KEPT, Set, Watches, ahead, behind, migrate, migrate_watched, ran, what_blocks,
+    Apart, File, Holds, KEPT, Set, Tried, Watches, ahead, behind, migrate, migrate_watched, ran,
+    ran_as_in, tried, what_blocks,
 };
-pub use open::{listen, login_of, open, open_copy, single, single_at};
+pub use open::{
+    Elsewhere, OpenedElsewhere, listen, login_of, open, open_copy, open_elsewhere, single,
+    single_at,
+};
 pub use pool::{Connection, Pool, Status};
 pub use roles::make;
 pub use tx::{Ask, Batch, Got, Mode, Param, Tx, sure};

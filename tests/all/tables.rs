@@ -55,6 +55,50 @@ async fn all_that_does_not_fit_between_the_tables_and_the_code_is_said_at_once()
 }
 
 #[tokio::test]
+async fn a_program_says_how_it_does_with_the_tables_of_a_later_one() {
+    let app = TestApp::start(shop::app(), &[]).await;
+    let fits = app.program.fits().await.unwrap();
+    assert_eq!(
+        [&fits.wrong, &fits.loose, &fits.unread, &fits.waits],
+        [&Vec::<String>::new(); 4]
+    );
+    let db = app.owner_connection().await;
+    db.batch_execute(
+        "INSERT INTO roka_migrations.ran (part, name, hash) VALUES ('shop', '9999_later.sql', '');
+         ALTER TABLE shop.orders ALTER address DROP NOT NULL, DROP CONSTRAINT orders_status_check,
+           ADD CHECK (status IN ('placed', 'cancelled', 'paid', 'refunded', 'it''s lost'));
+         ALTER TABLE shop.stores ALTER name DROP NOT NULL;
+         INSERT INTO shop.stores (id, name, opened_at) VALUES ('01900000-0000-7000-8000-000000000000', NULL, now());
+         INSERT INTO roka_tasks.task (name, input, cause, at) VALUES ('shop.weigh', '{}', 'test', now())",
+    )
+    .await
+    .unwrap();
+    let nameless = "shop.stores.name may be empty, the field may not";
+    let fits = app.program.fits().await.unwrap();
+    assert_eq!(fits.wrong, [""; 0]);
+    assert_eq!(
+        fits.loose,
+        [
+            "shop.orders.address may be empty, the field may not",
+            nameless,
+            "the CHECK of shop.orders.status lets in 'it's lost', which the code does not know",
+        ]
+    );
+    assert_eq!(fits.unread, [nameless]);
+    assert_eq!(fits.waits, ["1 tasks shop.weigh"]);
+    db.batch_execute(
+        "ALTER TABLE shop.stores ADD COLUMN code text NOT NULL DEFAULT ''; ALTER TABLE shop.stores ALTER code DROP DEFAULT",
+    )
+    .await
+    .unwrap();
+    let fits = app.program.fits().await.unwrap();
+    assert_eq!(
+        fits.wrong,
+        ["shop.stores.code has to be filled, and no field does"]
+    );
+}
+
+#[tokio::test]
 async fn tables_made_by_the_drafts_are_as_the_code_has_them() {
     let app = TestApp::start(shop::app(), &[]).await;
     let db = app.owner_connection().await;

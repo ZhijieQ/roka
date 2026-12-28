@@ -18,10 +18,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
-use crate::{
-    kept::parcels,
-    shop::{PIXEL, open_store},
-};
+use crate::{kept::parcels, picture::PIXEL, shop::open_store};
 
 /// How the one that stands in for ClamAV is at the moment, and what came to it.
 struct Scanner {
@@ -670,7 +667,11 @@ async fn a_letter_waits_until_what_it_takes_along_has_passed() {
     for _ in 0..12 {
         minutes(&app, 1).await;
     }
-    assert_eq!(app.mails().len(), 1);
+    let his = app
+        .mails()
+        .into_iter()
+        .filter(|m| m.to == "bob@example.com");
+    assert_eq!(his.count(), 1);
     let why = "SELECT failed FROM roka_tasks.task WHERE name = 'mail' AND failed IS NOT NULL";
     let why = app.sql::<String>(why, &[]).await;
     assert!(

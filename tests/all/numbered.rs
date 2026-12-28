@@ -8,7 +8,7 @@
 use roka::prelude::*;
 use roka_testing::{TestApp, json};
 
-use crate::none_begins;
+use crate::{none_begins, until};
 
 #[derive(Clone, Debug, Serialize, Schema, Record)]
 struct Consignment {
@@ -730,14 +730,17 @@ async fn a_gapless_number_whose_transaction_is_cut_off_comes_again() {
         async move { now(&ann, "cut", "hang").await.status }
     });
     // Whoever numbers in the same segment waits for it, and in another does not.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let had = "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.oid = 'through.owned'::regclass AND l.mode = 'RowExclusiveLock'";
+    until::holds("one that has a number and hangs", async || {
+        app.sql::<i64>(had, &[]).await == [1]
+    })
+    .await;
     assert_eq!(now(&ann, "other", "").await.ok(), json!(1));
-    let mut waits = tokio::spawn({
+    let waits = tokio::spawn({
         let ann = ann.clone();
         async move { now(&ann, "cut", "").await.ok() }
     });
-    let half = std::time::Duration::from_millis(500);
-    assert!(tokio::time::timeout(half, &mut waits).await.is_err());
+    until::stand_waiting(&app, 1).await;
     let cut = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction' AND datname = current_database() AND pid <> pg_backend_pid()";
     let db = app.context().write.get().await.unwrap();
     db.batch_execute(cut).await.unwrap();

@@ -84,6 +84,9 @@ impl Visit {
     pub fn action(&self) -> &str {
         &self.0.action.name
     }
+    pub fn if_match(&self) -> Option<i64> {
+        self.0.action.if_match.as_ref().map(|said| said.version)
+    }
     /// Another route of the system, asked for him from here with all its checks: `visit.route("POST /api/orders")`. None where there
     /// is no such.
     pub fn route(&self, at: &str) -> Option<crate::Another> {
@@ -100,7 +103,7 @@ impl Visit {
             caller: self.caller().clone(),
         })
     }
-    fn server(&self) -> Option<Arc<crate::Server>> {
+    pub(crate) fn server(&self) -> Option<Arc<crate::Server>> {
         self.0.cx.shared::<crate::Served>().ok()?.server()
     }
     /// Outside of production: a mistake of the program is not passed over.
@@ -155,19 +158,20 @@ impl Visit {
         let action = Action {
             access: action.access,
             weighed: action.weighed.clone(),
+            until: action.until,
             ..Action::new(name)
         };
         cx.transaction(caller, &action, work).await
     }
 
-    /// Waits until the program is to stop: what goes on by itself (a WebSocket) says goodbye then, for nobody waits for it.
+    /// Waits until the program is to stop, or to take no more requests: what goes on by itself (a WebSocket) says goodbye then, for nobody waits for it.
     pub async fn stopping(&self) {
         let Some(server) = self.server() else {
             return std::future::pending().await;
         };
-        let mut stops = server.draining.subscribe();
+        let mut ends = server.ends();
         drop(server);
-        let _ = stops.wait_for(|stops| *stops).await; // an error: it is gone already
+        ends.come().await;
     }
 
     /// Refuses where none of its readers and transactions was asked over what the route's permission is held.

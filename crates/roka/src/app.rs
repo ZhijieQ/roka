@@ -3,7 +3,8 @@ use std::{process::ExitCode, sync::Arc, time::Duration};
 use anyhow::Context as _;
 use futures_util::future::BoxFuture;
 use roka_accounts::Deliver;
-use roka_core::{Migrations, Shared};
+use roka_core::Shared;
+use roka_database::Set;
 use roka_web::Module;
 
 use crate::{
@@ -55,7 +56,7 @@ impl Making {
 pub struct App {
     pub(crate) name: &'static str,
     pub(crate) version: &'static str,
-    pub(crate) migrations: Vec<Migrations>,
+    pub(crate) migrations: Vec<Set>,
     pub(crate) modules: Vec<Module>,
     pub(crate) settings: Vec<EnvSetting>,
     pub(crate) shared: Shared,
@@ -68,10 +69,18 @@ pub struct App {
     pub(crate) deliver: Option<Arc<dyn Deliver>>,
     pub(crate) channels: Vec<Arc<dyn roka_notices::Channel>>,
     pub(crate) notice_defaults: roka_notices::Defaults,
+    pub(crate) troubles: crate::watch::Shown,
     /// Settings this system wants otherwise where nobody set them: name, value, whether the value fits.
     pub(crate) usual: Vec<(&'static str, serde_json::Value, bool)>,
+    pub(crate) proved: Vec<&'static str>,
     /// The systems outside it calls at addresses its deployment sets.
     pub(crate) partners: Vec<crate::partners::Partner>,
+    pub(crate) outside: Vec<crate::outside::Own>,
+    #[cfg(feature = "sources")]
+    pub(crate) sources: Vec<roka_sources::Joined>,
+    #[cfg(feature = "programs")]
+    pub(crate) beside: Vec<crate::beside::Beside>,
+    pub(crate) simulates: std::collections::BTreeMap<&'static str, crate::partners::Simulates>,
     /// Who else vouches for people here, beside those of APP_OIDC.
     pub(crate) logins: Vec<LoginOf>,
     #[cfg(feature = "streams")]
@@ -85,10 +94,16 @@ pub struct App {
     pub(crate) begun: Begun,
     pub(crate) seeds: Vec<crate::seed::Seed>,
     pub(crate) prepared: Vec<crate::seed::Prepared>,
+    #[cfg(feature = "graphql")]
+    pub(crate) graphql: Option<roka_graphql::Graphql>,
+    #[cfg(feature = "grpc")]
+    pub(crate) grpc: Option<roka_grpc::Grpc>,
     /// Who may read the description of the interface where the program runs, in production too.
     pub(crate) interface: Option<roka_core::Access>,
     #[cfg(feature = "hooks")]
     pub(crate) inbound: Vec<roka_hooks::Inbound>,
+    #[cfg(feature = "directory")]
+    pub(crate) directories: Vec<Arc<dyn roka_directory::Directory>>,
 }
 
 /// A command of the system's own, beside Roka's: `backup now`. `usage` begins with its name; `run` is given the system and what
@@ -148,8 +163,16 @@ impl App {
             deliver: None,
             channels: Vec::new(),
             notice_defaults: roka_notices::Defaults::default(),
+            troubles: crate::watch::Shown::default(),
             usual: Vec::new(),
+            proved: Vec::new(),
             partners: Vec::new(),
+            outside: Vec::new(),
+            #[cfg(feature = "sources")]
+            sources: Vec::new(),
+            #[cfg(feature = "programs")]
+            beside: Vec::new(),
+            simulates: std::collections::BTreeMap::new(),
             logins: Vec::new(),
             #[cfg(feature = "streams")]
             ears: Vec::new(),
@@ -161,9 +184,15 @@ impl App {
             begun: Begun::default(),
             seeds: Vec::new(),
             prepared: Vec::new(),
+            #[cfg(feature = "graphql")]
+            graphql: None,
+            #[cfg(feature = "grpc")]
+            grpc: None,
             interface: None,
             #[cfg(feature = "hooks")]
             inbound: Vec::new(),
+            #[cfg(feature = "directory")]
+            directories: Vec::new(),
         }
     }
 
@@ -219,7 +248,7 @@ impl App {
 
     /// The tables of the system: `migrations!("migrations")`. They run after Roka's own, in the order they are given.
     #[must_use]
-    pub fn migrations(mut self, migrations: Migrations) -> Self {
+    pub fn migrations(mut self, migrations: Set) -> Self {
         self.migrations.push(migrations);
         self
     }
@@ -249,6 +278,11 @@ impl App {
         }
         if let Some(name) = twice(self.partners.iter().map(|one| one.name)) {
             anyhow::bail!("the partner {name} is put in twice");
+        }
+        let partners = self.partners.iter().map(|one| one.name);
+        let partners: std::collections::BTreeSet<_> = partners.collect();
+        if let Some(name) = self.simulates.keys().find(|name| !partners.contains(*name)) {
+            anyhow::bail!("{name} is simulated, and is no partner: App::partner");
         }
         if let Some(name) = twice(self.settings.iter().map(|one| one.name)) {
             anyhow::bail!("two parts of the system bring the setting {name}");
@@ -364,6 +398,26 @@ impl App {
         self
     }
 
+    /// Lets what the system answers be asked in GraphQL too, at `/api/graphql`: several addresses at once, of each answer only what is
+    /// wanted, by the same rules. What there is to ask for is told to whom the interface is ([`App::interface`]).
+    #[cfg(feature = "graphql")]
+    #[must_use]
+    pub fn graphql(mut self, how: roka_graphql::Graphql) -> Self {
+        self.graphql = Some(how);
+        self
+    }
+
+    /// Lets the addresses of the system be called in gRPC too, on the same port by HTTP/2 without TLS: a service for each module, by
+    /// the rules of each address. The `.proto` is written by the command `proto` and goes with the code; a program whose routes say
+    /// something else does not begin. It is told, at `/api/grpc.proto` and by reflection, to whom the interface is
+    /// ([`App::interface`]).
+    #[cfg(feature = "grpc")]
+    #[must_use]
+    pub fn grpc(mut self, how: roka_grpc::Grpc) -> Self {
+        self.grpc = Some(how);
+        self
+    }
+
     /// Who may read the description of the interface at `/api/openapi` (a page) and `/api/openapi.json`: in development everybody may,
     /// in production nobody unless the system says who.
     #[must_use]
@@ -391,6 +445,20 @@ impl App {
         self
     }
 
+    /// Where the pages of the system show how it is, `"/watch"`, and where they show more of some of what is watched, by its name:
+    /// `("roka.watch.stopped", "/tasks")`. Whoever is told that something is wrong gets there by it.
+    #[must_use]
+    pub fn troubles_at(
+        mut self,
+        page: &str,
+        of: impl IntoIterator<Item = (&'static str, &'static str)>,
+    ) -> Self {
+        let of = of.into_iter().map(|(name, at)| (name, at.to_owned()));
+        self.troubles.at = Some(page.to_owned());
+        self.troubles.of.extend(of);
+        self
+    }
+
     /// A system outside called at the address a setting of the deployment gives ([`crate::partners`]): its settings become the
     /// system's, and `roka::partners::ask` reaches it. Two of one name do not start.
     #[must_use]
@@ -407,11 +475,60 @@ impl App {
         self
     }
 
+    #[must_use]
+    pub fn simulates<Fut>(
+        mut self,
+        partner: &'static str,
+        answers: impl Fn(crate::partners::Asked) -> Fut + Send + Sync + 'static,
+    ) -> Self
+    where
+        Fut: Future<Output = Result<http::Response<bytes::Bytes>, roka_calls::No<String>>>
+            + Send
+            + 'static,
+    {
+        let answers: crate::partners::Simulates = Arc::new(move |asked| Box::pin(answers(asked)));
+        self.simulates.insert(partner, answers);
+        self
+    }
+
+    #[must_use]
+    pub fn outside(mut self, own: crate::outside::Own) -> Self {
+        self.settings.push(own.address);
+        self.settings.extend(own.key);
+        self.outside.push(own);
+        self
+    }
+
+    #[cfg(feature = "sources")]
+    #[must_use]
+    pub fn source(mut self, source: impl Into<roka_sources::Joined>) -> Self {
+        let source = source.into();
+        let about = source.about();
+        let setting = EnvSetting::new(about.setting, about.says);
+        self.settings.push(setting.secret().optional());
+        self.sources.push(source);
+        self
+    }
+
     /// A program beside this one that tasks run ([`crate::programs`]): its setting becomes the system's.
     #[cfg(feature = "programs")]
     #[must_use]
     pub fn program(self, program: crate::programs::Program) -> Self {
         self.setting(program.at)
+    }
+
+    /// A program that is there beside this one for as long as it is needed ([`crate::beside`]): the settings it goes by become the
+    /// system's.
+    #[cfg(feature = "programs")]
+    #[must_use]
+    pub fn beside(mut self, beside: crate::beside::Beside) -> Self {
+        for one in std::iter::once(&beside.at).chain(beside.env) {
+            if !self.settings.iter().any(|known| known.name == one.name) {
+                self.settings.push(*one);
+            }
+        }
+        self.beside.push(beside);
+        self
     }
 
     /// What a setting is in this system where nobody set it, instead of what it is of itself: a setting of Roka's this system wants
@@ -426,6 +543,14 @@ impl App {
         let value = serde_json::to_value(&value).unwrap_or_default();
         let fits = roka_core::AnySetting::faults(setting, &value).is_empty();
         self.usual.push((setting.name, value, fits));
+        self
+    }
+
+    /// What of the audit this system would have proved, by the names of its kinds of records and of `roka::core::proof::GROUPS`: the pages
+    /// say so beside each, and who runs it chooses.
+    #[must_use]
+    pub fn suggests_proof(mut self, what: &[&'static str]) -> Self {
+        self.proved.extend(what);
         self
     }
 
@@ -456,6 +581,13 @@ impl App {
     #[must_use]
     pub fn inbound(mut self, inbound: roka_hooks::Inbound) -> Self {
         self.inbound.push(inbound);
+        self
+    }
+
+    #[cfg(feature = "directory")]
+    #[must_use]
+    pub fn directory(mut self, directory: Arc<dyn roka_directory::Directory>) -> Self {
+        self.directories.push(directory);
         self
     }
 

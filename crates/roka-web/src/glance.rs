@@ -237,13 +237,26 @@ impl Glances {
             !changed.iter().any(|said| said.is_about(&came.watched))
                 && came.until.is_none_or(|until| Instant::now() < until)
         });
+        let within = visit.context().within_for(visit.caller()).await?;
+        let closed = |name: &str| {
+            let module = name.split('.').next().unwrap_or_default();
+            within.lets(module, true).is_err()
+        };
+        all.retain(|name, _| !closed(name));
         let ends = Instant::now() + LONGEST;
         let missing = names
             .iter()
             .filter(|name| !all.contains_key(**name))
             .map(|name| {
                 let visit = &visit;
-                async move { ((*name).to_owned(), self.one(name, visit, ends).await) }
+                let closed = closed(name);
+                async move {
+                    let came = match closed {
+                        true => Came::code("not_allowed"),
+                        false => self.one(name, visit, ends).await,
+                    };
+                    ((*name).to_owned(), came)
+                }
             });
         // They wait for a place among themselves, and not in one of those among all requests.
         let new = visit.aside(join_all(missing)).await;

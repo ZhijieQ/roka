@@ -20,10 +20,15 @@ use lettre::{
         header::{ContentTransferEncoding, ContentType, Header, HeaderName, HeaderValue},
     },
 };
-use roka_core::{Account, Action, Caller, Context, Id, Reader, Result, Tx, refuse};
+use roka_core::{
+    Account, Action, Caller, Context, Id, Reader, Result, Tx,
+    outside::{self, Answers},
+    refuse,
+};
 use roka_tasks::{Enqueue, Job, Task};
 use roka_words::{Text, Words};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -267,19 +272,24 @@ pub fn html_of(text: &str) -> String {
     paragraphs.concat()
 }
 
+pub const SERVICE: &str = "mail";
+const WITHIN: Duration = Duration::from_secs(30);
+const SIMULATED_FROM: &str = "simulated@mail.invalid";
+
 /// The way out.
-pub enum Mailer {
+pub struct Mailer {
+    out: Out,
+    side: roka_tasks::Side,
+    simulated: roka_tasks::Side,
+}
+
+enum Out {
     Smtp {
         post: Box<AsyncSmtpTransport<Tokio1Executor>>,
         from: Mailbox,
-        /// What watches the mail server.
-        side: Box<roka_tasks::Side>,
     },
-    /// Nothing goes out: it is in the log, for a developer to read.
     Log,
-    /// Nothing goes out: a test looks at it.
     Kept(Mutex<Vec<Sent>>),
-    /// There is none: what is to go out waits for a person.
     None,
 }
 
@@ -294,6 +304,7 @@ pub struct Sent {
     pub language: String,
     /// What went with it.
     pub with: Vec<Part>,
+    pub simulated: bool,
 }
 
 /// Something that went with a letter.
@@ -305,6 +316,7 @@ pub struct Part {
 }
 
 /// A letter, put in words.
+#[derive(Clone)]
 struct Letter {
     subject: String,
     text: String,
@@ -358,6 +370,27 @@ async fn read(cx: &Context, with: &[With]) -> Result<Vec<Part>> {
 }
 
 impl Mailer {
+    fn by(out: Out) -> Self {
+        let side = || roka_tasks::Side::new(SERVICE, WITHIN);
+        Self {
+            out,
+            side: side(),
+            simulated: side(),
+        }
+    }
+
+    pub fn log() -> Self {
+        Self::by(Out::Log)
+    }
+
+    pub fn none() -> Self {
+        Self::by(Out::None)
+    }
+
+    pub fn kept(before: Vec<Sent>) -> Self {
+        Self::by(Out::Kept(before.into()))
+    }
+
     /// `url` is such as `smtps://name:password@mail.example.com`, `from` is whom the mail is from.
     pub fn smtp(url: &str, from: &str) -> anyhow::Result<Self> {
         let from = from
@@ -386,111 +419,169 @@ impl Mailer {
         let post =
             post.context("mail: not an address such as smtps://name:password@mail.example.com")?;
         let post = post.timeout(Some(Duration::from_secs(20))).build();
-        Ok(Self::Smtp {
+        Ok(Self::by(Out::Smtp {
             post: Box::new(post),
             from,
-            side: Box::new(roka_tasks::Side::new("mail", Duration::from_secs(30))),
-        })
+        }))
+    }
+
+    pub fn is_there(&self) -> bool {
+        matches!(self.out, Out::Smtp { .. } | Out::Kept(_))
     }
 
     /// What was kept so far, and keeps nothing of it.
     pub fn take(&self) -> Vec<Sent> {
-        match self {
-            Self::Kept(all) => {
+        match &self.out {
+            Out::Kept(all) => {
                 std::mem::take(&mut *all.lock().unwrap_or_else(PoisonError::into_inner))
             }
-            Self::Smtp { .. } | Self::Log | Self::None => Vec::new(),
+            Out::Smtp { .. } | Out::Log | Out::None => Vec::new(),
         }
     }
 
     async fn send(&self, to: String, mail: Letter, key: Uuid) -> Result<()> {
-        let (post, from, side) = match self {
-            Self::Smtp { post, from, side } => (post, from, side),
-            Self::Log => {
-                tracing::info!(
-                    to,
-                    subject = mail.subject,
-                    text = mail.text,
-                    with = ?mail.with.iter().map(|part| &part.name).collect::<Vec<_>>(),
-                    "mail not sent: APP_SMTP_URL is not set"
-                );
+        let (post, from) = match &self.out {
+            Out::Smtp { post, from } => (post, from),
+            Out::Log => {
+                said(&to, &mail, "mail not sent: APP_SMTP_URL is not set");
                 return Ok(());
             }
-            Self::Kept(all) => {
-                let sent = Sent {
-                    to,
-                    subject: mail.subject,
-                    text: mail.text,
-                    html: mail.html,
-                    language: mail.language,
-                    with: mail.with,
-                };
-                all.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(sent);
+            Out::Kept(all) => {
+                keep(all, to, mail, false);
                 return Ok(());
             }
-            Self::None => return Err(anyhow!("mail: APP_SMTP_URL is not set").into()),
+            Out::None => return Err(anyhow!("mail: APP_SMTP_URL is not set").into()),
         };
-        // What is wrong with the letter itself gets no better by waiting.
-        let wrong = |why: String| {
-            tracing::error!(why, "mail that cannot go out");
-            refuse("mail_invalid")
-        };
-        let to: Mailbox = to
-            .parse()
-            .map_err(|_| wrong("to whom it goes is no address".to_owned()))?;
-        let letter = Message::builder()
-            .message_id(Some(format!("<{key}@{}>", from.email.domain())))
-            .from(from.clone())
-            .to(to)
-            .subject(mail.subject)
-            // No machine is to answer it that its reader is away.
-            .header(Automatic);
-        let both = |html| MultiPart::alternative_plain_html(mail.text.clone(), html);
-        let letter = if mail.with.is_empty() {
-            match mail.html {
-                None => letter.header(ContentType::TEXT_PLAIN).body(mail.text),
-                Some(html) => letter.multipart(both(html)),
+        let letter = built(from, &to, mail, key)?;
+        let sent = self.side.call(None, || async move {
+            match post.send(letter).await {
+                Ok(_) => Ok(()),
+                Err(e) if nobody_there(&e) => Err(roka_tasks::No::Refused(
+                    anyhow::Error::new(e).context(Bounced),
+                )),
+                Err(e) if e.is_permanent() => Err(roka_tasks::No::Refused(e.into())),
+                Err(e) => Err(roka_tasks::No::Unknown(e.into())),
             }
-        } else {
-            let mut all = match mail.html {
-                None => MultiPart::mixed().singlepart(SinglePart::plain(mail.text)),
-                Some(html) => MultiPart::mixed().multipart(both(html)),
-            };
-            for part in mail.with {
-                let kind = ContentType::parse(&part.r#type).map_err(|e| wrong(e.to_string()))?;
-                // Always packed for the way: a file whose lines end as no letter's may is refused by mail servers, or changed.
-                let bytes = Body::new_with_encoding(part.bytes, ContentTransferEncoding::Base64)
-                    .map_err(|_| wrong("an attachment cannot be packed".into()))?;
-                all = all.singlepart(Attachment::new(part.name).body(bytes, kind));
-            }
-            letter.multipart(all)
-        };
-        let letter = letter.map_err(|e| wrong(e.to_string()))?;
-        // Through what watches the mail server: while it is down nobody waits for it.
-        let sent = side
-            .call(None, || async move {
-                match post.send(letter).await {
-                    Ok(_) => Ok(()),
-                    // Nobody takes mail there, for good: the mailbox is not there, or not here.
-                    Err(e) if nobody_there(&e) => Err(roka_tasks::No::Refused(
-                        anyhow::Error::new(e).context(Bounced),
-                    )),
-                    Err(e) if e.is_permanent() => Err(roka_tasks::No::Refused(e.into())),
-                    Err(e) => Err(roka_tasks::No::Unknown(e.into())),
-                }
-            })
-            .await;
-        if let Err(roka_tasks::Failed::Refused(why)) = &sent
-            && why.is::<Bounced>()
-        {
-            tracing::warn!(error = %why, "mail comes back for good");
-            return Err(refuse(BOUNCED));
-        }
-        // Two of one letter are better than none.
-        roka_tasks::outcome("mail", roka_tasks::Twice::Harmless, sent)
+        });
+        went(sent.await)
     }
+
+    async fn simulate(
+        &self,
+        cx: &Context,
+        to: String,
+        mail: Letter,
+        veiled: &Veiled,
+        key: Uuid,
+        answers: Answers,
+    ) -> Result<()> {
+        let from = match &self.out {
+            Out::Smtp { from, .. } => from.clone(),
+            Out::Log | Out::Kept(_) | Out::None => {
+                SIMULATED_FROM.parse().map_err(anyhow::Error::from)?
+            }
+        };
+        built(&from, &to, mail.clone(), key)?;
+        let with: Vec<_> = mail.with.iter().map(|part| &part.name).collect();
+        let kept = json!({"subject": veiled.subject, "text": veiled.text, "with": with, "id": key});
+        outside::sent(cx, SERVICE, &to, &kept, answers).await?;
+        let sent = self.simulated.call(None, || async move {
+            answers.delays(WITHIN).await;
+            if answers == Answers::Refuses {
+                let no = anyhow!("the simulated side takes no mail for it").context(Bounced);
+                return Err(roka_tasks::No::Refused(no));
+            }
+            let times = if answers == Answers::Twice { 2 } else { 1 };
+            for _ in 0..times {
+                match &self.out {
+                    Out::Kept(all) => keep(all, to.clone(), mail.clone(), true),
+                    Out::Smtp { .. } | Out::Log | Out::None => {
+                        if cx.strict {
+                            said(&to, &mail, "mail not sent: it is simulated");
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
+        went(sent.await)
+    }
+}
+
+struct Veiled {
+    subject: String,
+    text: String,
+}
+
+fn said(to: &str, mail: &Letter, why: &str) {
+    tracing::info!(
+        to,
+        subject = mail.subject,
+        text = mail.text,
+        with = ?mail.with.iter().map(|part| &part.name).collect::<Vec<_>>(),
+        "{why}"
+    );
+}
+
+fn keep(all: &Mutex<Vec<Sent>>, to: String, mail: Letter, simulated: bool) {
+    let sent = Sent {
+        to,
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+        language: mail.language,
+        with: mail.with,
+        simulated,
+    };
+    all.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(sent);
+}
+
+fn went(sent: std::result::Result<(), roka_tasks::Failed<anyhow::Error>>) -> Result<()> {
+    if let Err(roka_tasks::Failed::Refused(why)) = &sent
+        && why.is::<Bounced>()
+    {
+        tracing::warn!(error = %why, "mail comes back for good");
+        return Err(refuse(BOUNCED));
+    }
+    roka_tasks::outcome(SERVICE, roka_tasks::Twice::Harmless, sent)
+}
+
+fn built(from: &Mailbox, to: &str, mail: Letter, key: Uuid) -> Result<Message> {
+    let wrong = |why: String| {
+        tracing::error!(why, "mail that cannot go out");
+        refuse("mail_invalid")
+    };
+    let to: Mailbox = to
+        .parse()
+        .map_err(|_| wrong("to whom it goes is no address".to_owned()))?;
+    let letter = Message::builder()
+        .message_id(Some(format!("<{key}@{}>", from.email.domain())))
+        .from(from.clone())
+        .to(to)
+        .subject(mail.subject)
+        .header(Automatic);
+    let both = |html| MultiPart::alternative_plain_html(mail.text.clone(), html);
+    let letter = if mail.with.is_empty() {
+        match mail.html {
+            None => letter.header(ContentType::TEXT_PLAIN).body(mail.text),
+            Some(html) => letter.multipart(both(html)),
+        }
+    } else {
+        let mut all = match mail.html {
+            None => MultiPart::mixed().singlepart(SinglePart::plain(mail.text)),
+            Some(html) => MultiPart::mixed().multipart(both(html)),
+        };
+        for part in mail.with {
+            let kind = ContentType::parse(&part.r#type).map_err(|e| wrong(e.to_string()))?;
+            let bytes = Body::new_with_encoding(part.bytes, ContentTransferEncoding::Base64)
+                .map_err(|_| wrong("an attachment cannot be packed".into()))?;
+            all = all.singlepart(Attachment::new(part.name).body(bytes, kind));
+        }
+        letter.multipart(all)
+    };
+    letter.map_err(|e| wrong(e.to_string()))
 }
 
 /// Whether the server says for good that the mailbox is not there: 550, 551 or 553 with an enhanced code of the address (5.1.x).
@@ -592,6 +683,10 @@ impl Task for Mail {
             let with = with.map(|(name, said)| (name.to_owned(), said.into()));
             words.say(&language, roka_words::LETTER, &with.into_iter().collect())
         });
+        let veiled = Veiled {
+            subject: self.subject.veiled().say(&words, reader.clone()),
+            text: self.text.veiled().say(&words, reader),
+        };
         let _large = match self.with.is_empty() {
             true => None,
             false => LARGE.acquire().await.ok(),
@@ -603,10 +698,14 @@ impl Task for Mail {
             html,
             language,
         };
-        let sent = job
-            .shared::<Mailer>()?
-            .send(to.clone(), letter, self.key)
-            .await;
+        let mailer = job.shared::<Mailer>()?;
+        let sent = match outside::way(cx, SERVICE).await?.answers() {
+            None => mailer.send(to.clone(), letter, self.key).await,
+            Some(answers) => {
+                let simulate = mailer.simulate(cx, to.clone(), letter, &veiled, self.key, answers);
+                simulate.await
+            }
+        };
         if let (Err(error), To::Account(account)) = (&sent, &self.to)
             && error.refusal().is_some_and(|no| no.code == BOUNCED)
         {

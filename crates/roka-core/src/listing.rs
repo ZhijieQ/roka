@@ -23,18 +23,21 @@ use crate::{
 mod among;
 mod around;
 mod grouped;
+mod leafing;
 use among::Place;
 pub(crate) use around::{Both, behind};
 pub use grouped::{Group, Groups};
+pub use leafing::{Leafing, filter_parameter, parameter};
 
-/// How many there are at most on a page.
-const LARGEST: i64 = 200;
-const USUAL: i64 = 50;
+/// So many a list gives at once at most, and in all groups together.
+pub const LARGEST: i64 = 200;
+/// So many where nothing is said.
+pub const USUAL: i64 = 50;
 /// Counted no further: what comes after is found by narrowing.
-const MOST_COUNTED: i64 = 10_000;
-const LONGEST_SEARCH: usize = 100;
+pub const MOST_COUNTED: i64 = 10_000;
+pub const LONGEST_SEARCH: usize = 100;
 /// How long one can go on where he was.
-const CURSOR_LASTS: SignedDuration = SignedDuration::from_hours(1);
+pub const CURSOR_LASTS: SignedDuration = SignedDuration::from_hours(1);
 const CURSOR: &str = "list";
 
 /// How the records of a [`Resource`] are listed: which fields narrow them, order them and are searched. Nothing else can be
@@ -691,39 +694,13 @@ impl<T: Resource> Listing<T> {
 
     /// The parameters of it, as OpenAPI has them.
     pub fn parameters(&self) -> Vec<Json> {
-        let one = |name: &str, schema: Json, about: String| json!({"name": name, "in": "query", "schema": schema, "description": about});
-        let mut all = vec![
-            one(
-                "page",
-                json!({"type": "integer", "minimum": 1}),
-                "From 1 on. For tables people leaf through.".to_owned(),
-            ),
-            one(
-                "count",
-                json!({"type": "boolean"}),
-                "With page: say how many there are (total). The first page always does; counting costs more than a page.".to_owned(),
-            ),
-            one(
-                "page_size",
-                json!({"type": "integer", "minimum": 1, "maximum": LARGEST}),
-                format!("{USUAL} where nothing is said."),
-            ),
-            one(
-                "limit",
-                json!({"type": "integer", "minimum": 1, "maximum": LARGEST}),
-                "Instead of pages: so many, and a cursor for what comes after.".to_owned(),
-            ),
-            one(
-                "cursor",
-                json!({"type": "string"}),
-                "The `next_cursor` of the part before; the `prev_cursor` for what comes right before it.".to_owned(),
-            ),
-            one(
+        let one = |name: &str, schema: Json, about: String| parameter(name, schema, about);
+        let mut all = Leafing::parameters();
+        all.push(one(
                 "around",
                 json!({"type": "string"}),
                 "With limit: what is before and behind this place, an id of one of them or a value of the first field it is ordered by (of the newest first, the moment one was made).".to_owned(),
-            ),
-        ];
+            ));
         if self.has_groups() {
             all.push(one(
                 "group",
@@ -788,40 +765,24 @@ impl<T: Resource> Listing<T> {
             ));
         }
         for f in &self.filters {
-            let more = if f.ranged {
-                ", or `from..to` with both ends"
-            } else {
-                ""
-            };
             let what = if f.several {
                 f.written.to_owned()
             } else {
                 written(&(f.schema)())
-            };
-            let empty = if f.optional {
-                " Nothing for those without it, `!` for those with one."
-            } else {
-                ""
             };
             let part = if f.part.is_some() {
                 " Of what lies within: those with at least one like that; with `!`, those with none."
             } else {
                 ""
             };
-            all.push(one(
-                f.name,
-                json!({"type": "string"}),
-                format!(
-                    "{what}, several with commas between{more}; with `!` before each, none of them.{empty}{part}"
-                ),
-            ));
+            all.push(filter_parameter(f.name, &what, f.ranged, f.optional, part));
         }
         all
     }
 }
 
 /// How a value of a field is written, by its schema: one of these, else its form (`date-time`), else its type.
-fn written(schema: &Json) -> String {
+pub fn written(schema: &Json) -> String {
     let of_some = |all: &Vec<Json>| all.iter().find(|s| s["type"] != "null").cloned();
     if let Some(inner) = schema["anyOf"].as_array().and_then(of_some) {
         return written(&inner);
@@ -834,7 +795,7 @@ fn written(schema: &Json) -> String {
     format!("`{}`", form.unwrap_or("value"))
 }
 
-pub(crate) fn wrong(name: &str) -> Error {
+pub fn wrong(name: &str) -> Error {
     Refusal {
         faults: vec![Fault::new(name, "invalid")],
         ..Refusal::new(400, "query_invalid")
@@ -1946,7 +1907,11 @@ impl<'a, T> Wanted<'a, T> {
             group: None,
         };
         let (mut order, mut each) = (None, None);
+        let mut leafs = Leafing::default();
         for (name, said) in &query.0 {
+            if leafs.hears(name, said)? {
+                continue;
+            }
             let number = |most: i64| {
                 said.parse::<i64>()
                     .ok()
@@ -1954,10 +1919,6 @@ impl<'a, T> Wanted<'a, T> {
                     .ok_or_else(|| wrong(name))
             };
             match name.as_str() {
-                "page" => all.page = Some(number(MOST_COUNTED)?),
-                "page_size" => all.size = number(LARGEST)?,
-                "limit" => (all.page, all.size) = (None, number(LARGEST)?),
-                "cursor" => (all.page, all.cursor) = (None, Some(said.clone())),
                 "around" => all.around = Some(said.as_str()).filter(|s| !s.is_empty()),
                 "group" if !how.groups.is_empty() => {
                     let mut by = how.filters.iter().filter(|f| f.part.is_none());
@@ -1965,7 +1926,6 @@ impl<'a, T> Wanted<'a, T> {
                     all.group = Some((by.ok_or_else(|| wrong(name))?, grouped::EACH));
                 }
                 "each" if !how.groups.is_empty() => each = Some(number(LARGEST)?),
-                "count" => all.count = matches!(said.as_str(), "1" | "true"),
                 "search" if !how.search.is_empty() => {
                     if said.chars().count() > LONGEST_SEARCH {
                         return Err(wrong(name));
@@ -2010,14 +1970,10 @@ impl<'a, T> Wanted<'a, T> {
                 }
             }
         }
+        let leafs = leafs.within_reach()?;
+        (all.page, all.size, all.cursor, all.count) =
+            (leafs.page, leafs.size, leafs.cursor, leafs.count);
         all.goes_together(query, each)?;
-        if all
-            .page
-            .is_some_and(|page| (page - 1) * all.size >= MOST_COUNTED)
-        {
-            return Err(wrong("page"));
-        }
-        all.count |= all.page == Some(1);
         let its = all.view.filter(|view| !view.by.is_empty());
         let its = its.map(|view| Order {
             by: &view.by,

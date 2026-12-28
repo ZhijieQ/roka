@@ -19,9 +19,12 @@ test = false
 workspace = true
 
 [dependencies]
-roka = { workspace = true, features = ["assistants", "default"] }
+roka = { workspace = true, features = ["assistants", "default", "graphql", "grpc"] }
 serde.workspace = true
 tokio.workspace = true
+
+[build-dependencies]
+roka-build.workspace = true
 
 [dev-dependencies]
 roka-testing.workspace = true

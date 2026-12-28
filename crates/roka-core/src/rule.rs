@@ -29,6 +29,10 @@ pub trait Resource: Record + serde::Serialize {
     /// column that says of which kind a row is, and what it says of this one. [`Resource::visible`] holds it to that.
     const AMONG: Option<(&'static str, &'static str)> = None;
 
+    /// Why what is deleted of it is gone for good. None: it goes into the bin whole, with all that goes with it, and can be taken back by
+    /// whoever may delete it.
+    const NO_BIN: Option<&'static str> = None;
+
     /// Whose it is: what a role with the scope [`crate::Scope::Own`] is over.
     fn owner() -> Option<OwnerColumn<Self>> {
         None

@@ -14,10 +14,11 @@ use roka_testing::{Client, SignedDuration, TestApp, Value, json};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::shop::{open_store, order};
+use crate::{
+    shop::{open_store, order},
+    until,
+};
 
-/// Longer than whoever comes second takes to stand where he has to wait.
-const HELD: std::time::Duration = std::time::Duration::from_millis(400);
 pub(crate) const DAY: SignedDuration = SignedDuration::from_hours(24);
 /// All there is of the orders, wherever they are.
 const ALL: &str = "SELECT coalesce(md5(string_agg(t.x, ',' ORDER BY t.x)), '') FROM (SELECT o::text AS x FROM shop.orders o UNION ALL SELECT l::text FROM shop.order_lines l) t";
@@ -554,7 +555,7 @@ async fn whoever_goes_while_it_moves_leaves_nothing_behind() {
         .transaction(&caller, &action, |tx| async move {
             goes(&tx).await?;
             begun.notify_one();
-            tokio::time::sleep(HELD).await;
+            until::stand_waiting(app, 1).await;
             Ok(())
         });
     let moves = async {
@@ -573,7 +574,7 @@ async fn whoever_goes_while_it_moves_leaves_nothing_behind() {
         .transaction(&caller, &action, |tx| async move {
             tx.bring_back("order", ids.clone(), true).await?;
             begins.notify_one();
-            tokio::time::sleep(HELD).await;
+            until::stand_waiting(app, 1).await;
             Ok(())
         });
     let then = app
@@ -600,7 +601,10 @@ async fn files_follow_their_records_and_none_is_lost_on_the_way() {
     let app = &shop.app;
     let who = app.sign_up("bob@example.com").await;
     let order = shop.ordered(&who, true).await;
-    let picture = who.upload("a.png", crate::shop::PIXEL.to_vec()).await.ok();
+    let picture = who
+        .upload("a.png", crate::picture::PIXEL.to_vec())
+        .await
+        .ok();
     let id = picture["id"].as_str().unwrap().to_owned();
     let ties = "UPDATE roka_files.file SET kind = 'order', record_id = $2::text::uuid WHERE id = $1::text::uuid RETURNING 1";
     app.sql::<i32>(ties, &[&id, &order]).await;
@@ -698,7 +702,9 @@ async fn many_files_follow_their_record() {
     let who = app.sign_up("bob@example.com").await;
     let order = shop.ordered(&who, true).await;
     for _ in 0..MANY {
-        who.upload("a.png", crate::shop::PIXEL.to_vec()).await.ok();
+        who.upload("a.png", crate::picture::PIXEL.to_vec())
+            .await
+            .ok();
     }
     let ties =
         "UPDATE roka_files.file SET kind = 'order', record_id = $1::text::uuid RETURNING id::text";

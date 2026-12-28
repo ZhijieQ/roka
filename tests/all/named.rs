@@ -91,7 +91,13 @@ async fn two_of_one_name_do_not_start() {
                 Module::new("sales").resource::<sales::Contact>(),
                 Module::new("buying").resource::<buying::Contact>(),
             ),
-            "the resource contact is there twice: all::named::sales::Contact in the module sales, and all::named::buying::Contact in the module buying",
+            concat!(
+                "the resource contact is there twice: ",
+                module_path!(),
+                "::sales::Contact in the module sales, and ",
+                module_path!(),
+                "::buying::Contact in the module buying"
+            ),
         ),
         (
             both(
@@ -111,9 +117,8 @@ async fn two_of_one_name_do_not_start() {
         (
             both(
                 Module::new("sales").routes([get("/api/contacts", SIGNED_IN, nothing)]),
-                Module::new("buying").routes([
-                    get("/api/contacts", SIGNED_IN, nothing).named("suppliers")
-                ]),
+                Module::new("buying")
+                    .routes([get("/api/contacts", SIGNED_IN, nothing).named("suppliers")]),
             ),
             "GET /api/contacts: the module sales answers there, and the module buying too",
         ),

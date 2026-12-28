@@ -197,6 +197,7 @@ impl Reader {
         let sql = format!("SELECT {columns} FROM {} WHERE {wanted}", side.from::<T>());
         let with: Vec<_> = params.refs().collect();
         let mut rows = self.rows_of(&sql, &with).await?;
-        Ok(rows.pop().ok_or_else(Refusal::not_found)?)
+        let row = rows.pop();
+        Ok(row.ok_or_else(|| Refusal::unseen(T::NAME, [id]))?)
     }
 }

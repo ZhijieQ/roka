@@ -8,6 +8,7 @@ use std::{
 use jiff::{SignedDuration, Timestamp, civil::Time, tz::TimeZone};
 use roka_core::{
     Account, Action, Caller, CallersOf, Context, Id, Reader, Record, Result, Topic, Tx,
+    outside::turn,
 };
 use roka_tasks::{Enqueue as _, Job, Task};
 use roka_words::{Text, To, Words};
@@ -181,7 +182,7 @@ impl Out {
             .collect();
         let accounts: Vec<Id<Account>> = outside.iter().map(|(one, ..)| one.account_id).collect();
         let zones = db.zones_of(&accounts).await?;
-        let named = names(&db, outside.iter().map(|(one, ..)| &one.said)).await?;
+        let mut named = names(&db, outside.iter().map(|(one, ..)| &one.said)).await?;
         // What he is reminded of is asked as he, over another connection: this one is given back before. It is said as it is by now.
         drop(db);
         let mut anew: BTreeMap<Uuid, Said> = BTreeMap::new();
@@ -189,7 +190,8 @@ impl Out {
         // Each task of these is for one person.
         if let (Some(one), Some(him)) = (reminder, callers.first()) {
             let of: Vec<Uuid> = about.values().map(|about| about.about_id).collect();
-            let still = still(cx, him, one, &of).await?;
+            let (still, now) = still(cx, him, one, &of).await?;
+            named.extend(now);
             for about in about.values() {
                 match still.get(&about.about_id) {
                     Some(said) => drop(anew.insert(about.id, said.clone())),
@@ -295,10 +297,11 @@ async fn outside(tx: &Tx, told: &[Told]) -> Result<()> {
     let accounts: Vec<Id<Account>> = told.iter().map(|one| one.account).collect();
     in_turn(tx, &accounts).await?;
     let quiet = quiet_until(tx, &accounts, kind).await?;
+    let of = turn().unwrap_or_default();
     let lately: Vec<Lately> = tx
         .all(
-            "SELECT account_id, channel, max(at) FILTER (WHERE outcome <> 'held') AS last, bool_or(outcome = 'held') AS held FROM roka_notices.sent WHERE account_id = ANY ($1) AND kind = $2 AND (outcome = 'held' OR at > $3) GROUP BY account_id, channel",
-            &[&accounts, kind, &(tx.now() - GATHERED)],
+            "SELECT account_id, channel, max(at) FILTER (WHERE outcome <> 'held') AS last, bool_or(outcome = 'held' AND turn = $4) AS held FROM roka_notices.sent WHERE account_id = ANY ($1) AND kind = $2 AND (outcome = 'held' OR at > $3) GROUP BY account_id, channel",
+            &[&accounts, kind, &(tx.now() - GATHERED), &of],
         )
         .await?;
     let lately: BTreeMap<(Uuid, &str), &Lately> = lately
@@ -328,6 +331,7 @@ async fn outside(tx: &Tx, told: &[Told]) -> Result<()> {
                     account: one.account,
                     kind: one.kind.clone(),
                     channel: name.clone(),
+                    turn: of,
                 };
                 tx.enqueue_at(Gather(way), at)?;
             } else {
@@ -341,8 +345,8 @@ async fn outside(tx: &Tx, told: &[Told]) -> Result<()> {
         }
     }
     tx.execute(
-        "INSERT INTO roka_notices.sent (notice_id, account_id, channel, outcome, at, kind) SELECT *, $5, $6 FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[]) ON CONFLICT (notice_id, channel) DO UPDATE SET outcome = excluded.outcome, at = excluded.at",
-        &[&ids, &whose, &ways, &outcomes, &tx.now(), kind],
+        "INSERT INTO roka_notices.sent (notice_id, account_id, channel, outcome, at, kind, turn) SELECT *, $5, $6, $7 FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[]) ON CONFLICT (notice_id, channel) DO UPDATE SET outcome = excluded.outcome, at = excluded.at",
+        &[&ids, &whose, &ways, &outcomes, &tx.now(), kind, &of],
     )
     .await?;
     Ok(())
@@ -354,6 +358,8 @@ struct One {
     account: Id<Account>,
     kind: String,
     channel: String,
+    #[serde(default)]
+    turn: i64,
 }
 
 impl One {
@@ -393,8 +399,9 @@ impl Task for Gather {
             account,
             kind,
             channel,
+            turn,
         } = &self.0;
-        Some(format!("{} {channel} {kind}", account.uuid()))
+        Some(format!("{} {channel} {kind} {turn}", account.uuid()))
     }
 
     async fn run(self, job: Job) -> Result<()> {
@@ -413,8 +420,8 @@ impl Task for Gather {
         // Of what is held while this is looked at, it was looked just now whether he sees it.
         let about: Vec<About> = db
             .all(
-                &format!("{ABOUT} JOIN roka_notices.sent s ON s.notice_id = n.id WHERE s.account_id = $1 AND s.kind = $2 AND s.channel = $3 AND s.outcome = 'held' AND n.about_kind IS NOT NULL"),
-                &[&one.account, &one.kind, &one.channel],
+                &format!("{ABOUT} JOIN roka_notices.sent s ON s.notice_id = n.id WHERE s.account_id = $1 AND s.kind = $2 AND s.channel = $3 AND s.outcome = 'held' AND s.turn = $4 AND n.about_kind IS NOT NULL"),
+                &[&one.account, &one.kind, &one.channel, &one.turn],
             )
             .await?;
         drop(db);
@@ -422,11 +429,12 @@ impl Task for Gather {
         let reminders: Arc<Reminders> = cx.shared()?;
         let reminder = reminders.of(&one.kind);
         let mut about = about;
-        let mut anew: BTreeMap<Uuid, Said> = BTreeMap::new();
+        let (mut anew, mut called): (BTreeMap<Uuid, Said>, Names) = Default::default();
         if let Some(one) = reminder {
             let of: Vec<Uuid> = about.iter().map(|about| about.about_id).collect();
             // It is said as it is by now, not as it was when it was put aside.
-            let mut still = still(cx, &caller, one, &of).await?;
+            let (mut still, now) = still(cx, &caller, one, &of).await?;
+            called = now;
             // Of what was to be said again meanwhile only the last is said.
             about.sort_by_key(|about| std::cmp::Reverse(about.id));
             for about in about.drain(..) {
@@ -452,21 +460,22 @@ impl Task for Gather {
         }
         let shut = caller.shut;
         job.transaction(|tx| {
-            let (words, channels, unseen, anew) = (&words, channels.clone(), &unseen, &anew);
+            let (words, channels, unseen) = (&words, channels.clone(), &unseen);
+            let (anew, called) = (&anew, &called);
             async move {
                 in_turn(&tx, &[one.account]).await?;
                 // What he sees no more goes nowhere, nor by a way he has given up since; to whoever is shut out nothing goes. It
                 // stays in the inbox.
                 let nothing = shut || !one.wanted(&tx).await?;
                 tx.execute(
-                    "DELETE FROM roka_notices.sent WHERE account_id = $1 AND kind = $2 AND channel = $3 AND outcome = 'held' AND ($4 OR notice_id = ANY ($5))",
-                    &[&one.account, &one.kind, &one.channel, &nothing, unseen],
+                    "DELETE FROM roka_notices.sent WHERE account_id = $1 AND kind = $2 AND channel = $3 AND outcome = 'held' AND turn = $6 AND ($4 OR notice_id = ANY ($5))",
+                    &[&one.account, &one.kind, &one.channel, &nothing, unseen, &one.turn],
                 )
                 .await?;
                 let held: Vec<Held> = tx
                     .all(
-                        "SELECT s.notice_id, n.said, n.link FROM roka_notices.sent s JOIN roka_notices.notice n ON n.id = s.notice_id WHERE s.account_id = $1 AND s.kind = $2 AND s.channel = $3 AND s.outcome = 'held' ORDER BY s.notice_id FOR UPDATE OF s",
-                        &[&one.account, &one.kind, &one.channel],
+                        "SELECT s.notice_id, n.said, n.link FROM roka_notices.sent s JOIN roka_notices.notice n ON n.id = s.notice_id WHERE s.account_id = $1 AND s.kind = $2 AND s.channel = $3 AND s.outcome = 'held' AND s.turn = $4 ORDER BY s.notice_id FOR UPDATE OF s",
+                        &[&one.account, &one.kind, &one.channel, &one.turn],
                     )
                     .await?;
                 let (Some(first), Some(channel)) = (held.first(), channels.ways.get(one.channel.as_str())) else {
@@ -476,7 +485,8 @@ impl Task for Gather {
                 if let Some(end) = quiet.into_iter().next().flatten() {
                     return tx.enqueue_at(Gather(one.clone()), end);
                 }
-                let named = names(&tx, held.iter().map(|one| &one.said)).await?;
+                let mut named = names(&tx, held.iter().map(|one| &one.said)).await?;
+                named.extend(called.clone());
                 // What came to be held since it was looked at was put together just now.
                 let said = |one: &Held| say(anew.get(&one.notice_id).map_or(&one.said, |(said, _)| said), words, to, &named);
                 let (text, link) = if held.len() == 1 {

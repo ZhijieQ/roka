@@ -60,6 +60,20 @@ impl<D: AsRef<Reader>> Unchecked<'_, D> {
         db.reads_by_itself(sql);
         db.all_of(sql, with).await
     }
+    /// The same for what somebody is given of himself: of what is old and what was deleted too. `$1` is his account, and nothing else is asked with.
+    pub async fn all_his<T: Record>(
+        &self,
+        account: Id<Account>,
+        table: &str,
+        sql: &str,
+    ) -> Result<Vec<T>> {
+        let mut all = self.all(sql, &[&account]).await?;
+        let db = self.db.as_ref();
+        for row in db.his_in_blocks(table, None, account, sql).await? {
+            all.push(T::read(&row)?);
+        }
+        Ok(all)
+    }
     pub async fn maybe<T: Record>(&self, sql: &str, with: Asking<'_>) -> Result<Option<T>> {
         let db = self.db.as_ref();
         db.reads_by_itself(sql);

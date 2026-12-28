@@ -3,6 +3,91 @@
 What a system on Roka has to change in its code when it takes a newer commit, and what is new to it; the newest first. Nothing is released yet, so each part has a
 date and no version.
 
+## 2026-12-28
+
+### To change
+
+| Was | Is |
+| --- | --- |
+| `migrations!` alone; after a new file one had to change another of the crate, or the program refused to start | a `build.rs` beside it, `fn main() { roka_build::embeds(["migrations"]); }`, and `roka-build` in `[build-dependencies]`: Cargo sees the file by itself. The compiler says it where it is not there |
+| `migrations!` gives a `core::Migrations` | a `core::Set` |
+| `roka_testing::migrations_block_nobody` told of tables that are held up | it tells of what the program before goes by too: `-- let go shop.orders.old since shop/0004_paid.sql` in the file, or the taking away a version later |
+| `event.write(batch, &caller, now)` | `event.write(batch, &caller, now, &proves)`, with `tx.proves().await?` or `cx.proves().await?` asked for before |
+| `partners::access(&job, &CARRIER)?` | `partners::access(&job, &CARRIER).await?` |
+| `roka::web::serve(…, last, direct)` | `roka::web::serve(…, last, Comes { direct, http2 })` |
+| in a system for trying, mail, webhooks, messages and partners went to whatever address was set | they are [simulated](guide/develop.md#services-outside) until the address is in `APP_TEST_ACCOUNTS` and somebody has made it real |
+| a partner with no address in a system for trying: `<name>_url_not_set` | simulated: what `App::simulates` answers, or `<partner>_not_simulated` |
+| `PUT /api/me/notices/choices` with a kind of notice there is not: `kind_unknown` | `notice_unknown`; `kind_unknown` is a kind of record there is not |
+| one more than 200 on one line of `/api/live`: `too_many_live` | `line_full`; `too_many_live` is only the oldest of what somebody hears, ended for something newer |
+| `Bounds::now(&self, cx)`, `Bounds::changed(&self)` | `Bounds::now(&self, cx, by: GoesBy<'_>)` alone: what is in memory counts under the mark `by.mark().await?` it was read by |
+| `Module::nested_place` with places that a migration moves | the migration says `SELECT roka.places_moved()` |
+| `Along { name, sql }`, the statement that takes the rows away | `Along { name, table, kind, record, lets_go: None }`: the table, and its columns with the kind and the id; the rows go into the bin and come back |
+| what `tx.delete` takes away is gone, its files after an hour | it lies in the [bin](guide/bin.md) until somebody clears it, its files with it. A kind of which nothing is to be kept says why with `Resource::NO_BIN` |
+| `core::Tree`; `Places::within`, `above_in`, `fresh`, `changed`; `Values::changed`, `WorkDays::changed` | `db.trees().await?` with `within` and `above`; what tells that something has changed is enough |
+| `Mailer::Kept(…)`, `Mailer::Log` and so on | `Mailer::kept(…)`, `Mailer::log()`; a `Sent` says whether it was `simulated` |
+| a list taken as a file with `tells=can`: the file, saying nothing of it | `query_invalid`: ask for it without `tells` |
+| the notice `roka.old.pack_wrong`, to whoever holds `old.manage` | one of `roka.watch`, to whoever holds `watch.look_after` |
+| the notice `roka.hooks.stopped`, to whoever made the hook | the same, but for who holds `watch.look_after`: he is told by `roka.watch` |
+| `Lane` has four | five, `Lane::Own(name)`: a `match` on it says what it does with that |
+| `Queue::run(&cx, &[(Lane::Io, 4)], &stop)` | `Queue::run(&cx, &places, &stop)`, `places` the receiver of a `watch` of `Places::of([(Lane::Io, 4)])` |
+| `Settings::part.lanes` | `part.places`, by name |
+| `api.follow(…)` was over with `true` when the server had ended it | it goes on by itself until it is told to stop, and throws a `Refused` where he may not have it any more. A last argument, `fails`, hears that it cannot be had just now |
+
+### New
+
+- One version takes the place of another while people work ([guide](guide/instances.md#one-after-another)): `SIGUSR1` has an instance finish what it has in hand, however long that takes, and take up nothing more;
+  `migrate --try` runs the migrations on a copy with nothing in it and says whom they would keep waiting, and what they take away that the program before may go by (`-- let go … since …` in a migration where it does not); `fits` says whether a program can work with the tables of a later one, and `Program::fits` the same in code;
+  `APP_WEB_OTHERS` is where the pages of the versions before are, for those who still have one open.
+- [GraphQL](guide/graphql.md): what a system answers can be asked in one question, by the feature `graphql` and `App::graphql`. `Module::part_of_each` names the rows of a record that whoever sees it sees all of; a list goes from a record to those that name it where it has `.group(…)` by that field.
+- [gRPC](guide/grpc.md): the addresses can be called by a client made of a `.proto`, on the same port, by the feature `grpc`, `App::grpc` and the command `proto`; `roka::grpc::ask` asks a partner that speaks it. How long the caller waits is told to the database.
+- A connection nobody uses is kept for two and a half minutes (`roka::web::KEPT`) and no longer for ten seconds, and while the program is about to stop each answer says `Connection: close`. A proxy in
+  front kept it longer than the program: now and then it sent something to be saved on one that was just being closed, answered 502, and Caddy with `fail_duration` then took the instance for broken: 503 to all. Have yours let go of it before that ([guide](guide/deployment.md#a-proxy-in-front)).
+- `ask(address, who, handler)`: a `POST` that only reads, for what is asked with too much to stand in an address.
+- `InParts`: a handler that asks several addresses for one answer has their bytes as they are, for whoever asks, found out once.
+- Databases of others beside the system's own, another PostgreSQL, a MySQL or a MariaDB: `App::source`, `roka::sources`, the features `sources` and `mysql`, both off ([guide](guide/sources.md)). Their tables are listed and changed by the rights of here;
+  only looked at where nothing else is said; simulated in a system for trying. The codes `source_away`, `source_unfit`, `source_write_unknown`, `source_too_wide`: generate the client anew.
+- `Route::asked_with(parameters)`: what a route takes in its address beside what its arguments say; `Visit::if_match()`: the version that was seen.
+- An instance that takes over from one of the same `APP_MACHINE` shares the room of the [programs beside it](guide/beside.md) with it: never more than the most, never more memory; what the old one had in hand goes back untried.
+- Commands: `serve --tried`, to see whether a version stands before it takes a place; `machines`, to ask what of a change of instances meets what somebody altered ([guide](guide/instances.md#what-each-machine-does)).
+- A look for tasks goes on from where the last one got to, and never from the beginning: those that were done and are not cleared away yet slow nothing down. Taking one up and crossing it off wait for no disk
+  any more: where the database ends at that moment, the task is done once more, as every task has to bear. Migrate first.
+- What each machine does is seen in one place and altered at once, without a restart: requests, rounds, how many tasks of what kind ([guide](guide/instances.md#what-each-machine-does)): `GET /api/machines`, the permission `machines.manage`, `APP_MACHINE`. `APP_DOES` is what it begins with. Migrate first: it has tables of its own.
+- `roka::beside`: programs that stay there beside this one, begun when there is work and closed when there is none, looked after, and asked by tasks ([guide](guide/beside.md)); `App::beside`, `APP_BESIDE_MEMORY`, `GET /api/programs`, `POST /api/programs/{name}/how`, `/on`, `/off`, `/auto`.
+- `Lane::Own("graphics")`: work that only some machines take ([guide](guide/tasks.md#tasks)).
+- The people of a firm as its own directory has them, with the Cargo feature `directory`: sent by SCIM 2.0 to `/scim/v2`, or asked for by an `App::directory` ([guide](guide/directory.md)). Migrate first: it has tables of its own.
+- `Manage::let_in_account`: an account that was shut is let in again, by code.
+- With the feature `provider` other systems sign people in by their accounts here, as with any OpenID Connect provider ([guide](guide/provider.md)): the permission `provider.manage`, `/api/oauth/systems`, `/api/me/systems`, the question
+  `core::WhoTheyAre`, the command `keys renew-signing`. Assistants are let in by the same crate, `roka-oauth`; their tables move to it by a migration, and nothing changes for them. Migrate first.
+- It can be proved that the audit was not altered past the program: an administrator chooses for which kinds of records, and for signing in, rights and settings; it is looked at each day, and a line that is gone, altered or put
+  in is told by `roka.watch` ([guide](guide/traces.md#whether-it-was-altered)): `GET` and `PUT /api/audit/proof`, `POST /api/audit/proof/{id}/seen`, the commands `audit check` and `audit restored`, `App::suggests_proof`,
+  `core::proof::ProofOutside` for a copy elsewhere. Migrate first: it has tables of its own. Run `audit restored` after the database was put back to an earlier day.
+- What is deleted goes into a bin, whole, with its parts, files, shares and what goes with it, and is taken back as it was by whoever may delete it: `GET /api/bin`, `POST /api/bin/take-back`, `/clear`, `/clear-all`, the permission `bin.manage`,
+  the header `In-Bin` of the answer that put it there and `around.deleted` of the client ([guide](guide/bin.md)). Nothing is written for it. Migrate first: it has a table of its own.
+- What an instance has in its memory counts from the next request on as it was altered, in every instance: what is set, working days, which place is within which, what the system may be used for ([guide](guide/instances.md#what-counts-from-the-next-request-on)).
+  Until now another instance went by the old for a tenth of a second and up to five minutes, and one alone could for a moment see places as they were before they were moved. Migrate first: it has a table of its own. What a program of before alters while it still runs beside the new one counts there after five minutes at the latest.
+- When the network was away, the client makes its live line again with the first ordinary answer, or when the browser says that it is online, and no longer after its growing wait.
+- `form.not_now(field, one, why)`: one of those there are to choose from that cannot be chosen now is told with its reason, `code` and `values` of the option ([guide](guide/requests.md#what-has-to-be-filled-in)).
+- `#[form(answered_for)]`: a field somebody answers for is told as `answered_for` by `/form`, and as `x-answered-for` in the description; a page chooses nothing there beforehand ([guide](guide/requests.md#what-has-to-be-filled-in)).
+- What is open live ends at once, in every instance, where the session it is open in is ended or over, or the account is shut; looking as another begins and ends in it as soon. Until now it was found out with the next answer, after five minutes at the latest.
+- `App::simulates`, `App::outside`, `Partner::before_sign_in`, `roka::outside`
+- `APP_SIMULATED`, `APP_TEST_ACCOUNTS`
+- `GET /api/outside`, `PUT /api/outside/{name}`; in a system for trying `GET /api/outside/{name}/sent`, `PUT /api/outside/{name}/answers`; `simulated` of `GET /api/system`
+- `Channel::service`: by which service outside a way to tell somebody goes; `Trouble::simulated`; `simulated` of the ways and of the sign of life in `GET /api/watch`. In a system for trying the sign of life is never the real one.
+- The system watches itself and tells whoever runs it: `watch.look_after`, `GET /api/watch`, the command `watch`, `Module::looks_out`, `App::troubles_at`, `Round::never_waits`
+  ([guide](guide/watch.md)). Migrate first: it has tables of its own.
+- A page holds one connection for all it hears live, a WebSocket at `/api/live` that is not one of the six a browser opens to an address ([guide](guide/calling.md#many-live-answers-over-one-line)): generate the client anew and
+  `api.follow` uses it, called as before. The first answer is asked for in the usual way, so what is prepared early is a plain `GET`. A proxy in front has to let WebSockets through. `Accept: text/event-stream` for one answer
+  stays, and says `Connection: close` no more. Each `get` that is `.live()` has an `ETag`. `around.brings` says what goes along with each that is heard, where `around.send` adds a language or a token.
+- A system that as a whole may only be looked at for a time, or has modules that are closed ([guide](guide/settings.md#while-it-may-only-be-looked-at)): `BoundedBy` with `Bounds`, `Within`; `Route::always`, `Module::axum_always`, `Round::always`; `only_looked_at` and `closed` of `GET /api/me/permissions`. Where nothing is shared nothing is another.
+- Who asks for a record that is there and that he does not see is in the audit, as refused with `not_found`; he is told what he was told before. `Refusal::unseen(kind, ids)` for who looks by a query of his own ([guide](guide/traces.md)).
+- Who else has the same record open, and at which field he is: `PUT /api/present`, `GET /api/present`, for every kind that is registered ([guide](guide/calling.md#who-else-has-it-open)).
+- `Reader::holds_until(at)`: a live answer that is another by the clock is asked again at that moment.
+- `Text::called` in what a reminder is said with: it was “somebody” in the list, and outside where the record had come to name another one meanwhile.
+- When a round is done is a usual value: whoever holds `tasks.manage` has it done at other times (`POST /api/rounds/{name}/set-when`), and at those of the program again (`…/usual-when`). `GET /api/rounds` tells the `usual`
+  ones where they are not in use, what can be chosen, and the `zone`. `Round::at_least_every` is the longest that one done every so long may be apart: a day without it ([guide](guide/tasks.md#by-the-clock)).
+- `GET /api/stand-ins/roles`: in which roles somebody may be stood in for. The list of stand-ins says what the roles are `called`, and what `POST /api/stand-ins` refuses is said at its field.
+- `Store::named` of a place: the bucket and the host.
+
 ## 2026-12-27
 
 ### To change
@@ -29,13 +114,13 @@ date and no version.
 | `PUT` and `DELETE /api/settings/{name}` needed `settings.manage` at the door | they need what the module of the setting says; `settings.manage` where it says nothing |
 | `setting.value: [before, after]` in the audit of a changed setting | `setting.was` and `setting.became`, each a list of one, empty where nothing was set |
 | `Place::verify` | `Place::prove`, which says each step |
-| `POST /api/files/direct` and one address for a whole file | [in parts](guide/files.md#large-ones), through the program or, with `APP_FILES_BROWSER`, straight into the bucket |
+| `POST /api/files/direct` and one address for a whole file | [in parts](guide/uploads.md#large-ones), through the program or, with `APP_FILES_BROWSER`, straight into the bucket |
 | `files.largest` for what goes through the program, `files.largest_direct`, `files.loose_direct` | `files.largest` for any file, `files.largest_in_one` for one sent in one go and for pictures; `files.loose` for all that no record has, `files.loose_of_guests` |
 | the address of a bucket with something behind the `?` that is not `region=` or `bucket=`, or in the path of a store that takes it only in the host | the program does not start, and says what to write |
 | `roka::files::module()` | `roka::files::module(files.scans())`, for who puts the modules together himself |
 | `roka::files::File { … }` written out | `held: None` with it. What a task fetched from outside goes by `fetched`, not by `keep` |
 | an operation in `Resource::operations` that no route does: a page showed it, and nothing answered | said in the log in development; `check` refuses it, and in production the program does not start: a route does it (`operation(…)`, or `.does(…)`), or the operation says `.unaddressed()` |
-| `INSERT INTO roka.step …`, `UPDATE roka_tasks.task …`, `UPDATE roka_tasks.deadline …` in a migration of a system | the functions Roka gives for it ([guide](guide/data.md#migrations)) |
+| `INSERT INTO roka.step …`, `UPDATE roka_tasks.task …`, `UPDATE roka_tasks.deadline …` in a migration of a system | the functions Roka gives for it ([guide](guide/database.md#migrations)) |
 | `seed` fills any database outside of production, and everybody in it has a password | only one of [a system for trying](guide/develop.md) (`APP_SYSTEM=develop`), where there are no records; nobody signs in as those it made, who may sits in their seats. `Program::seed` gives `Filled`, with the password of the administrator it made |
 | `/api/me/pair` and all of it, `db.caller().switched`, `switched`: a person goes on as the guest he is tied to | gone. In a system for trying one person sits in the seats of many |
 | `Tables::migrate(owner, runs)` | `migrate(owner, runs, system)` |
@@ -49,7 +134,7 @@ date and no version.
 - `GET` and `PUT /api/me/kept`: what the pages remember for somebody wherever he sits ([guide](guide/accounts.md#what-pages-remember-for-him)); it goes with the account that is closed, and is in what he takes with him.
 - `tx.note_one_of(name, value)`: of what one does several times at once, a list in the audit.
 - [A system for trying](guide/develop.md) beside the real one: `APP_SYSTEM`, which the database remembers; `/api/system`, `/api/seats`, `/api/system/reset`, the command `reset`; `App::prepared` with `Putting`, `Module::keeps`, `Module::seats_by`, `Route::as_himself`, `Module::axum_as_himself`, `roka::{TRY_OUT, RESET}`.
-- Functions for the migrations of a system: `roka_tasks.alter_input`, `rename_task`, `rename_deadline`, `drop_deadline`; `roka.step_was_done`, `steps_from_audit`, `rename_step`; `roka_permissions.also` ([guide](guide/data.md#migrations)).
+- Functions for the migrations of a system: `roka_tasks.alter_input`, `rename_task`, `rename_deadline`, `drop_deadline`; `roka.step_was_done`, `steps_from_audit`, `rename_step`; `roka_permissions.also` ([guide](guide/database.md#migrations)).
 - In production too it is written down as an error, and counted by `app.records.mistakes`, where a record was locked, changed and not saved, and where one was made in a place nobody was asked about. Nobody is stopped by it.
 - Outside of production a warning is logged where records of two kinds are locked in one order here and in the other there.
 - What waits for somebody (`GET /api/me/reminders`, live) asks only for the kinds of reminder that changed.
@@ -59,7 +144,7 @@ date and no version.
 - A bucket is written by the address its store gives it, in the host too (`https://KEY:SECRET@files.s3.oss-cn-hangzhou.aliyuncs.com`), which some stores ask for; what a store does not take is told at the start, with what to write ([guide](guide/files.md)).
 - `files try [<setting>]` does once all that is asked of a place files are kept in; `check` looks whether the places answer. What a store refuses is told with what to change. In code `Place::prove` and `Place::look`.
 - With `APP_FILES_CLAMAV` what people send is looked at for viruses, and nobody has it before ([guide](guide/virus.md)): `held` of a file, `files.look_after`, `/api/files/held`, `files try APP_FILES_CLAMAV`. Where it is not set nothing is another.
-- Large files are sent in parts and go on where they broke off ([guide](guide/files.md#large-ones)): `/api/files/unfinished`; `APP_FILES_LARGEST`, `APP_FILES_LOOSE`, `APP_FILES_BROWSER`. In code `roka::web::Streamed`, a body as it comes.
+- Large files are sent in parts and go on where they broke off ([guide](guide/uploads.md#large-ones)): `/api/files/unfinished`; `APP_FILES_LARGEST`, `APP_FILES_LOOSE`, `APP_FILES_BROWSER`. In code `roka::web::Streamed`, a body as it comes.
 - A file that its place did not take is a 503 `file_not_kept` with `Retry-After`, no 500. One that cannot be read is a 503 `file_away` with `Retry-After` while its place does not answer, and a 500 only where it is lost.
 - `files copy <setting>` brings what a place keeps to another, a folder or a bucket, while the system goes on; `APP_FILES_WAS` and `APP_FILES_COLD_WAS` name the place before until `files clear` ([guide](guide/files.md)). In code `roka::files::moving`.
 - What is old is put aside into a table beside its own, looked at as ever, and brought back ([guide](guide/warm.md)): `Module::goes_warm`, `/api/old`, `old` of an opened record, `APP_DATABASE_DISK`, and `APP_FILES_COLD` for its files.
@@ -88,7 +173,6 @@ date and no version.
 - Two programs that migrate at once take turns where an index is made `CONCURRENTLY` too: one of them was ended as a deadlock. An index of which the making broke off is taken away and made anew; it stayed there, invalid, and was noted as made.
 - `GET /api/audit` finds what was done rarely, and what one account did, by an index: two more on `roka.audit`, built while the system goes on.
 - What waits for somebody is found by his own steps (`step_by_whom` on `roka.step`), however many others did.
-- The client that is written lets go of what it follows as soon as the page is out of sight, where it came over http: a browser has six connections there for all its pages together.
 - `Calendar::days(first, last)`: how many days are worked, both counted.
 - `IsAccount` for a kind of person whose id is that of his account: `Id<Person>` is then good for `owner()`, `is_caller()` and `nobody_holds`; `Id::of(account)`.
 - A third kind of account, `guest`: he reaches only what says `.for_guests()`, holds nothing and is given nothing ([accounts](guide/accounts.md)). `NewAccount` has a `password`, `None` for anybody else.

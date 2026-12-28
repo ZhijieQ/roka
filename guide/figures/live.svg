@@ -13,6 +13,13 @@
 <rect x="372" y="330" width="250" height="92" rx="14" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/>
 <text x="497" y="369" font-size="19" font-weight="700" fill="var(--ink)" text-anchor="middle" xml:space="preserve">Instance 2</text>
 <text x="497" y="396" font-size="16.5" font-weight="500" fill="var(--soft)" text-anchor="middle" xml:space="preserve">asks who may see it</text>
+<rect x="48" y="330" width="260" height="92" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="354" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(73.68 363.68) scale(1.0266666666666666)" d="M2 12c3-5 6.5-7 10-7s7 2 10 7c-3 5-6.5 7-10 7s-7-2-10-7zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="371.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">Mia opens #17</text>
+<text x="122" y="394.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">the others see it</text>
+<polyline points="310,376 362,376" fill="none" stroke="var(--sky)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M370.0 376.0L358.0 382.0L358.0 370.0z" fill="var(--sky)"/>
 <polyline points="497,236 497,320" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
 <path d="M497.0 328.0L491.0 316.0L503.0 316.0z" fill="var(--ok)"/>
 <rect x="276" y="266" width="204" height="32" rx="16" fill="var(--ok-bg)"/>

@@ -13,7 +13,7 @@ use futures_util::future::BoxFuture;
 use roka::{notices::Channel, prelude::*};
 use roka_testing::{Receiver, TestApp, Value, json};
 
-use crate::none_begins;
+use crate::{none_begins, until};
 
 async fn tell(tx: Tx, Json(whom): Json<Vec<Id<Account>>>) -> Result<()> {
     tx.notify_all(&whom, Notice::new("fair.opens", "The fair opens"))
@@ -162,7 +162,7 @@ async fn two_at_once_tell_him_once() {
             .ok();
     }
     let let_go = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        until::stand_waiting(&app, 2).await;
         db.batch_execute("COMMIT").await.unwrap();
     };
     tokio::join!(app.work(), app.work(), let_go);
@@ -179,7 +179,7 @@ async fn what_is_no_kind_of_the_system_is_said_at_once() {
     let chosen = json!({"chosen": [{"kind": "crate.cane", "channel": "paper"}]});
     ann.put("/api/me/notices/choices", chosen)
         .await
-        .refused(422, "kind_unknown");
+        .refused(422, "notice_unknown");
 }
 
 #[tokio::test]

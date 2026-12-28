@@ -48,6 +48,30 @@ pub(crate) async fn keys(db: Reader, Path(account): Path<Id<Account>>) -> Result
     db.all(&sql, &[&account]).await.map(Json)
 }
 
+/// A key of a program that ends soon.
+#[derive(Clone, Debug, Record)]
+pub struct Ending {
+    pub id: Uuid,
+    /// What it was called, and as whom the program comes.
+    pub name: String,
+    pub login: String,
+    pub begun_at: Timestamp,
+    pub until: Timestamp,
+}
+
+/// So long ago last used, a key is not missed.
+const UNUSED: SignedDuration = SignedDuration::from_hours(30 * 24);
+
+/// The keys of programs that end by then and are used, but for those whose program goes by a later one already.
+#[doc(hidden)]
+pub async fn credentials_that_end(db: &Reader, by: Timestamp) -> Result<Vec<Ending>> {
+    let sql = "SELECT s.id, coalesce(s.name, '') AS name, coalesce((SELECT l.value FROM roka_accounts.login l WHERE l.account_id = s.account_id ORDER BY l.kind LIMIT 1), '') AS login, s.begun_at, s.until FROM roka_accounts.session s
+      WHERE s.kind = 'program' AND s.until > $1 AND s.until <= $2 AND s.seen_at > $3
+        AND NOT EXISTS (SELECT FROM roka_accounts.session n WHERE n.account_id = s.account_id AND n.kind = 'program' AND n.until > s.until AND n.seen_at > greatest(s.seen_at, n.begun_at))
+      ORDER BY s.until, s.id";
+    db.all(sql, &[&db.now(), &by, &(db.now() - UNUSED)]).await
+}
+
 #[derive(Deserialize, Schema)]
 #[schema(name = "NewAccessKey")]
 pub(crate) struct NewKey {
@@ -213,6 +237,7 @@ pub(crate) async fn revoke_mine(tx: Tx, Path(id): Path<Id<Key>>) -> Result<()> {
         "DELETE FROM roka_accounts.session WHERE id = $1 AND account_id = $2 AND kind = 'own' RETURNING {COLUMNS}"
     );
     let key: Key = tx.one(&sql, &[&id, &me]).await?;
+    sessions::judged_anew(&tx, me);
     tx.about("account", me);
     tx.note("key", serde_json::to_value(&key)?);
     Ok(())
@@ -239,6 +264,7 @@ pub(crate) async fn revoke_key(tx: Tx, Path(id): Path<Id<Key>>) -> Result<()> {
         "DELETE FROM roka_accounts.session WHERE id = $1 AND kind IN ('program', 'own') RETURNING {COLUMNS}"
     );
     let key: Key = tx.one(&sql, &[&id]).await?;
+    sessions::judged_anew(&tx, key.account_id);
     tx.about("account", key.account_id);
     tx.note("key", serde_json::to_value(&key)?);
     Ok(())
@@ -263,7 +289,7 @@ pub(crate) struct Signed {
 pub(crate) async fn sessions_of_mine(db: Reader) -> Result<Json<Vec<Signed>>> {
     let this = db.caller().session.clone();
     db.all(
-        "SELECT id, kind, name, agent, begun_at, seen_at, digest IS NOT DISTINCT FROM $2 AS this FROM roka_accounts.session WHERE account_id = $1 AND kind NOT IN ('program', 'own') ORDER BY seen_at DESC",
+        "SELECT id, kind, name, agent, begun_at, seen_at, digest IS NOT DISTINCT FROM $2 AS this FROM roka_accounts.session WHERE account_id = $1 AND kind NOT IN ('program', 'own', 'system') ORDER BY seen_at DESC",
         &[&db.account()?, &this],
     )
     .await
@@ -279,11 +305,9 @@ pub(crate) async fn end_others(tx: Tx) -> Result<()> {
 
 /// Signs him out of one of them: a device that was lost, a browser left open somewhere.
 pub(crate) async fn end_mine(tx: Tx, Path(id): Path<Id<Signed>>) -> Result<()> {
-    let n = tx
-        .execute(
-            "DELETE FROM roka_accounts.session WHERE id = $1 AND account_id = $2 AND kind NOT IN ('program', 'own')",
-            &[&id, &tx.account()?],
-        )
-        .await?;
-    check(n == 1, "not_found").map_err(|_| Refusal::not_found().into())
+    let me = tx.account()?;
+    if sessions::end_his(&tx, id.uuid(), me).await? {
+        return Ok(());
+    }
+    Err(Refusal::not_found().into())
 }

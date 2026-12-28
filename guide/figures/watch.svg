@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 470" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="468.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">When something is wrong, somebody is told</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">Once a minute the system looks at itself. The limits are settings, changed while it runs.</text>
+<rect x="48" y="134" width="420" height="292" rx="18" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="62" y="148" width="392" height="38" rx="9" fill="var(--accent-bg)"/>
+<path transform="translate(74 156) scale(0.9166666666666666)" d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="108" y="173" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">Disks and database</text>
+<rect x="62" y="193" width="392" height="38" rx="9" fill="var(--accent-bg)"/>
+<path transform="translate(74 201) scale(0.9166666666666666)" d="M13 2L5 14h6l-1 8 8-12h-6z" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="108" y="218" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">Background work</text>
+<rect x="62" y="238" width="392" height="38" rx="9" fill="var(--accent-bg)"/>
+<path transform="translate(74 246) scale(0.9166666666666666)" d="M3 6h18v13H3zM3 7l9 7 9-7" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="108" y="263" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">Mail, webhooks, Kafka</text>
+<rect x="62" y="283" width="392" height="38" rx="9" fill="var(--accent-bg)"/>
+<path transform="translate(74 291) scale(0.9166666666666666)" d="M8 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h10M18 12v4M22 12v3" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="108" y="308" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">Certificate and keys that end</text>
+<rect x="62" y="328" width="392" height="38" rx="9" fill="var(--accent-bg)"/>
+<path transform="translate(74 336) scale(0.9166666666666666)" d="M6 6l12 12M18 6L6 18" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="108" y="353" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">Requests that go wrong</text>
+<rect x="62" y="373" width="392" height="38" rx="9" fill="var(--warm-bg)"/>
+<path transform="translate(74 381) scale(0.9166666666666666)" d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" fill="none" stroke="var(--warm)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="108" y="398" font-size="17" font-weight="620" fill="var(--ink)" xml:space="preserve">What you add yourself</text>
+<polyline points="470,212 524,212" fill="none" stroke="var(--bad)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M532.0 212.0L520.0 218.0L520.0 206.0z" fill="var(--bad)"/>
+<rect x="534" y="146" width="270" height="132" rx="14" fill="var(--card)" stroke="var(--bad)" stroke-width="1.5"/>
+<rect x="550" y="190" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(559.68 199.68) scale(1.0266666666666666)" d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="608" y="184.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">A notice, a letter</text>
+<text x="608" y="207.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">what is wrong,</text>
+<text x="608" y="230.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">what it means,</text>
+<text x="608" y="253.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">what to do first</text>
+<polyline points="806,212 858,212" fill="none" stroke="var(--soft)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M866.0 212.0L854.0 218.0L854.0 206.0z" fill="var(--soft)"/>
+<rect x="868" y="146" width="284" height="132" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(884 162) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="914" y="179" font-size="17" font-weight="600" fill="var(--ink)" xml:space="preserve">at once</text>
+<path transform="translate(884 198) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="914" y="215" font-size="17" font-weight="600" fill="var(--ink)" xml:space="preserve">each day while it lasts</text>
+<path transform="translate(884 234) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="914" y="251" font-size="17" font-weight="600" fill="var(--ink)" xml:space="preserve">when it is well again</text>
+<polyline points="470,368 524,368" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M532.0 368.0L520.0 374.0L520.0 362.0z" fill="var(--ok)"/>
+<rect x="534" y="316" width="270" height="104" rx="14" fill="var(--card)" stroke="var(--ok)" stroke-width="1.5"/>
+<rect x="550" y="346" width="44" height="44" rx="12.32" fill="var(--ok-bg)"/>
+<path transform="translate(559.68 355.68) scale(1.0266666666666666)" d="M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM8 16a5.6 5.6 0 0 1 0-8M16 8a5.6 5.6 0 0 1 0 8M5 19a10 10 0 0 1 0-14M19 5a10 10 0 0 1 0 14" fill="none" stroke="var(--ok)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="608" y="351.84" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">A sign of life</text>
+<text x="608" y="374.84" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">to a place outside,</text>
+<text x="608" y="397.84" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">once a minute</text>
+<polyline points="806,368 858,368" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M866.0 368.0L854.0 374.0L854.0 362.0z" fill="var(--ok)"/>
+<rect x="868" y="316" width="284" height="104" rx="14" fill="var(--card)" stroke="var(--sky)" stroke-width="1.5"/>
+<rect x="884" y="346" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(893.68 355.68) scale(1.0266666666666666)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="942" y="351.84" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">Nothing comes?</text>
+<text x="942" y="374.84" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">That service tells you:</text>
+<text x="942" y="397.84" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">the program is gone</text></svg>

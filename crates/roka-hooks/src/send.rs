@@ -1,16 +1,23 @@
 //! What a hook is to be told goes out by one task of the hook, some at once and written down together: a hook that is slow or down
 //! takes one place of all there are, and one that is told much does not hold up the others. Each change is tried again for about a
 //! day. While nothing goes through to a hook only one is tried now and then, and what waits behind it uses up no try; three days on
-//! end, and it is stopped and whoever made it is told.
+//! end, and it is stopped, and whoever made it is told, or whoever looks after the system where that is the same.
 
 use std::{sync::Arc, time::Duration};
 
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::future::try_join_all;
 use jiff::{SignedDuration, Timestamp};
+use roka_calls::Answer;
 use roka_calls::{Outgoing, Refused, Request};
-use roka_core::{Account, Action, Caller, CallersOf, Context, Id, Reader, Record, Result, Tx};
+use roka_core::{
+    Account, Action, Caller, CallersOf, Context, Id, Reader, Record, Result, Scope, Tx,
+    outside::{self, Answers, Outside, Stands, Way},
+};
 use roka_notices::{Notice, Notify as _};
+use roka_permissions::who_holds;
 use roka_tasks::{Enqueue as _, Job, Task};
+use roka_web::LOOK_AFTER_SYSTEM;
+use roka_words::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -18,7 +25,10 @@ use uuid::Uuid;
 use crate::{
     out::{Delivery, Hook, OLDER, SECRET},
     sign,
+    troubled::side_of,
 };
+
+pub const SERVICE: &str = "hooks";
 
 /// A hook that has failed this long on end, and in at least so many turns, is stopped.
 const GIVE_UP: SignedDuration = SignedDuration::from_hours(72);
@@ -74,6 +84,7 @@ struct Due {
     version: Option<i64>,
     at: Timestamp,
     tries: i32,
+    turn: i64,
     /// What it was, of what is gone.
     was: Option<Value>,
 }
@@ -86,6 +97,7 @@ struct Went {
     status: Option<i32>,
     error: Option<String>,
     next_at: Timestamp,
+    simulated: bool,
 }
 
 impl Task for Send {
@@ -130,7 +142,7 @@ async fn some(job: &Job, hook: Id<Hook>) -> Result<bool> {
             Some(_) => 1,
             None => TOGETHER,
         };
-        let sql = "SELECT d.id, d.change_id, d.kind, d.record_id, d.op, d.version, d.at, d.tries, CASE WHEN d.op = 'delete' THEN a.changes END AS was
+        let sql = "SELECT d.id, d.change_id, d.kind, d.record_id, d.op, d.version, d.at, d.tries, d.turn, CASE WHEN d.op = 'delete' THEN a.changes END AS was
                  FROM roka_hooks.delivery d LEFT JOIN roka.audit a ON d.op = 'delete' AND a.id = d.change_id
                  WHERE d.hook_id = $1 AND d.state = 'waiting' AND d.next_at <= $2 ORDER BY d.next_at, d.id LIMIT $3";
         let mut due: Vec<Due> = db.all(sql, &[&hook.id, &now, &most]).await?;
@@ -159,16 +171,24 @@ async fn some(job: &Job, hook: Id<Hook>) -> Result<bool> {
     let (seen, mut went) = seen(cx, &hook, due).await?;
     let secrets = secrets(cx, &hook)?;
     let out: Arc<Outgoing> = job.shared()?;
-    let sent: Vec<Went> = stream::iter(seen)
-        .map(|one| send(cx, &out, &hook.url, &secrets, one))
-        .buffer_unordered(AT_ONCE)
-        .try_collect()
-        .await?;
-    went.extend(sent);
+    let outside = cx.shared::<Outside>()?;
+    let mut seen = seen.into_iter();
+    loop {
+        let some: Vec<_> = seen.by_ref().take(AT_ONCE).collect();
+        if some.is_empty() {
+            break;
+        }
+        let stands = outside.stands(cx, SERVICE).await?;
+        let sent = some
+            .into_iter()
+            .map(|one| send(cx, &out, &stands, &hook.url, &secrets, one));
+        went.extend(try_join_all(sent).await?);
+    }
+    let now = side_of(&outside.stands(cx, SERVICE).await?, &hook.url, i64::MAX) != Way::Real;
     let went = &went;
     job.transaction(|tx| {
         let hook = hook.clone();
-        async move { outcome(&tx, hook, went).await }
+        async move { outcome(&tx, hook, went, now).await }
     })
     .await
 }
@@ -217,6 +237,7 @@ async fn seen(cx: &Context, hook: &On, due: Vec<Due>) -> Result<(Vec<Due>, Vec<W
         status: None,
         error: shut.then(|| "account_shut".to_owned()),
         next_at: cx.now(),
+        simulated: false,
     });
     Ok((seen, not.collect()))
 }
@@ -237,9 +258,43 @@ fn secrets(cx: &Context, hook: &On) -> Result<Vec<String>> {
     Ok(all)
 }
 
+async fn goes(
+    cx: &Context,
+    out: &Outgoing,
+    request: Request,
+    way: Way,
+) -> Result<std::result::Result<Answer, Refused>> {
+    let to = match out.check(&request.url) {
+        Ok(to) => to,
+        Err(why) => return Ok(Err(why)),
+    };
+    match way {
+        Way::Real => Ok(out.send(request).await),
+        Way::Simulated { answers, .. } => {
+            let headers = request.headers.iter().cloned();
+            let said = json!({
+                "headers": headers.collect::<std::collections::BTreeMap<_, _>>(),
+                "body": outside::in_words(&request.body),
+            });
+            outside::sent(cx, SERVICE, to.as_str(), &said, answers).await?;
+            let answered = tokio::time::timeout(WITHIN, answers.delays(WITHIN)).await;
+            Ok(answered.map_err(|_| Refused::TooLong).map(|()| Answer {
+                status: if answers == Answers::Refuses {
+                    422
+                } else {
+                    204
+                },
+                headers: Vec::new(),
+                body: bytes::Bytes::new(),
+            }))
+        }
+    }
+}
+
 async fn send(
     cx: &Context,
     out: &Outgoing,
+    stands: &Stands,
     url: &str,
     secrets: &[String],
     one: Due,
@@ -253,17 +308,15 @@ async fn send(
     let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
     let message = one.id.to_string();
     let signature = sign::signature(&secrets, &message, at.as_second(), &body);
-    let sent = out
-        .send(
-            Request::post(url, body)
-                .header("content-type", "application/json")
-                .header("webhook-id", message)
-                .header("webhook-timestamp", at.as_second().to_string())
-                .header("webhook-signature", signature)
-                .within(WITHIN)
-                .most(64 << 10),
-        )
-        .await;
+    let request = Request::post(url, body)
+        .header("content-type", "application/json")
+        .header("webhook-id", message)
+        .header("webhook-timestamp", at.as_second().to_string())
+        .header("webhook-signature", signature)
+        .within(WITHIN)
+        .most(64 << 10);
+    let way = side_of(stands, url, one.turn);
+    let sent = goes(cx, out, request, way).await?;
     let (status, error) = match &sent {
         Ok(answer) if (200..300).contains(&answer.status) => (Some(answer.status), None),
         Ok(answer) => (
@@ -291,12 +344,14 @@ async fn send(
         status: status.map(i32::from),
         error,
         next_at: cx.now() + wait + more,
+        simulated: way != Way::Real,
     })
 }
 
 /// Writes how they went. Where nothing goes through, the hook rests; where nothing has for three days, it is stopped and whoever
-/// made it is told. Says whether to go on.
-async fn outcome(tx: &Tx, hook: On, went: &[Went]) -> Result<bool> {
+/// made it is told. What was put in before a switch goes to the side of then, and says nothing of the one that is `simulated` or not
+/// now. Says whether to go on.
+async fn outcome(tx: &Tx, hook: On, went: &[Went], simulated: bool) -> Result<bool> {
     let ids: Vec<Uuid> = went.iter().map(|w| w.id.uuid()).collect();
     let tried: Vec<bool> = went.iter().map(|w| w.tried).collect();
     let state: Vec<&str> = went.iter().map(|w| w.state).collect();
@@ -311,8 +366,9 @@ async fn outcome(tx: &Tx, hook: On, went: &[Went]) -> Result<bool> {
         &[&ids, &tried, &state, &status, &error, &next, &now],
     )
     .await?;
-    let failed = went.iter().filter(|w| w.tried && w.state != "sent").count();
-    let through = went.iter().any(|w| w.state == "sent");
+    let of_now = || went.iter().filter(|w| w.tried && w.simulated == simulated);
+    let failed = of_now().filter(|w| w.state != "sent").count();
+    let through = of_now().any(|w| w.state == "sent");
     if failed == 0 || through {
         if hook.failing_since.is_some() && through {
             tx.execute(
@@ -347,11 +403,20 @@ async fn outcome(tx: &Tx, hook: On, went: &[Went]) -> Result<bool> {
         &[&hook.id],
     )
     .await?;
-    tx.notify(
-        hook.created_by,
-        Notice::words("roka.hooks.stopped", json!({"hook": hook.id.to_string()}))
-            .link(format!("/api/hooks/{}/deliveries", hook.id)),
-    )?;
+    // Whoever looks after the system is told of it by that.
+    let told = who_holds(tx, LOOK_AFTER_SYSTEM, Scope::Everything).await?;
+    if !told.contains(&hook.created_by) {
+        let says = match simulated {
+            true => "roka.hooks.stopped.simulated",
+            false => "roka.hooks.stopped",
+        };
+        let says = Text::words(says, json!({"hook": hook.id.to_string()}));
+        tx.notify(
+            hook.created_by,
+            Notice::new("roka.hooks.stopped", says)
+                .link(format!("/api/hooks/{}/deliveries", hook.id)),
+        )?;
+    }
     tx.about("hook", hook.id);
     Ok(false)
 }

@@ -13,19 +13,24 @@ use axum::{
     extract::Request,
     response::{IntoResponse, Response},
 };
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, stream};
-use roka_core::Refusal;
+use roka_core::{Refusal, Result};
 use roka_guard::{Gate, Pass, What};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, timeout},
 };
 
-use crate::Problem;
+use crate::{Problem, Server};
 
 /// How long one request is worked on at most; waiting for its sender does not count.
 pub(crate) const LONGEST: Duration = Duration::from_mins(1);
+
+/// How long whoever sent a request waits for the answer, where the way it came by tells so: put beside it (an extension), it is
+/// worked on no longer, and neither is what it asks of the database.
+#[derive(Clone, Copy, Debug)]
+pub struct Waits(pub Duration);
 /// A body is mostly there with its head or right behind it: so long the place is kept.
 const RIGHT_BEHIND: Duration = Duration::from_millis(10);
 /// A sender who stops for so long is not waited for.
@@ -47,6 +52,7 @@ enum Cut {
 /// What a request has of the gate, and what is known of its sender.
 pub(crate) struct Coming {
     begun: Instant,
+    longest: Duration,
     gate: Arc<Gate>,
     what: What,
     kept: Arc<Semaphore>,
@@ -68,13 +74,14 @@ struct State {
 impl Coming {
     /// What the program asks itself, for an answer that is sent live: in a place as any other's. None where too much is worked on.
     pub(crate) async fn within(gate: &Arc<Gate>, kept: &Arc<Semaphore>) -> Option<Arc<Self>> {
-        let coming = Self::new(gate, kept, What::Look);
+        let coming = Self::new(gate, kept, What::Look, None);
         coming.enter().await.ok()?;
         Some(Arc::new(coming))
     }
-    fn new(gate: &Arc<Gate>, kept: &Arc<Semaphore>, what: What) -> Self {
+    fn new(gate: &Arc<Gate>, kept: &Arc<Semaphore>, what: What, waits: Option<&Waits>) -> Self {
         Self {
             begun: Instant::now(),
+            longest: waits.map_or(LONGEST, |waits| waits.0.min(LONGEST)),
             gate: gate.clone(),
             what,
             kept: kept.clone(),
@@ -99,7 +106,8 @@ impl Coming {
 
     /// How much longer it is worked on.
     pub(crate) fn left(&self) -> Duration {
-        LONGEST.saturating_sub(self.begun.elapsed().saturating_sub(self.waited()))
+        self.longest
+            .saturating_sub(self.begun.elapsed().saturating_sub(self.waited()))
     }
 
     /// Its place is another's while something elsewhere is waited for. Afterwards it has one again or, where there is none, goes on
@@ -209,6 +217,36 @@ impl Coming {
     }
 }
 
+impl Server {
+    /// Takes all of a body before it is known what it asks for: at most so many bytes, no slower than any other may come, and no more
+    /// of all of them together than is kept of those.
+    pub async fn whole(&self, body: Body, most: usize) -> Result<Bytes> {
+        let coming = Coming::new(&self.gate, &self.kept, What::Look, None);
+        let mut body = body.into_data_stream();
+        let mut all = BytesMut::new();
+        loop {
+            coming.state().waits_since = Some(Instant::now());
+            let next = timeout(coming.patience(), body.next()).await;
+            let next = next.map_err(|_| refusal(Cut::Slow))?;
+            {
+                let mut s = coming.state();
+                if let Some(at) = s.waits_since.take() {
+                    s.waited += at.elapsed();
+                }
+            }
+            let Some(some) = next.transpose().map_err(anyhow::Error::from)? else {
+                return Ok(all.freeze());
+            };
+            if all.len() + some.len() > most {
+                return Err(Refusal::new(413, "body_too_large").into());
+            }
+            coming.state().came += some.len() as u64;
+            coming.keeps(some.len()).map_err(refusal)?;
+            all.extend_from_slice(&some);
+        }
+    }
+}
+
 /// Works on a request, in a place among those worked on at once.
 pub(crate) async fn worked_on<F: Future<Output = Response>>(
     gate: &Arc<Gate>,
@@ -217,7 +255,7 @@ pub(crate) async fn worked_on<F: Future<Output = Response>>(
     mut request: Request,
     work: impl FnOnce(Request) -> F,
 ) -> Response {
-    let coming = Arc::new(Coming::new(gate, kept, what));
+    let coming = Arc::new(Coming::new(gate, kept, what, request.extensions().get()));
     if let Err(why) = coming.enter().await {
         return refused(why);
     }
@@ -247,14 +285,17 @@ pub(crate) async fn worked_on<F: Future<Output = Response>>(
 }
 
 fn refused(why: Cut) -> Response {
-    let no = match why {
+    Problem::from(refusal(why)).into_response()
+}
+
+fn refusal(why: Cut) -> Refusal {
+    match why {
         Cut::Slow => Refusal::new(408, "body_too_slow").passing(),
         Cut::Busy => {
             crate::around::shed();
             Refusal::new(503, "busy").again_in(Duration::from_secs(1))
         }
-    };
-    Problem::from(no).into_response()
+    }
 }
 
 #[cfg(test)]

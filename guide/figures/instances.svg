@@ -36,4 +36,4 @@
 <text x="956" y="269.2" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">sessions, tasks,</text>
 <text x="956" y="292.7" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">keys, settings</text>
 <text x="48" y="436" font-size="17" font-weight="700" fill="var(--warm)" class="m" xml:space="preserve">APP_DOES</text>
-<text x="140" y="436" font-size="17.5" font-weight="500" fill="var(--soft)" xml:space="preserve">says what an instance does: requests, rounds, or classes of tasks (io, memory, cpu, heavy).</text></svg>
+<text x="140" y="436" font-size="17.5" font-weight="500" fill="var(--soft)" xml:space="preserve">says what an instance begins with: requests, rounds, classes of tasks. Altered while it runs.</text></svg>

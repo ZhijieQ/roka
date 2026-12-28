@@ -23,11 +23,18 @@ pub const RESET: Permission = Permission::new(
 /// Of Roka's own, what goes with the records of the modules.
 const GOES: &[&str] = &[
     "roka.request",
+    "roka.audit_checked",
+    "roka.audit_fault",
+    "roka.audit_section",
+    "roka.audit_waits",
+    "roka.bin",
     "roka.numbering",
+    "roka.outside_sent",
     "roka.step",
     "roka.warm_brought_back",
     "roka_tasks.task",
     "roka_tasks.batch",
+    "roka_tasks.look",
     "roka_notices.notice",
     "roka_notices.sent",
     "roka_notices.standing",
@@ -42,6 +49,7 @@ const GOES_GUARDED: &[&str] = &["roka_permissions.stand_in"];
 /// What stays, and is changed by nobody from the seat of another: who comes in and how, what he may, and how the system is set.
 const STAYS: &[&str] = &[
     "roka.setting",
+    "roka.audit_proved",
     "roka.work_day",
     "roka_accounts.account",
     "roka_accounts.factor",
@@ -52,12 +60,17 @@ const STAYS: &[&str] = &[
     "roka_accounts.number",
     "roka_accounts.passkey",
     "roka_accounts.recovery_code",
+    "roka_directory.member",
+    "roka_directory.person",
+    "roka_directory.team",
     "roka_hooks.hook",
     "roka_hooks.source",
-    "roka_mcp.client",
     "roka_notices.choice",
     "roka_notices.chose",
     "roka_notices.quiet",
+    "roka_oauth.client",
+    "roka_oauth.secret",
+    "roka_oauth.signed_in",
     "roka_permissions.grant",
     "roka_permissions.pause",
     "roka_permissions.role",
@@ -65,14 +78,25 @@ const STAYS: &[&str] = &[
 /// What the system keeps for itself: it stays, or something of it goes by the kind of record it is of.
 #[cfg(test)]
 const ITS_OWN: &[&str] = &[
+    "roka.answered",
     "roka.audit",
+    "roka.audit_key",
+    "roka.beside",
+    "roka.in_memory",
+    "roka.machine",
+    "roka.machine_run",
     "roka.old_state",
+    "roka.outside",
     "roka.removal",
+    "roka.room",
     "roka.round",
     "roka.seed",
     "roka.share",
+    "roka.sign_of_life",
     "roka.token",
+    "roka.trouble",
     "roka.warm_link",
+    "roka.watched",
     "roka_accounts.answered",
     "roka_accounts.attempt",
     "roka_accounts.renewed",
@@ -93,9 +117,11 @@ const ITS_OWN: &[&str] = &[
     "roka_files.moved",
     "roka_files.scanner",
     "roka_hooks.cursor",
-    "roka_mcp.code",
     "roka_mcp.waiting",
     "roka_migrations.ran",
+    "roka_oauth.code",
+    "roka_oauth.ended",
+    "roka_oauth.key",
     "roka_permissions.role_was",
     "roka_permissions.version",
     "roka_streams.heard",
@@ -109,6 +135,7 @@ const ITS_OWN: &[&str] = &[
 /// Of those, what a database that is made anew is given besides [`STAYS`]: what was said of whom, and what each file and session is.
 const BROUGHT: &[&str] = &[
     "roka.audit",
+    "roka.audit_key",
     "roka.seed",
     "roka.share",
     "roka.token",
@@ -573,6 +600,10 @@ mod tests {
             roka_files::MIGRATIONS,
             #[cfg(feature = "hooks")]
             roka_hooks::MIGRATIONS,
+            #[cfg(feature = "directory")]
+            roka_directory::MIGRATIONS,
+            #[cfg(any(feature = "assistants", feature = "provider"))]
+            roka_oauth::MIGRATIONS,
             #[cfg(feature = "assistants")]
             roka_mcp::MIGRATIONS,
         ];
@@ -582,12 +613,13 @@ mod tests {
         assert_eq!(once.len(), known.len(), "one of them is said twice");
         let mut there = BTreeSet::new();
         for set in all {
-            for file in set.set.files {
+            for file in set.files {
                 for line in file.sql.lines() {
                     let name = |said: &str| line.strip_prefix(said)?.split([' ', '(', ';']).next();
                     there.extend(name("CREATE TABLE "));
-                    if let Some(gone) = name("DROP TABLE ") {
-                        there.remove(gone);
+                    let gone = line.strip_prefix("DROP TABLE ").unwrap_or_default();
+                    for one in gone.trim_end_matches(';').split(", ") {
+                        there.remove(one);
                     }
                 }
             }

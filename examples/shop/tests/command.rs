@@ -88,3 +88,23 @@ fn a_place_for_files_is_tried_by_the_command_and_nothing_else_is_needed() {
     let (went, said) = tried("ANOTHER", "/");
     assert!(!went && said.contains("ANOTHER is not set"), "{said}");
 }
+
+#[tokio::test]
+async fn the_settings_are_read_before_anything_is_begun() {
+    let app = TestApp::start(shop::app(), &[]).await;
+    let fine = shop(&app, &["check", "--settings"]);
+    let said = String::from_utf8_lossy(&fine.stdout).into_owned();
+    assert!(fine.status.success(), "{said}");
+    assert_eq!(said.trim(), "ok   the settings can be read");
+    let app = app.settings().iter().cloned();
+    let wrong = Command::new(std::env::var_os("CARGO_BIN_EXE_shop").unwrap())
+        .args(["check", "--settings"])
+        .env_remove("APP_TEST_DATABASE_URL")
+        .envs(app.filter(|(name, _)| !name.starts_with("APP_CLOCK")))
+        .env("APP_DRAIN", "soon")
+        .output()
+        .expect("the shop does not run");
+    assert!(!wrong.status.success());
+    let said = String::from_utf8_lossy(&wrong.stderr).into_owned();
+    assert!(said.contains("APP_DRAIN"), "{said}");
+}

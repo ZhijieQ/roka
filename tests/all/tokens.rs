@@ -20,7 +20,7 @@ use roka::{
 };
 use roka_testing::{TestApp, json};
 
-use crate::none_begins;
+use crate::{none_begins, until};
 
 const DESK_KEY: EnvSetting = EnvSetting::new("APP_TEST_DESK_KEY", "What the desk knows us by")
     .secret()
@@ -29,13 +29,17 @@ const DESK_KEY: EnvSetting = EnvSetting::new("APP_TEST_DESK_KEY", "What the desk
 /// The other system, which gives tokens.
 #[derive(Default)]
 struct Desk {
+    asked: AtomicU32,
     gave: AtomicU32,
+    held: tokio::sync::Mutex<()>,
     takes: std::sync::Mutex<Duration>,
     shut: std::sync::atomic::AtomicBool,
 }
 
 impl Desk {
     async fn token(&self, key: &str) -> Result<Given> {
+        self.asked.fetch_add(1, SeqCst);
+        drop(self.held.lock().await);
         let takes = *self.takes.lock().unwrap();
         tokio::time::sleep(takes).await;
         if self.shut.load(SeqCst) {
@@ -116,12 +120,15 @@ async fn a_token_is_got_by_one_and_used_by_all_until_shortly_before_it_ends() {
     assert!(!kept[0].contains("our-key"), "{}", kept[0]);
     // Shortly before it ends one gets another; who comes meanwhile goes on with the old one, at once.
     later(100);
+    let held = desk.held.lock().await;
     let (one, two) = tokio::join!(token(&ann), async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let begun = std::time::Instant::now();
-        let token = token(&bob).await;
-        assert!(begun.elapsed() < Duration::from_millis(150));
-        token
+        until::holds("one that asks the desk", async || {
+            desk.asked.load(SeqCst) == 2
+        })
+        .await;
+        let old = tokio::time::timeout(Duration::from_secs(20), token(&bob)).await;
+        drop(held);
+        old.expect("he goes on with the old one")
     });
     assert_eq!((&*one, &*two), ("our-key 2", "our-key 1"));
     // The other side does not answer: the old one is good for as long as it holds.

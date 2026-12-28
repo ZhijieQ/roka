@@ -200,6 +200,7 @@ impl Reader {
                 }
             }
         }
+        found.extend(self.his_in_bin(table, account, sql).await?);
         Ok(found)
     }
 }
@@ -221,7 +222,33 @@ impl Tx {
         let gone = self.execute_of(&his.sql(), &[&account]).await?;
         self.rows_of(says, &[&""]).await?;
         self.forgets_in_blocks(his, account).await?;
+        self.forgets_in_bin(his, account).await?;
         Ok(gone)
+    }
+    /// The same of what was deleted, at once. What he is in and nobody knows how to read any more goes whole.
+    async fn forgets_in_bin(&self, his: &His, account: Id<Account>) -> Result<()> {
+        let one = Forget {
+            id: 0,
+            account: account.uuid(),
+            kind: String::new(),
+            table: his.table.clone(),
+            his: his.is.clone(),
+            sets: his.sets.clone(),
+            heads: his.heads.clone(),
+            still: None,
+            names: his.names.clone(),
+            done: 0,
+        };
+        for mut entry in self.deleted_with(&his.table, account.uuid(), true).await? {
+            if entry.lost.is_some() {
+                self.goes_for_good(Some(vec![entry.id])).await?;
+                continue;
+            }
+            self.let_go_of(&one, &entry.block).await?;
+            self.forgotten(&one, &mut entry.block).await?;
+            self.deleted_anew(entry).await?;
+        }
+        Ok(())
     }
     pub(crate) async fn forgets_in_blocks(&self, his: &His, account: Id<Account>) -> Result<()> {
         let what = json!({
@@ -239,12 +266,16 @@ impl Tx {
             let all = all.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned()));
             Some(all.collect())
         };
-        let whence =
-            "account_id = $1 AND (address IS NOT NULL OR agent <> '' OR detail IS NOT NULL)";
+        let whence = "account_id = $1 AND (address IS NOT NULL OR agent <> '' OR detail IS NOT NULL OR salt_whence IS NOT NULL)";
         let his = [
             (
                 whence,
-                sets(&[("address", "NULL"), ("agent", "''"), ("detail", "NULL")]),
+                sets(&[
+                    ("address", "NULL"),
+                    ("agent", "''"),
+                    ("detail", "NULL"),
+                    ("salt_whence", "NULL"),
+                ]),
             ),
             (
                 "personal_of = $1",
@@ -252,6 +283,7 @@ impl Tx {
                     ("changes", "changes - personal"),
                     ("personal", "NULL"),
                     ("personal_of", "NULL"),
+                    ("salt_changes", "NULL"),
                 ]),
             ),
         ];
@@ -491,9 +523,15 @@ impl Behind {
             }
         }
     }
-    /// How many blocks are behind.
+    /// How many blocks are behind, those in the bin among them.
     pub async fn count(self, cx: &Context) -> Result<i64> {
-        let sql = format!("SELECT count(*) {}", self.sql());
+        let deleted = match self {
+            Self::Shape => "0",
+            Self::Keys => {
+                "(SELECT count(*) FROM roka.bin b WHERE b.keys <> '{}' AND NOT b.keys <@ ARRAY[$1::text])"
+            }
+        };
+        let sql = format!("SELECT count(*) + {deleted} {}", self.sql());
         let row = cx
             .write
             .get()
@@ -530,6 +568,18 @@ impl Behind {
             .await?;
         Ok(Some((id, resealed)))
     }
+}
+
+/// Seals anew by the first key what others sealed in the next of those in the bin, but for these; which it was, and what in it no key there
+/// is opens.
+pub async fn seal_deleted(cx: &Context, but: &[Uuid]) -> Result<Option<(Uuid, Resealed)>> {
+    let but = but.to_vec();
+    let work = |tx: Tx| {
+        let but = but.clone();
+        async move { tx.seal_deleted(&but).await }
+    };
+    let action = Action::new("old.write_anew");
+    cx.transaction(&Caller::system(WRITES), &action, work).await
 }
 
 /// How many who left are still to be taken out of blocks, and how many blocks there are of the kinds that may have something of them.

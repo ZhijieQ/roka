@@ -6,12 +6,14 @@ extern crate self as roka;
 mod adjust;
 mod at_work;
 mod audit;
+mod bounds;
 mod by;
 mod caller;
 mod clear;
 mod cold;
 mod context;
 mod day;
+mod due;
 mod error;
 mod events;
 mod export;
@@ -25,15 +27,16 @@ mod listing;
 mod many;
 mod meet;
 mod memory;
-mod migrations;
 mod once;
 mod operation;
+pub mod outside;
 mod owing;
 mod params;
 mod part;
 mod pass;
 mod permission;
 mod places;
+pub mod proof;
 mod record;
 mod round;
 mod rule;
@@ -53,17 +56,20 @@ mod zone;
 pub use adjust::{AnySetting, OLD_DATA, SETTINGS_CHANGED, Setting, SettingGroup, Usual, Values};
 pub use at_work::AtWork;
 pub use audit::{Event, Outcome};
+pub use bounds::{BOUNDS_CHANGED, BoundedBy, Bounds, GoesBy, Within};
 pub use by::{By, ByGrant, ByRight, Over};
 pub use caller::{Caller, Callers, CallersOf, Origin, RIGHTS_CHANGED, Way, rights_of};
 pub use clear::clear_out;
 pub use cold::{
     Anew, Behind, Blocks, GoesCold, MayBePressed, Place as PlaceInOrder, Resealed, Reshapes,
-    Sought, ToPress, Way as InOrder, forget_in_blocks, pack as packs, still_forgetting,
+    Sought, ToPress, Way as InOrder, forget_in_blocks, pack as packs, seal_deleted,
+    still_forgetting,
 };
 pub use context::{
     Along, Belonging, Comes, Context, GoesWith, Kind, Kinds, Moves, PartKind, Parts, Shared, WOKEN,
 };
 pub use day::day_in;
+pub use due::{Dues, Listens, TaskDue};
 pub use error::{Error, Refusal, Result, ResultExt, both, check, refuse};
 pub use events::{CHANNEL, Events, Said, Topic};
 pub use export::Exported;
@@ -73,10 +79,16 @@ pub use history::{Happened, History, changed, said};
 pub use id::{Account, Id, IsAccount};
 pub use label::{Label, Named, Ref, Written};
 pub use language::{asked as asked_languages, is_language};
-pub use listing::{Group, Groups, ListQuery, Listing, Needs, OldInList, Page, SortBy};
-pub use meet::{Departure, Happening, Leaves, Meetings, Meets, Question, Returns, Verified};
-pub use memory::OLDEST;
-pub use migrations::Migrations;
+pub use listing::{
+    CURSOR_LASTS, Group, Groups, LONGEST_SEARCH, Leafing, ListQuery, Listing, MOST_COUNTED, Needs,
+    OldInList, Page, SortBy, filter_parameter, parameter, written, wrong,
+};
+pub use listing::{LARGEST as LIST_LARGEST, USUAL as LIST_USUAL};
+pub use meet::{
+    Departure, Happening, Known, Leaves, Meetings, Meets, OneGroup, Question, Returns, Verified,
+    WhoTheyAre,
+};
+pub use memory::{Marks, Memory, OLDEST, Seen};
 pub use once::Once;
 pub use operation::{ATTACHING, Can, InList, LargestFile, Opened, Operation, Takes};
 pub use owing::{Owed, Owing};
@@ -88,8 +100,9 @@ pub use permission::{
     Access, Grant, Held, HeldIn, PUBLIC, Permission, Place, PlaceAt, Reach, Role, RoleAt, RoleNow,
     SIGNED_IN, Scope, StandsFor,
 };
-pub use places::{PLACES_CHANGED, Places, Tree, places};
+pub use places::{PLACES_CHANGED, Places, Trees, places};
 pub use record::{Column, Field, Kept, NotOneOf, Ordered, Part, Pointer, Record, Single};
+pub use roka_database::Set;
 pub use roka_macros::{Choice, Fields, Record, Schema, Single, migrations};
 pub use round::{Due, Round};
 pub use rule::{
@@ -103,7 +116,10 @@ pub use secret::{HIDDEN, SEALED, secret_of};
 pub use secret::{Secret, hide};
 pub use system::{SEATED, System};
 pub use told::{Code, Tells, Told, WhyNot};
-pub use tx::{Did, Key, MADE, Reader, Ruled, SAME, Together, Topics, Tx, Unchecked};
+pub use tx::{
+    BIN_CHANGED, Deleted, Did, Key, MADE, MANAGE_BIN, Reader, Ruled, SAME, TAKE_BACK, Together,
+    Topics, Tx, Unchecked, copy_is_behind,
+};
 pub use warm::{
     Before, GoesWarm, HasOld, MANAGE_OLD, NOTHING_MOVES, Old, PutAway, TOGETHER, WarmLink,
     hot_side, warm_side,
@@ -124,13 +140,13 @@ pub use roka_values::{Clock, Decimal, Each, Money, Quantity, Rate, Rounding, Sam
 #[doc(hidden)]
 pub mod __private {
     pub use crate::{
-        Column, Field, Kept, Migrations, NotOneOf, Ordered, Pointer, Record, Schema, Single,
+        Column, Field, Kept, NotOneOf, Ordered, Pointer, Record, Schema, Single,
         record::{BytesMut, IsNull, SqlError, Type},
     };
     pub use roka_database::{File, Param, Set};
     pub use roka_schema::{
-        ABOUT, AMOUNT, Entry, Fields, IN, InRange, LABEL_OF, OF, OfItems, OfText, Sent, about,
-        describe, in_place, is_nullable, limit, never_null,
+        ABOUT, AMOUNT, ANSWERED_FOR, EMPTIES, Entry, Fields, IN, InRange, LABEL_OF, OF, OfItems,
+        OfText, Sent, about, answered_for, describe, in_place, is_nullable, limit, never_null,
     };
     pub use serde;
     pub use serde_json::{Error as JsonError, Map, Value as Json, json};
@@ -142,4 +158,4 @@ pub mod __private {
 }
 
 /// The tables of this crate. They come before all others.
-pub const MIGRATIONS: Migrations = roka_macros::migrations!("migrations", "roka");
+pub const MIGRATIONS: Set = roka_macros::migrations!("migrations", "roka");

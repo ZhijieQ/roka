@@ -9,10 +9,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Asks by HTTP/2 too, where a request says so.
+http2 = ["reqwest/http2"]
+
 [dependencies]
 bytes.workspace = true
 futures-util.workspace = true
 http.workspace = true
+http-body-util.workspace = true
+jiff.workspace = true
 roka-guard.workspace = true
 roka-telemetry.workspace = true
 opentelemetry.workspace = true

@@ -7,33 +7,8 @@
 
 use roka_testing::{Client, Device, Method, SignedDuration, TestApp, Value, json};
 
-pub(crate) async fn shop() -> TestApp {
-    TestApp::start(shop::app(), &[("APP_REGISTRATION", "open")]).await
-}
-
-/// Somebody who opens a store, and the store, with a product of `stock` at 12.50 EUR.
-pub(crate) async fn open_store(
-    app: &TestApp,
-    manager: &str,
-    stock: i32,
-) -> (Client, String, String) {
-    let manager = app.sign_up(manager).await;
-    let store = manager
-        .post("/api/stores", json!({"name": "Corner"}))
-        .await
-        .ok();
-    let store = store["id"].as_str().unwrap().to_owned();
-    let product = json!({"name": "Green tea", "price": {"amount": 1250, "currency": "EUR"}, "stock": stock, "published": true});
-    let product = manager
-        .post(&format!("/api/stores/{store}/products"), product)
-        .await
-        .ok();
-    (manager, store, product["id"].as_str().unwrap().to_owned())
-}
-
-pub(crate) fn order(store: &str, product: &str, quantity: i32) -> Value {
-    json!({"store_id": store, "lines": [{"product_id": product, "quantity": quantity}], "address": "1 High Street", "phone": "+44 20 7946 0000"})
-}
+pub(crate) use crate::open_shop::{open_store, order, shop};
+use crate::picture::PIXEL;
 
 #[tokio::test]
 async fn somebody_signs_up_by_the_link_in_his_mail_and_nobody_learns_who_has_an_account() {
@@ -865,9 +840,6 @@ async fn what_is_opened_one_by_one_and_what_is_listed_is_the_same_for_anybody() 
         assert_eq!(listed, expected, "person {p}: listed");
     }
 }
-
-/// A picture one pixel large.
-pub(crate) const PIXEL: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82";
 
 #[tokio::test]
 async fn a_picture_of_a_product_is_seen_by_whoever_sees_the_product() {
@@ -2182,6 +2154,33 @@ async fn another_system_is_told_what_became_of_orders_it_sees_signed_and_nothing
 }
 
 #[tokio::test]
+async fn whoever_made_a_hook_and_does_not_look_after_the_system_is_told_that_it_stopped() {
+    let other = roka_testing::Receiver::start().await;
+    let settings = [
+        ("APP_REGISTRATION", "open"),
+        ("APP_OUTGOING_ALLOW", &*other.allow()),
+    ];
+    let app = TestApp::start(shop::app(), &settings).await;
+    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let eyes = payer(&app, &store).await;
+    let new = json!({"url": other.url, "kinds": ["order"], "account_id": eyes});
+    app.admin().await.post("/api/hooks", new).await.ok();
+    let bob = app.sign_up("bob@example.com").await;
+    let sql = "UPDATE roka_hooks.hook SET created_by = $1::text::uuid, failing_since = $2, failures = 9 RETURNING failures";
+    let since = app.now() - SignedDuration::from_hours(96);
+    let _: Vec<i32> = app.sql(sql, &[&bob.account().await, &since]).await;
+    other.answers(500);
+    let new = order(&store, &product, 1);
+    bob.post("/api/orders", new).await.ok();
+    app.round_until("hooks.tail", || other.waiting() >= 1).await;
+    app.work().await;
+    let mine = bob.get("/api/me/notices").await.ok();
+    let all = mine["data"].as_array().unwrap().iter();
+    let stopped = all.filter(|n| n["kind"] == "roka.hooks.stopped");
+    assert_eq!(stopped.count(), 1, "{mine}");
+}
+
+#[tokio::test]
 async fn a_hook_that_fails_is_tried_again_stopped_after_three_days_and_given_what_waited() {
     let other = roka_testing::Receiver::start().await;
     let app = TestApp::start(
@@ -2241,7 +2240,11 @@ async fn a_hook_that_fails_is_tried_again_stopped_after_three_days_and_given_wha
             .all(|n| n["kind"] != "roka.hooks.stopped")
     );
     let mine = admin.get("/api/me/notices").await.ok();
-    assert_eq!(mine["data"][0]["kind"], "roka.hooks.stopped");
+    // He made it and looks after the system too: he is told as that, and not twice.
+    let all = mine["data"].as_array().unwrap().iter();
+    let of_it = all.filter(|n| n["text"].as_str().unwrap().contains("stopped"));
+    let kinds: Vec<&Value> = of_it.map(|n| &n["kind"]).collect();
+    assert_eq!(kinds, ["roka.watch"], "{mine}");
     // While it is off what changes waits; on again, it goes.
     bob.post("/api/orders", order(&store, &product, 1))
         .await
@@ -3095,7 +3098,10 @@ async fn who_is_about_to_go_is_shown_what_goes_and_may_take_all_that_is_known_of
             .map(|p| p["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    assert_eq!(names("goes"), ["account", "notices", "customer"]);
+    assert_eq!(
+        names("goes"),
+        ["account", "notices", "customer", "provider.signed_in"]
+    );
     assert_eq!(names("stays"), ["audit"]);
     assert!(preview["stays"][0]["why"].is_string());
     assert_eq!(
@@ -4048,7 +4054,7 @@ async fn if_match_is_compared_once_a_record_never_on_a_read_and_refused_where_no
         roka::web::post("/api/products/{id}/twice", EDIT, twice),
         roka::web::post("/api/products/{id}/blind", EDIT, blind),
     ]);
-    let app = TestApp::start(shop::app().module(more), &[("APP_REGISTRATION", "open")]).await;
+    let app = TestApp::start(shop::system().module(more), &[("APP_REGISTRATION", "open")]).await;
     let (manager, _, product) = open_store(&app, "manager@example.com", 10).await;
     let path = format!("/api/products/{product}");
     let saved = manager

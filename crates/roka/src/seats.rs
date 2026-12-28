@@ -21,12 +21,14 @@ pub(crate) fn module() -> Module {
     Module::new("seats").permissions(&[TRY_OUT]).routes([
         get("/api/seats", TRY_OUT, seats).as_himself(),
         post("/api/seats/{id}", TRY_OUT, sit)
+            .always("where he sits alters nothing")
             .as_himself()
             .named("sit")
             .refuses(&["account_shut", "not_a_seat", "not_a_session"])
             .repeatable("whoever sits there already goes on sitting there"),
         get("/api/seats/now", SIGNED_IN, now).as_himself().live(),
         post("/api/seats/leave", SIGNED_IN, leave)
+            .always("where he sits alters nothing")
             .as_himself()
             .named("leave_seat")
             .repeatable("whoever is himself already stays it"),

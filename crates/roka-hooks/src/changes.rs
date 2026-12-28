@@ -69,6 +69,7 @@ pub(crate) struct Line {
     pub op: String,
     pub at: Timestamp,
     pub changes: Option<Value>,
+    pub turn: Option<i64>,
 }
 
 impl Line {
@@ -100,7 +101,7 @@ pub(crate) async fn since(
         until: Some((number(up_to), Uuid::nil())),
         ..Sought::newest("audit", usize::try_from(most).unwrap_or(usize::MAX))
     };
-    let sql = "SELECT id, xid::text, kind, record_id, op, at, changes FROM roka.audit
+    let sql = "SELECT id, xid::text, kind, record_id, op, at, changes, turn FROM roka.audit
          WHERE op IS NOT NULL AND (xid, id) > ($4::text::xid8, $5) AND xid < $1::text::xid8 AND kind = ANY ($2)
          ORDER BY xid, id LIMIT $3";
     let (lines, stopped) = db
@@ -299,7 +300,7 @@ async fn lost_to(db: &Reader, kind: &Kind, lines: Vec<&Line>) -> Result<Vec<Uuid
     }
     let since: Vec<Line> = db
         .all(
-            "SELECT id, xid::text, kind, record_id, op, at, changes FROM roka.audit
+            "SELECT id, xid::text, kind, record_id, op, at, changes, turn FROM roka.audit
              WHERE op IS NOT NULL AND kind = $1 AND record_id = ANY ($2) AND (xid, id) >= ($3::text::xid8, $4)
              ORDER BY xid DESC, id DESC",
             &[&kind.name, &ids, &from.xid, &from.id],

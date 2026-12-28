@@ -12,7 +12,7 @@ use roka::files::{
 };
 use roka_testing::{Client, PASSWORD, TestApp};
 
-use crate::shop::{PIXEL, shop};
+use crate::{picture::PIXEL, shop::shop};
 
 struct Moves {
     app: TestApp,

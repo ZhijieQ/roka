@@ -6,7 +6,10 @@ use std::{future::Future, time::Duration};
 
 use anyhow::anyhow;
 use jiff::{SignedDuration, Timestamp};
-use roka_core::{Context, Result};
+use roka_core::{
+    Context, Result,
+    outside::{self, Outside, Way},
+};
 use roka_guard::{Place, Purpose};
 use uuid::Uuid;
 
@@ -53,6 +56,7 @@ where
     Fut: Future<Output = Result<Given>>,
 {
     let cx = from.context();
+    let name = &kept_under(cx, name).await?;
     let begun = tokio::time::Instant::now();
     loop {
         let kept = Kept::read(cx, name).await?;
@@ -103,6 +107,7 @@ where
 /// got meanwhile, that one stays.
 pub async fn not_any_more(from: &impl Asks, name: &'static str, token: &str) -> Result<()> {
     let cx = from.context();
+    let name = &kept_under(cx, name).await?;
     let Some(kept) = Kept::read(cx, name).await? else {
         return Ok(());
     };
@@ -111,6 +116,17 @@ pub async fn not_any_more(from: &impl Asks, name: &'static str, token: &str) -> 
         write(cx, sql, &[&id_of(name), &kept.sealed, &cx.now()]).await?;
     }
     Ok(())
+}
+
+async fn kept_under(cx: &Context, name: &str) -> Result<String> {
+    let outside = cx.shared::<Outside>()?;
+    let simulated =
+        outside.names().any(|one| one == name) && outside::way(cx, name).await? != Way::Real;
+    Ok(if simulated {
+        format!("{name}, simulated")
+    } else {
+        name.to_owned()
+    })
 }
 
 struct Kept {

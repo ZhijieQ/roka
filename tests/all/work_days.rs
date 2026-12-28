@@ -156,8 +156,6 @@ async fn a_day_off_is_skipped_a_weekend_worked_counts_and_both_instances_know_at
         .put("/api/work-days/2027-01-09", json!({"working": true}))
         .await
         .ok();
-    // The other instance hears of it a moment later.
-    second.hears(&first).await;
     assert_eq!(asked(two, "2027-01-04", 2).await["due"], "2027-01-07");
     let saturday = asked(two, "2027-01-09", 0).await;
     assert_eq!(saturday["working"], true);
@@ -175,7 +173,6 @@ async fn a_day_off_is_skipped_a_weekend_worked_counts_and_both_instances_know_at
     );
     // Taken back, the week counts again; one that was never filled in is not there to take back.
     admin.delete("/api/work-days/2027-01-05").await.ok();
-    second.hears(&first).await;
     assert_eq!(asked(two, "2027-01-04", 2).await["due"], "2027-01-06");
     admin
         .delete("/api/work-days/2027-01-05")

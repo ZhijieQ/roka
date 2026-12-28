@@ -49,8 +49,9 @@ impl Task for Say {
             key: self.key,
             mark: self.mark,
             body: serde_json::to_vec(&self.body)?,
+            turn: roka_core::outside::turn(),
         };
-        streams.say_one(&self.topic, out).await
+        streams.say_one(job.context(), &self.topic, out).await
     }
 }
 

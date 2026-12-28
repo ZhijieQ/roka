@@ -16,7 +16,10 @@ use anyhow::{Context as _, anyhow, bail, ensure};
 use axum::http::Method;
 use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, Timestamp, civil::Date};
-use roka_core::{Account, Action, Caller, Context, Error, Id, PlaceAt, Result, Role, Scope, Tx};
+use roka_core::{
+    Account, Action, Caller, Context, Error, Id, PlaceAt, RIGHTS_CHANGED, Result, Role, Scope,
+    Topic, Tx,
+};
 use roka_permissions::{ADMINISTRATOR, Permit as _};
 use roka_tasks::Queue;
 use serde_json::{Value, json};
@@ -461,6 +464,7 @@ async fn put_in(tx: &Tx, name: &str) -> Result<i64> {
     };
     let sql = "UPDATE roka_accounts.account SET state = 'disabled' WHERE made_up AND state = 'active' AND id <> ALL ($1)";
     tx.execute(sql, &[&people]).await?;
+    tx.changed(Topic::new(RIGHTS_CHANGED));
     let sql = "INSERT INTO roka.seed (name, begun_at, done_at) VALUES ($1, $2, $2) ON CONFLICT (name) DO UPDATE SET begun_at = excluded.begun_at, done_at = excluded.done_at";
     tx.execute(sql, &[&name, &tx.now()]).await?;
     let made = putting.0.records.load(Ordering::Relaxed);

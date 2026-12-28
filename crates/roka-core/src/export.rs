@@ -25,6 +25,7 @@ const OF_PAGES: &[&str] = &[
     "around",
     "group",
     "each",
+    "tells",
 ];
 
 /// A file as it is made: its name and its bytes.

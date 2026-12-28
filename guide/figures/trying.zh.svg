@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="498.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">再开一套，专门用来试</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">同一个程序，另一个库。库自己记得它是哪一套。</text>
+<rect x="236" y="130" width="452" height="310" rx="18" fill="var(--card)" stroke="var(--ok)" stroke-width="2"/>
+<text x="260" y="168" font-size="20" font-weight="720" fill="var(--ok)" xml:space="preserve">正式的</text>
+<rect x="336" y="146" width="164" height="31" rx="15.5" fill="var(--ok-bg)"/>
+<text x="418" y="165.5" font-size="15" font-weight="650" fill="var(--ok)" text-anchor="middle" class="m" xml:space="preserve">APP_SYSTEM=main</text>
+<rect x="700" y="130" width="452" height="310" rx="18" fill="var(--card)" stroke="var(--warm)" stroke-width="2"/>
+<text x="724" y="168" font-size="20" font-weight="720" fill="var(--warm)" xml:space="preserve">试用的</text>
+<rect x="800" y="146" width="191" height="31" rx="15.5" fill="var(--warm-bg)"/>
+<text x="895.5" y="165.5" font-size="15" font-weight="650" fill="var(--warm)" text-anchor="middle" class="m" xml:space="preserve">APP_SYSTEM=develop</text>
+<path transform="translate(48 202) scale(1)" d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="220" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">里面的数据</text>
+<rect x="254" y="190" width="416" height="48" rx="10" fill="var(--ok-bg)"/>
+<text x="272" y="220" font-size="17.5" font-weight="580" fill="var(--ink)" xml:space="preserve">真的数据</text>
+<rect x="718" y="190" width="416" height="48" rx="10" fill="var(--warm-bg)"/>
+<text x="736" y="220" font-size="17.5" font-weight="580" fill="var(--ink)" xml:space="preserve">编的，由你写的种子填</text>
+<path transform="translate(48 262) scale(1)" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-7 8-7s8 3 8 7" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="280" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">你是谁</text>
+<rect x="254" y="250" width="416" height="48" rx="10" fill="var(--ok-bg)"/>
+<text x="272" y="280" font-size="17.5" font-weight="580" fill="var(--ink)" xml:space="preserve">你自己</text>
+<rect x="718" y="250" width="416" height="48" rx="10" fill="var(--warm-bg)"/>
+<text x="736" y="280" font-size="17.5" font-weight="580" fill="var(--ink)" xml:space="preserve">编出来的人里，想当谁就当谁</text>
+<path transform="translate(48 322) scale(1)" d="M10 5H5v14h14v-5M13 4h7v7M20 4l-9 9" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="340" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">邮件、收款</text>
+<rect x="254" y="310" width="416" height="48" rx="10" fill="var(--ok-bg)"/>
+<text x="272" y="340" font-size="17.5" font-weight="580" fill="var(--ink)" xml:space="preserve">真的发出去</text>
+<rect x="718" y="310" width="416" height="48" rx="10" fill="var(--warm-bg)"/>
+<text x="736" y="340" font-size="17.5" font-weight="580" fill="var(--ink)" xml:space="preserve">里面替它回答，你说真发才发</text>
+<path transform="translate(48 382) scale(1)" d="M6 6l12 12M18 6L6 18" fill="none" stroke="var(--accent)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="82" y="400" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">清空</text>
+<rect x="254" y="370" width="416" height="48" rx="10" fill="var(--ok-bg)"/>
+<text x="272" y="400" font-size="17.5" font-weight="580" fill="var(--ink)" xml:space="preserve">清不了：没有这个功能</text>
+<rect x="718" y="370" width="416" height="48" rx="10" fill="var(--warm-bg)"/>
+<text x="736" y="400" font-size="17.5" font-weight="580" fill="var(--ink)" xml:space="preserve">随时</text>
+<text x="48" y="474" font-size="17.5" font-weight="500" fill="var(--soft)" xml:space="preserve">模拟着的时候排进去的，切成真的以后也不会补发出去。</text></svg>

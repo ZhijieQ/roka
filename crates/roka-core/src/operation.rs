@@ -592,7 +592,7 @@ impl Reader {
     /// Opens one by its id, with what the caller may do with it: 404 as [`Reader::find`].
     pub async fn open<T: Resource>(&self, id: Id<T>) -> Result<Opened<T>> {
         let opened = self.open_maybe(id).await?;
-        opened.ok_or_else(|| Refusal::not_found().into())
+        opened.ok_or_else(|| Refusal::unseen(T::NAME, [id.uuid()]).into())
     }
 
     /// The same, and none where he does not see it: for the answer to what may have taken it from his sight.
@@ -724,7 +724,8 @@ impl Reader {
         );
         let with: Vec<_> = params.refs().collect();
         let rows = self.rows_about(T::TABLE, &[id.into()], &sql, &with).await?;
-        let row = rows.first().ok_or_else(Refusal::not_found)?;
+        let row = rows.first();
+        let row = row.ok_or_else(|| Refusal::unseen(T::NAME, [id.uuid()]))?;
         let can = operation.stands(self, row, "", true)?;
         let can = can.ok_or_else(|| self.lacking(&operation.who))?;
         if may_be_old && row.try_get("is old")? {

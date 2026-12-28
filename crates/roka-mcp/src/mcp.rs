@@ -42,6 +42,7 @@ pub(crate) fn described() -> Value {
         "operationId": "assistants.mcp",
         "description": "The door for AI assistants: the Model Context Protocol, one message a request.",
         "security": [{"key": []}],
+        "x-always": true,
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}}},
         "responses": {
             "200": {"description": "The answer to the message.", "content": {"application/json": {"schema": {"type": "object"}}}},
@@ -241,6 +242,12 @@ async fn call(visit: &Visit, name: &str, arguments: Value) -> Result<Option<Valu
         };
         return Ok(Some(data(status, &body)));
     }
+    let within = visit.context().within_for(visit.caller()).await?;
+    let module = name.split('.').next().unwrap_or_default();
+    if let Err(error) = within.lets(module, tool.is_always()) {
+        let (status, body) = problem(error);
+        return Ok(Some(data(status, &body)));
+    }
     // What changes something waits for the person; so many at once at most, so that an assistant does not fill his inbox.
     let (account, session) = (
         caller.account()?,
@@ -279,7 +286,7 @@ async fn call(visit: &Visit, name: &str, arguments: Value) -> Result<Option<Valu
             }
         })
         .await?;
-    let base = crate::oauth::base(visit.context())?;
+    let base = crate::resource::base(visit.context())?;
     Ok(Some(json!({
         "content": [{"type": "text", "text": format!("Not done yet: it waits ten minutes at most for the person to confirm it at {base}/assistant/waiting/{id}. Ask {OUTCOME} with the id {id} what became of it.")}],
         "structuredContent": {"waiting": id, "until": visit.context().now() + WAITS},

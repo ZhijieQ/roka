@@ -34,6 +34,8 @@ at once.
 | `Memory` | it holds much at once, a large file; one or two at once |
 | `Cpu` | it reckons; fewer than there are cores, and on a thread of its own (`tokio::task::spawn_blocking`) |
 | `Heavy` | it waits for a program that is slow itself |
+| `Own("graphics")` | it needs what only some machines have. Only those take it whose `APP_DOES` says `graphics=1`, or that are given it [while they run](instances.md#what-each-machine-does); until one does it waits, and whoever runs the system is told |
+| `.lane()` of a program beside | it asks a [program beside this one](beside.md) |
 
 It may be done twice, so:
 
@@ -51,7 +53,7 @@ done by itself:
 let batch: Id<Batch> = tx.batch("orders.send").then(&SendReceipt { order })?.enqueue(parcels)?;
 ```
 
-Whoever put it in gets it from `GET /api/batches/{id}`, and by `GET /api/batches` all of his; `POST /api/batches/{id}/cancel` takes away what waits, and one
+Whoever put it in gets it from `GET /api/batches/{id}`, and by `GET /api/batches` all of his, both also live; `POST /api/batches/{id}/cancel` takes away what waits, and one
 under way ends at its next `job.step`. In a page the name needs a text. A task with a `key()` is of no batch. In the task, `job.gives(&tx, About::of(file))`
 says what came of it; in the one that `then` puts in, `job.follows()` how it went: `done`, `failed`, `dropped`.
 
@@ -113,8 +115,15 @@ The module says `.deadline::<Unpaid>()`. In a transaction that has the record lo
 | `.round(Round::every(std::time::Duration::from_secs(60), "name", work))` | first at once, then again and again; not a `SignedDuration`, as elsewhere |
 | `.round(Round::at(When::Daily(time), "name", work))` | by the calendar; also `When::WorkingDays`, `When::Weekly`, `When::Monthly` |
 | `.round(Round::at(…).each_missed(31))` | each of its times by itself and in order, also up to 31 that were missed: what belongs to its day. One that goes wrong is tried until it goes well, or somebody passes over it (`POST /api/rounds/{name}/skip`); without it, the last of those missed makes up for all |
+| `.round(Round::every(…).always("why"))` | done too while the system as a whole [may only be looked at](settings.md#while-it-may-only-be-looked-at); the others rest then |
+| `.round(Round::every(…).never_waits("why"))` | nobody has it wait, nor done at other times: what tells people that something is wrong |
+| `.round(Round::every(…).at_least_every(std::time::Duration::from_mins(5)))` | others wait for what it does: whoever runs the system may have it done less often, but no less often than this. Without it that is once a day |
 | `.goes_warm(Order::placed_at, &WARM_AFTER, \|\| rule)` | has what is old put aside ([what is old](warm.md)) |
 | `.goes_cold(Order::placed_at, &COLD_AFTER)` | has what is older still pressed ([cold](cold.md)) |
+
+Those times are the usual ones: whoever holds `tasks.manage` has it done at others (`POST /api/rounds/{name}/set-when`, back by `…/usual-when`), and all instances go by that from
+the next time on. Every so long stays so, between a minute and a day or what you say; by the calendar stays by the calendar, and one with `each_missed` keeps its day, week or month,
+each of which is still done once. So `work` goes by `due`, never by the hour the program says.
 
 An instance does four of a system's at once, and beside them two of Roka's own, which none of these keeps waiting. What takes more than a minute is told in the log: it belongs into a task that the
 round puts in (`tx.enqueue`).

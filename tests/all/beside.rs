@@ -6,13 +6,17 @@
     reason = "a test stops where something is not as it should be"
 )]
 
-use roka::{core::Along, prelude::*};
+use roka::{
+    core::{Along, MANAGE_BIN},
+    prelude::*,
+};
 use roka_testing::{TestApp, json};
 
 use crate::{none_begins, none_begins_with_a_database};
 
 const HANDLE: Permission = Permission::new("crates.handle", "Handle the crates");
 const HANDLER: Role = Role::new("handler", "Handles the crates", &[HANDLE]);
+const BIN_KEEPER: Role = Role::new("bin_keeper", "Looks after the bin", &[MANAGE_BIN]);
 
 #[derive(Clone, Debug, Serialize, Schema, Record)]
 struct Crate {
@@ -166,9 +170,13 @@ fn module() -> Module {
         .goes_with(Mark::remark_id)
         .along(Along {
             name: "readings",
-            sql: "DELETE FROM through.reading WHERE kind = $1 AND record_id = ANY ($2)",
+            table: "through.reading",
+            kind: "kind",
+            record: "record_id",
+            lets_go: None,
         })
         .role(HANDLER)
+        .role(BIN_KEEPER)
         .notices(&["crates.said"])
         .routes([
             list(
@@ -184,7 +192,7 @@ fn module() -> Module {
         ])
 }
 
-fn crates() -> App {
+pub(crate) fn crates() -> App {
     App::new("beside", "0.1.0")
         .migrations(migrations!("through"))
         .words(
@@ -216,7 +224,10 @@ async fn what_is_beside_a_record_is_seen_with_it_but_not_by_a_share_and_goes_wit
     let read = "INSERT INTO through.reading VALUES ('crate', $1, $2), ('shelf', $1, $2)";
     db.execute(read, &[&id, &owner]).await.unwrap();
 
-    let file = bob.upload("a.png", crate::shop::PIXEL.to_vec()).await.ok();
+    let file = bob
+        .upload("a.png", crate::picture::PIXEL.to_vec())
+        .await
+        .ok();
     let said = bob
         .post(
             &format!("/api/crates/{id}/remarks"),
@@ -267,7 +278,7 @@ async fn what_is_beside_a_record_is_seen_with_it_but_not_by_a_share_and_goes_wit
     let left = app
         .sql::<String>("SELECT 'remark ' || under FROM through.aside UNION ALL SELECT 'mark' FROM through.mark UNION ALL SELECT 'read ' || kind FROM through.reading UNION ALL SELECT 'file' FROM roka_files.file WHERE record_id IS NOT NULL ORDER BY 1", &[])
         .await;
-    assert_eq!(left, ["read shelf", "remark shelf"]);
+    assert_eq!(left, ["file", "read shelf", "remark shelf"]);
     let kept = app
         .sql::<String>("SELECT concat_ws(' ', kind, op, changes::text) FROM roka.audit WHERE op = 'delete' AND kind <> 'crate' ORDER BY kind", &[])
         .await;

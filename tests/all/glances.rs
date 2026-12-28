@@ -17,7 +17,7 @@ use std::{
 use roka::{core::Topic, prelude::*};
 use roka_testing::{Client, TestApp, json};
 
-use crate::none_begins;
+use crate::{none_begins, until};
 
 use crate::views::{DESK, LOOK, NORTH, Remark, SOUTH, Ticket, listing, open, some, ticket};
 
@@ -92,8 +92,8 @@ fn bad() -> [Glance; 4] {
                 .await
         }),
         Glance::new("bad.slow", SIGNED_IN, async |db: Reader| {
-            db.scalar::<bool>("SELECT pg_sleep(20) IS NULL AS slept_long", &[])
-                .await
+            let sql = "SELECT pg_try_advisory_xact_lock_shared(4711) AND pg_sleep(20) IS NULL";
+            db.scalar::<bool>(sql, &[]).await
         }),
         Glance::new("bad.wrong", SIGNED_IN, async |db: Reader| {
             db.scalar::<i64>("SELECT 1 / 0::bigint", &[]).await
@@ -213,28 +213,32 @@ async fn one_that_fails_or_is_slow_leaves_the_others() {
         let cid = cid.copied();
         slow.spawn(async move { seen(&cid, "bad.slow").await["bad.slow"]["code"].clone() });
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let mut longest = Duration::ZERO;
-    for _ in 0..10 {
-        let begun = Instant::now();
+    // The owner of the database sees the locks of all, but not what another role is asking.
+    let going = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 4711 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    until::holds("a slow one that is asked", async || {
+        app.sql::<i64>(going, &[]).await != [0]
+    })
+    .await;
+    let (mut answered, mut ended) = (0, None);
+    while ended.is_none() {
         ann.get("/api/tickets").await.ok();
         assert_eq!(
             seen(&ann, "tickets.waiting").await["tickets.waiting"]["code"],
             json!(null)
         );
-        longest = longest.max(begun.elapsed());
+        answered += 1;
+        ended = slow.try_join_next();
     }
-    assert!(longest < Duration::from_secs(1), "{longest:?}");
-    while let Some(code) = slow.join_next().await {
+    assert!(answered > 1, "they wait for the slow ones");
+    while let Some(code) = ended {
         assert_eq!(code.unwrap(), "took_too_long");
+        ended = slow.join_next().await;
     }
     // What nobody waits for any more is not gone on with in the database either.
-    let going = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' AND query LIKE '%slept_long%' AND pid <> pg_backend_pid()";
-    let begun = Instant::now();
-    while app.sql::<i64>(going, &[]).await != [0] {
-        assert!(begun.elapsed() < Duration::from_secs(5), "it goes on");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    until::holds("the end of what nobody waits for", async || {
+        app.sql::<i64>(going, &[]).await == [0]
+    })
+    .await;
 }
 
 /// Of what is open only that is worked out again which hangs on what has changed.

@@ -44,7 +44,7 @@ pub struct Progress {
 
 const PROGRESS: &str = "SELECT b.id, b.name, b.account_id, b.at, b.total, b.total - b.dropped - t.there AS done, t.failed, b.dropped, t.doing, t.steps_done, t.steps, b.ended, b.cancelled_at, b.cancelled_by, b.gives_kind, b.gives_id
 FROM roka_tasks.batch b CROSS JOIN LATERAL (
-  SELECT count(*) AS there, count(*) FILTER (WHERE stopped) AS failed, count(*) FILTER (WHERE doing AND at > $1) AS doing,
+  SELECT count(*) AS there, count(*) FILTER (WHERE stopped) AS failed, count(*) FILTER (WHERE until > $1) AS doing,
     coalesce(sum(done), 0)::bigint AS steps_done, coalesce(sum(parts), 0)::bigint AS steps
   FROM roka_tasks.task WHERE batch = b.id
 ) t";
@@ -54,20 +54,20 @@ FROM roka_tasks.batch b CROSS JOIN LATERAL (
 pub(crate) const END: &str = "WITH over AS (
   UPDATE roka_tasks.batch b SET ended = $2
   WHERE b.ended IS NULL AND ($1::uuid IS NULL OR b.id = $1) AND NOT EXISTS (SELECT FROM roka_tasks.task t WHERE t.batch = b.id AND NOT t.stopped)
-  RETURNING b.id, b.name, b.account_id, b.then_name, b.then_input, b.cancelled_at
+  RETURNING b.id, b.name, b.account_id, b.then_name, b.then_input, b.cancelled_at, b.turn
 ), next AS (
-  INSERT INTO roka_tasks.task (name, input, account_id, cause, at, follows)
-  SELECT then_name, then_input, account_id, name, $2, id FROM over WHERE then_name IS NOT NULL AND cancelled_at IS NULL
+  INSERT INTO roka_tasks.task (name, input, account_id, cause, at, follows, turn)
+  SELECT then_name, then_input, account_id, name, $2, id, turn FROM over WHERE then_name IS NOT NULL AND cancelled_at IS NULL
 )
 SELECT id FROM over";
 
-/// Takes away one that is under way ($1, $2 its try) and whose batch was cancelled meanwhile.
+/// Takes away one that is under way ($1, $2 whose it is) and whose batch was cancelled meanwhile.
 pub(crate) const DROP_CANCELLED: &str = "WITH gone AS (
-  DELETE FROM roka_tasks.task t USING roka_tasks.batch b WHERE t.id = $1 AND t.tries = $2 AND b.id = t.batch AND b.cancelled_at IS NOT NULL RETURNING b.id
+  DELETE FROM roka_tasks.task t USING roka_tasks.batch b WHERE t.id = $1 AND t.hold = $2 AND b.id = t.batch AND b.cancelled_at IS NOT NULL RETURNING b.id
 )
 UPDATE roka_tasks.batch b SET dropped = dropped + 1 FROM gone WHERE b.id = gone.id";
 
-/// What changes when a batch gets on.
+/// What changes when a batch gets on; by the id of an account, when that one puts in another.
 pub(crate) fn topic(id: Uuid) -> Topic {
     Topic::new(format!("batch/{id}"))
 }
@@ -75,13 +75,14 @@ pub(crate) fn topic(id: Uuid) -> Topic {
 /// One less there is to do. Looks whether that was the last, and says that it got on: after what became of it was committed, or two that
 /// were the last at the same moment would each see the other.
 pub(crate) async fn got_on(cx: &Context, batch: Uuid) -> Result<()> {
+    let now = cx.now();
     let over = {
         let db = cx.write.get().await?;
-        roka_database::rows(&db, END, &[&Some(batch), &cx.now()]).await?
+        roka_database::rows(&db, END, &[&Some(batch), &now]).await?
     };
     cx.events.tell([topic(batch)]);
     if !over.is_empty() {
-        cx.wake();
+        cx.wake_from(now);
     }
     Ok(())
 }
@@ -100,14 +101,15 @@ pub(crate) fn looks_after_commit(tx: &Tx, batches: Vec<Uuid>) {
 
 /// Sees to the batches whose last piece was done by a program that ended before it looked, and lets go of those that ended long ago.
 pub async fn tidy(cx: &Context) -> Result<()> {
+    let now = cx.now();
     let over = {
         let db = cx.write.get().await?;
-        roka_database::rows(&db, END, &[&None::<Uuid>, &cx.now()]).await?
+        roka_database::rows(&db, END, &[&None::<Uuid>, &now]).await?
     };
     if !over.is_empty() {
-        cx.wake();
+        cx.wake_from(now);
     }
-    let before = cx.now() - KEPT;
+    let before = now - KEPT;
     roka_core::clear_out(cx, "roka_tasks.batch", "ended < $1", &[&before]).await
 }
 
@@ -166,6 +168,7 @@ impl<'a> NewBatch<'a> {
                 at: tx.now(),
                 batch: None,
                 follows: Some(id.uuid()),
+                turn: roka_core::outside::turn(),
             });
         }
         tx.together(Begun {
@@ -175,8 +178,12 @@ impl<'a> NewBatch<'a> {
             at: tx.now(),
             total,
             then,
+            turn: roka_core::outside::turn(),
         });
-        tx.wakes();
+        if let Some(account) = tx.caller().account {
+            tx.changed(topic(account.uuid()));
+        }
+        tx.wakes_from(tx.now());
         Ok(id)
     }
 }
@@ -189,6 +196,7 @@ struct Begun {
     at: Timestamp,
     total: i64,
     then: Option<(&'static str, Json)>,
+    turn: Option<i64>,
 }
 
 impl Together for Begun {
@@ -200,7 +208,7 @@ impl Together for Begun {
             last.change(
                 "batch",
                 Some(1),
-                "INSERT INTO roka_tasks.batch (id, name, account_id, at, total, then_name, then_input, ended) VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $5::bigint = 0 THEN $4::timestamptz END)",
+                "INSERT INTO roka_tasks.batch (id, name, account_id, at, total, then_name, then_input, ended, turn) VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $5::bigint = 0 THEN $4::timestamptz END, coalesce($8::bigint, roka.outside_turn()))",
                 vec![
                     Box::new(one.id),
                     Box::new(one.name),
@@ -209,6 +217,7 @@ impl Together for Begun {
                     Box::new(one.total),
                     Box::new(then_name),
                     Box::new(then_input),
+                    Box::new(one.turn),
                 ],
             );
         }
@@ -235,7 +244,12 @@ impl Batches for Reader {
 
     async fn batches_of(&self, account: Id<Account>) -> Result<Vec<Progress>> {
         let sql = format!("{PROGRESS} WHERE b.account_id = $2 ORDER BY b.at DESC, b.id LIMIT 200");
-        self.all(&sql, &[&self.now(), &account]).await
+        self.watch(topic(account.uuid()));
+        let all: Vec<Progress> = self.all(&sql, &[&self.now(), &account]).await?;
+        for one in &all {
+            self.watch(topic(one.id.uuid()));
+        }
+        Ok(all)
     }
 }
 
@@ -247,7 +261,7 @@ pub async fn cancel(tx: &Tx, id: Id<Batch>) -> Result<bool> {
     if tx.execute(sql, &[&id, &now, &who]).await? == 0 {
         return Ok(false);
     }
-    let sql = "WITH gone AS (DELETE FROM roka_tasks.task WHERE batch = $1 AND NOT (doing AND at > $2) RETURNING 1) UPDATE roka_tasks.batch SET dropped = dropped + (SELECT count(*) FROM gone) WHERE id = $1";
+    let sql = "WITH gone AS (DELETE FROM roka_tasks.task WHERE batch = $1 AND (until IS NULL OR until <= $2) RETURNING 1) UPDATE roka_tasks.batch SET dropped = dropped + (SELECT count(*) FROM gone) WHERE id = $1";
     tx.execute(sql, &[&id, &now]).await?;
     tx.note("batch", id.to_string());
     looks_after_commit(tx, vec![id.uuid()]);

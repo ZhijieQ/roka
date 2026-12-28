@@ -174,10 +174,8 @@ pub(crate) async fn number(
         let (caller, now) = (tx.caller(), tx.now());
         let keep = caller.session.clone();
         let keep = keep.filter(|_| caller.account == Some(account));
-        tx.with_commit(|last| {
-            texts::used(last, account, now);
-            sessions::end(last, account, keep);
-        });
+        tx.with_commit(|last| texts::used(last, account, now));
+        sessions::end(&tx, account, keep);
         texts::goodbye(&tx, &before)?;
     }
     tell(&tx, account, LoginKind::Number).await?;

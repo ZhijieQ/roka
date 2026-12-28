@@ -56,6 +56,22 @@ impl Text {
         })
     }
 
+    #[must_use]
+    pub fn veiled(&self) -> Self {
+        let Self::Words { key, with } = self else {
+            return self.clone();
+        };
+        let veil = |value: &Json| match secret_of(value) {
+            Some(_) => Json::from("…"),
+            None => value.clone(),
+        };
+        let with = with.iter().map(|(name, value)| (name.clone(), veil(value)));
+        Self::Words {
+            key: key.clone(),
+            with: with.collect(),
+        }
+    }
+
     /// To somebody: in his language, and with the moments, days and amounts in it ([`Text::moment`]) as he reads them.
     pub fn say<'a>(&self, words: &Words, to: impl Into<To<'a>>) -> String {
         match self {

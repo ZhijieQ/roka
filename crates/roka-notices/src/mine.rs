@@ -3,14 +3,17 @@
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::Time, tz::TimeZone};
-use roka_core::{Cut, Id, PartAsked, Reader, Record, Result, RowsOf, Schema, Topic, Tx, refuse};
+use roka_core::{
+    Account, Cut, Id, PartAsked, Reader, Record, Result, RowsOf, Schema, Topic, Tx,
+    outside::Outside, refuse,
+};
 use roka_web::{Json, Query};
 use roka_words::{To, Words};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Channels, Defaults, Kinds,
+    Channel, Channels, Defaults, Kinds,
     out::{names, say},
 };
 
@@ -216,7 +219,7 @@ pub(crate) async fn choose(tx: Tx, Json(input): Json<Choose>) -> Result<()> {
     let known: Arc<Kinds> = tx.shared()?;
     let mut all = input.chosen.iter();
     if all.any(|c| !known.0.contains(c.kind.as_str())) {
-        return Err(refuse("kind_unknown"));
+        return Err(refuse("notice_unknown"));
     }
     let me = tx.account()?;
     let (kinds, ways): (Vec<&str>, Vec<&str>) = input
@@ -292,4 +295,54 @@ pub(crate) async fn no_quiet(tx: Tx) -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// A way somebody is told of a sort of thing besides his inbox, and whether anything reaches him by it.
+#[derive(Clone, Debug, Serialize, Schema)]
+#[schema(name = "NoticeWayTo")]
+pub struct WayTo {
+    pub name: String,
+    pub reaches: bool,
+    /// What goes this way is answered within the program and reaches nobody.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub simulated: bool,
+}
+
+#[derive(Record)]
+struct WayOf {
+    account_id: Id<Account>,
+    channel: String,
+}
+
+/// By which ways each of these is told of this sort of thing besides his inbox.
+pub async fn ways_to(db: &Reader, kind: &str, accounts: &[Id<Account>]) -> Result<Vec<Vec<WayTo>>> {
+    let usual = db.shared::<Defaults>().map(|all| all.of(kind));
+    let usual = usual.unwrap_or_default();
+    let sql = "SELECT a.id AS account_id, w.channel FROM unnest($1::uuid[]) AS a (id) CROSS JOIN LATERAL (
+        SELECT c.channel FROM roka_notices.choice c WHERE c.account_id = a.id AND c.kind = $2
+        UNION SELECT d.channel FROM unnest($3::text[]) AS d (channel) WHERE NOT EXISTS (SELECT FROM roka_notices.chose WHERE account_id = a.id)) w ORDER BY w.channel";
+    let chosen: Vec<WayOf> = db.all(sql, &[&accounts, &kind, &usual]).await?;
+    let channels: Arc<Channels> = db.shared()?;
+    let outside = db.shared::<Outside>()?.all_in(db).await?;
+    let simulated = |channel: &dyn Channel| {
+        let mut by = outside
+            .iter()
+            .filter(|one| Some(one.name) == channel.service());
+        by.any(|one| one.simulated.is_some())
+    };
+    let mut all = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        let mut his = Vec::new();
+        for way in chosen.iter().filter(|way| way.account_id == *account) {
+            if let Some(channel) = channels.ways.get(way.channel.as_str()) {
+                his.push(WayTo {
+                    name: way.channel.clone(),
+                    reaches: channel.reaches(db, *account).await?,
+                    simulated: simulated(channel.as_ref()),
+                });
+            }
+        }
+        all.push(his);
+    }
+    Ok(all)
 }

@@ -27,6 +27,7 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
         }
         let name = said.name(ident, &whole);
         let (ty, limits) = (&field.ty, limits(&field.attrs, &field.ty)?);
+        let answered_for = answered_for(&field.attrs)?;
         // Without it serde takes one left out for `null`: a change of the name alone would empty all the rest.
         if !said.default && !whole.default && is_edit(ty) {
             return Err(Error::new_spanned(
@@ -43,6 +44,7 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
             #left_out
             #limits
             ::roka::__private::about(&mut one, #doc);
+            #answered_for
             properties.insert(#name.to_owned(), one);
         });
         if !said.default && !whole.default {
@@ -301,6 +303,21 @@ fn limits(attributes: &[Attribute], ty: &syn::Type) -> Result<TokenStream> {
         })?;
     }
     Ok(all)
+}
+
+/// What `#[form(answered_for)]` adds to the schema of a field.
+fn answered_for(attributes: &[Attribute]) -> Result<Option<TokenStream>> {
+    let mut is = None;
+    for attribute in attributes.iter().filter(|a| a.path().is_ident("form")) {
+        attribute.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("answered_for") {
+                return Err(meta.error("of a field a form is told answered_for, and nothing else"));
+            }
+            is = Some(quote!(::roka::__private::answered_for(&mut one);));
+            Ok(())
+        })?;
+    }
+    Ok(is)
 }
 
 fn documented(attributes: &[Attribute]) -> String {

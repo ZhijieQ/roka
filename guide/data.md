@@ -1,22 +1,8 @@
-# Data: kinds, fields, rules, changes, migrations
+# Data: kinds, rules, changes
+
+What its fields can hold: [values](values.md). Transactions and migrations: [the database](database.md).
 
 The whole of it in use: `examples/shop/src/orders.rs`. What each call takes stands in its doc comment.
-
-## Requests and transactions
-
-A handler takes `Tx` when it changes something, `Reader` when it only looks, `Report` when it is a report or an export: that one reads
-the copy of the database where there is one. `Ok` commits, an error takes everything back; there is no begin or commit to write.
-A `Tx` does all a `Reader` does.
-
-- The handler may run up to three times (two transactions stopped each other): leave no trace outside the transaction.
-- Call no other system in it: `tx.enqueue(task)` ([tasks](tasks.md)).
-- `tx.now()` and `tx.new_id()` give the moment and new ids: take neither from the machine.
-- Nothing to lock, and yet one after another (count his loans, then add one): `tx.one_at_a_time(&format!("loans of {account}")).await?`
-  before counting. Where two want the same thing (a room at an hour), lock the thing and then look whether it is free: the second waits, and
-  finds what the first made. That is an operation of the room, `POST /api/rooms/{id}/book`.
-- `.if_exists("code")` after an insert names the refusal of a unique constraint, a 409; `.if_missing("code")` after a find turns 404 into
-  422 with that code.
-- In a task, long counting reads the copy by `job.report()`.
 
 ## A kind of record
 
@@ -59,60 +45,8 @@ impl Resource for Order {
 | `SHAREABLE` | one record can be shared; the module says `.shareable::<Order>()` too |
 | `SHOWN_ONLY` | another look at the table of another kind, with fewer fields. Writing one does not compile |
 
-No record is deleted by the system itself. `Module::goes_warm(Order::placed_at, &WARM_AFTER, || rule)` lets old ones be put aside, where they are only looked at
+No record is deleted by the system itself, and what `delete` takes away can be taken back ([what was deleted](bin.md)); `const NO_BIN` says why a kind has that not. `Module::goes_warm(Order::placed_at, &WARM_AFTER, || rule)` lets old ones be put aside, where they are only looked at
 ([what is old](warm.md)).
-
-### Fields
-
-| What | Type | Column |
-| --- | --- | --- |
-| text, yes or no | `String`, `bool` | text, boolean |
-| whole numbers | `i16`, `i32`, `i64` | smallint, integer, bigint |
-| nearly exact | `f32`, `f64` | real, double precision |
-| money | `Money` | two: `x` bigint, `x_currency` text |
-| exact, with a point | `Decimal` | numeric |
-| amount with a unit | `Quantity` | two: `x` numeric, `x_unit` text |
-| day, time of day, moment | `Date`, `Time`, `Timestamp` | date, time, timestamptz |
-| day and time without a zone | `jiff::civil::DateTime` | timestamp |
-| a record | `Id<Store>`; `Ref<Store>` to be answered with what it is called | uuid |
-| an account | `Id<Account>` | uuid, which may say `REFERENCES roka_accounts.account`: an account that is closed stays there as a row |
-| a file of its own | `Id<File>` | uuid, without a foreign key: Roka looks whether it is there and whose it is, and moves and clears it with its record |
-| one of several | an enum with `#[derive(Choice)]` | text with a CHECK |
-| sealed | `Option<Sealed>` | bytea, may be null |
-| sealed, found by all of it | `Option<Marked>` | two of bytea: `x`, and `x_mark`, which may be UNIQUE |
-| several texts, several ids | `Vec<String>`, `Vec<Uuid>` | text[], uuid[] |
-| of no fixed shape | `serde_json::Value` | jsonb |
-| bytes, an address of the network | `Vec<u8>`, `IpAddr` | bytea, inet |
-| may be empty | `Option` of any of them | may be null |
-
-- `#[record(secret)]`: the audit says only that it changed. `#[record(personal)]`: goes with the one `subject()` names; only on an
-  `Option` or a `String`. It is emptied then: no CHECK that a text has a letter.
-- A field is called as its column is. One that would be a word of SQL (`limit`, `order`, `end`) does not compile: it would have to be quoted in every statement anybody writes.
-- No serde renaming of a field, and in a `Resource` no `skip` or `with`: neither compiles, for changes are told from the JSON.
-- A type of your own that one column holds can be a field. It says as what it is kept, one of the types above; what is read is made by `try_from`, so what may not
-  be in it cannot come out of the table either. `ordered` where more of one is more of the other: then rules say `at_least`, and a filter `from..to`.
-
-```rust
-/// A share of a whole: 0.25.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Single)]
-#[serde(try_from = "Decimal", into = "Decimal")]
-#[single(as = Decimal, ordered)]
-pub struct Share(Decimal);
-
-impl From<Share> for Decimal { fn from(share: Share) -> Self { share.0 } }
-impl TryFrom<Decimal> for Share {
-    type Error = &'static str;
-    fn try_from(n: Decimal) -> Result<Self, Self::Error> {
-        if n < Decimal::ZERO || n > Decimal::from(1) { return Err("a share is from 0 to 1"); }
-        Ok(Self(n))
-    }
-}
-impl Schema for Share { fn schema() -> Value { Decimal::schema() } }
-```
-
-- Of a `Decimal` `a + b`, `a - b`, `-a`, `+=`, `-=`, `.iter().sum()` and `max()` are exact; what would have more than 28 digits panics, as an integer does that grows too
-  large: a 500, and nothing is kept. A product and a quotient say how many decimals they keep, the half away from zero: `a.times(b, 2)`, `a.over(b, 4)`, none over zero.
-- `sum()` of a bigint is numeric in PostgreSQL: write `sum(x)::bigint` to read an `i64`.
 
 ### Records that name others
 
@@ -223,7 +157,7 @@ function of that module.
 ## Rows of a record
 
 Lines of an order: `impl Part for Line` with `TABLE`, `OF` (the column that points to it), `ORDER_BY` and `type Of = Order`; the module says
-`.part::<Line>()`.
+`.part::<Line>()`, or `.part_of_each::<Line>("lines")` where whoever sees the order sees all of them: then a [question](graphql.md) has them with it.
 
 - Read: `db.parts_of::<Line>(id)`, `db.parts_of_all::<Line>(&ids)`.
 - Change: `tx.replace_parts(id, &all_of_them)` writes only what differs; `tx.insert_parts(&more)` adds. The record is locked or new.
@@ -235,72 +169,14 @@ Lines of an order: `impl Part for Line` with `TABLE`, `OF` (the column that poin
 
 A kind of its own that is nothing without the record one of its fields names: `.goes_with(Remark::order_id)` in the module, beside its `.resource::<Remark>()`.
 
-- It goes when that record is deleted or kept no longer, in the same transaction, with its files, its shares and what goes with it in turn. The audit has a
+- It goes when that record is deleted or kept no longer, and comes back with it from [the bin](bin.md), in the same transaction, with its files, its shares and what goes with it in turn. The audit has a
   line of each that it is gone, without what it said.
 - The field needs an index that begins with it. In a circle, or with a kind there is not: the program does not start.
 - Who sees it says its own rule, mostly `along(Remark::order_id)`.
 - `cx.kinds.with("order")` gives all that goes with a kind, each with its table and that field, for whoever takes a record elsewhere with all there is of it.
-- Rows of no `Resource` that name records of any kind, by its name and the id: `.along(Along { name: "readings", sql: "DELETE FROM shop.reading WHERE kind = $1 AND
-  record_id = ANY ($2)" })`.
+- Rows of no `Resource` that name records of any kind, by its name and the id, go into the bin and come back with them too: `.along(Along { name: "readings", table: "shop.reading",
+  kind: "kind", record: "record_id", lets_go: None })`. `lets_go` is for rows that stay while the record is in the bin: the statement that lets them go once it is gone for good.
 
 Kinds that are alike in every column and differ only in which kind they go with may lie in one table: each says `const AMONG: Option<(&'static str, &'static
 str)> = Some(("under", "order"))`, the column and what it says of its own, and its `visible()` begins with the same. Past every rule too it is only its own
 that it reads and changes, and a row that says something else is not written (500).
-
-## Ids, days, numbers
-
-- What day it is: `tx.today()`, by the clock of the system (`APP_TIME_ZONE`); by that of a place the day of `tx.calendar(Some(STORE.at(id))).await?.there(tx.now())`.
-- Those made after a moment: compare the id with `roka_values::least(moment)`.
-- A number that may skip: `CREATE SEQUENCE` in a migration, `tx.sequence_number("shop.order_number").await?`.
-- One without gaps: `tx.gapless_number(order.id, Order::number, "shop.invoice", "2026")?` fills the field when the transaction
-  commits. The last part is the range it counts in, `""` for one range. Only for a record made here, once for a field.
-- One without gaps that is needed at once: `let n = tx.gapless_number_now("shop.invoice", "2026").await?`, then `invoice.number = Some(n)` and `save`. Whoever
-  numbers in the same range waits until this transaction ends: take it last, with nothing after it but writing. Never leave it unwritten.
-- In a migration: `SELECT roka.numbering_start('shop.invoice', '2026', last)` goes on after a number counted before;
-  `roka.numbering_last('shop.invoice')` gives how far one without gaps is, to `setval` a sequence.
-
-## Money and amounts
-
-- A currency is one there is (ISO 4217): `"ZZZ"` is refused. How much is let in is said at the field, of the amount: `#[check(range = 0..=1_000_000)]`.
-- `Money::new(1250, "EUR")`; `add`, `sub`, `Money::sum`, `over` refuse two currencies; `times(num, den)` for a share or a rate, `by(&decimal)` for a
-  weight, `split(&weights)` never loses a cent, `rounded(step)`, `converted(&rate, "USD")` with `Rate` read from text; `text()` is 12.50.
-- `Quantity::new(amount, "kg")` refuses two units the same way; `times(&many, places)`, `is_whole()`. `Units::new(&[Same { this, is }])` is a table of units,
-  refused where two of them disagree; `units.turn(&quantity, "case", 0, Rounding::Up)` turns by it, rounding once, at the end (`Rounding::Nearest`,
-  `Rounding::Up`, `Rounding::Down`).
-- A setting for each currency is a `Setting<Each>`, read by `tx.setting_in(…)` ([settings](settings.md)).
-
-## Migrations
-
-The command `tables <kind>` prints the tables of a kind as a migration would make them, with the CHECK of each `Choice`, the key and the
-indexes its lists and rules ask for: fill in what the ids refer to, and the limits. `check`, and the start, compare tables and records and
-say all that does not fit at once (`shop.orders.paid_at may not be empty, the field may`); nothing changes a table but a migration.
-
-`migrations/` in each module, files by name, taken in by `roka::migrations!`; `App::migrations` in the order they need each other. Named by the time they
-are written, in UTC (`20260114093000_paid.sql`, `date -u +%Y%m%d%H%M%S`), two people who write at once do not take the same number. `migrate` runs each that a database
-has not run yet, in the order of the names: one that comes in late with an earlier name runs after the later one where that has run, and before it in a new database. So
-what is not installed anywhere takes the time of now when it is put to files with later names. What cannot
-run in a transaction stands alone in a file whose first line is `-- no transaction`. `roka.letter_pairs(column)` is the function of an index a
-search needs: `USING gin (roka.letter_pairs(name))`.
-
-Of the tables of Roka a system names one: a foreign key may point to the primary key of `roka_accounts.account`, which stays as it is, and so does the row of an account that is closed. The others change with Roka.
-
-What Roka keeps for a system is changed in a migration by its functions, never by its tables:
-
-| `SELECT …` | When |
-| --- | --- |
-| `roka_tasks.alter_input('shop.print', $$ input \|\| '{"copies": 1}' $$)` | a task is given something else: those that wait, stopped ones too, are changed by that expression over `input` |
-| `roka_tasks.rename_task('shop.print', 'shop.label')` | a task has another name |
-| `roka_tasks.rename_deadline(…)`, `roka_tasks.drop_deadline(…)` | a deadline has another name, or is gone |
-| `roka.step_was_done(…)`, `roka.steps_from_audit(…)`, `roka.rename_step(…)` | two steps are kept apart from now on, or one has another name ([rights](rights.md)) |
-| `roka_permissions.also('shop.refund', 'shop.pay_out')` | one permission becomes two: each role the firm has with the first gets the second. Those that code brings follow the code |
-| `roka.numbering_start(…)`, `roka.numbering_last(…)` | a number that was counted elsewhere |
-
-Once a version is installed somewhere, a test says so: `roka_testing::migrations_block_nobody(&app(), &["shop/00004_paid.sql"]).await`, the last
-file of each module that went out. It runs all files and looks at what the database did: a later file that writes a table of before anew, or reads
-one whole while nobody may write to it, is told. Then: a constraint `NOT VALID`, and `VALIDATE` in the next file; an index `CONCURRENTLY`, alone.
-For a table that stays small, a line `-- may lock shop.kinds: why` in the file.
-
-## Beside the system
-
-A tool beside it asks Roka and reads none of its tables: `roka::accounts::beside` (`standing`, `logins`, `by_login`, `lived_in`,
-`closed_since`, `close_again`, `end_all_sessions`) and `roka::files::beside` (`kept`, `still`, `small_name`).

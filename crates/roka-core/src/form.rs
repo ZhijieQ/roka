@@ -17,7 +17,8 @@ use jiff::{
 };
 use roka_database::{Batch, Got};
 use roka_schema::{
-    AMOUNT, Entry, Fault, Fields, Holds, LABEL_OF, MayBeLeftOut, OF, Shape, is_nullable,
+    AMOUNT, ANSWERED_FOR, Entry, Fault, Fields, Holds, LABEL_OF, MayBeLeftOut, OF, Shape,
+    is_nullable,
 };
 use roka_values::{Decimal, Money, Quantity};
 use serde::{Serialize, de::DeserializeOwned};
@@ -148,6 +149,7 @@ struct Asking {
     required: bool,
     not_asked: bool,
     usual: Option<Json>,
+    not_now: Vec<(Json, WhyNot)>,
     within: Asked,
 }
 
@@ -263,6 +265,18 @@ impl<T> Form<T> {
         let these = these.collect();
         self.choices(field.name, Choices::These(these))
     }
+    /// This one of those there are to choose from cannot be chosen now, for this reason: it stands among them and tells it. Sent all the
+    /// same it is `not_among` them. What he may never have is left out of them, and not told of.
+    pub fn not_now<V: Holds<I>, I: Serialize>(
+        &mut self,
+        field: Entry<T, V>,
+        this: I,
+        why: impl Into<WhyNot>,
+    ) -> &mut Self {
+        let this = self.json(field.name, this);
+        self.of(field.name).not_now.push((this, why.into()));
+        self
+    }
     fn choices(&mut self, name: &'static str, choices: Choices) -> &mut Self {
         if self.of(name).choices.replace(choices).is_some() {
             self.is_wrong(format!(
@@ -305,7 +319,8 @@ impl<T> Form<T> {
         self.of(field.name).not_asked = true;
         self
     }
-    /// What stands there before he writes anything. A record he does not see is not told.
+    /// What stands there before he writes anything. A record he does not see is not told. Not of a field somebody answers for
+    /// (`#[form(answered_for)]`): what stands there he would no longer choose.
     pub fn usual<V: Holds<I>, I: Serialize>(&mut self, field: Entry<T, V>, is: I) -> &mut Self {
         let is = self.json(field.name, is);
         self.of(field.name).usual = Some(is);
@@ -369,6 +384,12 @@ impl Plan {
         Some(format!(
             "it looks at what stands in {name}, which is no plain value: an address cannot say it"
         ))
+    }
+    /// What is said to stand usually in a field somebody answers for.
+    fn chosen_for_him(&self, said: &Asked) -> Option<String> {
+        chosen_for_him(&self.schema, said).map(|name| {
+            format!("somebody answers for {name}, and what stands there usually is said for him")
+        })
     }
     /// What an address can say of it: what stands there so far, and what is looked for among what there is to choose from.
     pub fn parameters(&self) -> Vec<Json> {
@@ -452,6 +473,20 @@ fn amount_of(schema: &Json) -> Option<&Json> {
     let money = there()?.is_object() && schema.pointer("/properties/currency").is_some();
     money.then(|| schema.get(AMOUNT).or_else(there)).flatten()
 }
+/// The first field somebody answers for, with a usual value said of it all the same.
+fn chosen_for_him(schema: &Json, said: &Asked) -> Option<String> {
+    fields_of(schema).find_map(|(name, schema)| {
+        let said = said.get(name.as_str())?;
+        if said.usual.is_some() && is_answered_for(schema) {
+            return Some(name.clone());
+        }
+        let one = items(schema).unwrap_or(inner(schema));
+        chosen_for_him(one, &said.within).map(|within| format!("{name}.{within}"))
+    })
+}
+fn is_answered_for(schema: &Json) -> bool {
+    schema.get(ANSWERED_FOR).is_some()
+}
 fn fields_of(schema: &Json) -> impl Iterator<Item = (&String, &Json)> {
     let all = inner(schema).get("properties").and_then(Json::as_object);
     all.into_iter().flatten()
@@ -504,6 +539,8 @@ pub struct AskedField {
     pub many: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub again: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub answered_for: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<Choosable>>,
     #[serde(skip_serializing_if = "is_false")]
@@ -523,6 +560,8 @@ pub struct AskedField {
     /// Which of the statements asks for what there is to choose from.
     #[serde(skip)]
     asks: Option<usize>,
+    #[serde(skip)]
+    not_now: Vec<(Json, WhyNot)>,
 }
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde gives a reference")]
 fn is_false(it: &bool) -> bool {
@@ -534,6 +573,9 @@ pub struct Choosable {
     pub value: Json,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Why it cannot be chosen now.
+    #[serde(flatten)]
+    pub why: Option<WhyNot>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -578,8 +620,11 @@ impl Schema for AskedField {
             "required": {"type": "boolean"},
             "many": {"type": "boolean", "description": "Several of them, as a list."},
             "again": {"type": "boolean", "description": "What else is asked hangs on it: when it has changed, the form is asked again with it."},
+            "answered_for": {"type": "boolean", "description": "Somebody answers for what is chosen here: a page chooses nothing beforehand, not even where there is only one."},
             "options": {"type": "array", "description": "What there is to choose from; left out where that is not said.", "items": {"type": "object", "title": "AskedOption", "required": ["value"], "properties": {
-                "value": {}, "label": {"type": "string", "description": "What a record is called; a word is put into the language of the page by the page."}
+                "value": {}, "label": {"type": "string", "description": "What a record is called; a word is put into the language of the page by the page."},
+                "code": {"type": "string", "description": "Why it cannot be chosen now; left out where it can."},
+                "values": {"type": "object", "description": "What is told with the code, by name."}
             }}},
             "more": {"type": "boolean", "description": "There are more to choose from: `like.<name>=` finds them by some letters."},
             "least": {"description": "Not less than this."},
@@ -697,6 +742,8 @@ impl Asker<'_> {
         let mut field = AskedField {
             what: what(one),
             many: several.is_some(),
+            answered_for: is_answered_for(schema),
+            not_now: said.not_now.clone(),
             length: Range::of(one, "minLength", "maxLength").said(),
             count: several.and_then(|_| {
                 let is = Range::of(inner(schema), "minItems", "maxItems");
@@ -745,6 +792,7 @@ impl Asker<'_> {
                 let each = these.iter().map(|value| Choosable {
                     value: value.clone(),
                     label: None,
+                    why: None,
                 });
                 field.options = Some(each.collect());
             }
@@ -763,6 +811,7 @@ impl Asker<'_> {
                     let each = words.iter().map(|word| Choosable {
                         value: word.clone(),
                         label: None,
+                        why: None,
                     });
                     each.collect()
                 });
@@ -782,6 +831,17 @@ impl Asker<'_> {
             field.fields.clear();
         }
         Ok(field)
+    }
+}
+
+/// Tells of what cannot be chosen now why.
+fn tell_why_not(fields: &mut [AskedField]) {
+    for field in fields {
+        for one in field.options.iter_mut().flatten() {
+            let its = field.not_now.iter().find(|(this, _)| *this == one.value);
+            one.why = its.map(|(_, why)| why.clone());
+        }
+        tell_why_not(&mut field.fields);
     }
 }
 
@@ -876,7 +936,8 @@ impl Reader {
             Ok(()) => None,
             Err(error) => Some(why_not(error)?),
         };
-        if let Some(why) = plan.not_said(&form.looked_at) {
+        let slip = plan.not_said(&form.looked_at);
+        if let Some(why) = slip.or_else(|| plan.chosen_for_him(&form.asked)) {
             form.is_wrong(why);
         }
         let form = form.right()?;
@@ -916,6 +977,7 @@ impl Reader {
                     Ok(Choosable {
                         value: serde_json::to_value(row.try_get::<_, Uuid>(0)?)?,
                         label: row.try_get(1)?,
+                        why: None,
                     })
                 });
                 each.collect()
@@ -942,6 +1004,7 @@ impl Reader {
                 }
             }
         }
+        tell_why_not(&mut fields);
         Ok(AskedForm {
             can: why.is_none(),
             why,
@@ -1014,6 +1077,11 @@ impl Checker<'_> {
                     rows.push((format!("{at}."), fields));
                 }
             }
+            let not_now = |one: &Json| said.not_now.iter().any(|(this, _)| this == one);
+            let faults = each.iter().filter(|(_, one)| not_now(one));
+            self.faults
+                .extend(faults.map(|(at, _)| Fault::new(at.clone(), "not_among")));
+            each.retain(|(_, one)| !not_now(one));
             match &said.choices {
                 Some(Choices::These(these)) => {
                     let others = each.iter().filter(|(_, one)| !these.contains(one));

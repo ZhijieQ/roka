@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value as Json, json};
 
-use crate::Schema;
+use crate::{EMPTIES, Schema};
 
 /// One field of a change: left out, what there is stays; `null` empties it; anything else takes its place. An `Option`
 /// cannot tell the first two apart. It is written with `#[serde(default)]`, and `#[derive(Schema)]` holds one to it.
@@ -62,7 +62,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Edit<T> {
 impl<T: Schema> Schema for Edit<T> {
     const OPTIONAL: bool = true;
     fn schema() -> Json {
-        json!({"anyOf": [T::schema(), {"type": "null"}]})
+        json!({"anyOf": [T::schema(), {"type": "null"}], EMPTIES: true})
     }
 }
 

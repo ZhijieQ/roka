@@ -139,6 +139,7 @@ impl Outgoing {
         let allowed = Arc::new(allowed);
         let client = |open: bool| {
             reqwest::Client::builder()
+                .http1_only()
                 .dns_resolver(Inward { open })
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -211,7 +212,11 @@ impl Outgoing {
         for (name, value) in &request.headers {
             asked = asked.header(name, value);
         }
-        let mut answer = asked.send().await.map_err(failed)?;
+        let answer = asked.send().await.map_err(failed)?;
+        let answer = crate::read(answer, most).await.map_err(|cut| match cut {
+            crate::Cut::Off(error) => failed(error),
+            crate::Cut::TooLarge => Refused::TooLarge(most),
+        })?;
         let status = answer.status().as_u16();
         let headers = answer
             .headers()
@@ -223,20 +228,15 @@ impl Outgoing {
                 )
             })
             .collect();
-        let body = crate::read(&mut answer, most);
-        let body = body.await.map_err(|cut| match cut {
-            crate::Cut::Off(error) => failed(error),
-            crate::Cut::TooLarge => Refused::TooLarge(most),
-        })?;
         Ok(Answer {
             status,
             headers,
-            body,
+            body: answer.into_body(),
         })
     }
 }
 
-fn failed(error: reqwest::Error) -> Refused {
+pub(crate) fn failed(error: reqwest::Error) -> Refused {
     if error.is_timeout() {
         return Refused::TooLong;
     }

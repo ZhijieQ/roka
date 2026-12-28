@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 470" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="468.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">写一次，三种问法</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">GraphQL 与 gRPC 都从你的接口来，不用再声明一遍。</text>
+<rect x="48" y="130" width="400" height="92" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<text x="68" y="160" font-size="19" font-weight="700" fill="var(--ok)" xml:space="preserve">JSON</text>
+<text x="139" y="160" font-size="16" font-weight="500" fill="var(--soft)" xml:space="preserve">网页、脚本、OpenAPI</text>
+<text x="68" y="196" font-size="15.5" font-weight="500" fill="var(--ink)" class="m" xml:space="preserve">GET /api/orders/17</text>
+<polyline points="450,176 492,176 492,282 526,282" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M534.0 282.0L522.0 288.0L522.0 276.0z" fill="var(--ok)"/>
+<rect x="48" y="236" width="400" height="92" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="68" y="266" font-size="19" font-weight="700" fill="var(--sky)" xml:space="preserve">GraphQL</text>
+<text x="168" y="266" font-size="16" font-weight="500" fill="var(--soft)" xml:space="preserve">一次问几条接口，只要几栏</text>
+<text x="68" y="302" font-size="15.5" font-weight="500" fill="var(--ink)" class="m" xml:space="preserve">{ orders { data { store { name } } } }</text>
+<polyline points="450,282 492,282 492,282 526,282" fill="none" stroke="var(--sky)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M534.0 282.0L522.0 288.0L522.0 276.0z" fill="var(--sky)"/>
+<rect x="48" y="342" width="400" height="92" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="68" y="372" font-size="19" font-weight="700" fill="var(--warm)" xml:space="preserve">gRPC</text>
+<text x="136" y="372" font-size="16" font-weight="500" fill="var(--soft)" xml:space="preserve">拿 .proto 生成的客户端</text>
+<text x="68" y="408" font-size="15.5" font-weight="500" fill="var(--ink)" class="m" xml:space="preserve">OrdersService/GetOrdersId</text>
+<polyline points="450,388 492,388 492,282 526,282" fill="none" stroke="var(--warm)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M534.0 282.0L522.0 288.0L522.0 276.0z" fill="var(--warm)"/>
+<rect x="536" y="130" width="300" height="304" rx="20" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/>
+<rect x="558" y="148" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(567.68 157.68) scale(1.0266666666666666)" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="618" y="178" font-size="21" font-weight="720" fill="var(--ink)" xml:space="preserve">同一扇门</text>
+<path transform="translate(560 210) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="592" y="227" font-size="17.5" font-weight="550" fill="var(--ink)" xml:space="preserve">是谁</text>
+<path transform="translate(560 252) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="592" y="269" font-size="17.5" font-weight="550" fill="var(--ink)" xml:space="preserve">能做什么</text>
+<path transform="translate(560 294) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="592" y="311" font-size="17.5" font-weight="550" fill="var(--ink)" xml:space="preserve">看得到哪几条</text>
+<path transform="translate(560 336) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="592" y="353" font-size="17.5" font-weight="550" fill="var(--ink)" xml:space="preserve">规矩与代号都一样</text>
+<path transform="translate(560 378) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="592" y="395" font-size="17.5" font-weight="550" fill="var(--ink)" xml:space="preserve">操作记录也一样</text>
+<polyline points="838,282 882,282" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M890.0 282.0L878.0 288.0L878.0 276.0z" fill="var(--accent)"/>
+<rect x="892" y="210" width="260" height="144" rx="18" fill="var(--card)" stroke="var(--warm)" stroke-width="2"/>
+<rect x="1000" y="226" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(1009.68 235.68) scale(1.0266666666666666)" d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1022" y="300" font-size="20" font-weight="700" fill="var(--ink)" text-anchor="middle" xml:space="preserve">你写的接口</text>
+<text x="1022" y="328" font-size="16.5" font-weight="500" fill="var(--soft)" text-anchor="middle" xml:space="preserve">和你写的函数</text></svg>

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     panic::AssertUnwindSafe,
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
@@ -9,24 +9,29 @@ use anyhow::anyhow;
 use futures_util::{FutureExt, future::BoxFuture};
 use jiff::{SignedDuration, Timestamp};
 use opentelemetry::{KeyValue, global, metrics::Histogram};
-use roka_core::{Action, AtWork, Caller, Context, Error, Outcome, Result, Tx};
+use roka_core::{Action, AtWork, Caller, Context, Error, Outcome, Result, TaskDue, Tx};
 use roka_database::Mode;
 use roka_database::{Batch, Got};
 use serde_json::Value as Json;
-use tokio::{sync::watch, task::JoinSet, time::Instant};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+    time::Instant,
+};
 use tokio_postgres::types::ToSql;
 
 use crate::{
     About, Job, Lane, Pace, Task,
     batch::{DROP_CANCELLED, got_on},
-    job::{ANEW, DONE, GivenBack, Inner, away, not_called, until},
+    job::{ANEW, GivenBack, Inner, away, not_called, until},
     kinds::{LOCK, NEXT, TAKE},
+    places::{Counts, Places},
 };
 
 /// What is known of a kind of work.
 pub(crate) struct Kind {
     pub(crate) lane: Lane,
-    at_once: usize,
+    pub(crate) at_once: usize,
     within: Duration,
     again: &'static [Duration],
     waits: bool,
@@ -37,18 +42,54 @@ pub(crate) struct Kind {
     pub(crate) about: fn(Json) -> Option<About>,
 }
 
+impl Kind {
+    /// There may only be so many of it over all instances, or so many begun in a while.
+    fn is_limited(&self) -> bool {
+        self.in_all.is_some() || self.pace.is_some()
+    }
+}
+
 /// All kinds of work there are, by name.
 #[derive(Default)]
 pub struct Queue {
     pub(crate) kinds: BTreeMap<&'static str, Kind>,
+    pub(crate) doing: Counts,
 }
 
-/// It is looked again after so long whatever was heard: a word may be lost, and an instance may end with what it took.
+/// Whatever was heard, it is looked again so long after the last time: a word may be lost, and an instance may end with what it took.
 const LOOKED: Duration = Duration::from_secs(5);
 /// What is due and another instance is about to take, or somebody puts in again: it is looked again at once, but not without a rest.
 const REST: Duration = Duration::from_millis(100);
 /// Taken up so often on end without a word of how it went, it is what ends the program: it is not taken up again.
 const SILENT: i64 = 3;
+/// Those done of which it is not written down yet are written down together: more than so many wait for the next time.
+const TOGETHER: usize = 500;
+
+/// Of what kinds something is looked for: how many of each there are places for, in which lane, and since when it may be due.
+struct Looked {
+    name: &'static str,
+    room: usize,
+    lane: Lane,
+    places: usize,
+    from: Timestamp,
+}
+
+/// What one look gave.
+#[derive(Default)]
+struct Found {
+    taken: Vec<Taken>,
+    /// Since when the first there is of a kind has been due, or when it will be; and when it may begin.
+    first: HashMap<String, (Timestamp, Option<Timestamp>)>,
+}
+
+/// One that was done, and stands in the database as under way.
+struct Over {
+    id: i64,
+    hold: uuid::Uuid,
+    name: &'static str,
+    batch: Option<uuid::Uuid>,
+}
+
 /// One taken to be done now, as it stood when it was taken.
 struct Taken {
     id: i64,
@@ -64,14 +105,20 @@ struct Taken {
     asked: Vec<String>,
     batch: Option<uuid::Uuid>,
     follows: Option<uuid::Uuid>,
+    turn: i64,
     /// Its batch was cancelled after somebody had taken it up who did not end it.
     cancelled: bool,
+    /// Whose it is: another each time it is taken up.
+    hold: uuid::Uuid,
 }
 
 /// How one that was taken up went, as it is counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Went {
+    /// And written down with the last it did ([`Job::finish`]).
     Done,
+    /// It is still to be crossed off.
+    Over,
     Again,
     GaveUp,
     /// To be done by whoever has a place for it, or when another system is there again: it was no try.
@@ -83,7 +130,7 @@ enum Went {
 impl Went {
     fn as_str(self) -> &'static str {
         match self {
-            Self::Done => "done",
+            Self::Done | Self::Over => "done",
             Self::Again => "again",
             Self::GaveUp => "gave_up",
             Self::PutOff => "put_off",
@@ -130,103 +177,213 @@ impl Queue {
         Ok(n)
     }
 
-    /// Does what is due in each lane, so many at once, until `stop` says so, and finishes what it took up. A lane that is not
-    /// named is left to other instances.
+    /// Does what is due in each lane, as many at once as there are places for, until `stop` says so, and finishes what it took up. The
+    /// places may change at any time; a lane that has none is left to other instances.
+    ///
+    /// It takes as much of what is due as it has places for, of all lanes in one statement, and looks again when a place is free, when
+    /// something was put in, and when the next is due. Of each kind it knows since when the first is due, and looks at nothing before:
+    /// there lies what was done and is not cleared away yet, which may be millions. What is put in says from when it is due; for what
+    /// was not heard, it looks beside it every few seconds at what has come since the last look.
     pub async fn run(
         self: &Arc<Self>,
         cx: &Context,
-        most: &[(Lane, usize)],
+        places: &watch::Receiver<Places>,
         stop: &watch::Receiver<bool>,
     ) {
-        let mut lanes = JoinSet::new();
-        for &(lane, places) in most {
-            let (this, cx, stop) = (self.clone(), cx.clone(), stop.clone());
-            lanes.spawn(async move { this.lane(&cx, lane, places, stop).await });
-        }
-        while let Some(ended) = lanes.join_next().await {
-            if let Err(error) = ended {
-                // One lane alone would be missing until the program is begun anew: whoever runs this sees that it ended.
-                tracing::error!(%error, "tasks");
-                return;
-            }
-        }
-    }
-
-    /// One lane: takes as much of what is due as it has places for, in one statement, and looks again when a place is free, when
-    /// something was put in, and when the next is due.
-    async fn lane(
-        self: Arc<Self>,
-        cx: &Context,
-        lane: Lane,
-        places: usize,
-        mut stop: watch::Receiver<bool>,
-    ) {
-        let mut woken = cx.woken.subscribe();
+        let (mut stop, mut given) = (stop.clone(), places.clone());
+        let due = cx.due.listen();
+        let lanes: BTreeSet<Lane> = self.kinds.values().map(|kind| kind.lane).collect();
+        let (over, ends) = mpsc::unbounded_channel();
+        let crosses_off = tokio::spawn({
+            let (this, cx) = (self.clone(), cx.clone());
+            async move { this.cross_off(&cx, ends).await }
+        });
         let mut under_way = JoinSet::new();
-        // By the task of this program that does it: one that is no more says only which it was.
-        let mut doing = HashMap::<tokio::task::Id, &'static str>::new();
+        let mut from = HashMap::<&'static str, Timestamp>::new();
+        let mut looks = JoinSet::new();
+        let mut look_at = Instant::now();
         while !*stop.borrow_and_update() {
-            woken.borrow_and_update(); // what is put in from here on wakes it again
-            let free = places - under_way.len();
-            let mut wait = None;
-            if free > 0 {
-                let of = |name| doing.values().filter(|n| **n == name).count();
-                let kinds = self.kinds.iter().filter(|(_, kind)| kind.lane == lane);
-                let room = kinds
-                    .map(|(name, kind)| {
-                        let most = kind.at_once.min(places - places / 4).max(1);
-                        (*name, most.saturating_sub(of(*name)).min(free))
-                    })
-                    .filter(|(_, room)| *room > 0)
-                    .collect();
-                match self.take(cx, room, free).await {
-                    Ok((taken, next)) => {
-                        if taken.len() < free {
-                            wait = Some(next.map_or(LOOKED, |at| {
-                                let until = Duration::try_from(at - cx.now()).unwrap_or_default();
-                                until.clamp(REST, LOOKED)
-                            }));
-                        }
-                        for one in taken {
-                            let (this, cx, stop) = (self.clone(), cx.clone(), stop.clone());
-                            let name = one.name;
-                            let task = under_way.spawn(async move {
-                                if let Err(error) = this.does(&cx, one, Some(stop)).await {
-                                    // It is taken up again when it is no longer this instance's.
-                                    tracing::error!(%error, task = name, "how a task went is not written down");
-                                }
-                            });
-                            doing.insert(task.id(), name);
+            // What is told from here on is taken up the next time round: it was committed after what is read now.
+            match due.told() {
+                Some(TaskDue::From(at)) => {
+                    from.values_mut().for_each(|from| *from = at.min(*from));
+                }
+                Some(TaskDue::Anything) => look_at = Instant::now(),
+                None => {}
+            }
+            if looks.is_empty() && look_at <= Instant::now() {
+                let (this, cx) = (self.clone(), cx.clone());
+                looks.spawn(async move { this.look(&cx).await });
+            }
+            let now = cx.now();
+            let mut asked = Vec::new();
+            let (has, doing) = (given.borrow_and_update().clone(), self.doing_here());
+            for &lane in &lanes {
+                let of = |name: &str| doing.get(name).copied().unwrap_or_default();
+                let kinds = || self.kinds.iter().filter(|(_, kind)| kind.lane == lane);
+                let free = has.in_lane(lane);
+                let free = free.saturating_sub(kinds().map(|(name, _)| of(name)).sum());
+                for (name, kind) in kinds() {
+                    let room = has.for_kind(name, kind).saturating_sub(of(name)).min(free);
+                    let from = *from.entry(*name).or_insert(now);
+                    if room > 0 {
+                        asked.push(Looked {
+                            name,
+                            room,
+                            lane,
+                            places: free,
+                            from,
+                        });
+                    }
+                }
+            }
+            let mut wait = LOOKED;
+            match self.take(cx, &asked).await {
+                Ok(found) => {
+                    let count = |lane| {
+                        found
+                            .taken
+                            .iter()
+                            .filter(|one| self.lane_of(one) == Some(lane))
+                            .count()
+                    };
+                    let full: HashSet<Lane> = asked
+                        .iter()
+                        .filter(|one| count(one.lane) >= one.places)
+                        .map(|one| one.lane)
+                        .collect();
+                    for one in &asked {
+                        let first = found.first.get(one.name);
+                        from.insert(one.name, first.map_or(now, |(at, _)| now.min(*at)));
+                        let taken = found.taken.iter().filter(|t| t.name == one.name).count();
+                        if let Some((_, Some(next))) = first
+                            && taken < one.room
+                            && !full.contains(&one.lane)
+                        {
+                            let until = Duration::try_from(*next - cx.now()).unwrap_or_default();
+                            wait = wait.min(until.clamp(REST, LOOKED));
                         }
                     }
-                    Err(error) => {
-                        tracing::error!(%error, lane = lane.as_str(), "tasks");
-                        wait = Some(Duration::from_secs(1));
+                    for one in found.taken {
+                        let (this, cx, stop) = (self.clone(), cx.clone(), stop.clone());
+                        let (name, over) = (one.name, over.clone());
+                        let counted = self.doing.one_of(name);
+                        under_way.spawn(async move {
+                            let _counted = counted;
+                            if let Err(error) = this.does(&cx, one, Some(stop), Some(&over)).await {
+                                // It is taken up again when it is no longer this instance's.
+                                tracing::error!(%error, task = name, "how a task went is not written down");
+                            }
+                        });
                     }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "tasks");
+                    wait = Duration::from_secs(1);
                 }
             }
             tokio::select! {
                 _ = stop.changed() => {}
-                _ = woken.changed(), if under_way.len() < places => {}
-                Some(done) = under_way.join_next_with_id() => {
-                    doing.remove(&done.map_or_else(|error| error.id(), |(id, ())| id));
+                Ok(()) = given.changed() => {}
+                told = due.next() => match told {
+                    TaskDue::From(at) => from.values_mut().for_each(|from| *from = at.min(*from)),
+                    TaskDue::Anything => look_at = Instant::now(),
+                },
+                Some(_) = under_way.join_next() => while under_way.try_join_next().is_some() {},
+                Some(seen) = looks.join_next() => {
+                    look_at = Instant::now() + LOOKED;
+                    match seen.map_err(|error| Error::from(anyhow!(error))).flatten() {
+                        Ok(first) => for (name, from) in &mut from {
+                            if let Some(Some(at)) = first.get(*name) {
+                                *from = (*at).min(*from);
+                            }
+                        },
+                        Err(error) => tracing::error!(%error, "looking through the tasks"),
+                    }
                 }
-                () = tokio::time::sleep(wait.unwrap_or(LOOKED)), if wait.is_some() => {}
+                () = tokio::time::sleep(wait) => {}
+                () = tokio::time::sleep_until(look_at), if looks.is_empty() => {}
             }
         }
         while under_way.join_next().await.is_some() {}
+        drop(over);
+        if let Err(error) = crosses_off.await {
+            tracing::error!(%error, "how tasks went is not written down");
+        }
+    }
+
+    fn lane_of(&self, taken: &Taken) -> Option<Lane> {
+        self.kinds.get(taken.name).map(|kind| kind.lane)
+    }
+
+    /// Crosses off what was done: all that came while the last were written down together, so that the disk is waited for once.
+    async fn cross_off(&self, cx: &Context, mut ends: mpsc::UnboundedReceiver<Over>) {
+        let mut all = Vec::new();
+        while ends.recv_many(&mut all, TOGETHER).await > 0 {
+            if let Err(error) = self.crossed_off(cx, &all).await {
+                // Those not crossed off are taken up again when they are no longer this instance's; batches are looked after every minute.
+                tracing::error!(%error, tasks = all.len(), "what follows from tasks that were done");
+            }
+            all.clear();
+        }
+    }
+
+    async fn crossed_off(&self, cx: &Context, all: &[Over]) -> Result<()> {
+        let (ids, holds): (Vec<i64>, Vec<uuid::Uuid>) =
+            all.iter().map(|one| (one.id, one.hold)).unzip();
+        let sql = "DELETE FROM roka_tasks.task WHERE id = ANY ($1::bigint[]) AND hold = ($2::uuid[])[array_position($1, id)] AND NOT stopped AND again IS NULL";
+        let mut batch = Batch::default();
+        let limited = |one: &Over| self.kinds.get(one.name).is_some_and(Kind::is_limited);
+        if !all.iter().any(limited) {
+            // Where the database ends and forgets it, they are done again, as when the program had ended.
+            batch.say("SET LOCAL synchronous_commit = off");
+        }
+        batch.change("tasks", None, sql, vec![Box::new(ids), Box::new(holds)]);
+        let tx = roka_database::Tx::begin(&cx.write, Mode::ByIndex).await?;
+        let gone = match tx.commit(batch).await?.pop() {
+            Some(Got::Changed(n)) => n,
+            Some(Got::Rows(_)) | None => 0,
+        };
+        if usize::try_from(gone).is_ok_and(|gone| gone < all.len()) {
+            // Put in again while it was done, it may not have seen what that was for. The rest are another's by now.
+            for one in all {
+                self.anew(cx, one.id, one.hold).await?;
+            }
+        }
+        let names: Vec<_> = all.iter().map(|one| one.name).collect();
+        let batches: HashSet<_> = all.iter().filter_map(|one| one.batch).collect();
+        self.ended(cx, &names, batches).await
+    }
+
+    /// Whether it was put in again meanwhile, and is as new.
+    async fn anew(&self, cx: &Context, id: i64, hold: uuid::Uuid) -> Result<bool> {
+        let rows = {
+            let db = cx.write.get().await?;
+            roka_database::rows(&db, ANEW, &[&id, &hold]).await?
+        };
+        let Some(row) = rows.first() else {
+            return Ok(false);
+        };
+        cx.wake_from(row.try_get(0)?);
+        Ok(true)
     }
 
     /// Does one of what is due, of any lane.
     async fn one(&self, cx: &Context) -> Result<bool> {
-        let kinds = self.kinds.keys();
-        let (mut taken, _) = self
-            .take(cx, kinds.map(|name| (*name, 1)).collect(), 1)
-            .await?;
-        let Some(taken) = taken.pop() else {
+        let first = self.look(cx).await?;
+        let kinds = self.kinds.keys().filter_map(|name| {
+            Some(Looked {
+                name,
+                room: 1,
+                lane: Lane::Io,
+                places: 1,
+                from: (*first.get(*name)?)?,
+            })
+        });
+        let Some(taken) = self.take(cx, &kinds.collect::<Vec<_>>()).await?.taken.pop() else {
             return Ok(false);
         };
-        self.does(cx, taken, None).await.map(|()| true)
+        self.does(cx, taken, None, None).await.map(|()| true)
     }
 
     /// Does one that was taken, counts it, and sees to what waits for its end.
@@ -235,25 +392,58 @@ impl Queue {
         cx: &Context,
         taken: Taken,
         stops: Option<watch::Receiver<bool>>,
+        over: Option<&mpsc::UnboundedSender<Over>>,
     ) -> Result<()> {
         let Some(kind) = self.kinds.get(taken.name) else {
             return Ok(());
         };
         let begun = Instant::now();
-        let went = self.goes(cx, &taken, kind, stops).await?;
+        let going = self.goes(cx, &taken, kind, stops);
+        let went = roka_core::outside::as_of(taken.turn, going).await?;
         let labels = [
             KeyValue::new("task", taken.name),
             KeyValue::new("outcome", went.as_str()),
         ];
         TOOK.record(begun.elapsed().as_secs_f64(), &labels);
-        // There is a place for one more of it, maybe on another instance.
-        if kind.in_all.is_some() {
-            cx.wake();
+        if went == Went::Over {
+            let one = Over {
+                id: taken.id,
+                hold: taken.hold,
+                name: taken.name,
+                batch: taken.batch,
+            };
+            let Some(over) = over else {
+                return self.crossed_off(cx, &[one]).await;
+            };
+            return Ok(over
+                .send(one)
+                .map_err(|_| anyhow!("nobody crosses it off any more"))?);
         }
-        match taken.batch {
-            Some(batch) if !matches!(went, Went::Again | Went::PutOff) => got_on(cx, batch).await,
-            _ => Ok(()),
+        let batch = taken
+            .batch
+            .filter(|_| !matches!(went, Went::Again | Went::PutOff));
+        self.ended(cx, &[taken.name], batch).await
+    }
+
+    /// There may be a place for one more of a kind of which there may be so many, on another instance too; and a batch got on.
+    async fn ended(
+        &self,
+        cx: &Context,
+        names: &[&'static str],
+        batches: impl IntoIterator<Item = uuid::Uuid>,
+    ) -> Result<()> {
+        let limited = |name: &&str| {
+            self.kinds
+                .get(*name)
+                .is_some_and(|kind| kind.in_all.is_some())
+        };
+        if names.iter().any(limited) {
+            cx.wake_from(cx.now());
         }
+        for batch in batches {
+            got_on(cx, batch).await?;
+        }
+        Ok(())
     }
 
     /// Does it with no transaction and no connection held; how it went is written after it, and only if it is still the one taken.
@@ -276,6 +466,8 @@ impl Queue {
             id: taken.id,
             run: taken.run,
             tries: taken.tries,
+            hold: taken.hold,
+            limited: kind.is_limited(),
             so_far: taken.so_far.clone(),
             within: kind.within,
             ends: Mutex::new(Instant::now() + kind.within),
@@ -328,21 +520,20 @@ impl Queue {
         if taken.batch.is_none() {
             return Ok(false);
         }
-        let mine: Vec<roka_database::Param> = vec![Box::new(taken.id), Box::new(taken.tries)];
+        let mine: Vec<roka_database::Param> = vec![Box::new(taken.id), Box::new(taken.hold)];
         Ok(self.write(cx, DROP_CANCELLED, mine).await? > 0)
     }
 
-    /// Takes what is due, `most` at the most and of each kind so many as there is room for: the first of each kind, then the
-    /// second of each, so that all have their turn. It is put off by as long as it may take, which is this instance's then (one
-    /// that stops in the middle leaves it to another). Gives, too, when the next of these kinds is due.
-    async fn take(
-        &self,
-        cx: &Context,
-        room: Vec<(&'static str, usize)>,
-        most: usize,
-    ) -> Result<(Vec<Taken>, Option<Timestamp>)> {
+    /// Takes what is due, of each lane as much as it has places and of each kind so many as there is room for: the first of each kind,
+    /// then the second of each, so that all have their turn. Each is this instance's for as long as it may take (one that stops in the
+    /// middle leaves it to another). Gives, too, when the next of these kinds is due.
+    async fn take(&self, cx: &Context, asked: &[Looked]) -> Result<Found> {
+        if asked.is_empty() {
+            return Ok(Found::default());
+        }
         let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        let names: Vec<&'static str> = room.iter().map(|(name, _)| *name).collect();
+        let names: Vec<&'static str> = asked.iter().map(|one| one.name).collect();
+        let from: Vec<Timestamp> = asked.iter().map(|one| one.from).collect();
         let until = names.iter().map(|name| {
             let within = self.kinds.get(name).map(|kind| kind.within);
             until(cx, within.unwrap_or_default())
@@ -356,47 +547,63 @@ impl Queue {
             .iter()
             .map(|name| of(name).and_then(|kind| kind.pace).map(Pace::apart));
         let (apart, burst): (Vec<_>, Vec<_>) = paces.map(Option::unzip).unzip();
-        let limited: Vec<&'static str> = std::iter::zip(&names, std::iter::zip(&in_all, &apart))
-            .filter(|(_, (in_all, apart))| in_all.is_some() || apart.is_some())
-            .map(|(name, _)| *name)
-            .collect();
-        let alone = limited.is_empty();
+        let limited: (Vec<&'static str>, Vec<Timestamp>) =
+            std::iter::zip(asked, std::iter::zip(&in_all, &apart))
+                .filter(|(_, (in_all, apart))| in_all.is_some() || apart.is_some())
+                .map(|(one, _)| (one.name, one.from))
+                .unzip();
         let mut ask = Batch::default();
-        if !alone {
-            ask.read("tasks", LOCK, vec![Box::new(limited), Box::new(cx.now())]);
+        if !limited.0.is_empty() {
+            ask.read(
+                "tasks",
+                LOCK,
+                vec![Box::new(limited.0), Box::new(cx.now()), Box::new(limited.1)],
+            );
         }
         ask.read(
             "tasks",
             TAKE,
             vec![
                 Box::new(names.clone()),
-                Box::new(room.iter().map(|(_, n)| count(*n)).collect::<Vec<_>>()),
+                Box::new(asked.iter().map(|one| count(one.room)).collect::<Vec<_>>()),
                 Box::new(until.collect::<Vec<_>>()),
                 Box::new(in_all.clone()),
                 Box::new(apart),
                 Box::new(burst),
                 Box::new(cx.now()),
-                Box::new(count(most)),
+                Box::new(
+                    asked
+                        .iter()
+                        .map(|one| one.lane.as_str())
+                        .collect::<Vec<_>>(),
+                ),
+                Box::new(
+                    asked
+                        .iter()
+                        .map(|one| count(one.places))
+                        .collect::<Vec<_>>(),
+                ),
+                Box::new(from.clone()),
             ],
         );
         ask.read(
             "tasks",
             NEXT,
-            vec![Box::new(names), Box::new(in_all), Box::new(cx.now())],
+            vec![
+                Box::new(names),
+                Box::new(in_all),
+                Box::new(cx.now()),
+                Box::new(from),
+            ],
         );
-        let mut got = if alone {
-            let db = cx.write.get().await?;
-            ask.alone(&db).await?
-        } else {
-            let tx = roka_database::Tx::begin(&cx.write, Mode::Write).await?;
-            tx.commit(ask).await?
-        };
+        let tx = roka_database::Tx::begin(&cx.write, Mode::ByIndex).await?;
+        let mut got = tx.commit(ask).await?;
         let next = got.pop().map(Got::rows).unwrap_or_default();
         let rows = got.pop().map(Got::rows).unwrap_or_default();
-        let next = match next.first() {
-            Some(row) => row.try_get(0)?,
-            None => None,
-        };
+        let mut first = HashMap::with_capacity(next.len());
+        for row in &next {
+            first.insert(row.try_get(0)?, (row.try_get(1)?, row.try_get(2)?));
+        }
         let mut taken = Vec::with_capacity(rows.len());
         for row in &rows {
             let Some((name, _)) = self.kinds.get_key_value(row.try_get::<_, &str>(1)?) else {
@@ -414,10 +621,12 @@ impl Queue {
                 asked: row.try_get(8)?,
                 batch: row.try_get(9)?,
                 follows: row.try_get(10)?,
-                cancelled: row.try_get(11)?,
+                turn: row.try_get(11)?,
+                cancelled: row.try_get(12)?,
+                hold: row.try_get(13)?,
             });
         }
-        Ok((taken, next))
+        Ok(Found { taken, first })
     }
 
     /// For whoever has a place for it from `at` on; no try is used up. `why` it was put off, if it is not only another's turn.
@@ -430,13 +639,12 @@ impl Queue {
     ) -> Result<Went> {
         let (failed, away) = why.map(|why| (why.failed, why.away)).unzip();
         let mut back = Batch::default();
-        back.change(
+        back.read(
             "tasks",
-            None,
-            "UPDATE roka_tasks.task SET tries = tries - 1, at = coalesce(least($3, again), $3), again = NULL, doing = false, failed = coalesce($4, failed), away = CASE WHEN $4 IS NULL THEN away ELSE $6 END, since = CASE WHEN $4 IS NULL THEN since ELSE coalesce(since, $5) END, silent = 0 WHERE id = $1 AND tries = $2 AND NOT stopped",
+            "UPDATE roka_tasks.task SET tries = tries - 1, at = coalesce(least($3, again), $3), again = NULL, until = NULL, failed = coalesce($4, failed), away = CASE WHEN $4 IS NULL THEN away ELSE $6 END, since = CASE WHEN $4 IS NULL THEN since ELSE coalesce(since, $5) END, silent = 0 WHERE id = $1 AND hold = $2 AND NOT stopped RETURNING at",
             vec![
                 Box::new(taken.id),
-                Box::new(taken.tries),
+                Box::new(taken.hold),
                 Box::new(at),
                 Box::new(failed),
                 Box::new(cx.now()),
@@ -444,8 +652,10 @@ impl Queue {
             ],
         );
         let db = cx.write.get().await?;
-        back.alone(&db).await?;
-        cx.wake();
+        let got = back.alone(&db).await?.pop().map(Got::rows);
+        if let Some(row) = got.unwrap_or_default().first() {
+            cx.wake_from(row.try_get(0)?);
+        }
         Ok(Went::PutOff)
     }
 
@@ -458,30 +668,19 @@ impl Queue {
         done: Result<()>,
     ) -> Result<Went> {
         let error = match done {
-            Ok(()) => {
-                // Put in again while it was done, it may not have seen what that was for.
-                let mine = || -> Vec<roka_database::Param> {
-                    vec![Box::new(taken.id), Box::new(taken.tries)]
-                };
-                if self.write(cx, DONE, mine()).await? == 0
-                    && self.write(cx, ANEW, mine()).await? > 0
-                {
-                    cx.woken.send_modify(|n| *n += 1);
-                }
-                return Ok(Went::Done);
-            }
+            Ok(()) => return Ok(Went::Over),
             Err(error) => error,
         };
         let again = nth(kind, taken);
         if let Some(wait) = again.filter(|_| error.refusal().is_none() && taken.silent <= SILENT) {
-            let sql = "UPDATE roka_tasks.task SET at = $3, again = NULL, doing = false, failed = $4, refusal = NULL, away = $6, since = coalesce(since, $5), silent = 0 WHERE id = $1 AND tries = $2 AND NOT stopped";
+            let sql = "UPDATE roka_tasks.task SET at = $3, again = NULL, until = NULL, failed = $4, refusal = NULL, away = $6, since = coalesce(since, $5), silent = 0 WHERE id = $1 AND hold = $2 AND NOT stopped";
             return self
                 .write(
                     cx,
                     sql,
                     vec![
                         Box::new(taken.id),
-                        Box::new(taken.tries),
+                        Box::new(taken.hold),
                         Box::new(later(cx, wait)),
                         Box::new(kept(&error.to_string())),
                         Box::new(cx.now()),
@@ -492,9 +691,7 @@ impl Queue {
                 .map(|_| Went::Again);
         }
         // What was refused may be otherwise by now, where it was put in again meanwhile.
-        let mine: Vec<roka_database::Param> = vec![Box::new(taken.id), Box::new(taken.tries)];
-        if self.write(cx, ANEW, mine).await? > 0 {
-            cx.woken.send_modify(|n| *n += 1);
+        if self.anew(cx, taken.id, taken.hold).await? {
             return Ok(Went::Again);
         }
         let why = Why::of(&error);
@@ -530,18 +727,18 @@ impl Queue {
         };
         let caller = Caller::system(format!("{} gave up", taken.name));
         cx.transaction(&caller, &action, |tx| {
-            let (id, tries, why) = (taken.id, taken.tries, why.clone());
+            let (id, hold, why) = (taken.id, taken.hold, why.clone());
             let batch = taken.batch;
             let waits = kind.is_none_or(|kind| kind.waits);
             let gave_up = kind.map(|kind| (kind.gave_up)(taken.input.clone(), tx.clone()));
             async move {
                 tx.note("task", id);
                 tx.note("why", why.failed.as_str());
-                let sql = "UPDATE roka_tasks.task SET stopped = true, doing = false, failed = $3, refusal = $4, away = $6, since = coalesce(since, $5), silent = 0 WHERE id = $1 AND tries = $2 AND NOT stopped";
+                let sql = "UPDATE roka_tasks.task SET stopped = true, until = NULL, failed = $3, refusal = $4, away = $6, since = coalesce(since, $5), silent = 0 WHERE id = $1 AND hold = $2 AND NOT stopped";
                 // Taken again by another meanwhile: that one writes how it went.
                 let with: [&(dyn ToSql + Sync); 6] = [
                     &id,
-                    &tries,
+                    &hold,
                     &why.failed,
                     &why.refusal,
                     &tx.now(),
@@ -574,9 +771,8 @@ impl Queue {
     ) -> Result<u64> {
         let mut batch = Batch::default();
         batch.change("tasks", None, sql, with);
-        let db = cx.write.get().await?;
-        let got = batch.alone(&db).await?.pop();
-        Ok(match got {
+        let tx = roka_database::Tx::begin(&cx.write, Mode::ByIndex).await?;
+        Ok(match tx.commit(batch).await?.pop() {
             Some(Got::Changed(n)) => n,
             Some(Got::Rows(_)) | None => 0,
         })
@@ -639,12 +835,13 @@ pub fn stopped<T: Task>(
     cause: &str,
     why: &Error,
     now: Timestamp,
+    turn: Option<i64>,
 ) -> Result<()> {
     let why = Why::of(why);
     into.change(
         format!("task {}", T::NAME),
         Some(1),
-        "INSERT INTO roka_tasks.task (name, input, cause, at, failed, refusal, away, since, stopped) VALUES ($1, $2, $3, $4, $5, $6, $7, $4, true)",
+        "INSERT INTO roka_tasks.task (name, input, cause, at, failed, refusal, away, since, stopped, turn) VALUES ($1, $2, $3, $4, $5, $6, $7, $4, true, coalesce($8::bigint, roka.outside_turn()))",
         vec![
             Box::new(T::NAME),
             Box::new(serde_json::to_value(task)?),
@@ -653,6 +850,7 @@ pub fn stopped<T: Task>(
             Box::new(why.failed),
             Box::new(why.refusal),
             Box::new(why.away),
+            Box::new(turn),
         ],
     );
     Ok(())

@@ -140,7 +140,7 @@ impl Permit for Tx {
             };
             put(self, account, &given).await?;
         }
-        audited(self, "permissions.grant", account, detail);
+        audited(self, "permissions.grant", account, detail).await?;
         rights_changed(self, account).await
     }
 
@@ -164,7 +164,7 @@ impl Permit for Tx {
         if end_grant(self, account, &of).await? > 0 {
             end_with(self, account, Some(&of)).await?;
             let detail = json!({"role": role, "scope": scope, "place_kind": kind, "place_id": id});
-            audited(self, "permissions.take_role", account, detail);
+            audited(self, "permissions.take_role", account, detail).await?;
             rights_changed(self, account).await?;
         }
         Ok(())
@@ -199,7 +199,7 @@ impl Permit for Tx {
             &[&account, &T::NAME, &id.uuid(), &names, &until, &by, &now],
         )
         .await?;
-        audited(self, "permissions.share", account, detail);
+        audited(self, "permissions.share", account, detail).await?;
         self.changed(rights_of(account));
         self.changed(roka_core::Topic::of(T::NAME, id.uuid()));
         Ok(())
@@ -214,7 +214,7 @@ impl Permit for Tx {
             .await?;
         for one in &gone {
             let detail = json!({"kind": T::NAME, "record_id": id.uuid()});
-            audited(self, "permissions.unshare", one.account_id, detail);
+            audited(self, "permissions.unshare", one.account_id, detail).await?;
             self.changed(rights_of(one.account_id));
         }
         if !gone.is_empty() {
@@ -232,7 +232,7 @@ impl Permit for Tx {
             .await?;
         if gone > 0 {
             let detail = json!({"kind": T::NAME, "record_id": id.uuid()});
-            audited(self, "permissions.unshare", account, detail);
+            audited(self, "permissions.unshare", account, detail).await?;
             self.changed(rights_of(account));
             self.changed(roka_core::Topic::of(T::NAME, id.uuid()));
         }
@@ -253,7 +253,7 @@ impl Permit for Tx {
             &[&account, &self.now(), &self.caller().account],
         )
         .await?;
-        audited(self, "permissions.take_all", account, json!({}));
+        audited(self, "permissions.take_all", account, json!({})).await?;
         all_over(self, account).await?;
         rights_changed(self, account).await?;
         Ok(held)
@@ -270,7 +270,7 @@ impl Permit for Tx {
         let stand_in = stands(self, who, roles, from, until).await?;
         let detail = serde_json::to_value(&stand_in)?;
         for account in [who.whom, who.by] {
-            audited(self, "permissions.stand_in", account, detail.clone());
+            audited(self, "permissions.stand_in", account, detail.clone()).await?;
         }
         Ok(stand_in)
     }
@@ -279,7 +279,7 @@ impl Permit for Tx {
         if let Some(gone) = over(self, id).await? {
             let detail = serde_json::to_value(&gone)?;
             for account in [gone.for_id, gone.by_id] {
-                audited(self, "permissions.stand_in_over", account, detail.clone());
+                audited(self, "permissions.stand_in_over", account, detail.clone()).await?;
             }
         }
         Ok(())
@@ -293,7 +293,7 @@ impl Permit for Tx {
     ) -> Result<Pause> {
         let pause = begin(self, account, None, until, why.to_owned()).await?;
         let detail = serde_json::to_value(&pause)?;
-        audited(self, "permissions.pause", account, detail);
+        audited(self, "permissions.pause", account, detail).await?;
         Ok(pause)
     }
 
@@ -312,21 +312,27 @@ impl Permit for Tx {
         };
         let pause = begin(self, account, Some(of), until, why.to_owned()).await?;
         let detail = serde_json::to_value(&pause)?;
-        audited(self, "permissions.pause", account, detail);
+        audited(self, "permissions.pause", account, detail).await?;
         Ok(pause)
     }
 
     async fn go_on(&self, id: Id<Pause>) -> Result<()> {
         if let Some(ended) = end(self, id).await? {
             let detail = serde_json::to_value(&ended)?;
-            audited(self, "permissions.go_on", ended.account_id, detail);
+            audited(self, "permissions.go_on", ended.account_id, detail).await?;
         }
         Ok(())
     }
 }
 
 /// A line of the audit about an account, written with the commit.
-fn audited(tx: &Tx, action: &'static str, account: Id<Account>, detail: serde_json::Value) {
+async fn audited(
+    tx: &Tx,
+    action: &'static str,
+    account: Id<Account>,
+    detail: serde_json::Value,
+) -> Result<()> {
+    let proves = tx.proves().await?;
     let (caller, now) = (tx.who_did_it(), tx.now());
     let grants = tx.by_first_right().grants;
     tx.with_commit(|last| {
@@ -334,8 +340,9 @@ fn audited(tx: &Tx, action: &'static str, account: Id<Account>, detail: serde_js
         event.record = Some(("account", account.uuid()));
         event.detail = Some(detail);
         event.grants = grants;
-        event.write(last, &caller, now);
+        event.write(last, &caller, now, &proves);
     });
+    Ok(())
 }
 
 fn parts(scope: &Scope) -> (Over, Option<String>, Option<Uuid>, bool) {

@@ -41,5 +41,8 @@ url.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 roka-values.workspace = true
 
+[build-dependencies]
+roka-build.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros", "rt"] }

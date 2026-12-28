@@ -328,7 +328,7 @@ impl<D: Deadline> Timed<'_, D> {
     /// The task that sees to it is there for this moment, and for none it had before. One under way finds what is there now.
     async fn wakes_at(&self, at: Option<Timestamp>) -> Result<()> {
         let of = Reach::<D>::new(self.id.uuid());
-        let sql = "DELETE FROM roka_tasks.task WHERE name = $1 AND key = $2 AND NOT doing";
+        let sql = "DELETE FROM roka_tasks.task WHERE name = $1 AND key = $2 AND until IS NULL";
         self.tx.execute(sql, &[&D::NAME, &of.key()]).await?;
         match at {
             Some(at) => self.tx.enqueue_at(of, at),
@@ -676,5 +676,8 @@ pub const KEEPS_HOT: [&str; 2] = [
 /// The deadlines of a record go with it.
 pub const GO_ALONG: roka_core::Along = roka_core::Along {
     name: "deadlines",
-    sql: "DELETE FROM roka_tasks.deadline WHERE kind = $1 AND record_id = ANY ($2)",
+    table: "roka_tasks.deadline",
+    kind: "kind",
+    record: "record_id",
+    lets_go: None,
 };

@@ -260,7 +260,10 @@ async fn a_connection_goes_on_as_another_until_the_program_stops() {
         app.router(),
         stops,
         longest,
-        true,
+        roka::web::Comes {
+            direct: true,
+            http2: false,
+        },
     ));
     let mut line = tokio::net::TcpStream::connect(at).await.unwrap();
     let ask = "GET /line HTTP/1.1\r\nhost: x\r\nconnection: upgrade\r\nupgrade: echo\r\n\r\n";
@@ -278,7 +281,13 @@ async fn a_connection_goes_on_as_another_until_the_program_stops() {
     let mut said = [0; 5];
     line.read_exact(&mut said).await.unwrap();
     assert_eq!(&said, b"hello");
+    let asks = async || {
+        let answer = reqwest::get(format!("http://{at}/healthz")).await.unwrap();
+        answer.headers().get("connection").cloned()
+    };
+    assert_eq!(asks().await, None);
     app.program.server.drain();
+    assert_eq!(asks().await.unwrap(), "close", "it is about to stop");
     let mut last = String::new();
     line.read_to_string(&mut last).await.unwrap();
     assert_eq!(last, "goodbye");
@@ -350,6 +359,20 @@ async fn one_more_live_answer_than_he_may_have_ends_the_oldest() {
     assert_eq!(bobs.next(soon).await, Some(json!(true)));
     let short = std::time::Duration::from_millis(100);
     assert!(bobs.end(short).await.is_none(), "hers end none of his");
+}
+
+/// What breaks before anything of it was there is told; whoever has something keeps it, and is told nothing.
+#[tokio::test]
+async fn a_live_answer_that_breaks_at_first_ends_with_it() {
+    async fn breaks(_: Reader) -> Result<Json<bool>> {
+        Err(anyhow::anyhow!("it broke").into())
+    }
+    let live = Module::new("live").routes([get("/live", SIGNED_IN, breaks).live()]);
+    let app = TestApp::start(App::new("live", "0.1.0").module(live), &[]).await;
+    let ann = app.person("ann").await;
+    let soon = std::time::Duration::from_secs(5);
+    let end = ann.live("/live").await.end(soon).await.unwrap();
+    assert_eq!(end["status"], json!(500));
 }
 
 /// What proves nothing is counted before the database is asked about it; who was known lately goes on, though he is where it comes

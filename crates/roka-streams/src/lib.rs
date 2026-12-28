@@ -26,7 +26,10 @@ use std::{
 use anyhow::anyhow;
 use futures_util::{FutureExt as _, StreamExt as _, future::BoxFuture};
 use roka_calls::No;
-use roka_core::{Action, Caller, Context, Result, Tx};
+use roka_core::{
+    Action, Caller, Context, Result, Tx,
+    outside::{self, Answers, Outside, Stands, Way},
+};
 use roka_database::{Batch, Got, Param};
 use roka_tasks::Late;
 use serde_json::Value as Json;
@@ -84,8 +87,10 @@ pub trait Say {
     fn say(&self, topic: &str, key: &str, body: Json) -> Result<()>;
 }
 
-/// Whether this deployment tells others at all (APP_STREAMS_URL is set): a system that tells only where there is somebody to tell
-/// asks before it says, as [`Say::say`] refuses where nobody listens.
+pub const SERVICE: &str = "streams";
+
+/// Whether this deployment tells others at all (APP_STREAMS_URL is set, or it is simulated): a system that tells only where
+/// there is somebody to tell asks before it says, as [`Say::say`] refuses where nobody listens.
 pub fn on(tx: &Tx) -> bool {
     tx.shared::<Streams>().is_ok()
 }
@@ -98,16 +103,18 @@ impl Say for Tx {
             );
         }
         let (topic, key) = (topic.to_owned(), key.to_owned());
+        let turn = outside::turn();
         self.with_commit(|last| {
             last.change(
                 "say",
                 Some(1),
-                "INSERT INTO roka_streams.said (topic, key, mark, body) VALUES ($1, $2, $3, $4)",
+                "INSERT INTO roka_streams.said (topic, key, mark, body, turn) VALUES ($1, $2, $3, $4, coalesce($5::bigint, roka.outside_turn()))",
                 vec![
                     Box::new(topic),
                     Box::new(key),
                     Box::new(Uuid::new_v4()),
                     Box::new(body),
+                    Box::new(turn),
                 ],
             );
         });
@@ -117,7 +124,7 @@ impl Say for Tx {
 }
 
 /// The tables of this crate.
-pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "streams");
+pub const MIGRATIONS: roka_core::Set = roka_core::migrations!("migrations", "streams");
 
 /// One to be carried over.
 pub(crate) struct Out {
@@ -125,6 +132,7 @@ pub(crate) struct Out {
     pub key: String,
     pub mark: Uuid,
     pub body: Vec<u8>,
+    pub turn: Option<i64>,
 }
 
 /// The other system, whichever it is.
@@ -148,7 +156,7 @@ pub(crate) trait Other: Send + Sync {
 
 /// All there is to say and to hear, with one other system.
 pub struct Streams {
-    other: Box<dyn Other>,
+    other: Option<Box<dyn Other>>,
     ears: Vec<Ear>,
     me: Uuid,
     /// Topics that were not taken lately: until when each is left alone.
@@ -163,6 +171,8 @@ const CARRIED: i64 = 500;
 const TOPICS: usize = 8;
 /// So long a topic that was not taken is left alone.
 const REST: Duration = Duration::from_secs(5);
+/// So often it is looked whether what is said is simulated and whether the system may only be looked at.
+const LOOKS: Duration = Duration::from_secs(5);
 /// What was said waits no longer than this where somebody carries it over and the other system takes it.
 const LONG: Duration = Duration::from_mins(5);
 /// After so many failures of one by itself it waits for a person.
@@ -192,15 +202,32 @@ impl Streams {
                 "streams: not an address such as kafka://host:9092 or amqps://name:password@host"
             )),
         };
-        Ok(Self::with(other?, ears))
+        Ok(Self::with(Some(other?), ears))
+    }
+
+    pub fn simulated(ears: Vec<Ear>) -> Self {
+        Self::with(None, ears)
+    }
+
+    pub fn hosts(url: &str) -> Vec<String> {
+        let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+        let there = rest.split(['/', '?']).next().unwrap_or_default();
+        let hosts = there.rsplit('@').next().unwrap_or_default();
+        let host = |one: &str| {
+            let port = one
+                .rsplit_once(':')
+                .filter(|(_, port)| port.bytes().all(|c| c.is_ascii_digit()));
+            port.map_or(one, |(host, _)| host).to_owned()
+        };
+        hosts.split(',').map(host).collect()
     }
 
     /// With a system in the memory of a test.
     pub fn kept(kept: Kept, ears: Vec<Ear>) -> Self {
-        Self::with(Box::new(kept), ears)
+        Self::with(Some(Box::new(kept)), ears)
     }
 
-    fn with(other: Box<dyn Other>, ears: Vec<Ear>) -> Self {
+    fn with(other: Option<Box<dyn Other>>, ears: Vec<Ear>) -> Self {
         Self {
             other,
             ears,
@@ -218,8 +245,15 @@ impl Streams {
     }
 
     /// Says one that was refused before: refused again, it is given up again.
-    pub(crate) async fn say_one(&self, topic: &str, out: Out) -> Result<()> {
-        let said = tokio::time::timeout(2 * WITHIN, self.other.say(topic, &[out])).await;
+    pub(crate) async fn say_one(
+        self: &Arc<Self>,
+        cx: &Context,
+        topic: &str,
+        out: Out,
+    ) -> Result<()> {
+        let way = outside::way(cx, SERVICE).await?;
+        let (running, out) = (Running::of(self, cx), [out]);
+        let said = tokio::time::timeout(2 * WITHIN, running.says(way, topic, &out)).await;
         let failed = match said {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(No::Refused(why))) => roka_tasks::Failed::Refused(why),
@@ -292,9 +326,13 @@ impl Running {
     async fn hears(&self, ear: &Ear, stop: watch::Receiver<bool>) {
         let mut wait = Duration::from_secs(1);
         while !*stop.borrow() {
+            let Some(other) = self.other_there().await else {
+                rest(&stop, LOOKS).await;
+                continue;
+            };
             let begun = Instant::now();
-            let Err(error) = self.streams.other.hear(self, ear, &stop).await else {
-                return;
+            let Err(error) = self.hears_until(other, ear, &stop).await else {
+                continue;
             };
             if begun.elapsed() > Duration::from_mins(1) {
                 wait = Duration::from_secs(1);
@@ -303,6 +341,99 @@ impl Running {
             rest(&stop, wait).await;
             wait = (wait * 2).min(Duration::from_mins(1));
         }
+    }
+
+    async fn other_there(&self) -> Option<&dyn Other> {
+        let other = self.streams.other.as_deref()?;
+        if self.only_looked_at().await {
+            return None;
+        }
+        match self.stands().await {
+            Ok(stands) => (stands.way(None) == Way::Real).then_some(other),
+            Err(error) => {
+                tracing::warn!(%error, "whether the streams are simulated is not known: not listening");
+                None
+            }
+        }
+    }
+
+    async fn hears_until(
+        &self,
+        other: &dyn Other,
+        ear: &Ear,
+        stop: &watch::Receiver<bool>,
+    ) -> anyhow::Result<()> {
+        let (over, is_over) = watch::channel(false);
+        let mut hearing = other.hear(self, ear, &is_over);
+        loop {
+            tokio::select! {
+                heard = &mut hearing => return heard,
+                () = rest(stop, LOOKS), if !*is_over.borrow() => {
+                    if *stop.borrow() || self.other_there().await.is_none() {
+                        over.send_replace(true);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn stands(&self) -> Result<Stands> {
+        self.cx.shared::<Outside>()?.stands(&self.cx, SERVICE).await
+    }
+
+    async fn says(
+        &self,
+        way: Way,
+        topic: &str,
+        all: &[Out],
+    ) -> std::result::Result<(), No<anyhow::Error>> {
+        let Some(answers) = way.answers() else {
+            let Some(other) = &self.streams.other else {
+                return Err(No::NotDone(anyhow!("APP_STREAMS_URL is not set")));
+            };
+            return other.say(topic, all).await;
+        };
+        if answers == Answers::Refuses && all.len() > 1 {
+            return Err(No::Refused(anyhow!("the simulated side refuses")));
+        }
+        let hears = self.streams.ears.iter().any(|ear| ear.topic == topic);
+        if hears && self.only_looked_at().await {
+            return Err(No::NotDone(anyhow!("the system may only be looked at")));
+        }
+        for out in all {
+            let said = outside::in_words(&out.body);
+            let said = serde_json::json!({"key": out.key, "body": said});
+            let kept = outside::sent(&self.cx, SERVICE, topic, &said, answers).await;
+            kept.map_err(|error| No::NotDone(error.into_anyhow()))?;
+        }
+        answers.delays(WITHIN).await;
+        if answers == Answers::Refuses {
+            return Err(No::Refused(anyhow!("the simulated side refuses")));
+        }
+        let messages: Vec<_> = all
+            .iter()
+            .map(|out| Message {
+                mark: Some(out.mark.to_string().into_bytes()),
+                key: out.key.clone().into_bytes(),
+                body: out.body.clone(),
+            })
+            .collect();
+        let times = if answers == Answers::Twice { 2 } else { 1 };
+        for ear in self.streams.ears.iter().filter(|ear| ear.topic == topic) {
+            for some in messages.chunks(usize::from(ear.most.max(1))) {
+                for _ in 0..times {
+                    let taken = self.take(ear, some, &|_: usize, _: &mut Batch| {}).await;
+                    taken.map_err(|error| No::Unknown(error.into_anyhow()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Nothing new is taken in while the system may only be looked at: what others say stays with them until it is asked for again.
+    async fn only_looked_at(&self) -> bool {
+        let within = self.cx.within().await;
+        within.is_ok_and(|within| within.only_looked_at)
     }
 
     async fn carries(self, stop: watch::Receiver<bool>) {
@@ -385,7 +516,7 @@ impl Running {
         let mut ask = Batch::default();
         ask.read(
             "said",
-            "SELECT id, key, mark, body::text FROM roka_streams.said WHERE topic = $1 ORDER BY id LIMIT $2",
+            "SELECT id, key, mark, body::text, turn FROM roka_streams.said WHERE topic = $1 ORDER BY id LIMIT $2",
             vec![Box::new(topic.to_owned()), Box::new(CARRIED)],
         );
         let mut all = Vec::new();
@@ -395,18 +526,28 @@ impl Running {
                 key: row.try_get(1)?,
                 mark: row.try_get(2)?,
                 body: row.try_get::<_, String>(3)?.into_bytes(),
+                turn: row.try_get(4)?,
             });
         }
         let (mut went, mut from) = (0, 0);
         // Together; where one of them is refused, one by one, so that it is known which.
         let mut most = all.len();
         let begun = Instant::now();
-        while let Some(some) = all.get(from..(from + most).min(all.len())) {
+        while let Some(left) = all.get(from..(from + most).min(all.len())) {
+            let stands = self.stands().await?;
+            let turn = left.first().and_then(|out| out.turn);
+            let way = stands.way(turn);
+            let alike = left.iter().take_while(|out| stands.way(out.turn) == way);
+            let some = &left[..alike.count()];
             // The turn is over soon: what is left goes in the next.
             if some.is_empty() || begun.elapsed() > WITHIN {
                 break;
             }
-            let said = tokio::time::timeout(WITHIN, self.streams.other.say(topic, some)).await;
+            let says = tokio::time::timeout(WITHIN, self.says(way, topic, some));
+            let said = match turn {
+                Some(turn) => outside::as_of(turn, says).await,
+                None => says.await,
+            };
             let mut done = Batch::default();
             match (said, some) {
                 (Ok(Ok(())), _) => {}
@@ -421,7 +562,7 @@ impl Running {
                     let task = given_up::Say::of(topic, one)?;
                     let cause = format!("said to {topic}");
                     let why = anyhow!(why).into();
-                    roka_tasks::stopped(&mut done, &task, &cause, &why, self.cx.now())?;
+                    roka_tasks::stopped(&mut done, &task, &cause, &why, self.cx.now(), one.turn)?;
                 }
                 (Ok(Err(No::Refused(_))), _) => {
                     most = 1;
@@ -585,7 +726,7 @@ impl Running {
         let mut last = Batch::default();
         let task = given_up::Hear::of(ear, m);
         let cause = format!("heard on {}", ear.topic);
-        roka_tasks::stopped(&mut last, &task, &cause, error, self.cx.now())?;
+        roka_tasks::stopped(&mut last, &task, &cause, error, self.cx.now(), None)?;
         if let Some(mark) = &m.mark {
             let with: Vec<Param> = vec![
                 Box::new(ear.topic),

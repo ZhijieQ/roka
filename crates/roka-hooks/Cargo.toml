@@ -24,8 +24,15 @@ roka-calls.workspace = true
 roka-core.workspace = true
 roka-guard.workspace = true
 roka-notices.workspace = true
+roka-permissions.workspace = true
 roka-tasks.workspace = true
 roka-web.workspace = true
+roka-words.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
+url.workspace = true
 uuid.workspace = true
+
+[build-dependencies]
+roka-build.workspace = true

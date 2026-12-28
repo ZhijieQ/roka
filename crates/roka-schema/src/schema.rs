@@ -110,10 +110,19 @@ pub fn about(schema: &mut Json, doc: &str) {
     }
 }
 pub const ABOUT: &str = "x-about";
+/// Of a field: somebody answers for what is chosen there, so nothing is ever chosen for him.
+pub const ANSWERED_FOR: &str = "x-answered-for";
+pub fn answered_for(schema: &mut Json) {
+    if let Some(all) = schema.as_object_mut() {
+        all.insert(ANSWERED_FOR.to_owned(), true.into());
+    }
+}
 /// Of a type with a name of its own: where in the code it is, so that two modules may each have one of that name.
 pub const IN: &str = "x-in";
 /// Of an id: which kind of record it is one of.
 pub const OF: &str = "x-of";
+/// Of a field that is to be empty where nothing (`null`) is said, and stays as it is where it is not named.
+pub const EMPTIES: &str = "x-empties";
 /// Of an object that stands for another record, by its id and what that is called: the type it is, as the code calls it.
 pub const LABEL_OF: &str = "x-label-of";
 pub fn in_place(schema: &mut Json) {
@@ -356,12 +365,14 @@ impl Shape {
     /// What it does not understand is a mistake of who wrote the schema, told when the program starts.
     pub fn new(schema: &Json) -> Result<Self, String> {
         // What is only said to who reads it, and what is looked at below.
-        const TELL: [&str; 8] = [
+        const TELL: [&str; 10] = [
             "title",
             "description",
             ABOUT,
+            ANSWERED_FOR,
             IN,
             OF,
+            EMPTIES,
             "default",
             "examples",
             "deprecated",

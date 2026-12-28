@@ -23,6 +23,8 @@ pub(crate) struct Gathered {
     pub glances: Vec<roka_web::Glance>,
     pub settings: Vec<Registered>,
     pub checks: Vec<(&'static str, roka_web::Check)>,
+    /// Each with its module.
+    pub lookouts: Vec<(&'static str, roka_web::Lookout)>,
     pub personal: Vec<roka_web::Personal>,
     pub meetings: roka_core::Meetings,
     /// SQL that gives the zone of the place an account belongs to.
@@ -400,6 +402,11 @@ impl Gathered {
         self.shareable.append(&mut module.shareable);
         self.rounds.append(&mut module.rounds);
         self.checks.append(&mut module.checks);
+        self.permissions
+            .extend(module.lookouts.iter().filter_map(|one| one.told_to));
+        let name = module.name;
+        let lookouts = module.lookouts.drain(..);
+        self.lookouts.extend(lookouts.map(|one| (name, one)));
         self.personal.append(&mut module.personal);
         self.notices.0.extend(module.notices.drain(..));
         self.topics.0.extend(module.topics.drain(..));

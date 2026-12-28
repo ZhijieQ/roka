@@ -21,7 +21,7 @@ use url::Url;
 
 use crate::{
     Place, answers,
-    place::{COMING, GOOD, PART, Store, part, written},
+    place::{COMING, GOOD, PART, Store, coming_in, part, written},
 };
 
 type Result<T> = anyhow::Result<T>;
@@ -70,6 +70,7 @@ impl Place {
         };
         let here = parts_of(folder, name);
         if !fs::try_exists(&here).await.context("files: write")? {
+            coming_in(folder).await?;
             fs::create_dir_all(&here).await.context("files: write")?;
             for above in [&folder.join(COMING), folder] {
                 let above = fs::File::open(above).await.context("files: write")?;

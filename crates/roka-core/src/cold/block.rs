@@ -509,6 +509,24 @@ impl Block {
         found
     }
 
+    /// The ids of the rows of each link.
+    pub fn ids_by_link(&self) -> Vec<(i32, Vec<Uuid>)> {
+        let each = self.sections.iter();
+        each.map(|one| (one.nth, one.ids("id").map(|(_, id)| id).collect()))
+            .collect()
+    }
+    /// What these rows of a table name in a column.
+    pub fn named_by(&self, table: &str, ids: &HashSet<Uuid>, column: &str) -> HashSet<Uuid> {
+        let mut named = HashSet::new();
+        for one in self.sections.iter().filter(|one| one.table == table) {
+            let these = one.ids("id").filter(|(_, id)| ids.contains(id));
+            let these: HashSet<usize> = these.map(|(at, _)| at).collect();
+            let its = one.ids(column).filter(|(at, _)| these.contains(at));
+            named.extend(its.map(|(_, id)| id));
+        }
+        named
+    }
+
     /// A filter of all ids that are named in it, but for those of its own rows.
     pub fn names(&self) -> Vec<u8> {
         let mut own: HashSet<Uuid> = self.ids().collect();

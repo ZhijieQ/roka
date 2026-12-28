@@ -226,7 +226,7 @@ pub const MANAGE_ROLES: Permission =
 pub const ADMINISTRATOR: Role = Role::new("administrator", "Administrator", &[]);
 
 /// The tables of this crate; they point to the accounts.
-pub const MIGRATIONS: roka_core::Migrations = roka_core::migrations!("migrations", "permissions");
+pub const MIGRATIONS: roka_core::Set = roka_core::migrations!("migrations", "permissions");
 
 /// The routes to manage roles, grants and shares.
 pub fn module() -> Module {
@@ -284,6 +284,11 @@ pub fn module() -> Module {
             ]),
             delete("/api/shares", SIGNED_IN, shares::unshare).refuses(&["kind_not_shareable"]),
             get("/api/stand-ins", SIGNED_IN, stand_ins::stand_ins),
+            get(
+                "/api/stand-ins/roles",
+                SIGNED_IN,
+                stand_ins::roles_to_stand_in,
+            ),
             post("/api/stand-ins", SIGNED_IN, stand_ins::stand_in)
                 .refuses(STANDING)
                 .confirmed(),

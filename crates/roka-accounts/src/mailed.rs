@@ -62,6 +62,7 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Sign
     let accounts: Arc<Accounts> = cx.shared()?;
     accounts.by_mail()?;
     let now = cx.now();
+    let proves = cx.proves().await?;
     let tx = Db::begin(&cx.write, Mode::Write).await?;
     let open = look(&tx, &digest(&input.secret), now).await?;
     let who = Caller {
@@ -117,7 +118,7 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Sign
         "UPDATE roka_accounts.link SET until = $2 WHERE account_id = $1 AND purpose = 'sign_in' AND until > $2",
         vec![Box::new(open.account), Box::new(now)],
     );
-    Event::new("accounts.mail_login", Outcome::Done).write(&mut last, &who, now);
+    Event::new("accounts.mail_login", Outcome::Done).write(&mut last, &who, now, &proves);
     tx.commit(last).await?;
     Ok(opening.done())
 }

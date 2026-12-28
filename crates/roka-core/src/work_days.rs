@@ -13,7 +13,7 @@ use jiff::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{PlaceAt, Reader, Result, Setting, SettingGroup, memory::InMemory};
+use crate::{Memory, PlaceAt, Reader, Result, Setting, SettingGroup, memory::InMemory};
 
 /// Where it is told that a day was filled in or taken back.
 pub const WORK_DAYS_CHANGED: &str = "roka.work_days";
@@ -106,7 +106,7 @@ type Filled = BTreeMap<Option<(String, Uuid)>, BTreeMap<Date, FilledDay>>;
 #[derive(Default)]
 pub struct Clocks(pub BTreeMap<&'static str, &'static str>);
 
-/// The days filled in, for all and for places, read from the database when one was changed.
+/// The days filled in, for all and for places, kept in memory, and read anew when one was changed.
 #[derive(Default)]
 pub struct WorkDays(InMemory<Filled>);
 
@@ -120,15 +120,10 @@ struct Row {
 }
 
 impl WorkDays {
-    /// A day was changed: read anew before it is asked next.
-    pub fn changed(&self) {
-        self.0.changed();
-    }
-
     async fn now(&self, db: &Reader) -> Result<Arc<Filled>> {
-        if let Some(kept) = self.0.get() {
-            return Ok(kept);
-        }
+        db.in_memory(Memory::WorkDays, &self.0, Self::read).await
+    }
+    async fn read(db: &Reader) -> Result<Filled> {
         let rows: Vec<Row> = db
             .all(
                 "SELECT day, working, hours, place_kind, place_id FROM roka.work_day",
@@ -143,7 +138,7 @@ impl WorkDays {
             let one = FilledDay { works, hours };
             days.entry(at).or_default().insert(row.day, one);
         }
-        Ok(self.0.keep_of(db, days))
+        Ok(days)
     }
 }
 
@@ -400,7 +395,7 @@ impl Reader {
         let mut zone = None;
         if let Some(at) = at {
             let mut near = vec![at.id];
-            near.extend(self.context().places.above_in(self, at).await?);
+            near.extend(self.trees().await?.above(at));
             zone = self.clock_of(at.place.name, &near).await?;
             // The nearest last: it counts before what is further.
             for id in near.into_iter().rev() {

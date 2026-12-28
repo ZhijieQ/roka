@@ -497,15 +497,16 @@ async fn tail_some(tx: &Tx, xmin: &str) -> Result<bool> {
             told.record.push(one.record_id);
             told.op.push(one.op.clone());
             told.at.push(one.at);
+            told.turn.push(one.turn);
         }
     }
     if !told.id.is_empty() {
         tx.execute(
-            "INSERT INTO roka_hooks.delivery (id, hook_id, change_id, kind, record_id, op, version, at, state, next_at)
-             SELECT t.id, h.id, t.change_id, t.kind, t.record_id, t.op, t.version, t.at, CASE WHEN h.on_since IS NULL THEN 'held' ELSE 'waiting' END, $5
-             FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[], $6::text[], $7::uuid[], $8::text[], $9::timestamptz[]) AS t (id, hook_id, change_id, version, kind, record_id, op, at)
+            "INSERT INTO roka_hooks.delivery (id, hook_id, change_id, kind, record_id, op, version, at, turn, state, next_at)
+             SELECT t.id, h.id, t.change_id, t.kind, t.record_id, t.op, t.version, t.at, coalesce(t.turn, 0), CASE WHEN h.on_since IS NULL THEN 'held' ELSE 'waiting' END, $5
+             FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[], $6::text[], $7::uuid[], $8::text[], $9::timestamptz[], $10::bigint[]) AS t (id, hook_id, change_id, version, kind, record_id, op, at, turn)
              JOIN roka_hooks.hook h ON h.id = t.hook_id ON CONFLICT DO NOTHING",
-            &[&told.id, &told.hook, &told.change, &told.version, &tx.now(), &told.kind, &told.record, &told.op, &told.at],
+            &[&told.id, &told.hook, &told.change, &told.version, &tx.now(), &told.kind, &told.record, &told.op, &told.at, &told.turn],
         )
         .await?;
     }
@@ -561,6 +562,7 @@ struct Told {
     record: Vec<Uuid>,
     op: Vec<String>,
     at: Vec<Timestamp>,
+    turn: Vec<Option<i64>>,
 }
 
 /// The version a record came to, where it has one: what the audit says its version became, or was when it went.
