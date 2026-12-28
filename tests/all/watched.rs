@@ -14,6 +14,7 @@ use crate::none_begins;
 
 const WORDS: &str = r#"{
   "well": { "en": "The well", "zh": "水井" },
+  "well.deep": { "en": "{feet} feet, by {how}", "zh": "{feet} 尺，{how}量的" },
   "well.low": { "en": "Little water is left: {feet} feet", "zh": "水不多了：{feet} 尺" },
   "well.low.means": { "en": "The garden dries up.", "zh": "园子会干。" },
   "well.low.first": { "en": "Dig deeper.", "zh": "挖深一点。" }
@@ -42,7 +43,10 @@ fn garden(water: &Arc<Water>, told_to: Option<Permission>) -> App {
         let now = *water.0.lock().unwrap();
         async move {
             match now {
-                Is::Well => Ok(Found::Well(None)),
+                Is::Well => Ok(Found::Well(Some(Said::new(
+                    "well.deep",
+                    json!({"feet": 9, "how": "rope"}),
+                )))),
                 Is::Low => Ok(Found::Wrong(vec![
                     Trouble::new("well.low")
                         .with(json!({"feet": 2}))
@@ -197,6 +201,17 @@ async fn that_it_cannot_be_looked_at_is_told_and_what_was_wrong_is_not_taken_for
 fn thing<'a>(seen: &'a Value, name: &str) -> &'a Value {
     let all = seen["things"].as_array().unwrap();
     all.iter().find(|one| one["name"] == name).unwrap()
+}
+
+#[tokio::test]
+async fn how_it_stands_has_its_numbers_by_name() {
+    let app = TestApp::start(garden(&water(), None), &[]).await;
+    let admin = app.admin().await;
+    minutes(&app, 1).await;
+    let seen = admin.get("/api/watch").await.ok();
+    let well = thing(&seen, "well");
+    assert_eq!(well["now"], "9 feet, by rope", "{well}");
+    assert_eq!(well["figures"], json!({"feet": 9.0}), "{well}");
 }
 
 #[tokio::test]

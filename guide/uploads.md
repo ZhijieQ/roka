@@ -17,6 +17,12 @@ Where they lie, and how they are moved: [the place](files.md).
 - What is taken: `App::files(|files| { files.types = vec![…]; files.largest = …; files.loose = …; })`; the deployment says the two sizes otherwise with `APP_FILES_LARGEST` and `APP_FILES_LOOSE`. A module adds a type by
   `.files(&[FileType { name, told }])` (both of `roka::files`), told by `Told::Begins` (bytes at a place), `Told::Holds` (names within a ZIP) or `Told::By` (the first 512 bytes).
 
+## Pictures
+
+A photograph (JPEG, PNG, WebP) is looked at as it comes in: turned as it was held, rid of the place, the time and the camera it was taken with, made smaller where a side is over 4096 pixels. A small one of 480
+pixels is kept beside it for lists: `GET /api/files/{id}?small=1`. One that needs neither turning nor shrinking loses nothing of the picture. More than 64 million pixels is a 413 `file_too_large`, one that does not open a 422 `picture_unreadable`. Not there:
+other sizes, cutting, HEIC.
+
 ## Large ones
 
 `POST /api/files` takes 15 MB in one go. What is larger, up to 1 GB, comes in parts of 8 MB, each a request of its own, any of them first; what broke off goes on where it

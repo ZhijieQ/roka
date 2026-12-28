@@ -20,8 +20,8 @@
 | programs of others call it, by a client made of a `.proto` | [grpc](grpc.md) |
 | permissions, places, roles; two steps by two people; fields only some see | [rights](rights.md) |
 | roles and shares given by code, held back for a time; by which grant; standing in for somebody | [grants](grants.md) |
-| accounts by code; guests; what pages remember for somebody | [accounts](accounts.md) |
-| other ways to sign in; looking as somebody else | [login](login.md) |
+| accounts by code; guests; what is known of somebody, and forgetting him; what pages remember for him | [accounts](accounts.md) |
+| who may sign up, and by what one signs in; looking as somebody else | [login](login.md) |
 | other systems that sign people in by their accounts here | [provider](provider.md) |
 | keys that others have | [passes](passes.md) |
 | what was deleted: taken back, cleared | [the bin](bin.md) |
@@ -37,8 +37,9 @@
 | the people of a firm as its own directory has them, SCIM 2.0 | [directory](directory.md) |
 | telling that something changed, caches; several machines, and what each does | [instances](instances.md) |
 | settings that are changed while it runs, a system that may only be looked at, the calendar of who works | [settings](settings.md) |
-| settings of the deployment, commands, addresses people type | [deployment](deployment.md) |
-| the audit, measures | [traces](traces.md) |
+| settings of the deployment, what is held off by itself, addresses people type | [deployment](deployment.md) |
+| what the program does beside serving: its commands | [commands](commands.md) |
+| the audit, logs, traces and metrics, where time and memory go | [traces](traces.md) |
 | notices, reminders, mail, words in several languages | [notices](notices.md) |
 | that something is wrong with the system, and who is told | [watch](watch.md) |
 
@@ -83,7 +84,7 @@ debug = false
 - Begin with Roka's `Cargo.lock` beside it: then all is in the versions Roka is tested with. `jiff` and `tokio` are put in where the system names
   them itself, in the version of Roka: another `jiff` has other days.
 - Features: `mail`, `files`, `cache`, `passkeys`, `oidc`, `hooks` are on; `kafka`, `rabbitmq`, `redis`, `sources`, `mysql`, `assistants`, `graphql`, `grpc`,
-  `provider`, `programs`, `profiling` are asked for.
+  `provider`, `directory`, `programs`, `profiling` are asked for.
 
 A module has its file, and one function that says all it brings:
 
@@ -196,3 +197,22 @@ assert!(found.not_reached.is_empty(), "{:?}", found.not_reached);
 - `not_reached` was refused before anything was learnt (400, 422, 409, 500): empty; give those a body that is right.
 - Not asked: ids after a `?`, and an address of his own with somebody else's record in the body. A route with such has a test of its own.
 - `not_given` are the tables no record was given of. The answers about them say nothing: give one, or say in the test why not.
+
+## The crates
+
+A system depends on `roka` alone, on `roka-build` to be built, and on `roka-testing` for its tests.
+
+| Crate | What it is |
+| --- | --- |
+| `roka` | a system put together, its commands and its settings |
+| `roka-core` | records, rules that become SQL, permissions, transactions, the audit, what is old |
+| `roka-web`, `roka-schema` | routes and modules, live answers, OpenAPI; what a value looks like as JSON |
+| `roka-accounts`, `roka-oidc`, `roka-permissions` | accounts, second factors, sessions, keys; sign-in elsewhere; roles, grants, shares |
+| `roka-tasks`, `roka-calls`, `roka-streams`, `roka-hooks`, `roka-sources` | background work; calls to others; Kafka and RabbitMQ; webhooks; databases of others |
+| `roka-directory` | the people of a firm as its own directory has them; SCIM 2.0 |
+| `roka-mcp`, `roka-oauth` | tools for AI assistants; letting them in, and other systems that sign people in by their accounts here |
+| `roka-graphql`, `roka-grpc` | several addresses asked in one question; the addresses called in gRPC |
+| `roka-files`, `roka-cache` | files; what is kept for a while |
+| `roka-mail`, `roka-notices`, `roka-words` | letters; an inbox, reminders and their ways out; texts in several languages |
+| `roka-database`, `roka-guard`, `roka-values`, `roka-telemetry` | PostgreSQL; keys and sealing; money, units and the clock; traces and metrics |
+| `roka-macros`, `roka-build`, `roka-testing` | the derives; what a `build.rs` says of its folders; a system on a database of its own for each test |

@@ -1,4 +1,4 @@
-# Accounts: made by code, guests, what pages remember
+# Accounts: made by code, guests, what is known of somebody, what pages remember
 
 How somebody signs in: [login](login.md). What programs of others hold: [keys](passes.md).
 
@@ -35,6 +35,17 @@ holds `accounts.manage` gives him (`POST /api/accounts {"kind": "guest", "userna
 
 Somebody who tries a system for trying needs no such account: he is a person there, may be handed a password as well, and sits in the seats of those who are made up
 ([a system for trying](develop.md)).
+
+## What is known of him, and forgetting him
+
+| | |
+| --- | --- |
+| `POST /api/me/known` | all the system knows of him, as JSON: his account, sessions and notices, what he did (the last ten thousand), of each record about him the fields that are personal, and what modules keep. `POST /api/accounts/{id}/known` gives it to whoever holds `accounts.manage` |
+| `GET /api/me/close` | what would go, what would be emptied, and what stays and why |
+| `POST /api/me/close` | closes his account. Login, address, passwords and sessions go, fields marked personal are emptied in the records about him, older ones that were put aside too, and in the audit; the records stay, and so does the number of the account |
+
+Which fields are personal, and what a module keeps beside, is said once ([by code](#accounts-by-code), [data](data.md)); all three go by it. Not reached: what others wrote of him in free text, files
+he sent, what already went to other systems or lies in a backup. Somebody without an account of whom a record holds a name is for the module that keeps it.
 
 ## What pages remember for him
 

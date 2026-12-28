@@ -18,6 +18,14 @@ A `Tx` does all a `Reader` does.
   422 with that code.
 - In a task, long counting reads the copy by `job.report()`.
 
+### Reports, and a copy that follows
+
+`APP_DATABASE_URL_REPORTS` names a read replica of PostgreSQL. What takes a `Report`, a list that is given as a file, and `job.report()` read it; all else reads the database itself. Nothing old is read there: it is
+asked first how far the database has written, and waited for until the copy has come so far, for `APP_REPORTS_WAIT` (2 s) at most. After that, and where the copy is away, the database itself is
+read. Without the setting it is the same code.
+
+Large tables are not split into partitions; the ids go up with time, so what a list shows lies together. What is done with goes [aside](warm.md) long before that.
+
 ## Migrations
 
 The command `tables <kind>` prints the tables of a kind as a migration would make them, with the CHECK of each `Choice`, the key and the

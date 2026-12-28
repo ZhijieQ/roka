@@ -56,6 +56,9 @@ struct Thing {
     /// How it stands, or why there is nothing to be looked at.
     #[serde(skip_serializing_if = "Option::is_none")]
     now: Option<String>,
+    /// The numbers in `now`, by name, for whoever draws them: `percent` that is left, `used` of `most`, `failed` of `all`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    figures: BTreeMap<String, f64>,
     /// Where there is more of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<String>,
@@ -215,9 +218,20 @@ fn thing<'a>(
         called: says.say(&Text::words(lookout.name, json!({}))),
         state,
         now: now.map(|now| says.kept(now)).transpose()?,
+        figures: now.map(figures).transpose()?.unwrap_or_default(),
         link,
         troubles: seen.collect::<Result<_>>()?,
     })
+}
+
+fn figures(says: &Value) -> Result<BTreeMap<String, f64>> {
+    let Text::Words { with, .. } = serde_json::from_value(says.clone())? else {
+        return Ok(BTreeMap::new());
+    };
+    let numbers = with.into_iter();
+    Ok(numbers
+        .filter_map(|(name, is)| is.as_f64().map(|is| (name, is)))
+        .collect())
 }
 
 /// Who is told of what: whoever looks after the system, and those some things are for.

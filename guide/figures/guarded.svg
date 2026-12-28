@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="428.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">What tries to get in, or asks too much</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">Every route has this from the start. Nothing of it is written.</text>
+<rect x="48" y="130" width="544" height="60" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="62" y="138" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(71.68 147.68) scale(1.0266666666666666)" d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="120" y="156" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">Another site uses his cookie</text>
+<text x="120" y="178" font-size="15.5" font-weight="600" fill="var(--ok)" xml:space="preserve">refused: CSRF</text>
+<rect x="608" y="130" width="544" height="60" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="622" y="138" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(631.68 147.68) scale(1.0266666666666666)" d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="680" y="156" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">Scripts and frames of others</text>
+<text x="680" y="178" font-size="15.5" font-weight="600" fill="var(--ok)" xml:space="preserve">kept out by the headers: CSP</text>
+<rect x="48" y="200" width="544" height="60" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="62" y="208" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(71.68 217.68) scale(1.0266666666666666)" d="M8 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h10M18 12v4M22 12v3" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="120" y="226" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">Guessing passwords</text>
+<text x="120" y="248" font-size="15.5" font-weight="600" fill="var(--ok)" xml:space="preserve">after ten wrong ones, a wait</text>
+<rect x="608" y="200" width="544" height="60" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="622" y="208" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(631.68 217.68) scale(1.0266666666666666)" d="M13 2L5 14h6l-1 8 8-12h-6z" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="680" y="226" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">One asks without end</text>
+<text x="680" y="248" font-size="15.5" font-weight="600" fill="var(--ok)" xml:space="preserve">429, and when to come again</text>
+<rect x="48" y="270" width="544" height="60" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="62" y="278" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(71.68 287.68) scale(1.0266666666666666)" d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="120" y="296" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">More than it can do</text>
+<text x="120" y="318" font-size="15.5" font-weight="600" fill="var(--ok)" xml:space="preserve">503 after a moment, writing goes first</text>
+<rect x="608" y="270" width="544" height="60" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="622" y="278" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(631.68 287.68) scale(1.0266666666666666)" d="M10 5H5v14h14v-5M13 4h7v7M20 4l-9 9" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="680" y="296" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">An address that leads inside</text>
+<text x="680" y="318" font-size="15.5" font-weight="600" fill="var(--ok)" xml:space="preserve">refused: SSRF</text>
+<rect x="48" y="340" width="544" height="60" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="62" y="348" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(71.68 357.68) scale(1.0266666666666666)" d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="120" y="366" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">Another system is down</text>
+<text x="120" y="388" font-size="15.5" font-weight="600" fill="var(--ok)" xml:space="preserve">a breaker: not asked for a while</text>
+<rect x="608" y="340" width="544" height="60" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="622" y="348" width="44" height="44" rx="12.32" fill="var(--bad-bg)"/>
+<path transform="translate(631.68 357.68) scale(1.0266666666666666)" d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" fill="none" stroke="var(--bad)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="680" y="366" font-size="17.5" font-weight="680" fill="var(--ink)" xml:space="preserve">A copy of the database is lost</text>
+<text x="680" y="388" font-size="15.5" font-weight="600" fill="var(--ok)" xml:space="preserve">tokens and passwords are digests</text></svg>

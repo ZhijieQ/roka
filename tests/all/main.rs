@@ -15,6 +15,7 @@ mod each;
 mod feeds;
 mod forms;
 mod from_next;
+mod front_page;
 mod given_up;
 mod glances;
 mod heard;

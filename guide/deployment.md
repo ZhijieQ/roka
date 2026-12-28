@@ -17,6 +17,12 @@ Roka's own, with what each is when it is left out, are all told by `env`. Those 
 
 | To | Set |
 | --- | --- |
+| say who may have an account, ask a second factor of all, how long a session lasts | `APP_REGISTRATION`; `APP_SECOND_FACTOR`; `APP_SESSION_IDLE`, `APP_SESSION_LONGEST`: [how](login.md#what-is-there-by-itself) |
+| send mail | `APP_SMTP_URL`, `APP_SMTP_FROM` |
+| send traces and metrics to a collector | `APP_OTLP_ENDPOINT`: [how](traces.md#logs-traces-and-metrics) |
+| have reports read a replica | `APP_DATABASE_URL_REPORTS`: [how](database.md#reports-and-a-copy-that-follows) |
+| have the program give the pages too | `APP_WEB_DIR`: the folder of what was built, with its `index.html`; `APP_WEB_OTHERS` for those of the version before |
+| let pages of another address call it | `APP_CORS_ORIGINS`: with a token, never by the cookie |
 | let each ask faster, or work on more requests at once | `APP_RATE`, `APP_BURST`; `APP_MAX_REQUESTS`, `APP_BUSY_WAIT`. Each instance counts for itself |
 | say what an instance begins with | `APP_DOES`: `requests`, `rounds`, how many tasks of each lane at once (`io=8`, `memory=1`, `cpu=4`, `heavy=2`, [your own](tasks.md#tasks)), and how many of a [program beside it](beside.md): [altered while it runs](instances.md#what-each-machine-does) |
 | call a machine by a name that stays | `APP_MACHINE` |
@@ -38,6 +44,24 @@ Roka's own, with what each is when it is left out, are all told by `env`. Those 
   `with.setting(&KEY)` and `with.shared::<T>()`; where it fails the program does not start.
 - `App::command(roka::Command { usage, about, run })` adds a command.
 - `App::language("de")` is the language where nobody says one.
+
+## What is held off by itself
+
+Nothing of this is to be written; it holds for every route.
+
+| Against | What there is |
+| --- | --- |
+| a page of another site that uses his cookie (CSRF) | what changes something is taken from the same site only: 403 `cross_site`. The cookie is one no script reads, sent by HTTPS alone and not with what another site posts |
+| scripts and frames of others | a Content-Security-Policy, `nosniff`, no frames but for one's own PDF. The header that holds browsers to HTTPS is for the proxy in front |
+| guessing passwords | an account and a network wait after so many wrong ones: [signing in](login.md) |
+| one who asks too much | 20 a second and 100 at once for each caller, five times that for a network nobody is signed in from: 429 with `Retry-After` |
+| more than it can do | so many requests at once, a short wait, then 503 `busy`; what changes something goes before what only looks. A request that comes slowly holds no place, and has a minute once it is there |
+| a body that is too large | 2 MB, unless the route says otherwise |
+| addresses people type that lead inside (SSRF) | [below](#calls-to-addresses-people-type) |
+| another system that is slow or down | each call has a time, tries again only what may be done twice, and a breaker: [outside](outside.md) |
+| who reads the database, or has a copy of it | sessions and keys are digests, passwords Argon2id; what is sealed needs `APP_KEYS`. `keys rewrap` seals anew after a change of keys |
+
+It does not hold off a flood: that is for the proxy, or what stands before it. Each instance counts for itself, so with three somebody has up to three times as much.
 
 ## A proxy in front
 

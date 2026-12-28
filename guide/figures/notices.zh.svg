@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 470" font-family="Inter,'Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif"><style>:root{--bg:#f6f8fc;--card:#ffffff;--line:#dbe2ec;--ink:#0f172a;--soft:#5b6880;--accent:#4f46e5;--accent-bg:#eceefe;--warm:#c2540a;--warm-bg:#fff1e3;--ok:#047857;--ok-bg:#e3f8ee;--bad:#c81e1e;--bad-bg:#fdeaea;--sky:#0369a1;--sky-bg:#e4f3fd;--code:#111a2e}@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--ink:#e6edf3;--soft:#9da7b3;--accent:#98a2ff;--accent-bg:#1d2145;--warm:#fb9a4b;--warm-bg:#33200f;--ok:#3fd6a0;--ok-bg:#0e2c22;--bad:#ff8583;--bad-bg:#341719;--sky:#56c1f5;--sky-bg:#0d2738;--code:#0a0e14}}.m{font-family:ui-monospace,'SF Mono','Cascadia Mono',Consolas,'Liberation Mono','Noto Sans Mono CJK SC',monospace}</style><rect x=".75" y=".75" width="1198.5" height="468.5" rx="22" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><text x="48" y="66" font-size="31" font-weight="750" fill="var(--ink)" xml:space="preserve">说一次，各人照自己选的收到</text>
+<text x="48" y="98" font-size="19" font-weight="450" fill="var(--soft)" xml:space="preserve">和改动一起说出去；用他的语言、他的时区；说的那条他看不到，就不告诉他。</text>
+<rect x="48" y="176" width="280" height="110" rx="14" fill="var(--card)" stroke="var(--accent)" stroke-width="1.5"/>
+<rect x="64" y="209" width="44" height="44" rx="12.32" fill="var(--accent-bg)"/>
+<path transform="translate(73.68 218.68) scale(1.0266666666666666)" d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4" fill="none" stroke="var(--accent)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="226.45" font-size="20" font-weight="680" fill="var(--ink)" xml:space="preserve">一条通知</text>
+<text x="122" y="249.95" font-size="16.5" font-weight="450" fill="var(--soft)" xml:space="preserve">“17 号单付款了。”</text>
+<rect x="430" y="134" width="340" height="64" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="446" y="144" width="44" height="44" rx="12.32" fill="var(--ok-bg)"/>
+<path transform="translate(455.68 153.68) scale(1.0266666666666666)" d="M3 5h18v4H3zM5 9v11h14V9M10 13h4" fill="none" stroke="var(--ok)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="504" y="161.23" font-size="18" font-weight="680" fill="var(--ink)" xml:space="preserve">站内通知箱</text>
+<text x="504" y="183.73" font-size="15.5" font-weight="450" fill="var(--soft)" xml:space="preserve">总在</text>
+<polyline points="330,231 380,231 380,166 420,166" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M428.0 166.0L416.0 172.0L416.0 160.0z" fill="var(--ok)"/>
+<rect x="430" y="208" width="340" height="64" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="446" y="218" width="44" height="44" rx="12.32" fill="var(--sky-bg)"/>
+<path transform="translate(455.68 227.68) scale(1.0266666666666666)" d="M3 6h18v13H3zM3 7l9 7 9-7" fill="none" stroke="var(--sky)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="504" y="235.23" font-size="18" font-weight="680" fill="var(--ink)" xml:space="preserve">邮件</text>
+<text x="504" y="257.73" font-size="15.5" font-weight="450" fill="var(--soft)" xml:space="preserve">他选了才寄</text>
+<polyline points="330,231 380,231 380,240 420,240" fill="none" stroke="var(--sky)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M428.0 240.0L416.0 246.0L416.0 234.0z" fill="var(--sky)"/>
+<rect x="430" y="282" width="340" height="64" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="6 5"/>
+<rect x="446" y="292" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(455.68 301.68) scale(1.0266666666666666)" d="M13 2L5 14h6l-1 8 8-12h-6z" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="504" y="309.23" font-size="18" font-weight="680" fill="var(--ink)" xml:space="preserve">短信、即时通讯</text>
+<text x="504" y="331.73" font-size="15.5" font-weight="450" fill="var(--soft)" xml:space="preserve">你接上的渠道</text>
+<polyline points="330,231 380,231 380,314 420,314" fill="none" stroke="var(--warm)" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M428.0 314.0L416.0 320.0L416.0 308.0z" fill="var(--warm)"/>
+<rect x="812" y="134" width="340" height="212" rx="16" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<path transform="translate(830 152) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="862" y="169" font-size="17" font-weight="580" fill="var(--ink)" xml:space="preserve">免打扰时段里先攒着</text>
+<path transform="translate(830 199) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="862" y="216" font-size="17" font-weight="580" fill="var(--ink)" xml:space="preserve">同一种的一阵子合成一条</text>
+<path transform="translate(830 246) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="862" y="263" font-size="17" font-weight="580" fill="var(--ink)" xml:space="preserve">发给某处的某个角色</text>
+<path transform="translate(830 293) scale(0.9166666666666666)" d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="var(--ok)" stroke-width="1.8999999999999997" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="862" y="310" font-size="17" font-weight="580" fill="var(--ink)" xml:space="preserve">每种语言都要有，缺了就说</text>
+<rect x="48" y="366" width="1104" height="76" rx="14" fill="var(--card)" stroke="var(--line)" stroke-width="1.5"/>
+<rect x="64" y="382" width="44" height="44" rx="12.32" fill="var(--warm-bg)"/>
+<path transform="translate(73.68 391.68) scale(1.0266666666666666)" d="M4 11a7 7 0 0 1 12-4l3 3M19 5v5h-5M20 13a7 7 0 0 1-12 4l-3-3M5 19v-5h5" fill="none" stroke="var(--warm)" stroke-width="1.8506493506493504" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="399.34" font-size="19" font-weight="680" fill="var(--ink)" xml:space="preserve">提醒</text>
+<text x="122" y="422.34" font-size="16" font-weight="450" fill="var(--soft)" xml:space="preserve">没办完就一直在，过了你定的天数再说一遍；办完了，自己没了。</text></svg>

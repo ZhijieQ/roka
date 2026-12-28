@@ -1,4 +1,4 @@
-# Written down: the audit, measures
+# Written down: the audit, logs, traces and metrics
 
 ## The audit
 
@@ -65,9 +65,23 @@ What it does not guard against:
 - Without a place outside: the whole of it taken away, with all that says it was ever there.
 - Whether what is known of a person was erased by the system or by hand, where the random part went too.
 
-## Measures
+## Logs, traces and metrics
 
-Traces and measures of what Roka does come by themselves. To say where memory goes (feature `profiling`), the program says in its `main.rs`:
+They come by themselves. The log is one JSON a line on stderr, one line for each request and each task; RUST_LOG says how much. With `APP_OTLP_ENDPOINT=http://collector:4318` traces and metrics go to an
+OpenTelemetry collector, by OTLP over HTTP; without it they are not sent, and the number of a trace stands all the same in the log, in the audit and in an answer that says 500. No text anybody sent, no key and
+no value of a statement is in any of them. There is no `/metrics` to be fetched: Prometheus takes OTLP itself. Not there either: spans for tasks and rounds, and for single statements.
+
+## Where time and memory go
+
+With the feature `profiling` and `APP_ADMIN_LISTEN=127.0.0.1:6060` the program gives files for pprof, at an address of its own that asks nobody who he is: keep it to the inner network.
+
+| | |
+| --- | --- |
+| `/debug/processor?seconds=10` | where the time goes |
+| `/debug/memory?seconds=10` | where what is allocated comes from |
+| `/debug/busy` | what was kept by itself the last time requests waited for ten seconds |
+
+For the memory the program says in its `main.rs`:
 
 ```rust
 #[global_allocator]
