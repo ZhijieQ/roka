@@ -24,7 +24,7 @@ pub fn signature(secrets: &[&str], id: &str, at: i64, body: &[u8]) -> String {
 use std::{sync::Arc, time::Duration};
 
 use roka_core::{GoesCold, GoesWarm, OLD_DATA, Passes, Permission, Round, Setting, Tx, Vouched};
-use roka_web::{Module, PUBLIC, SIGNED_IN, delete, get, post, put};
+use roka_web::{Glance, Module, PUBLIC, SIGNED_IN, delete, get, post, put};
 
 /// To say which other systems are told of changes, and as whom what others send here is done.
 pub const MANAGE: Permission = Permission::new(
@@ -55,6 +55,8 @@ pub const COLD_AFTER: Setting<Option<i64>> = Setting::new(
 .in_group(OLD_DATA);
 
 pub(crate) const DELIVERED: &str = "hooks.delivered";
+/// Told when what another system sent waits for a person, or does no more.
+pub(crate) const STUCK: &str = "roka.hooks.stuck";
 
 /// The columns that hold something sealed, for when the keys are changed.
 pub const SEALED: [roka_guard::Place; 4] =
@@ -91,6 +93,8 @@ pub fn module() -> Module {
             Ok(())
         })
         .notices(&["roka.hooks.stopped"])
+        .topics(&[STUCK])
+        .glance(Glance::new("hooks.stuck", MANAGE, troubled::stuck_now))
         .task::<send::Send>()
         .task::<inbound::Taking>()
         .task::<inbound::Telling>()
@@ -152,7 +156,7 @@ pub fn module() -> Module {
                 .repeatable("it is sent again, and the other side knows it by its id"),
             get("/api/inbound/sources", MANAGE, inbound::sources),
             put("/api/inbound/sources/{name}", MANAGE, inbound::set_source).confirmed(),
-            get("/api/inbound/stuck", MANAGE, inbound::stuck),
+            get("/api/inbound/stuck", MANAGE, inbound::stuck).live(),
             get("/api/inbound/received/{id}", MANAGE, inbound::received),
             post("/api/inbound/received/{id}/again", MANAGE, inbound::again)
                 .always("what was begun is brought to its end")

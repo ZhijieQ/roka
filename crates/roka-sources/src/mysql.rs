@@ -244,7 +244,7 @@ impl Trip {
                 Some(conn) => (conn, false),
                 None => (pool.connect().await?, true),
             };
-            match measured(whose, begins, conn.query_drop(begins)).await {
+            match measured(whose, begins, code, conn.query_drop(begins)).await {
                 Ok(()) => break conn,
                 Err(error) if !is_new && error.is_fatal() => pool.idle().clear(),
                 Err(error) => return Err(failure(&error, begins, false)),
@@ -278,7 +278,7 @@ impl Trip {
             result.drop_result().await?;
             Ok::<_, Error>((columns, rows))
         };
-        let done = measured(self.pool.whose(), sql, asked).await;
+        let done = measured(self.pool.whose(), sql, code, asked).await;
         self.asking.store(false, Ordering::Release);
         let (columns, all) = done.map_err(|error| failure(&error, sql, self.looks))?;
         let rows = rows(columns.as_deref().unwrap_or_default(), all)?;
@@ -315,7 +315,7 @@ impl Trip {
             .as_mut()
             .ok_or_else(|| Failure::Wrong("the transaction is over".to_owned()))?;
         self.asking.store(true, Ordering::Release);
-        let done = measured(self.pool.whose(), word, conn.query_drop(word)).await;
+        let done = measured(self.pool.whose(), word, code, conn.query_drop(word)).await;
         self.asking.store(false, Ordering::Release);
         self.over.store(true, Ordering::Release);
         done.map_err(|error| failure(&error, word, false))
@@ -483,6 +483,13 @@ fn in_words(error: &Error) -> String {
         return format!("{} ({})", said.message, said.code);
     }
     error.to_string()
+}
+
+fn code(error: &Error) -> Option<String> {
+    let Error::Server(said) = error else {
+        return None;
+    };
+    Some(said.code.to_string())
 }
 
 fn failure(error: &Error, sql: &str, looks: bool) -> Failure {

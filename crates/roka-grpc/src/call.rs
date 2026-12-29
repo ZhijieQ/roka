@@ -135,6 +135,9 @@ impl Calls {
             None => None,
         };
         let at = request.uri().path();
+        if !self.server.answers() && !at.starts_with(&format!("/{HEALTH}/")) {
+            return Err(Ended::new(Code::Unavailable, "it takes no calls"));
+        }
         if let Some((method, _)) = self.methods.get(at) {
             return if method.live {
                 self.clone().live(request, until).await
@@ -288,7 +291,11 @@ impl Calls {
     }
 
     fn health(&self) -> Health {
-        let status = if self.server.is_ready() { 1 } else { 2 };
+        let status = if self.server.answers() && self.server.is_ready() {
+            1
+        } else {
+            2
+        };
         Health { status }
     }
 

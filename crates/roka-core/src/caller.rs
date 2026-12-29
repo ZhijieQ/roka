@@ -122,6 +122,10 @@ impl Caller {
         Self {
             way: Way::System,
             cause: cause.into(),
+            origin: Origin {
+                trace: roka_telemetry::trace_id(&tracing::Span::current()),
+                ..Origin::default()
+            },
             ..Self::default()
         }
     }

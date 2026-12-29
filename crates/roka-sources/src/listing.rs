@@ -336,6 +336,7 @@ impl Asked {
             prev_cursor: None,
             next_cursor: next,
             old: None,
+            names: None,
         })
     }
 

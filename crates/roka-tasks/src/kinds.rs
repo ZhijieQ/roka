@@ -83,7 +83,7 @@ pub(crate) const TAKE: &str = "WITH low AS (
 ), taken AS (
   UPDATE roka_tasks.task t SET tries = tries + 1, silent = silent + 1, until = (SELECT m.until FROM mine m WHERE m.id = t.id), again = NULL, hold = (SELECT gen_random_uuid())
   WHERE t.id = ANY (ARRAY(SELECT id FROM mine))
-  RETURNING t.id, t.name, t.input, t.cause, t.tries, t.so_far, t.silent, t.run, t.asked, t.batch, t.follows, t.turn, t.hold
+  RETURNING t.id, t.name, t.input, t.cause, t.tries, t.so_far, t.silent, t.run, t.asked, t.batch, t.follows, t.turn, t.hold, t.since, t.trace
 ), paced AS (
   INSERT INTO roka_tasks.kind (name, last, next)
   SELECT k.name, $7, k.from_then + count(*) * k.apart * interval '1 microsecond' FROM kind k JOIN taken USING (name) WHERE k.apart IS NOT NULL OR k.in_all IS NOT NULL GROUP BY k.name, k.from_then, k.apart
@@ -91,7 +91,7 @@ pub(crate) const TAKE: &str = "WITH low AS (
   RETURNING 1
 )
 SELECT t.id, t.name, t.input, t.cause, t.tries, t.so_far, t.silent, t.run, t.asked, t.batch, t.follows, t.turn,
-  t.batch IS NOT NULL AND EXISTS (SELECT FROM roka_tasks.batch b WHERE b.id = t.batch AND b.cancelled_at IS NOT NULL) AS cancelled, t.hold,
+  t.batch IS NOT NULL AND EXISTS (SELECT FROM roka_tasks.batch b WHERE b.id = t.batch AND b.cancelled_at IS NOT NULL) AS cancelled, t.hold, t.since, t.trace,
   CASE WHEN NOT EXISTS (SELECT FROM paced) THEN set_config('synchronous_commit', 'off', true) END
 FROM taken t";
 

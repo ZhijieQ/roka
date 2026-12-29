@@ -81,7 +81,12 @@ impl Endpoint {
     /// Whether its answer can stand in another: not where he has to show anew that it is he, or is asked as somebody else than all
     /// the rest, and not what is shown once.
     pub fn may_be_a_part(&self) -> bool {
-        let apart = self.options.confirmed || self.options.as_himself || self.options.shown_once;
+        self.may_stand_beside() && !self.options.as_himself
+    }
+    /// Whether it can be answered beside others for one who asks for just these: also what is asked as who he is himself, and then not
+    /// while he sits in the seat of another (`not_a_part`).
+    pub fn may_stand_beside(&self) -> bool {
+        let apart = self.options.confirmed || self.options.shown_once;
         self.method == Method::GET && self.answer.is_some() && !self.described.streamed && !apart
     }
 }
@@ -119,6 +124,9 @@ impl InParts {
         let server = self.server()?;
         let live = self.goes_live(at)?;
         let caller = at.stands_as(self.0.caller());
+        if at.options.as_himself && caller.seat.is_some() {
+            return Err(Refusal::new(409, "not_a_part").into());
+        }
         let (visit, incoming, _) = at
             .asked(&server, caller, asked, None, false)
             .await

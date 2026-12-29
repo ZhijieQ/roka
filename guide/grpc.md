@@ -59,7 +59,7 @@ With the answer come `etag` and `idempotent-replayed`, and `answer: none` where 
 grpcurl -plaintext -H "authorization: Bearer $KEY" -d '{"limit": 3}' localhost:8080 shop.OrdersService/ListOrder
 ```
 
-`grpc.health.v1.Health` says what `/readyz` says. What there is to call is told by reflection and at `GET /api/grpc.proto` to whoever may read the [description](calling.md): anybody in development, in production whom `App::interface` names.
+`grpc.health.v1.Health` says what `/readyz` says; an instance that began without `requests` ([machines](instances.md#what-each-machine-does)) says that it does not serve, and answers a call `UNAVAILABLE`. What there is to call is told by reflection and at `GET /api/grpc.proto` to whoever may read the [description](calling.md): anybody in development, in production whom `App::interface` names.
 
 ## What comes back when it is refused
 

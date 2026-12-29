@@ -294,7 +294,7 @@ pub(crate) fn stream(
 }
 
 /// How long it is until then: to the moment itself, not a hair before it.
-fn until_then(at: Timestamp, now: Timestamp) -> Duration {
+pub(crate) fn until_then(at: Timestamp, now: Timestamp) -> Duration {
     let left = Duration::try_from(at.duration_since(now)).unwrap_or_default();
     left + Duration::from_millis(5)
 }

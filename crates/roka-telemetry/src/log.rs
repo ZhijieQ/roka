@@ -9,7 +9,6 @@ use std::{
     time::Duration,
 };
 
-use opentelemetry::trace::TraceContextExt;
 use serde_json::{Map, Value as Json, json};
 use tracing::{
     Event, Subscriber,
@@ -132,12 +131,9 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Lines {
         line.insert("level".to_owned(), json!(meta.level().as_str()));
         line.insert("msg".to_owned(), message);
         line.append(&mut fields.0);
-        let context = crate::ids::of(&tracing::Span::current());
-        let span = context.span();
-        let id = span.span_context();
-        if id.is_valid() {
-            line.insert("trace_id".to_owned(), json!(id.trace_id().to_string()));
-            line.insert("span_id".to_owned(), json!(id.span_id().to_string()));
+        if let Some((trace, span)) = crate::spans::here() {
+            line.insert("trace_id".to_owned(), json!(trace.to_string()));
+            line.insert("span_id".to_owned(), json!(span.to_string()));
         }
         let mut text = Json::Object(line).to_string();
         text.push('\n');

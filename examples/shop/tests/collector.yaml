@@ -1,0 +1,14 @@
+receivers:
+  otlp:
+    protocols:
+      http: { endpoint: "${env:TAKES}" }
+exporters:
+  otlp_http:
+    endpoint: "http://${env:BACK}"
+    compression: none
+    sending_queue: { enabled: false }
+service:
+  telemetry: { metrics: { level: none } }
+  pipelines:
+    traces: { receivers: [otlp], exporters: [otlp_http] }
+    metrics: { receivers: [otlp], exporters: [otlp_http] }

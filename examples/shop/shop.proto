@@ -267,6 +267,8 @@ message Products {
     optional string around = 6;
     // With a minus from the last on. The newest first where nothing is said.
     optional string sort = 7;
+    // `names`: in `names`, what the records are called that these name by store_id, photo_id, so that nobody has to ask for them by their ids. It costs a second question of the page.
+    optional string tells = 12;
     // Words that have to be in name.
     optional string search = 8;
     // `uuid`, several with commas between; with `!` before each, none of them.
@@ -291,6 +293,8 @@ message Products {
     // Where it goes on; left out at the end.
     optional string next_cursor = 8;
     OldInList old = 9;
+    // Asked with tells=names: what those are called that a field of these names, by the field and the id. One that is not there is not his to see, or is called nothing.
+    Products.ListProductResponseNames names = 10;
   }
 
   message Product {
@@ -306,6 +310,12 @@ message Products {
     Money cost = 8;
     // One more each time it is saved: who edits it says which he saw (`If-Match`).
     int64 version = 9;
+  }
+
+  // Asked with tells=names: what those are called that a field of these names, by the field and the id. One that is not there is not his to see, or is called nothing.
+  message ListProductResponseNames {
+    map<string, string> store_id = 1;
+    map<string, string> photo_id = 2;
   }
 
   message GetProductsIdRequest {
@@ -407,6 +417,8 @@ message Orders {
     optional string sort = 7;
     // Only these, by the name of what they are. One alone.
     optional string view = 8;
+    // `names`: in `names`, what the records are called that these name by customer_id, store_id, so that nobody has to ask for them by their ids. It costs a second question of the page.
+    optional string tells = 13;
     // `uuid`, several with commas between; with `!` before each, none of them.
     optional string id = 9;
     // `uuid`, several with commas between; with `!` before each, none of them.
@@ -431,6 +443,8 @@ message Orders {
     // Where it goes on; left out at the end.
     optional string next_cursor = 8;
     OldInList old = 9;
+    // Asked with tells=names: what those are called that a field of these names, by the field and the id. One that is not there is not his to see, or is called nothing.
+    Orders.ListOrderResponseNames names = 10;
   }
 
   message Order {
@@ -446,6 +460,12 @@ message Orders {
     string address = 8;
     // To call about it: sealed in the database, asked for by itself.
     optional string phone = 9;
+  }
+
+  // Asked with tells=names: what those are called that a field of these names, by the field and the id. One that is not there is not his to see, or is called nothing.
+  message ListOrderResponseNames {
+    map<string, string> customer_id = 1;
+    map<string, string> store_id = 2;
   }
 
   message PostOrdersRequest {

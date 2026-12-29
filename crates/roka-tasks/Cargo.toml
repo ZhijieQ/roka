@@ -13,6 +13,7 @@ workspace = true
 anyhow.workspace = true
 roka-calls.workspace = true
 roka-database.workspace = true
+roka-telemetry.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 opentelemetry.workspace = true

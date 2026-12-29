@@ -15,7 +15,10 @@ mod schema;
 mod told;
 mod wrong;
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 use roka_core::{Access, Context, Refusal, Result};
 use roka_web::{InParts, Json, Module, Output, PUBLIC, Query, Reply, Server, ask, get};
@@ -23,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use answer::Asking;
+use plan::Plan;
 use schema::Schema;
 use wrong::Wrong;
 
@@ -65,11 +69,20 @@ pub struct Known {
     pub question: &'static str,
 }
 
+/// What a page begins with, by a name (`?id=desktop`): these addresses are answered at once, each whole. `data` has each by what stands
+/// here, `/api/changes?kinds=person` too. One that cannot be a part of a question keeps the program from starting.
+#[derive(Clone, Copy, Debug)]
+pub struct Whole {
+    pub id: &'static str,
+    pub addresses: &'static [&'static str],
+}
+
 /// How a system lets itself be asked.
 #[derive(Clone, Debug, Default)]
 pub struct Graphql {
     limits: Limits,
     known: &'static [Known],
+    whole: &'static [Whole],
     only_known: bool,
 }
 
@@ -88,6 +101,12 @@ impl Graphql {
         self.known = known;
         self
     }
+    /// Addresses that are asked at once by a name.
+    #[must_use]
+    pub fn whole(mut self, whole: &'static [Whole]) -> Self {
+        self.whole = whole;
+        self
+    }
     /// No other question is answered than those.
     #[must_use]
     pub fn only_known(mut self) -> Self {
@@ -100,6 +119,7 @@ impl Graphql {
 pub struct Answers {
     how: Graphql,
     schema: OnceLock<Schema>,
+    whole: OnceLock<HashMap<&'static str, Plan>>,
 }
 
 /// What is asked, as clients of GraphQL send it.
@@ -159,6 +179,7 @@ pub fn module(how: Graphql, told: Option<Access>) -> (Module, Arc<Answers>) {
     let answers = Arc::new(Answers {
         how,
         schema: OnceLock::new(),
+        whole: OnceLock::new(),
     });
     let (by_address, by_body, written) = (answers.clone(), answers.clone(), answers.clone());
     let mut module = Module::new("graphql").routes([
@@ -224,6 +245,19 @@ impl Answers {
                 );
             }
         }
+        let mut wholes = HashMap::new();
+        for Whole { id, addresses } in self.how.whole {
+            let plan = plan::whole(server, &self.how.limits, addresses);
+            let plan = plan.map_err(|wrong| {
+                let wrong = wrong.json("");
+                anyhow::anyhow!("what is asked at once as {id} cannot be: {wrong}")
+            })?;
+            let twice = self.how.known.iter().any(|known| known.id == *id);
+            if wholes.insert(*id, plan).is_some() || twice {
+                anyhow::bail!("two questions are called {id}");
+            }
+        }
+        self.whole.get_or_init(|| wholes);
         Ok(())
     }
 
@@ -234,6 +268,10 @@ impl Answers {
 
     async fn answer(&self, parts: &InParts, question: Question) -> Result<Answered> {
         let schema = self.schema()?;
+        let whole = self.whole.get().zip(question.id.as_deref());
+        if let Some(plan) = whole.and_then(|(whole, id)| whole.get(id)) {
+            return self.asked(parts, plan).await;
+        }
         let text = match self.text(&question) {
             Ok(text) => text,
             Err(wrong) => return refused(&wrong, ""),
@@ -251,13 +289,17 @@ impl Answers {
             Ok(plan) => plan,
             Err(wrong) => return refused(&wrong, text),
         };
+        self.asked(parts, &plan).await
+    }
+
+    async fn asked(&self, parts: &InParts, plan: &Plan) -> Result<Answered> {
         parts.counts(u32::try_from(plan.asks.saturating_sub(1)).unwrap_or(u32::MAX))?;
         let told = match plan.asks_what_there_is() {
             true => lets_know(parts).await,
             false => Ok(()),
         };
         let asking = Asking::new(parts, &self.how.limits, told);
-        Ok(Answered(Reply::written(200, asking.answer(&plan).await)))
+        Ok(Answered(Reply::written(200, asking.answer(plan).await)))
     }
 
     fn text<'q>(&self, question: &'q Question) -> Result<&'q str, Wrong> {

@@ -269,7 +269,7 @@ struct Due {
 const DONE: &str =
     "DELETE FROM roka_tasks.task WHERE id = $1 AND hold = $2 AND NOT stopped AND again IS NULL";
 /// Put in again while it was done: it is as new, and due at what this gives.
-pub(crate) const ANEW: &str = "UPDATE roka_tasks.task SET run = gen_random_uuid(), at = again, again = NULL, until = NULL, hold = NULL, tries = 0, silent = 0, failed = NULL, refusal = NULL, away = NULL, since = NULL, done = NULL, parts = NULL, so_far = NULL, asked = '{}' WHERE id = $1 AND hold = $2 AND NOT stopped AND again IS NOT NULL RETURNING at";
+pub(crate) const ANEW: &str = "UPDATE roka_tasks.task SET run = gen_random_uuid(), at = again, again = NULL, until = NULL, hold = NULL, tries = 0, silent = 0, failed = NULL, refusal = NULL, away = NULL, since = NULL, done = NULL, parts = NULL, so_far = NULL, asked = '{}', trace = NULL WHERE id = $1 AND hold = $2 AND NOT stopped AND again IS NOT NULL RETURNING at";
 
 /// Until when something that may take so long is not for another.
 pub(crate) fn until(cx: &Context, within: Duration) -> Timestamp {

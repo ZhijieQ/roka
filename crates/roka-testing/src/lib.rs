@@ -122,7 +122,7 @@ impl TestApp {
         // What goes wrong inside is in the log, which the test shows where it fails.
         static LOG: OnceLock<()> = OnceLock::new();
         LOG.get_or_init(|| {
-            if let Err(error) = roka_telemetry::start(None, "test", "test") {
+            if let Err(error) = roka_telemetry::start(None) {
                 eprintln!("no log: {error}");
             }
         });

@@ -16,7 +16,11 @@ use tokio_postgres::{
     types::{ToSql, Type},
 };
 
-use crate::{Connection, Pool, Result, measure::measured, pool::Db};
+use crate::{
+    Connection, Pool, Result,
+    measure::{code, known, measured},
+    pool::{Db, Ready},
+};
 
 /// What is given to a statement, owned: it is kept until its batch is sent.
 pub type Param = Box<dyn ToSql + Sync + Send>;
@@ -397,25 +401,27 @@ fn run<'a>(
 
 /// A word of the transaction itself.
 async fn word(db: &Db, sql: &str) -> std::result::Result<Got, Error> {
-    let said = measured(db.whose, sql, db.batch_execute(sql));
+    let said = measured(db.whose, sql, code, db.batch_execute(sql));
     said.await.map(|()| Got::Changed(0))
 }
 
 async fn asked(
     db: &Db,
     sql: &str,
-    prepared: &tokio_postgres::Statement,
+    prepared: &Ready,
     with: Vec<&(dyn ToSql + Sync)>,
     rows: bool,
 ) -> std::result::Result<Got, Error> {
     let asked = async {
         if rows {
-            db.query(prepared, &with).await.map(Got::Rows)
+            db.query(&prepared.statement, &with).await.map(Got::Rows)
         } else {
-            db.execute(prepared, &with).await.map(Got::Changed)
+            db.execute(&prepared.statement, &with)
+                .await
+                .map(Got::Changed)
         }
     };
-    measured(db.whose, sql, asked).await
+    known(db.whose, sql, Some(prepared.named), code, asked).await
 }
 
 /// Statements of a transaction that are sent: where nobody waits for their answers, nobody knows what came of them, and it is not
@@ -593,7 +599,7 @@ impl Tx {
         let prepared = self.db.prepared(sql).await;
         asking.answered();
         let prepared = prepared.map_err(|e| failed("types", "", e))?;
-        Ok(prepared.params().to_vec())
+        Ok(prepared.statement.params().to_vec())
     }
 }
 

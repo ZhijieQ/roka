@@ -17,6 +17,7 @@ use crate::{Access, PlaceAt, Reader, Resource, Result, Topic, Tx};
 static MISTAKES: LazyLock<Counter<u64>> = LazyLock::new(|| {
     global::meter("app")
         .u64_counter("app.records.mistakes")
+        .with_unit("{mistake}")
         .with_description("Mistakes of the program in what it does with records: what was locked and not saved, what was made where nobody asked whether the caller may; by which, kind of record and operation.")
         .build()
 });

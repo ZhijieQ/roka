@@ -1,6 +1,6 @@
 //! Many of a kind, as somebody may see them: by pages or on and on, narrowed, ordered and searched by what is allowed to.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use jiff::{SignedDuration, Timestamp};
 use roka_database::{Batch, Got, Param};
@@ -10,8 +10,8 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::{
-    Column, Error, Fault, Field, Id, InList, Params, Part, Reader, Record, Refusal, Resource,
-    Result, Rule, Schema, Topic,
+    Column, Error, Fault, Field, Id, InList, Params, Part, Pointer, Reader, Record, Refusal,
+    Resource, Result, Rule, Schema, Topic,
     cold::{BLOCKS_AT_ONCE, Look, Reached, Span, Touched, speaks_of},
     field::{not_by_covered, not_by_ruled, sees},
     hot_side,
@@ -355,7 +355,14 @@ pub struct Page<T> {
     /// What of it is old; left out where there is nothing older, or all of it is here and none of that is old.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old: Option<OldInList>,
+    /// What the records are called that a field of these names, by the field and the id: only those he sees, and only where that was
+    /// asked for (`tells=names`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub names: Option<Names>,
 }
+
+/// By the field that names them, and by their id.
+pub type Names = BTreeMap<String, BTreeMap<Uuid, String>>;
 
 /// What of a list is old. Whether it is listed the time that is asked for says: where a date narrows the list, what is old and may lie
 /// within it is there too, and else it is not.
@@ -385,6 +392,7 @@ impl<T> Page<T> {
             prev_cursor: None,
             next_cursor: None,
             old: None,
+            names: None,
         }
     }
     fn each<U>(self, does: impl FnMut(T) -> U) -> Page<U> {
@@ -398,6 +406,7 @@ impl<T> Page<T> {
             prev_cursor: self.prev_cursor,
             next_cursor: self.next_cursor,
             old: self.old,
+            names: self.names,
         }
     }
 }
@@ -622,6 +631,21 @@ impl<T: Resource> Listing<T> {
     pub fn tells_can(&self) -> bool {
         !self.can.is_empty()
     }
+    /// The fields by which its records name others, of which it can tell what they are called.
+    pub fn tells_names() -> impl Iterator<Item = &'static Pointer> {
+        T::points().iter().filter(|one| !one.labelled)
+    }
+    /// What may be asked for with it, as it is said.
+    fn tells(&self) -> Vec<&'static str> {
+        let names = Self::tells_names().next().is_some();
+        let ways = [
+            (self.tells_can(), "can"),
+            (names, "names"),
+            (names && self.tells_can(), "can,names"),
+        ];
+        let there = ways.into_iter().filter(|(there, _)| *there);
+        there.map(|(_, way)| way).collect()
+    }
     pub fn is_exported(&self) -> bool {
         self.exported.is_some()
     }
@@ -751,10 +775,24 @@ impl<T: Resource> Listing<T> {
                 json!({"type": "string"}),
                 format!("Only what the caller can do this with now: {}. Of several with commas between, any.", self.can.join(", ")),
             ));
+        }
+        let tells = self.tells();
+        if !tells.is_empty() {
+            let can = self.tells_can().then(|| {
+                format!(
+                    "`can`: with each, what the caller may do with it now, of these: {}. ",
+                    self.can.join(", ")
+                )
+            });
+            let fields: Vec<_> = Self::tells_names().map(|one| one.field).collect();
+            let names = (!fields.is_empty()).then(|| {
+                format!("`names`: in `names`, what the records are called that these name by {}, so that nobody has to ask for them by their ids. ", fields.join(", "))
+            });
+            let about = [can, names].into_iter().flatten().collect::<String>();
             all.push(one(
                 "tells",
-                json!({"type": "string", "enum": ["can"]}),
-                format!("With each, what the caller may do with it now, of these: {}. It costs a second question of the page.", self.can.join(", ")),
+                json!({"type": "string", "enum": tells}),
+                format!("{about}It costs a second question of the page."),
             ));
         }
         if !self.search.is_empty() {
@@ -1013,7 +1051,40 @@ impl Order<'_> {
 impl Reader {
     /// Lists what the caller may see, as it was asked for.
     pub async fn list<T: Resource>(&self, how: &Listing<T>, query: &ListQuery) -> Result<Page<T>> {
-        self.listed(how, query, Wanted::read(how, query)?).await
+        let asked = Wanted::read(how, query)?;
+        let names = asked.tells_names;
+        let mut page = self.listed(how, query, asked).await?;
+        page.names = self.names_in(&page.data, names).await?;
+        Ok(page)
+    }
+
+    /// What those are called that these name; none where nobody asked.
+    async fn names_in<T: Resource>(&self, these: &[T], asked: bool) -> Result<Option<Names>> {
+        if !asked {
+            return Ok(None);
+        }
+        let kinds = &self.context().kinds;
+        let fields: Vec<_> = Listing::<T>::tells_names()
+            .filter_map(|one| Some((one.field, kinds.called_as(one.to)?.type_name)))
+            .collect();
+        let mut all = Vec::new();
+        for (field, of) in fields {
+            all.extend(
+                these
+                    .iter()
+                    .filter_map(|row| Some((field, of, row.uuid_in(field)?))),
+            );
+        }
+        let ids: Vec<_> = all.iter().map(|(_, of, id)| (*of, *id)).collect();
+        let labels = self.labels(ids).await?;
+        let mut names = Names::new();
+        for (field, of, id) in all {
+            if let Some(Some(label)) = labels.get(&(of, id)) {
+                let by_id = names.entry(field.to_owned()).or_default();
+                by_id.entry(id).or_insert_with(|| label.clone());
+            }
+        }
+        Ok(Some(names))
     }
 
     /// The same, each with what the caller may do with it, where that was asked (`tells=can`); none where it was not, and then it is
@@ -1028,9 +1099,14 @@ impl Reader {
         if !asked.tells_can {
             return Ok(None);
         }
-        let page = self.listed(how, query, asked).await?;
+        let names = asked.tells_names;
+        let mut page = self.listed(how, query, asked).await?;
         let ids = page.data.iter().filter_map(Record::id).collect();
-        let mut each = self.can_each::<T>(ids, &how.can).await?;
+        let (mut each, names) = tokio::try_join!(
+            self.can_each::<T>(ids, &how.can),
+            self.names_in(&page.data, names)
+        )?;
+        page.names = names;
         Ok(Some(page.each(|record| InList {
             can: record.id().and_then(|id| each.remove(&id)),
             record,
@@ -1877,6 +1953,7 @@ struct Wanted<'a, T> {
     can: Vec<&'a str>,
     /// With each, what he may do with it.
     tells_can: bool,
+    tells_names: bool,
     order: Order<'a>,
     /// None when it is read on and on.
     page: Option<i64>,
@@ -1890,7 +1967,7 @@ struct Wanted<'a, T> {
     group: Option<(&'a Filter, i64)>,
 }
 
-impl<'a, T> Wanted<'a, T> {
+impl<'a, T: Resource> Wanted<'a, T> {
     fn read(how: &'a Listing<T>, query: &'a ListQuery) -> Result<Self> {
         let mut all = Self {
             view: None,
@@ -1898,6 +1975,7 @@ impl<'a, T> Wanted<'a, T> {
             search: None,
             can: Vec::new(),
             tells_can: false,
+            tells_names: false,
             order: Order::USUAL,
             page: Some(1),
             size: USUAL,
@@ -1938,8 +2016,13 @@ impl<'a, T> Wanted<'a, T> {
                         return Err(wrong(name));
                     }
                 }
-                "tells" if !how.can.is_empty() && said == "can" => all.tells_can = true,
-                "tells" if !how.can.is_empty() => return Err(wrong(name)),
+                "tells" if !how.tells().is_empty() => {
+                    if !how.tells().contains(&said.as_str()) {
+                        return Err(wrong(name));
+                    }
+                    all.tells_can = said.starts_with("can");
+                    all.tells_names = said.ends_with("names");
+                }
                 "view" if !how.views.is_empty() => {
                     let one = how.views.iter().find(|view| view.name == said);
                     // Of two, neither is what he asked for.
@@ -1995,6 +2078,9 @@ impl<'a, T> Wanted<'a, T> {
         };
         if let Some(name) = not_with.iter().find(|name| said(name)) {
             return Err(wrong(name));
+        }
+        if self.group.is_some() && self.tells_names {
+            return Err(wrong("tells"));
         }
         if said("around") {
             self.around.ok_or_else(|| wrong("around"))?;

@@ -21,7 +21,11 @@ use tokio::{
 };
 use tokio_postgres::{Client, Config, Statement};
 
-use crate::{Error, measure::Whose, tls::Tls};
+use crate::{
+    Error,
+    measure::{Named, Whose},
+    tls::Tls,
+};
 
 /// So many statements stay prepared on a connection. How many different ones there are has no bound: a list narrowed by any of
 /// its fields is another statement for each choice of them, and what the database keeps of each is some hundred KB.
@@ -270,11 +274,14 @@ impl Db {
     }
 
     /// The statement for this text: prepared the first time on a connection, and again once so many others were used since.
-    pub(crate) async fn prepared(&self, sql: &str) -> Result<Statement, tokio_postgres::Error> {
+    pub(crate) async fn prepared(&self, sql: &str) -> Result<Ready, tokio_postgres::Error> {
         if let Some(there) = self.kept().get(sql) {
             return Ok(there);
         }
-        let new = self.client.prepare(sql).await?;
+        let new = Ready {
+            statement: self.client.prepare(sql).await?,
+            named: Named::of(sql),
+        };
         self.kept().put(sql, &new);
         Ok(new)
     }
@@ -343,15 +350,21 @@ impl Drop for Db {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct Ready {
+    pub statement: Statement,
+    pub named: Named,
+}
+
 /// Statements by their text, with when each was used last.
 #[derive(Default)]
 struct Prepared {
-    all: HashMap<String, (Statement, u64)>,
+    all: HashMap<String, (Ready, u64)>,
     uses: u64,
 }
 
 impl Prepared {
-    fn get(&mut self, sql: &str) -> Option<Statement> {
+    fn get(&mut self, sql: &str) -> Option<Ready> {
         let (there, used) = self.all.get_mut(sql)?;
         self.uses += 1;
         *used = self.uses;
@@ -359,7 +372,7 @@ impl Prepared {
     }
 
     /// The one that was not used for longest makes room: the database is told so once nobody uses it any more.
-    fn put(&mut self, sql: &str, new: &Statement) {
+    fn put(&mut self, sql: &str, new: &Ready) {
         if self.all.len() >= KEPT
             && let Some(oldest) = self.all.iter().min_by_key(|(_, (_, used))| *used)
         {

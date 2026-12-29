@@ -15,6 +15,7 @@ use roka_core::Caller;
 static ASKED: LazyLock<Counter<u64>> = LazyLock::new(|| {
     global::meter("app")
         .u64_counter("app.http.deprecated")
+        .with_unit("{request}")
         .with_description("Requests for addresses that are to go, by who asks: people, or a key.")
         .build()
 });

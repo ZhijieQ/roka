@@ -265,6 +265,8 @@ async fn a_line_that_is_proved() {
         ("APP_BURST", "100000"),
     ];
     let shop = Shop::open_as(shop::app(), &settings).await;
+    let plenty = "UPDATE shop.products SET stock = 1000000 RETURNING stock::bigint";
+    shop.app.sql::<i64>(plenty, &[]).await;
     let who = shop.app.sign_up("bob@example.com").await;
     let median = |all: &mut [f64]| {
         all.sort_by(f64::total_cmp);

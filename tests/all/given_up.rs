@@ -275,6 +275,72 @@ async fn what_is_tried_again_by_itself_is_seen_and_can_be_tried_at_once() {
         .refused(403, "not_allowed");
 }
 
+/// Whoever looks after the work hears of what waits for him when it does and when it does no more, and of nothing else.
+#[tokio::test]
+async fn what_waits_for_a_person_is_told_when_it_does_and_when_it_does_no_more() {
+    let app = with(app(), "once").await;
+    let ann = app.admin().await;
+    app.hears(&app).await;
+    let (soon, never) = (Duration::from_secs(5), Duration::from_secs(3));
+    let mut open = ann.live("/api/glances?names=tasks.unwell").await;
+    let mut page = ann.live("/api/tasks/stopped").await;
+    let seen = |all: Value| all["glances"]["tasks.unwell"]["value"].clone();
+    let none = json!({"stopped": [], "failing": []});
+    assert_eq!(seen(open.next(soon).await.unwrap()), none);
+    assert_eq!(page.next(soon).await.unwrap()["data"], json!([]));
+    app.work().await;
+    let one = seen(open.next(soon).await.unwrap())["stopped"][0].clone();
+    assert_eq!(
+        (&one["name"], &one["kind"]),
+        (&json!("ends.once"), &json!("crate"))
+    );
+    let its = page.next(soon).await.unwrap()["data"][0].clone();
+    assert_eq!(its["id"], one["id"]);
+    let id = one["id"].as_i64().unwrap();
+    resolve(&app, id, "drop", "not needed").await.ok();
+    assert_eq!(seen(open.next(soon).await.unwrap()), none);
+    assert_eq!(page.next(soon).await.unwrap()["data"], json!([]));
+
+    // One that goes wrong and is tried again by itself wakes nobody.
+    ann.post("/api/puts-in", json!("calls")).await.ok();
+    app.work().await;
+    assert_eq!(open.next(never).await, None);
+    let bob = app.sign_up("bob@example.com").await;
+    let no = bob.get("/api/glances?names=tasks.unwell").await.ok();
+    assert_eq!(no["glances"]["tasks.unwell"]["code"], "not_allowed");
+}
+
+/// What is tried again by itself waits for a person only from half an hour on.
+#[tokio::test]
+async fn what_has_long_not_gone_well_waits_for_a_person() {
+    let app = with(app(), "calls").await;
+    app.work().await;
+    let ann = app.admin().await;
+    let seen = async || {
+        let all = ann.get("/api/glances?names=tasks.unwell").await.ok();
+        all["glances"]["tasks.unwell"]["value"].clone()
+    };
+    app.sql::<i32>(
+        "UPDATE roka_tasks.task SET at = $1 RETURNING 1",
+        &[&(app.now() + SignedDuration::from_hours(2))],
+    )
+    .await;
+    app.later(SignedDuration::from_mins(29));
+    assert_eq!(seen().await["failing"], json!([]));
+    app.later(SignedDuration::from_mins(2));
+    assert_eq!(seen().await["failing"][0]["name"], "ends.calls");
+    // It comes to an end: who has it open hears of it.
+    app.hears(&app).await;
+    let mut open = ann.live("/api/glances?names=tasks.unwell").await;
+    let soon = Duration::from_secs(5);
+    open.next(soon).await.unwrap();
+    app.later(SignedDuration::from_hours(2));
+    app.work().await;
+    let next = open.next(soon).await.unwrap()["glances"]["tasks.unwell"]["value"].clone();
+    assert_eq!(next["failing"], json!([]));
+    assert_eq!(next["stopped"][0]["name"], "ends.calls");
+}
+
 /// What refused one is given as an answer of the interface gives it, for a page to say it.
 #[tokio::test]
 async fn what_refused_one_given_up_is_told_by_its_code() {

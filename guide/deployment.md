@@ -19,7 +19,7 @@ Roka's own, with what each is when it is left out, are all told by `env`. Those 
 | --- | --- |
 | say who may have an account, ask a second factor of all, how long a session lasts | `APP_REGISTRATION`; `APP_SECOND_FACTOR`; `APP_SESSION_IDLE`, `APP_SESSION_LONGEST`: [how](login.md#what-is-there-by-itself) |
 | send mail | `APP_SMTP_URL`, `APP_SMTP_FROM` |
-| send traces and metrics to a collector | `APP_OTLP_ENDPOINT`: [how](traces.md#logs-traces-and-metrics) |
+| send traces and metrics to a collector | `APP_OTLP_ENDPOINT`, `APP_OTLP_HEADERS`: [how](traces.md#logs-traces-and-metrics) |
 | have reports read a replica | `APP_DATABASE_URL_REPORTS`: [how](database.md#reports-and-a-copy-that-follows) |
 | have the program give the pages too | `APP_WEB_DIR`: the folder of what was built, with its `index.html`; `APP_WEB_OTHERS` for those of the version before |
 | let pages of another address call it | `APP_CORS_ORIGINS`: with a token, never by the cookie |

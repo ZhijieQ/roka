@@ -308,6 +308,39 @@ async fn what_is_open_does_again_only_what_has_changed() {
     assert_eq!(next["tickets.late"]["value"]["total"], 1);
 }
 
+/// One that is another by the clock alone is worked out again then, and the others are not.
+#[tokio::test]
+async fn one_that_holds_until_a_moment_is_another_from_then_on() {
+    let times = Arc::new(Times::default());
+    let ends = Arc::new(std::sync::OnceLock::<Timestamp>::new());
+    let its = ends.clone();
+    let clock = Glance::new("counted.clock", SIGNED_IN, move |db: Reader| {
+        let ends = its.get().copied();
+        async move {
+            let ends = ends.unwrap();
+            db.watch("ticket");
+            let over = db.now() >= ends;
+            if !over {
+                db.holds_until(ends);
+            }
+            Ok(over)
+        }
+    });
+    let app = TestApp::start(holding(&times, [clock]), &[]).await;
+    let [_, _, cid] = some(&app).await;
+    app.hears(&app).await;
+    ends.set(app.now() + SignedDuration::from_secs(3)).unwrap();
+    let names = "counted.clock,counted.remarks";
+    let mut open = cid.live(&format!("/api/glances?names={names}")).await;
+    let soon = Duration::from_secs(8);
+    let first = open.next(soon).await.unwrap()["glances"].clone();
+    assert_eq!(first["counted.clock"]["value"], false);
+    app.later(SignedDuration::from_secs(3));
+    let next = open.next(soon).await.unwrap()["glances"].clone();
+    assert_eq!(next["counted.clock"]["value"], true);
+    assert_eq!(times.remarks.load(Ordering::Relaxed), 1);
+}
+
 /// One session can look as another from one moment to the next: nothing the one was answered is given to the other.
 #[tokio::test]
 async fn what_is_open_keeps_nothing_for_another() {

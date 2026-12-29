@@ -5,7 +5,7 @@
     reason = "a test stops where something is not as it should be"
 )]
 
-use roka::graphql::{Graphql, Known, Limits};
+use roka::graphql::{Graphql, Known, Limits, Whole};
 use roka_testing::{Client, TestApp, Value, json};
 
 use crate::shop::{open_store, order, shop};
@@ -214,6 +214,73 @@ async fn a_known_question_that_does_not_fit_keeps_the_program_from_starting() {
     let how = Graphql::new().known(KNOWN);
     let app = ::shop::app().graphql(how);
     crate::none_begins([(app, "Query has no field shops")]).await;
+}
+
+#[tokio::test]
+async fn what_a_page_begins_with_is_asked_at_once_by_a_name_and_answered_as_each_address_answers() {
+    const AT_ONCE: &[&str] = &[
+        "/api/stores?page_size=1",
+        "/api/me",
+        "/api/me/kept",
+        "/api/system",
+    ];
+    let whole: &[Whole] = &[Whole {
+        id: "begins",
+        addresses: AT_ONCE,
+    }];
+    let how = Graphql::new().whole(whole).only_known();
+    let app = TestApp::start(::shop::app().graphql(how), &[("APP_REGISTRATION", "open")]).await;
+    let nora = app.sign_up("nora@example.com").await;
+    for name in ["North", "South"] {
+        let store = nora.post("/api/stores", json!({"name": name})).await;
+        store.ok();
+    }
+    let told = nora.get("/api/graphql?id=begins").await.ok();
+    for at in AT_ONCE {
+        assert_eq!(told["data"][at], nora.get(at).await.ok(), "{at}");
+    }
+    assert_eq!(told.get("errors"), None);
+
+    // Who has not signed in is told what is public, and of the other what its address would say.
+    let told = app.anyone().get("/api/graphql?id=begins").await.ok();
+    assert!(told["data"]["/api/system"].is_object());
+    assert_eq!(told["data"]["/api/me"], Value::Null);
+    let no = &told["errors"][0];
+    let (at, status, code) = (
+        &no["path"],
+        &no["extensions"]["status"],
+        &no["extensions"]["code"],
+    );
+    let own = app.anyone().get("/api/me").await;
+    assert_eq!((at, status), (&json!(["/api/me"]), &json!(own.status)));
+    assert_eq!(code, own.code());
+}
+
+#[tokio::test]
+async fn what_cannot_be_asked_at_once_keeps_the_program_from_starting() {
+    let of = |whole| ::shop::app().graphql(Graphql::new().whole(whole));
+    let two = Whole {
+        id: "one",
+        addresses: &["/api/me"],
+    };
+    let all: [(&'static [Whole], &str); 3] = [
+        (
+            &[Whole {
+                id: "a",
+                addresses: &["/api/stores/{id}"],
+            }],
+            "/api/stores/{id} is no address",
+        ),
+        (
+            &[Whole {
+                id: "a",
+                addresses: &["/api/stores?colour=red"],
+            }],
+            "/api/stores takes no colour=red",
+        ),
+        (Vec::leak(vec![two, two]), "two questions are called one"),
+    ];
+    crate::none_begins(all.map(|(whole, why)| (of(whole), why))).await;
 }
 
 #[tokio::test]

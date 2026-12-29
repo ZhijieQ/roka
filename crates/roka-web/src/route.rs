@@ -468,6 +468,19 @@ pub fn list<T: Resource + Schema>(
         if tells_can {
             prepared.answer = <Page<InList<T>> as Output>::schema();
         }
+        let named = Listing::<T>::tells_names().map(|one| {
+            let of = json!({"type": "object", "additionalProperties": {"type": "string"}});
+            (one.field.to_owned(), of)
+        });
+        let named: serde_json::Map<_, _> = named.collect();
+        if !named.is_empty()
+            && let Some(answer) = &mut prepared.answer
+        {
+            answer["properties"]["names"] = json!({
+                "type": "object", "additionalProperties": false, "properties": named,
+                "description": "Asked with tells=names: what those are called that a field of these names, by the field and the id. One that is not there is not his to see, or is called nothing.",
+            });
+        }
         if has_groups {
             let page = prepared.answer.take();
             prepared.answer = Some(json!({"anyOf": [page, <Groups<InList<T>>>::schema()]}));

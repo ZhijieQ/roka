@@ -378,6 +378,46 @@ async fn that_a_simulated_sign_of_life_went_is_nothing_of_the_real_one() {
     assert_eq!(outside.take().len(), 1);
 }
 
+/// What is wrong is told to whoever has it open when it is, and when it is no more; a round that finds all as it was tells only the
+/// page that says when it was looked at.
+#[tokio::test]
+async fn what_is_wrong_now_is_heard_of_when_it_becomes_another() {
+    let water = water();
+    let app = TestApp::start(garden(&water, None), &[]).await;
+    let admin = app.admin().await;
+    let ann = app.person("ann").await;
+    let no = ann.get("/api/glances?names=watch.wrong").await.ok();
+    assert_eq!(no["glances"]["watch.wrong"]["code"], "not_allowed");
+    minutes(&app, 2).await;
+    app.hears(&app).await;
+    let (soon, never) = (
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(3),
+    );
+    let mut open = admin.live("/api/glances?names=watch.wrong").await;
+    let mut page = admin.live("/api/watch").await;
+    let seen = |all: Value| all["glances"]["watch.wrong"]["value"].clone();
+    let before = seen(open.next(soon).await.unwrap());
+    page.next(soon).await.unwrap();
+    minutes(&app, 1).await;
+    assert!(page.next(soon).await.is_some());
+    assert_eq!(open.next(never).await, None);
+    water.is(Is::Low);
+    minutes(&app, 1).await;
+    let now = seen(open.next(soon).await.unwrap());
+    let all = now.as_array().unwrap();
+    assert_eq!(all.len(), before.as_array().unwrap().len() + 1, "{all:?}");
+    let low = all.iter().find(|one| one["name"] == "well").unwrap();
+    assert_eq!(
+        (&low["kind"], &low["told"]),
+        (&json!("well.low"), &json!(true))
+    );
+    assert_eq!(low["says"], "Little water is left: 2 feet");
+    water.is(Is::Well);
+    minutes(&app, 1).await;
+    assert_eq!(seen(open.next(soon).await.unwrap()), before);
+}
+
 #[tokio::test]
 async fn work_that_was_given_up_is_told() {
     let app = TestApp::start(garden(&water(), None), &[]).await;

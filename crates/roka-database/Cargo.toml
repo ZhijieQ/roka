@@ -16,6 +16,7 @@ hex.workspace = true
 opentelemetry.workspace = true
 postgres-protocol.workspace = true
 roka-guard.workspace = true
+roka-telemetry.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 thiserror.workspace = true

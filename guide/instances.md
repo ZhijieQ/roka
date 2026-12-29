@@ -35,7 +35,7 @@ tx.forget::<Published>(&store.to_string())?;      // with every change; "" forge
 
 A new version comes, or other settings, and nobody notices: begin a new instance, wait until its `/readyz` answers, then tell an old one to hand over with `SIGUSR1`.
 It says that it is not ready, takes no more tasks and answers for `APP_DRAIN` more; then it finishes the requests and the tasks it has in hand, however long they
-take, and ends. `SIGTERM` is the other way to stop: what is not done 20 seconds after `APP_DRAIN` is left, and another instance begins that again. With programs beside it there are 15 seconds more, for them to end.
+take, and ends. `SIGTERM` is the other way to stop: what is not done 20 seconds after `APP_DRAIN` is left, and another instance begins that again. With programs beside it there are 15 seconds more, for them to end, and with a collector up to 5 more for the [last traces](traces.md#logs-traces-and-metrics).
 
 - Whether the old program can work beside the new one says the old one itself, asked on the new tables: [`fits`](database.md#before-a-version-comes-and-before-one-goes-back).
 - A page that was open before asks for parts of the version it came from. Keep the `assets/` of the versions before in a folder each, and say where in `APP_WEB_OTHERS`.

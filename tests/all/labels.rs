@@ -104,6 +104,26 @@ impl Resource for Errand {
         Some(Errand::version)
     }
 }
+
+/// The same, by bare ids, for who brings the names together himself.
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Trip {
+    id: Id<Errand>,
+    branch: Uuid,
+    client: Id<Customer>,
+    helper: Option<Id<Account>>,
+}
+impl Resource for Trip {
+    const NAME: &'static str = "trip";
+    const TABLE: &'static str = "through.errand";
+    const SHOWN_ONLY: bool = true;
+    fn places() -> Vec<PlaceColumn<Self>> {
+        vec![BRANCH.in_column(Trip::branch)]
+    }
+    fn visible() -> Rule<Self> {
+        may(ERRANDS)
+    }
+}
 fn changing() -> Operation<Errand> {
     Operation::new("change", may(ERRANDS))
 }
@@ -176,6 +196,8 @@ fn system() -> App {
                 .resource::<Customer>()
                 .resource::<Helper>()
                 .resource::<Errand>()
+                .resource::<Trip>()
+                .called_as::<Account, Helper>()
                 .part::<Stop>()
                 .place(BRANCH)
                 .role(ERRANDS_ROLE)
@@ -201,6 +223,7 @@ fn system() -> App {
                             .exported("errands", 10_000),
                     )
                     .live(),
+                    list("/api/trips", SIGNED_IN, Listing::<Trip>::new()).live(),
                     get("/api/errands/{id}", SIGNED_IN, read).live(),
                     get("/api/errands/{id}/by-visit", SIGNED_IN, by_visit),
                     put("/api/errands/{id}", SIGNED_IN, change),
@@ -318,6 +341,70 @@ async fn what_is_named_is_told_to_whom_sees_it_and_to_no_other() {
     let answer = hal.get(&town.at()).await.ok();
     assert_eq!(answer["errand"]["helper"], json!({"id": h, "label": "Hal"}));
     assert_eq!(answer["errand"]["client"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_list_tells_the_names_of_those_it_names_once_each_and_only_where_it_is_asked_to() {
+    let town = Town::open().await;
+    let sam = &town.clients[1];
+    let h = town.hal.account().await;
+    let all = ["errands", "clients", "helpers"].map(|role| (role, None));
+    let all = town.with("all", &all).await;
+    let some = town.with("some", &[("errands", None)]).await;
+    let codes = town
+        .with("codes", &[("errands", None), ("codes", None)])
+        .await;
+    town.app
+        .sql::<i32>(
+            "INSERT INTO through.errand SELECT gen_random_uuid(), branch, client, helper, 'Bread', 1 FROM through.errand RETURNING 1",
+            &[],
+        )
+        .await;
+    let at = "/api/trips?tells=names";
+    let trips = |told: &Value| told["data"].as_array().unwrap().len();
+    let told = all.get(at).await.ok();
+    assert_eq!(
+        (trips(&told), &told["names"]),
+        (
+            2,
+            &json!({"client": {sam: "S1 Sam"}, "helper": {&h: "Hal"}})
+        )
+    );
+    assert!(all.get("/api/trips").await.ok().get("names").is_none());
+    // He sees the trips; of whom they are for and who makes them he sees nobody, and what he sees covered stays covered.
+    let told = some.get(at).await.ok();
+    assert_eq!((trips(&told), &told["names"]), (2, &json!({})));
+    let told = codes.get(at).await.ok();
+    let label = told["names"]["client"][sam].as_str().unwrap();
+    assert!(
+        label.starts_with("S1 S") && !label.contains("Sam"),
+        "{label}"
+    );
+    assert_eq!(told["names"].get("helper"), None);
+    let no = all.get("/api/trips?tells=can").await;
+    no.refused(400, "query_invalid");
+
+    let one = async || {
+        let before = town.app.trips();
+        all.get(at).await.ok();
+        town.app.trips() - before
+    };
+    assert_eq!(one().await, 3, "who asks, the page, all that it names");
+
+    let mut live = all.live(at).await;
+    live.next(SOON).await.unwrap();
+    town.app
+        .sql::<i32>(
+            "UPDATE through.client SET name = 'Samuel' WHERE code = 'S1' RETURNING 1",
+            &[],
+        )
+        .await;
+    town.app
+        .context()
+        .events
+        .tell([Topic::of("client", sam.parse::<Uuid>().unwrap())]);
+    let told = live.next(SOON).await.unwrap();
+    assert_eq!(told["names"]["client"][sam], "S1 Samuel");
 }
 
 #[tokio::test]

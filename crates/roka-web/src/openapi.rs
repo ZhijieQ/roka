@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
+use axum::http::Method;
 use roka_core::{
     __private::{ABOUT, AMOUNT, ANSWERED_FOR, IN, is_nullable},
     Access, By, Code, Did, Kinds, Money, Old, OldInList, Quantity, Schema as _, WhyNot,
@@ -181,7 +182,7 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>, modules: &[&
     if endpoint.options.for_guests {
         all["x-for-guests"] = true.into();
     }
-    if endpoint.options.always {
+    if endpoint.options.always || (endpoint.reads() && endpoint.method != Method::GET) {
         all["x-always"] = true.into();
     }
     let signed_in = json!([{"session": []}, {"key": []}]);

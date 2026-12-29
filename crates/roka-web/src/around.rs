@@ -31,9 +31,9 @@ use tracing::{Instrument, field::Empty};
 use crate::{Problem, Server, coming, problem::WithCause};
 
 static TOOK: LazyLock<Histogram<f64>> = LazyLock::new(|| {
-    let what = "how long a request took, by route and status class";
+    let what = "how long a request took, by method, route and status";
     global::meter("app")
-        .f64_histogram("app.http.duration")
+        .f64_histogram("http.server.request.duration")
         .with_unit("s")
         .with_description(what)
         .build()
@@ -42,6 +42,7 @@ static SHED: LazyLock<Counter<u64>> = LazyLock::new(|| {
     let what = "requests answered 503 because too many were being worked on";
     global::meter("app")
         .u64_counter("app.http.shed")
+        .with_unit("{request}")
         .with_description(what)
         .build()
 });
@@ -171,25 +172,22 @@ pub(crate) async fn logged(
     request: Request,
     next: Next,
 ) -> Response {
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map_or("unknown", MatchedPath::as_str);
+    let route = request.extensions().get::<MatchedPath>().cloned();
+    let route = route.as_ref().map(MatchedPath::as_str);
     // What the client calls its method is its own to choose: only those there are make a measure of their own.
     let named = match request.method().as_str() {
-        known @ ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS") => known,
-        _ => "other",
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "OPTIONS" => "OPTIONS",
+        _ => "_OTHER",
     };
-    let (method, path, route) = (
-        request.method().clone(),
-        request.uri().path().to_owned(),
-        if route == "unknown" {
-            route.to_owned()
-        } else {
-            format!("{named} {route}")
-        },
-    );
-    let span = tracing::info_span!(parent: None, "request", otel.name = route, otel.kind = "server", http.response.status_code = Empty, otel.status_code = Empty);
+    let (method, path) = (request.method().clone(), request.uri().path().to_owned());
+    let name = route.map_or_else(|| named.to_owned(), |route| format!("{named} {route}"));
+    let span = tracing::info_span!(parent: None, "request", otel.name = name, otel.kind = "server", http.request.method = named, http.route = route, url.path = path, http.response.status_code = Empty, error.type = Empty, otel.status_code = Empty);
     roka_telemetry::link(&span, &Headers(request.headers()));
     let begun = Instant::now();
     let reads = method == Method::GET || method == Method::HEAD;
@@ -227,17 +225,17 @@ pub(crate) async fn logged(
         answered.count(status);
     }
     span.record("http.response.status_code", status.as_u16());
+    let mut by = vec![
+        KeyValue::new("http.request.method", named),
+        KeyValue::new("http.response.status_code", i64::from(status.as_u16())),
+    ];
+    by.extend(route.map(|route| KeyValue::new("http.route", route.to_owned())));
     if status.is_server_error() {
+        span.record("error.type", status.as_str());
         span.record("otel.status_code", "ERROR");
+        by.push(KeyValue::new("error.type", status.as_str().to_owned()));
     }
-    let class = format!("{}xx", status.as_u16() / 100);
-    TOOK.record(
-        took.as_secs_f64(),
-        &[
-            KeyValue::new("route", route),
-            KeyValue::new("status", class),
-        ],
-    );
+    TOOK.record(took.as_secs_f64(), &by);
     span.in_scope(|| {
         let ms = (took.as_secs_f64() * 1e6).round() / 1000.0;
         tracing::info!(

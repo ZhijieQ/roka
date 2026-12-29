@@ -279,6 +279,14 @@ impl Gathered {
             wrong.extend(names.take("resource", kind.name, kind.type_name, module.name));
             self.kinds.add(kind);
         }
+        for one in module.called_as.drain(..) {
+            if let Some(first) = self.kinds.add_called_as(one) {
+                wrong.push(format!(
+                    "a {} is called what a {first} is, and by {} what a {} is: say one of them (Module::called_as)",
+                    one.one, module.name, one.other
+                ));
+            }
+        }
         for one in module.with.drain(..) {
             self.kinds.add_with(one);
         }

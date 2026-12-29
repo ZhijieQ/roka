@@ -67,9 +67,60 @@ What it does not guard against:
 
 ## Logs, traces and metrics
 
-They come by themselves. The log is one JSON a line on stderr, one line for each request and each task; RUST_LOG says how much. With `APP_OTLP_ENDPOINT=http://collector:4318` traces and metrics go to an
-OpenTelemetry collector, by OTLP over HTTP; without it they are not sent, and the number of a trace stands all the same in the log, in the audit and in an answer that says 500. No text anybody sent, no key and
-no value of a statement is in any of them. There is no `/metrics` to be fetched: Prometheus takes OTLP itself. Not there either: spans for tasks and rounds, and for single statements.
+They come by themselves. The log is one JSON a line on stderr, one line for each request and each time a task is done; `RUST_LOG` says how much, of the log alone: with `warn` the traces stay as they are. It is not sent by OTLP: the deployment collects it.
+Traces and metrics go to an OpenTelemetry collector where the deployment names one, by OTLP over HTTP. Without it they are not sent, and the number of a trace stands all the same in the log, in the
+audit and in an answer that says 500. There is no `/metrics` to be fetched: Prometheus takes OTLP itself. OTLP by gRPC (port 4317) is not there: every collector takes both.
+
+To look at it on your own machine, one container has a collector with Tempo, Prometheus and Grafana behind it:
+
+```sh
+docker run --rm -p 3000:3000 -p 4318:4318 grafana/otel-lgtm
+APP_OTLP_ENDPOINT=http://127.0.0.1:4318 cargo run -- serve    # then Grafana at http://127.0.0.1:3000, Explore
+```
+
+| | |
+| --- | --- |
+| `APP_OTLP_ENDPOINT` | the collector, `http://collector:4318`; `/v1/traces` and `/v1/metrics` come behind it |
+| `APP_OTLP_HEADERS` | what a collector asks for that takes not everybody: `Authorization=Basic%20dXNlcjpwYXNz,X-Scope=shop`. A secret: like any other setting it may stand in a file |
+| `OTEL_RESOURCE_ATTRIBUTES` | more that is to stand with all that is sent: `host.name=till-1`. What the program says of itself (below) it does not change |
+| `OTEL_METRIC_EXPORT_INTERVAL` | how often metrics are sent, in milliseconds; 60000 |
+
+No other `OTEL_…` setting does anything: not `OTEL_SERVICE_NAME`, not `OTEL_EXPORTER_OTLP_ENDPOINT` and its like, not `OTEL_TRACES_SAMPLER`, not the limits of a span (`OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT`) nor of what waits
+(`OTEL_BSP_MAX_QUEUE_SIZE`). Where one is set, the log says so once as the program starts, by its name and never by its value. A span keeps 128 attributes and says how many more there were.
+
+All of it says whose it is: `service.name` and `service.version` from `App::new`, `deployment.environment.name`, and `service.instance.id`, which is `APP_MACHINE` with a part that is another each time
+the program starts, so that the old and the new one of an upgrade are told apart.
+
+| Span | Called | With |
+| --- | --- | --- |
+| a request | `POST /api/orders/{id}/payment`; `POST` alone where there is no such address | `http.request.method`, `http.route`, `url.path`, `http.response.status_code` |
+| a statement, in any of the others | `SELECT shop.orders` | `db.query.text` with `$1` for what was given to it, `db.system.name`, the code of an error |
+| a call to another system | as you name it | `peer.service` |
+| a task | `task mail` | `app.task.id`, `app.task.tries`, `app.task.outcome` |
+| a round | `round hooks.tail` | `app.round.tries` |
+
+A task that is due at once goes on in the trace of the request that put it in, so request, statements, task and the tasks of that task are one trace. One that is due later, one of a batch and every try after
+the first have a trace of their own, with a link to where they come from. A trace somebody from outside sends (`traceparent`) is only a link: he does not get to choose ours. Nothing is sampled here, that is
+for the collector, which sees the whole of a trace before it lets go of it.
+
+| Metric | By |
+| --- | --- |
+| `http.server.request.duration` | method, route, status |
+| `db.client.operation.duration` | what the statement does, the database, the code of an error |
+| `db.client.connection.count`, `.max`, `.pending_requests` | pool; in use or idle |
+| `app.tasks.duration`, `.due`, `.oldest_due_age`, `.stopped` | task and how it went; lane |
+| `app.rounds.duration`, `app.calls.duration`, `app.glances.duration` | which, and how it went |
+| `app.http.shed`, `app.calls.let_go`, `app.calls.retried`, `app.cache.hits`, `app.cache.misses`, `app.hooks.held_back`, `app.records.mistakes` | |
+
+Names, units and attributes are those of the [semantic conventions](https://opentelemetry.io/docs/specs/semconv/) where they have one. Times are in seconds. Your own come by
+`opentelemetry::global::meter("shop")`, and your own spans by `tracing::info_span!`, with what `otel.name`, `otel.kind`, `otel.status_code` and `otel.status_description` say.
+
+What is not in any of them: the values given to a statement, what a body says, cookies, keys, and the text of an error, which may have in it what somebody typed. A span only says that it went wrong and by
+which code; the text is in the log, under the same number. In a span of your own stands what you put there.
+
+A collector that is away, slow or busy (429, 502, 503, 504) holds nothing up. What it did not take is sent again, after as long as it asks for, five minutes at most, or after 1 second, then 2, up to 30.
+Up to 8 MB of spans wait meanwhile (some 15,000), and what is more is lost; metrics are sums since the start, so the next ones have all of it. The log says it once when the collector goes and once when it is back, with how
+long it was and how many spans were lost. As the program stops it sends what it still has, once, for 5 seconds at most.
 
 ## Where time and memory go
 

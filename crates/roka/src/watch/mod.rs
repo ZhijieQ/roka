@@ -17,11 +17,11 @@ use futures_util::{FutureExt as _, StreamExt as _, stream};
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{
     Account, AtWork, Context, Due, Id, Reader, Record, Result, Round, Scope, Setting, SettingGroup,
-    Tx,
+    Topic, Tx,
 };
 use roka_notices::{Channels, Notice, Notify as _};
 use roka_permissions::who_holds;
-use roka_web::{Answered, Found, LOOK_AFTER_SYSTEM, Lookout, Module, Said, Trouble, get};
+use roka_web::{Answered, Found, Glance, LOOK_AFTER_SYSTEM, Lookout, Module, Said, Trouble, get};
 use roka_words::{Text, Words};
 use serde_json::{Value, json};
 
@@ -31,6 +31,9 @@ use weigh::{Kept, Plan, Seen, Tell};
 
 const ROUND: &str = "watch.look";
 const NOTICE: &str = "roka.watch";
+/// Told once a round is over, and when something is wrong that was not, or is no more.
+const LOOKED: &str = "roka.watch.looked";
+const WRONG: &str = "roka.watch.wrong";
 /// The heap the settings of what is watched stand in; those of a lookout of your own go there too.
 pub const WATCHING: SettingGroup = SettingGroup::new("watch", "Watching the system")
     .always("who runs the system is told what is wrong whatever may be done to it");
@@ -182,11 +185,13 @@ pub(crate) fn module() -> Module {
         .setting(&ERRORS_LEAST)
         .setting(&SIGN_TO)
         .notices(&[NOTICE])
+        .topics(&[LOOKED, WRONG])
+        .glance(Glance::new("watch.wrong", LOOK_AFTER_SYSTEM, seen::wrong))
         .round(
             Round::every(MINUTE, ROUND, round)
                 .never_waits("without it nobody is told of anything that goes wrong"),
         )
-        .routes([get("/api/watch", LOOK_AFTER_SYSTEM, seen::show)]);
+        .routes([get("/api/watch", LOOK_AFTER_SYSTEM, seen::show).live()]);
     things::all().into_iter().fold(module, Module::looks_out)
 }
 
@@ -291,7 +296,9 @@ async fn round(due: Due) -> Result<()> {
     write_looks(cx, &looked).await?;
     settle(&due, &looked).await?;
     forget(cx, &watching).await?;
-    sign::give(&due).await
+    let gave = sign::give(&due).await;
+    cx.events.tell([Topic::new(LOOKED)]);
+    gave
 }
 
 /// How one thing was when it was last looked at.
@@ -354,6 +361,9 @@ async fn settle(due: &Due, looked: &Arc<Vec<Looked>>) -> Result<()> {
             let (names, which) = plan.gone_by();
             db.execute(LET_GO, &[&names, &which]).await?;
         }
+        if !plan.kept.is_empty() || !plan.gone.is_empty() {
+            cx.events.tell([Topic::new(WRONG)]);
+        }
         return Ok(());
     }
     let looked = looked.clone();
@@ -384,6 +394,7 @@ async fn tell(tx: Tx, looked: Arc<Vec<Looked>>) -> Result<()> {
         let (names, which) = plan.gone_by();
         tx.execute(LET_GO, &[&names, &which]).await?;
     }
+    tx.changed(WRONG);
     let shown: Arc<Shown> = tx.shared()?;
     let mut whom: BTreeMap<&str, Vec<Id<Account>>> = BTreeMap::new();
     for tell in &plan.tells {

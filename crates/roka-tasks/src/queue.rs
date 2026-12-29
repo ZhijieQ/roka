@@ -9,9 +9,10 @@ use anyhow::anyhow;
 use futures_util::{FutureExt, future::BoxFuture};
 use jiff::{SignedDuration, Timestamp};
 use opentelemetry::{KeyValue, global, metrics::Histogram};
-use roka_core::{Action, AtWork, Caller, Context, Error, Outcome, Result, TaskDue, Tx};
+use roka_core::{Action, AtWork, Caller, Context, Error, Outcome, Result, TaskDue, Topic, Tx};
 use roka_database::Mode;
 use roka_database::{Batch, Got};
+use roka_telemetry::Place;
 use serde_json::Value as Json;
 use tokio::{
     sync::{mpsc, watch},
@@ -19,9 +20,10 @@ use tokio::{
     time::Instant,
 };
 use tokio_postgres::types::ToSql;
+use tracing::{Instrument, Span, field::Empty};
 
 use crate::{
-    About, Job, Lane, Pace, Task,
+    About, Job, LONG, Lane, Pace, Task, UNWELL,
     batch::{DROP_CANCELLED, got_on},
     job::{ANEW, GivenBack, Inner, away, not_called, until},
     kinds::{LOCK, NEXT, TAKE},
@@ -88,6 +90,8 @@ struct Over {
     hold: uuid::Uuid,
     name: &'static str,
     batch: Option<uuid::Uuid>,
+    /// It was among what has not gone well for long.
+    unwell: bool,
 }
 
 /// One taken to be done now, as it stood when it was taken.
@@ -110,6 +114,29 @@ struct Taken {
     cancelled: bool,
     /// Whose it is: another each time it is taken up.
     hold: uuid::Uuid,
+    /// Since when it has not gone well.
+    since: Option<Timestamp>,
+    trace: Option<Place>,
+}
+
+impl Taken {
+    /// It is among what has not gone well for long, and is told to be when it is so no more.
+    fn is_unwell(&self, cx: &Context) -> bool {
+        self.since.is_some_and(|since| since <= cx.now() - LONG)
+    }
+
+    fn span(&self) -> Span {
+        let batch = self.batch.map(tracing::field::display);
+        let span = tracing::info_span!(parent: None, "task", otel.name = format!("task {}", self.name), otel.kind = "consumer", app.task.name = self.name, app.task.id = self.id, app.task.tries = self.tries, app.task.batch = batch, app.task.outcome = Empty, otel.status_code = Empty);
+        let from = self.trace.map(|from| match self.tries {
+            1 => from,
+            _ => from.apart(),
+        });
+        if let Some(from) = from {
+            from.goes_on_in(&span);
+        }
+        span
+    }
 }
 
 /// How one that was taken up went, as it is counted.
@@ -350,6 +377,9 @@ impl Queue {
                 self.anew(cx, one.id, one.hold).await?;
             }
         }
+        if all.iter().any(|one| one.unwell) {
+            cx.events.tell([Topic::new(UNWELL)]);
+        }
         let names: Vec<_> = all.iter().map(|one| one.name).collect();
         let batches: HashSet<_> = all.iter().filter_map(|one| one.batch).collect();
         self.ended(cx, &names, batches).await
@@ -398,19 +428,32 @@ impl Queue {
             return Ok(());
         };
         let begun = Instant::now();
+        let span = taken.span();
         let going = self.goes(cx, &taken, kind, stops);
-        let went = roka_core::outside::as_of(taken.turn, going).await?;
+        let going = roka_core::outside::as_of(taken.turn, going);
+        let went = going.instrument(span.clone()).await?;
+        let (outcome, took) = (went.as_str(), begun.elapsed().as_secs_f64());
+        span.record("app.task.outcome", outcome);
+        if matches!(went, Went::Again | Went::GaveUp) {
+            span.record("otel.status_code", "ERROR");
+        }
+        span.in_scope(|| {
+            let ms = (took * 1e6).round() / 1000.0;
+            let (task, id, tries) = (taken.name, taken.id, taken.tries);
+            tracing::info!(task, id, tries, outcome, ms, "task");
+        });
         let labels = [
             KeyValue::new("task", taken.name),
-            KeyValue::new("outcome", went.as_str()),
+            KeyValue::new("outcome", outcome),
         ];
-        TOOK.record(begun.elapsed().as_secs_f64(), &labels);
+        TOOK.record(took, &labels);
         if went == Went::Over {
             let one = Over {
                 id: taken.id,
                 hold: taken.hold,
                 name: taken.name,
                 batch: taken.batch,
+                unwell: taken.is_unwell(cx),
             };
             let Some(over) = over else {
                 return self.crossed_off(cx, &[one]).await;
@@ -419,9 +462,11 @@ impl Queue {
                 .send(one)
                 .map_err(|_| anyhow!("nobody crosses it off any more"))?);
         }
-        let batch = taken
-            .batch
-            .filter(|_| !matches!(went, Went::Again | Went::PutOff));
+        let tried_again = matches!(went, Went::Again | Went::PutOff);
+        if went == Went::GaveUp || !tried_again && taken.is_unwell(cx) {
+            cx.events.tell([Topic::new(UNWELL)]);
+        }
+        let batch = taken.batch.filter(|_| !tried_again);
         self.ended(cx, &[taken.name], batch).await
     }
 
@@ -624,6 +669,8 @@ impl Queue {
                 turn: row.try_get(11)?,
                 cancelled: row.try_get(12)?,
                 hold: row.try_get(13)?,
+                since: row.try_get(14)?,
+                trace: row.try_get::<_, Option<&[u8]>>(15)?.and_then(Place::read),
             });
         }
         Ok(Found { taken, first })
@@ -692,6 +739,9 @@ impl Queue {
         }
         // What was refused may be otherwise by now, where it was put in again meanwhile.
         if self.anew(cx, taken.id, taken.hold).await? {
+            if taken.is_unwell(cx) {
+                cx.events.tell([Topic::new(UNWELL)]);
+            }
             return Ok(Went::Again);
         }
         let why = Why::of(&error);
@@ -828,7 +878,7 @@ impl Why {
 }
 
 /// Puts in, with the commit it goes into, work that has gone wrong elsewhere already and waits for a person from the start: what
-/// it does then is what is done when he has it tried again.
+/// it does then is what is done when he has it tried again. Once that is committed, [`Waits::told`].
 pub fn stopped<T: Task>(
     into: &mut Batch,
     task: &T,
@@ -836,7 +886,7 @@ pub fn stopped<T: Task>(
     why: &Error,
     now: Timestamp,
     turn: Option<i64>,
-) -> Result<()> {
+) -> Result<Waits> {
     let why = Why::of(why);
     into.change(
         format!("task {}", T::NAME),
@@ -853,7 +903,17 @@ pub fn stopped<T: Task>(
             Box::new(turn),
         ],
     );
-    Ok(())
+    Ok(Waits(()))
+}
+
+/// Something waits for a person once the commit is there that it went into.
+#[must_use = "whoever looks at what waits is told once it is there"]
+pub struct Waits(());
+
+impl Waits {
+    pub fn told(self, cx: &Context) {
+        cx.events.tell([Topic::new(UNWELL)]);
+    }
 }
 
 static TOOK: std::sync::LazyLock<Histogram<f64>> = std::sync::LazyLock::new(|| {

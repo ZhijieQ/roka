@@ -66,7 +66,8 @@ pub use cold::{
     still_forgetting,
 };
 pub use context::{
-    Along, Belonging, Comes, Context, GoesWith, Kind, Kinds, Moves, PartKind, Parts, Shared, WOKEN,
+    Along, Belonging, CalledAs, Comes, Context, GoesWith, Kind, Kinds, Moves, PartKind, Parts,
+    Shared, WOKEN,
 };
 pub use day::day_in;
 pub use due::{Dues, Listens, TaskDue};
@@ -80,8 +81,8 @@ pub use id::{Account, Id, IsAccount};
 pub use label::{Label, Named, Ref, Written};
 pub use language::{asked as asked_languages, is_language};
 pub use listing::{
-    CURSOR_LASTS, Group, Groups, LONGEST_SEARCH, Leafing, ListQuery, Listing, MOST_COUNTED, Needs,
-    OldInList, Page, SortBy, filter_parameter, parameter, written, wrong,
+    CURSOR_LASTS, Group, Groups, LONGEST_SEARCH, Leafing, ListQuery, Listing, MOST_COUNTED, Names,
+    Needs, OldInList, Page, SortBy, filter_parameter, parameter, written, wrong,
 };
 pub use listing::{LARGEST as LIST_LARGEST, USUAL as LIST_USUAL};
 pub use meet::{

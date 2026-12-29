@@ -283,6 +283,19 @@ impl<'a> Writer<'a> {
                 let _ = writeln!(forms, "  '{} {path}',", method.to_uppercase());
             }
         }
+        let mut named = String::new();
+        for (path, method, route) in self.routes() {
+            let mut takes = route
+                .get("parameters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten();
+            let tells = takes.find(|one| text(one, "name") == Some("tells"));
+            let ways = tells.and_then(|one| one.pointer("/schema/enum")?.as_array());
+            if method == "get" && ways.is_some_and(|ways| ways.contains(&"names".into())) {
+                let _ = writeln!(named, "  '{path}',");
+            }
+        }
         let mut refs = BTreeMap::new();
         for schema in self
             .here()
@@ -303,7 +316,7 @@ impl<'a> Writer<'a> {
             let _ = writeln!(to, "  '{field}': '{kind}',");
         }
         format!(
-            "/** The addresses that say at `/form` behind them what has to be filled in. */\nexport const forms: readonly string[] = [\n{forms}];\n\n/** By the kind of a record and the field in it: of what kind it is the id. */\nexport const refs: Readonly<Record<string, string>> = {{\n{to}}};\n"
+            "/** The addresses that say at `/form` behind them what has to be filled in. */\nexport const forms: readonly string[] = [\n{forms}];\n\n/** By the kind of a record and the field in it: of what kind it is the id. */\nexport const refs: Readonly<Record<string, string>> = {{\n{to}}};\n\n/** The lists that tell with them what those are called that they name (`tells: 'names'`). */\nexport const named: readonly string[] = [\n{named}];\n"
         )
     }
 

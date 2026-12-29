@@ -23,9 +23,9 @@ pub use deadline::{
 pub use job::{Job, away, given_back, not_called, outcome};
 pub use kinds::{Pace, Stands};
 pub use measured::Late;
-pub use people::{Failing, Stopped};
+pub use people::{Failing, LONG, Stopped, UNWELL};
 pub use places::{Load, Places};
-pub use queue::{Queue, stopped};
+pub use queue::{Queue, Waits, stopped};
 pub use roka_calls::{Failed, No, Side, Twice};
 pub use scratch::Scratch;
 
@@ -34,6 +34,7 @@ use std::{future::Future, time::Duration};
 use jiff::Timestamp;
 use roka_core::{Account, Id, Resource, Result, Together, Tx};
 use roka_database::Batch as Statements;
+use roka_telemetry::Place;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 use uuid::Uuid;
@@ -154,9 +155,9 @@ pub trait Task: Serialize + DeserializeOwned + Send + Sync + 'static {
 
 /// One with a key that is there already is locked by this until the commit: who takes it up then finds what was committed with it.
 /// They go in the order they are given in here, which is that of their keys.
-const PUT_IN: &str = "INSERT INTO roka_tasks.task AS t (name, key, input, account_id, cause, at, batch, follows, turn)
-SELECT p.name, p.key, p.input, p.account_id, p.cause, p.at, p.batch, p.follows, coalesce(p.turn, (SELECT roka.outside_turn()))
-FROM unnest($1::text[], $2::text[], $3::jsonb[], $4::uuid[], $5::text[], $6::timestamptz[], $7::uuid[], $8::uuid[], $9::bigint[]) WITH ORDINALITY AS p(name, key, input, account_id, cause, at, batch, follows, turn, nth)
+const PUT_IN: &str = "INSERT INTO roka_tasks.task AS t (name, key, input, account_id, cause, at, batch, follows, turn, trace)
+SELECT p.name, p.key, p.input, p.account_id, p.cause, p.at, p.batch, p.follows, coalesce(p.turn, (SELECT roka.outside_turn())), p.trace
+FROM unnest($1::text[], $2::text[], $3::jsonb[], $4::uuid[], $5::text[], $6::timestamptz[], $7::uuid[], $8::uuid[], $9::bigint[], $10::bytea[]) WITH ORDINALITY AS p(name, key, input, account_id, cause, at, batch, follows, turn, trace, nth)
 ORDER BY p.nth
 ON CONFLICT (name, key) WHERE key IS NOT NULL DO UPDATE SET
   again = CASE WHEN t.until IS NOT NULL THEN least(t.again, excluded.at) END,
@@ -172,6 +173,7 @@ ON CONFLICT (name, key) WHERE key IS NOT NULL DO UPDATE SET
   so_far = CASE WHEN NOT t.stopped THEN t.so_far END,
   asked = CASE WHEN t.stopped THEN '{}' ELSE t.asked END,
   turn = greatest(t.turn, excluded.turn),
+  trace = CASE WHEN t.stopped THEN excluded.trace ELSE t.trace END,
   stopped = false";
 
 /// One put in, until the commit.
@@ -185,6 +187,7 @@ struct Put {
     batch: Option<Uuid>,
     follows: Option<Uuid>,
     turn: Option<i64>,
+    trace: Option<Place>,
 }
 
 impl Put {
@@ -200,6 +203,7 @@ impl Put {
             batch: None,
             follows: None,
             turn: roka_core::outside::turn(),
+            trace: Place::here().map(|here| if at > tx.now() { here.apart() } else { here }),
         })
     }
 }
@@ -230,6 +234,7 @@ impl Together for Put {
         let (mut names, mut keys, mut inputs) = (Vec::new(), Vec::new(), Vec::new());
         let (mut accounts, mut causes, mut moments) = (Vec::new(), Vec::new(), Vec::new());
         let (mut batches, mut follows, mut turns) = (Vec::new(), Vec::new(), Vec::new());
+        let mut traces = Vec::new();
         for put in all {
             names.push(put.name);
             keys.push(put.key);
@@ -240,6 +245,7 @@ impl Together for Put {
             batches.push(put.batch);
             follows.push(put.follows);
             turns.push(put.turn);
+            traces.push(put.trace.map(Place::to_bytes));
         }
         last.change(
             "tasks",
@@ -255,6 +261,7 @@ impl Together for Put {
                 Box::new(batches),
                 Box::new(follows),
                 Box::new(turns),
+                Box::new(traces),
             ],
         );
     }

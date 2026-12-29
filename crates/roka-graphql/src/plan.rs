@@ -4,7 +4,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use roka_core::{LIST_LARGEST, LIST_USUAL};
-use roka_web::{Asked, Endpoint, Rows};
+use roka_web::{Asked, Endpoint, Rows, Server};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -145,6 +145,43 @@ pub fn fits(schema: &Schema, limits: &Limits, questions: &Questions<'_>) -> Plan
         planned(schema, limits, questions, operation, None)?;
     }
     Ok(())
+}
+
+/// These addresses at once, each whole and by what stands here.
+pub fn whole(server: &Server, limits: &Limits, addresses: &[&str]) -> Planned<Plan> {
+    let mut roots = Vec::with_capacity(addresses.len());
+    for address in addresses {
+        let (path, given) = address.split_once('?').unwrap_or((address, ""));
+        let mut all = server.endpoints().iter();
+        let found = all.find(|at| at.path() == path && at.may_stand_beside());
+        let Some(at) = found.filter(|_| !path.contains('{')) else {
+            let why = format!("{path} is no address without an id in it that can be a part of it");
+            return Err(Wrong::new(why));
+        };
+        let mut asked = Asked::default();
+        for one in given.split('&').filter(|one| !one.is_empty()) {
+            let (name, is) = one.split_once('=').unwrap_or((one, ""));
+            let mut takes = at.parameters().iter();
+            if !takes.any(|one| one["name"] == name) || is.contains(['%', '+']) {
+                let why = format!("{path} takes no {one}: each is its name and its value as text");
+                return Err(Wrong::new(why));
+            }
+            asked.query.insert(name.to_owned(), is.into());
+        }
+        roots.push(Root {
+            key: (*address).to_owned(),
+            does: Does::Asks {
+                at: at.clone(),
+                asked,
+                inner: None,
+            },
+        });
+    }
+    let asks = roots.len();
+    if asks > limits.asks {
+        return Err(Wrong::too_large("asks", asks, limits.asks));
+    }
+    Ok(Plan { roots, asks })
 }
 
 fn planned<'a>(

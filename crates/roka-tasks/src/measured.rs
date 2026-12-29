@@ -124,7 +124,11 @@ fn gauges() -> &'static Gauges {
     static GAUGES: std::sync::LazyLock<Gauges> = std::sync::LazyLock::new(|| {
         let meter = global::meter("app");
         let count = |name: &'static str, what: &'static str| {
-            meter.i64_gauge(name).with_description(what).build()
+            meter
+                .i64_gauge(name)
+                .with_unit("{task}")
+                .with_description(what)
+                .build()
         };
         Gauges {
             due: count("app.tasks.due", "tasks due and not taken yet"),

@@ -27,5 +27,10 @@ tokio.workspace = true
 roka-build.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+opentelemetry-proto.workspace = true
+prost.workspace = true
+reqwest.workspace = true
 roka-testing.workspace = true
 tempfile.workspace = true
+uuid.workspace = true

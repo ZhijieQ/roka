@@ -349,6 +349,13 @@ pub struct Comes {
     pub types: Option<&'static [&'static str]>,
 }
 
+/// The id of the one is that of the other, by which it is known what it is called ([`Resource::label`]).
+#[derive(Clone, Copy, Debug)]
+pub struct CalledAs {
+    pub one: &'static str,
+    pub other: &'static str,
+}
+
 /// All kinds of records a system has said can be pointed to, and the tables of rows that belong to them ([`crate::Part`]).
 #[derive(Clone, Default)]
 pub struct Kinds {
@@ -363,6 +370,8 @@ pub struct Kinds {
     warm_tables: std::sync::OnceLock<std::collections::HashSet<String>>,
     keeps_hot: Vec<&'static str>,
     belongs: Option<Belonging>,
+    /// Types whose records are known by name as those of another kind are, each with that one.
+    called_as: HashMap<&'static str, &'static str>,
     /// What goes on by itself the moment something holds of a record, in the order it was said.
     pub(crate) whenever: Vec<crate::Watched>,
     /// With what a module refuses what another tells it, whatever is done there.
@@ -383,6 +392,15 @@ impl Kinds {
     }
     pub fn add_part(&mut self, part: PartKind) {
         self.parts.push(part);
+    }
+    /// Gives what was said of the first before.
+    pub fn add_called_as(&mut self, one: CalledAs) -> Option<&'static str> {
+        self.called_as.insert(one.one, one.other)
+    }
+    /// The kind that says what a record of this type is called; none where it is called nothing.
+    pub(crate) fn called_as(&self, type_name: &str) -> Option<Kind> {
+        let of = self.called_as.get(type_name).copied().unwrap_or(type_name);
+        self.of_type(of).filter(|kind| kind.labelled)
     }
     pub fn add_along(&mut self, along: Along) {
         self.along.push(along);

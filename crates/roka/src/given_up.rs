@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use roka_core::{Permission, Reader, Record, Refusal, Result, Schema, Tx};
-use roka_tasks::Queue;
-use roka_web::{Json, Module, Path, get, post};
+use roka_tasks::{LONG, Queue, UNWELL};
+use roka_web::{Glance, Json, Module, Path, get, post};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -19,9 +19,11 @@ pub const MANAGE_TASKS: Permission = Permission::new(
 );
 
 pub(crate) fn module() -> Module {
-    Module::new("tasks").routes([
-        get("/api/tasks/stopped", MANAGE_TASKS, stopped),
-        get("/api/tasks/failing", MANAGE_TASKS, failing),
+    let module = Module::new("tasks").topics(&[UNWELL]);
+    let module = module.glance(Glance::new("tasks.unwell", MANAGE_TASKS, unwell));
+    module.routes([
+        get("/api/tasks/stopped", MANAGE_TASKS, stopped).live(),
+        get("/api/tasks/failing", MANAGE_TASKS, failing).live(),
         post("/api/tasks/{id}/retry", MANAGE_TASKS, retry)
             .always("what was begun is brought to its end")
             .named("retry"),
@@ -67,6 +69,7 @@ struct AllThatWait {
 
 async fn stopped(db: Reader) -> Result<Json<AllThatWait>> {
     db.require_everywhere(MANAGE_TASKS)?;
+    db.watch(UNWELL);
     let queue: Arc<Queue> = db.shared()?;
     let all = queue.stopped(&db).await?.into_iter();
     let data = all.map(|one| {
@@ -132,6 +135,13 @@ struct Failed {
 /// The rounds first, of which there are few, then the tasks, each by since when.
 async fn failing(db: Reader) -> Result<Json<AllThatFail>> {
     db.require_everywhere(MANAGE_TASKS)?;
+    db.watch(UNWELL);
+    Ok(Json(AllThatFail {
+        data: all_failing(&db).await?,
+    }))
+}
+
+async fn all_failing(db: &Reader) -> Result<Vec<Fails>> {
     let (queue, rounds): (Arc<Queue>, Arc<Rounds>) = (db.shared()?, db.shared()?);
     let known: Vec<&str> = rounds.all.iter().map(|job| job.name).collect();
     let sql = "SELECT name, since, tries, CASE WHEN until IS NULL THEN at END AS next, failed, away FROM roka.round WHERE failed IS NOT NULL AND name = ANY ($1) ORDER BY since, name";
@@ -147,7 +157,7 @@ async fn failing(db: Reader) -> Result<Json<AllThatFail>> {
         kind: None,
         record_id: None,
     });
-    let tasks = queue.failing(&db).await?.into_iter().map(|one| {
+    let tasks = queue.failing(db).await?.into_iter().map(|one| {
         let about = queue.about(&one.name, &one.input);
         Fails {
             kind: about.map(|about| about.kind.to_owned()),
@@ -161,9 +171,63 @@ async fn failing(db: Reader) -> Result<Json<AllThatFail>> {
             away: one.away,
         }
     });
-    Ok(Json(AllThatFail {
-        data: rounds.chain(tasks).collect(),
-    }))
+    Ok(rounds.chain(tasks).collect())
+}
+
+/// Work a person has to look at.
+#[derive(Serialize, Schema)]
+#[schema(name = "TaskUnwell")]
+struct Unwell {
+    /// Left out of what is done at its times, which is no single piece of work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<i64>,
+    name: String,
+    /// When it was due, or since when it has not gone well.
+    since: Timestamp,
+    /// Of what sort of record it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+}
+
+#[derive(Serialize, Schema)]
+#[schema(name = "TasksUnwell")]
+struct AllUnwell {
+    /// What waits for a person.
+    stopped: Vec<Unwell>,
+    /// What is tried again by itself, and has not gone well for half an hour.
+    failing: Vec<Unwell>,
+}
+
+async fn unwell(db: Reader) -> Result<AllUnwell> {
+    db.require_everywhere(MANAGE_TASKS)?;
+    db.watch(UNWELL);
+    let queue: Arc<Queue> = db.shared()?;
+    let stopped = queue.stopped(&db).await?.into_iter().map(|one| Unwell {
+        kind: queue
+            .about(&one.name, &one.input)
+            .map(|about| about.kind.to_owned()),
+        id: Some(one.id),
+        name: one.name,
+        since: one.at,
+    });
+    let long = db.now() - LONG;
+    let (failing, not_yet): (Vec<_>, Vec<_>) = all_failing(&db)
+        .await?
+        .into_iter()
+        .partition(|one| one.since <= long);
+    if let Some(next) = not_yet.iter().map(|one| one.since).min() {
+        db.holds_until(next + LONG);
+    }
+    let failing = failing.into_iter().map(|one| Unwell {
+        id: one.id,
+        name: one.name,
+        since: one.since,
+        kind: one.kind,
+    });
+    Ok(AllUnwell {
+        stopped: stopped.collect(),
+        failing: failing.collect(),
+    })
 }
 
 #[derive(Deserialize, Schema)]

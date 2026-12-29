@@ -1049,7 +1049,7 @@ impl Program {
                 (false, true) => roka_web::Takes::Last,
                 (false, false) => roka_web::Takes::None,
             });
-        let router = self.server.as_it_takes(self.router()?);
+        let router = self.router()?;
         let mut web = tokio::spawn(roka_web::serve(
             listener,
             router,

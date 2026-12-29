@@ -2195,36 +2195,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opentelemetry-http"
-version = "0.33.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "302249bd8ee804789faaa7b5b2cbf79bc61cb864714079c644e3828af5b7e811"
-dependencies = [
- "async-trait",
- "bytes",
- "http",
- "opentelemetry",
- "reqwest",
-]
-
-[[package]]
-name = "opentelemetry-otlp"
-version = "0.33.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0756af24841e367128ef31c831999937b8b5c5197d47914590d8f4e2e88c2e1a"
-dependencies = [
- "http",
- "httpdate",
- "opentelemetry",
- "opentelemetry-http",
- "opentelemetry-proto",
- "opentelemetry_sdk",
- "prost",
- "reqwest",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "opentelemetry-proto"
 version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2876,7 +2846,6 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
- "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -2943,6 +2912,7 @@ dependencies = [
  "jemalloc_pprof",
  "jiff",
  "opentelemetry",
+ "percent-encoding",
  "pprof",
  "prost",
  "rand 0.10.5",
@@ -3071,6 +3041,7 @@ dependencies = [
  "roka-guard",
  "roka-macros",
  "roka-schema",
+ "roka-telemetry",
  "roka-values",
  "serde",
  "serde_json",
@@ -3092,6 +3063,7 @@ dependencies = [
  "opentelemetry",
  "postgres-protocol",
  "roka-guard",
+ "roka-telemetry",
  "rustls",
  "rustls-platform-verifier",
  "thiserror 2.0.21",
@@ -3105,9 +3077,7 @@ dependencies = [
 name = "roka-directory"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "axum",
- "bytes",
  "futures-util",
  "jiff",
  "roka-build",
@@ -3236,8 +3206,6 @@ dependencies = [
  "hyper-util",
  "idna",
  "indexmap",
- "jiff",
- "jiff-core",
  "libc",
  "linux-raw-sys",
  "memchr",
@@ -3271,7 +3239,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
- "tracing-core",
+ "typenum",
  "url",
  "uuid",
  "zeroize",
@@ -3522,6 +3490,7 @@ dependencies = [
  "roka-calls",
  "roka-core",
  "roka-database",
+ "roka-telemetry",
  "serde",
  "serde_json",
  "tempfile",
@@ -3537,13 +3506,17 @@ name = "roka-telemetry"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
+ "bytes",
  "jiff",
  "opentelemetry",
- "opentelemetry-otlp",
+ "opentelemetry-proto",
  "opentelemetry_sdk",
+ "prost",
+ "reqwest",
  "serde_json",
+ "tokio",
  "tracing",
- "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
 ]
@@ -4064,12 +4037,17 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 name = "shop"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "opentelemetry-proto",
+ "prost",
+ "reqwest",
  "roka",
  "roka-build",
  "roka-testing",
  "serde",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -4723,23 +4701,6 @@ name = "tracing-core"
 version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
-dependencies = [
- "valuable",
-]
-
-[[package]]
-name = "tracing-opentelemetry"
-version = "0.34.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a904802a1b902f43638b677ff2a650847e3b4404101b6c586d648e8c1e3e8fe"
-dependencies = [
- "js-sys",
- "opentelemetry",
- "tracing",
- "tracing-core",
- "tracing-subscriber",
- "web-time",
-]
 
 [[package]]
 name = "tracing-subscriber"
@@ -4876,12 +4837,6 @@ dependencies = [
  "serde_core",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "valuable"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "version_check"

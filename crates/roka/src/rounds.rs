@@ -12,12 +12,13 @@ use futures_util::FutureExt;
 use jiff::{SignedDuration, Timestamp};
 use opentelemetry::{KeyValue, global, metrics::Histogram};
 use roka_core::{
-    Action, Caller, Context, Error, Reader, Result, Round, When, Within, outside::as_of,
+    Action, Caller, Context, Error, Reader, Result, Round, Topic, When, Within, outside::as_of,
 };
-use roka_tasks::Late;
+use roka_tasks::{Late, UNWELL};
 use serde_json::Value;
 use tokio::{sync::watch, task::JoinSet};
 use tokio_postgres::types::ToSql;
+use tracing::{Instrument, field::Empty};
 
 use crate::clock::Timing;
 
@@ -64,6 +65,8 @@ struct Taken {
     tries: i64,
     silent: i64,
     turn: i64,
+    /// Since when it has not gone well.
+    since: Option<Timestamp>,
 }
 
 impl Rounds {
@@ -264,7 +267,7 @@ async fn take(
     let (now, most) = (cx.now(), i64::try_from(most).unwrap_or(i64::MAX));
     let until = now + LEASE;
     let db = cx.write.get().await?;
-    let rows = roka_database::rows(&db, "WITH due AS MATERIALIZED (SELECT name, due FROM roka.round WHERE name = ANY ($1) AND at <= $2 AND paused_at IS NULL AND (until IS NULL OR until <= $2) ORDER BY at, name LIMIT $4 FOR UPDATE SKIP LOCKED) UPDATE roka.round r SET until = $3, tries = tries + 1, silent = silent + 1, turn = coalesce(turn, roka.outside_turn()) FROM due WHERE r.name = due.name RETURNING r.name, due.due, r.tries, r.silent, r.chosen, r.turn", &[&names, &now, &until, &most]).await?;
+    let rows = roka_database::rows(&db, "WITH due AS MATERIALIZED (SELECT name, due FROM roka.round WHERE name = ANY ($1) AND at <= $2 AND paused_at IS NULL AND (until IS NULL OR until <= $2) ORDER BY at, name LIMIT $4 FOR UPDATE SKIP LOCKED) UPDATE roka.round r SET until = $3, tries = tries + 1, silent = silent + 1, turn = coalesce(turn, roka.outside_turn()) FROM due WHERE r.name = due.name RETURNING r.name, due.due, r.tries, r.silent, r.chosen, r.turn, r.since", &[&names, &now, &until, &most]).await?;
     let mut taken = Vec::with_capacity(rows.len());
     for row in &rows {
         let name: &str = row.try_get(0)?;
@@ -279,6 +282,7 @@ async fn take(
             tries: row.try_get(2)?,
             silent: row.try_get(3)?,
             turn: row.try_get(5)?,
+            since: row.try_get(6)?,
         });
     }
     let next = "SELECT min(greatest(at, until)) FROM roka.round WHERE name = ANY ($1) AND paused_at IS NULL";
@@ -311,6 +315,7 @@ impl Taken {
     /// Does it, and writes down how it went.
     async fn go(self, cx: &Context) {
         let begun = Instant::now();
+        let span = tracing::info_span!(parent: None, "round", otel.name = format!("round {}", self.round.name), app.round.name = self.round.name, app.round.tries = self.tries, otel.status_code = Empty);
         let (time, over) = self.time(cx.now(), &cx.zone);
         if over > 0 {
             let (round, first) = (self.round.name, self.due);
@@ -321,21 +326,29 @@ impl Taken {
         } else {
             let doing = AssertUnwindSafe(as_of(self.turn, self.does(cx))).catch_unwind();
             let doing = said_after(self.round.name, doing);
-            match tokio::time::timeout(WITHIN, doing).await {
+            let doing = tokio::time::timeout(WITHIN, doing).instrument(span.clone());
+            match doing.await {
                 Ok(Ok(done)) => done,
                 Ok(Err(_)) => Err(anyhow::anyhow!("it panicked").into()),
                 Err(_) => Err(anyhow::anyhow!("it took too long").into()),
             }
         };
+        if done.is_err() {
+            span.record("otel.status_code", "ERROR");
+        }
         let labels = [
             KeyValue::new("round", self.round.name),
             KeyValue::new("outcome", if done.is_ok() { "done" } else { "failed" }),
         ];
         TOOK.record(begun.elapsed().as_secs_f64(), &labels);
-        let settled = match done {
-            Ok(()) => self.went(cx, time, begun.elapsed()).await,
-            Err(error) => self.failed(cx, time, &error).await,
+        let took = begun.elapsed();
+        let settled = async {
+            match done {
+                Ok(()) => self.went(cx, time, took).await,
+                Err(error) => self.failed(cx, time, &error).await,
+            }
         };
+        let settled = settled.instrument(span).await;
         if let Err(error) = settled {
             // It is taken up again when it is no longer this instance's.
             tracing::error!(%error, round = self.round.name, "how a round went is not written down");
@@ -397,6 +410,12 @@ impl Taken {
             &took.as_secs_f64(),
         ];
         db.execute(sql, &with).await?;
+        if self
+            .since
+            .is_some_and(|since| since <= now - roka_tasks::LONG)
+        {
+            cx.events.tell([Topic::new(UNWELL)]);
+        }
         Ok(())
     }
 

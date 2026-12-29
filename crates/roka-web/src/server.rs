@@ -336,23 +336,27 @@ impl Server {
         }
     }
 
+    /// Whether requests that come are answered at all.
+    pub fn answers(&self) -> bool {
+        *self.takes.borrow() != Takes::None
+    }
+
     /// The router as [`Server::takes`] has it at each moment.
-    pub fn as_it_takes(self: &Arc<Self>, router: Router) -> Router {
+    fn as_it_takes(self: &Arc<Self>, router: Router) -> Router {
         let through = |State((server, health)): State<(Arc<Self>, Router)>,
                        request: Request,
                        next: Next| async move {
-            let takes = *server.takes.borrow();
-            if takes == Takes::None {
-                health.oneshot(request).await.into_response()
-            } else {
+            if server.answers() {
                 next.run(request).await
+            } else {
+                health.oneshot(request).await.into_response()
             }
         };
         let with = (self.clone(), self.health());
         router.layer(from_fn_with_state(with, through))
     }
 
-    /// All of it as one router.
+    /// All of it as one router, which answers as [`Server::takes`] has it at each moment.
     pub fn router(self: &Arc<Self>) -> anyhow::Result<Router> {
         let mut all: Router<Arc<Self>> = Router::new();
         let mut by_path: BTreeMap<&str, Vec<&Arc<Endpoint>>> = BTreeMap::new();
@@ -413,12 +417,13 @@ impl Server {
                     .and(SizeAbove::new(1024))
                     .and(around::WhereItMay),
             );
-        Ok(all
+        let all = all
             .layer(pack)
             .layer(from_fn(around::headers))
             .layer(from_fn_with_state(self.clone(), around::leaving))
             .layer(from_fn_with_state(self.cors.clone(), around::cors))
-            .layer(logged))
+            .layer(logged);
+        Ok(self.as_it_takes(all))
     }
 
     /// Whether the request comes from the page of a site that may call here (APP_CORS_ORIGINS).

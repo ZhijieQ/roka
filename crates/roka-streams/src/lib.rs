@@ -548,7 +548,7 @@ impl Running {
                 Some(turn) => outside::as_of(turn, says).await,
                 None => says.await,
             };
-            let mut done = Batch::default();
+            let (mut done, mut waits) = (Batch::default(), None);
             match (said, some) {
                 (Ok(Ok(())), _) => {}
                 (Ok(Err(No::Refused(why))), [one]) => {
@@ -562,7 +562,14 @@ impl Running {
                     let task = given_up::Say::of(topic, one)?;
                     let cause = format!("said to {topic}");
                     let why = anyhow!(why).into();
-                    roka_tasks::stopped(&mut done, &task, &cause, &why, self.cx.now(), one.turn)?;
+                    waits = Some(roka_tasks::stopped(
+                        &mut done,
+                        &task,
+                        &cause,
+                        &why,
+                        self.cx.now(),
+                        one.turn,
+                    )?);
                 }
                 (Ok(Err(No::Refused(_))), _) => {
                     most = 1;
@@ -579,6 +586,9 @@ impl Running {
                 vec![Box::new(ids)],
             );
             self.together(done).await?;
+            if let Some(waits) = waits {
+                waits.told(&self.cx);
+            }
             from += some.len();
             went += i64::try_from(some.len()).unwrap_or(CARRIED);
         }
@@ -726,7 +736,7 @@ impl Running {
         let mut last = Batch::default();
         let task = given_up::Hear::of(ear, m);
         let cause = format!("heard on {}", ear.topic);
-        roka_tasks::stopped(&mut last, &task, &cause, error, self.cx.now(), None)?;
+        let waits = roka_tasks::stopped(&mut last, &task, &cause, error, self.cx.now(), None)?;
         if let Some(mark) = &m.mark {
             let with: Vec<Param> = vec![
                 Box::new(ear.topic),
@@ -736,7 +746,9 @@ impl Running {
             last.read("its mark", HEARD, with);
         }
         places(upto, &mut last);
-        self.together(last).await
+        self.together(last).await?;
+        waits.told(&self.cx);
+        Ok(())
     }
 }
 

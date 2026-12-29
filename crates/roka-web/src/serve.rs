@@ -106,7 +106,7 @@ pub async fn serve(
         tokio::spawn(async move {
             #[cfg(feature = "http2")]
             let line = if comes.http2 {
-                match line.begins().await {
+                match line.begins(stop.clone()).await {
                     None => return,
                     Some((line, false)) => line,
                     Some((line, true)) => {
@@ -162,7 +162,7 @@ mod second {
     use hyper::{rt::Timer as _, server::conn::http2};
     use hyper_util::rt::{TokioExecutor, TokioTimer};
 
-    use super::{Bytes, Duration, KEPT, Line};
+    use super::{Bytes, Duration, KEPT, Line, watch};
 
     /// What a connection by HTTP/2 begins with (RFC 9113, 3.4).
     const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -181,15 +181,24 @@ mod second {
     }
 
     impl Line {
-        /// Whether what comes begins as HTTP/2 does; none where nobody says anything.
-        pub(super) async fn begins(mut self) -> Option<(Self, bool)> {
+        /// Whether what comes begins as HTTP/2 does; none where nobody says anything, or not before the program stops.
+        pub(super) async fn begins(
+            mut self,
+            mut stop: watch::Receiver<bool>,
+        ) -> Option<(Self, bool)> {
             use tokio::io::AsyncReadExt as _;
             let mut first = [0; PREFACE.len()];
             let mut n = 0;
             let quiet = self.quiet.sleep(KEPT);
             let reads = async {
                 while n < first.len() && PREFACE.starts_with(first.get(..n)?) {
-                    match self.stream.read(first.get_mut(n..)?).await {
+                    let read = self.stream.read(first.get_mut(n..)?);
+                    let read = tokio::select! {
+                        biased;
+                        read = read => read,
+                        _ = stop.wait_for(|stop| *stop), if n == 0 => return None,
+                    };
+                    match read {
                         Ok(more) if more > 0 => {
                             n += more;
                             self.quiet.hears();

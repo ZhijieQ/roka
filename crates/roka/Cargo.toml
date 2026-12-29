@@ -67,6 +67,7 @@ pprof = { workspace = true, optional = true }
 tikv-jemallocator = { workspace = true, optional = true }
 jiff.workspace = true
 opentelemetry.workspace = true
+percent-encoding.workspace = true
 rand.workspace = true
 roka-accounts.workspace = true
 roka-calls.workspace = true

@@ -45,6 +45,7 @@ pub struct Brought {
     pub with: Vec<roka_core::GoesWith>,
     /// What names records of any kind in a table of the module's own, and goes with them.
     pub along: Vec<roka_core::Along>,
+    pub called_as: Vec<roka_core::CalledAs>,
     /// The rows that belong to records of a kind.
     pub parts: Vec<roka_core::PartKind>,
     /// Those of them that are read of many records at once.
@@ -589,6 +590,17 @@ impl Module {
     #[must_use]
     pub fn resource<T: Resource>(mut self) -> Self {
         self.0.kinds.push(roka_core::Kind::of::<T>());
+        self
+    }
+
+    /// The id of the one is that of the other, and it is called what that one is ([`Resource::label`]) where a list tells the names of
+    /// those its fields name: `.called_as::<Account, Colleague>()`. An account by itself is called nothing.
+    #[must_use]
+    pub fn called_as<One: 'static, Other: Resource>(mut self) -> Self {
+        self.0.called_as.push(roka_core::CalledAs {
+            one: std::any::type_name::<One>(),
+            other: std::any::type_name::<Other>(),
+        });
         self
     }
 

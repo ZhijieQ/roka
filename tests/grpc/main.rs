@@ -524,6 +524,32 @@ async fn it_is_told_whether_it_serves_and_what_there_is_where_the_interface_is()
 }
 
 #[tokio::test]
+async fn an_instance_that_takes_no_requests_takes_no_calls_and_says_so() {
+    use roka::web::Takes;
+    use tonic_health::pb::{
+        HealthCheckRequest, health_check_response::ServingStatus, health_client::HealthClient,
+    };
+    let app = shop().await;
+    let on = served(&app).await;
+    let mut health = HealthClient::new(on.by.clone());
+    for (takes, serves, code) in [
+        (Takes::None, ServingStatus::NotServing, Code::Unavailable),
+        (
+            Takes::Last,
+            ServingStatus::NotServing,
+            Code::Unauthenticated,
+        ),
+        (Takes::All, ServingStatus::Serving, Code::Unauthenticated),
+    ] {
+        app.program.server.takes(takes);
+        let said = health.check(HealthCheckRequest::default()).await.unwrap();
+        assert_eq!(said.into_inner().status(), serves, "{takes:?}");
+        let called = on.call("OrdersService/ListOrder", json!({}), &[]).await;
+        assert_eq!(refused(called).0, code, "{takes:?}");
+    }
+}
+
+#[tokio::test]
 async fn where_the_system_does_not_say_so_nobody_is_called() {
     let app = TestApp::start(readings::app(), &[]).await;
     let on = served(&app).await;

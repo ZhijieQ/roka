@@ -31,12 +31,14 @@ use shared::{Far, Found};
 static HITS: LazyLock<Counter<u64>> = LazyLock::new(|| {
     global::meter("app")
         .u64_counter("app.cache.hits")
+        .with_unit("{value}")
         .with_description("values found kept, by cache")
         .build()
 });
 static MISSES: LazyLock<Counter<u64>> = LazyLock::new(|| {
     global::meter("app")
         .u64_counter("app.cache.misses")
+        .with_unit("{value}")
         .with_description("values read, by cache")
         .build()
 });

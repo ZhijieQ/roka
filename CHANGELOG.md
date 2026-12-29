@@ -25,6 +25,7 @@ date and no version.
 | what `tx.delete` takes away is gone, its files after an hour | it lies in the [bin](guide/bin.md) until somebody clears it, its files with it. A kind of which nothing is to be kept says why with `Resource::NO_BIN` |
 | `core::Tree`; `Places::within`, `above_in`, `fresh`, `changed`; `Values::changed`, `WorkDays::changed` | `db.trees().await?` with `within` and `above`; what tells that something has changed is enough |
 | `Mailer::Kept(…)`, `Mailer::Log` and so on | `Mailer::kept(…)`, `Mailer::log()`; a `Sent` says whether it was `simulated` |
+| the metrics `app.http.duration`, `app.db.duration`, `app.db.connections.used`, `.idle`, `.max`, `.waiting` | `http.server.request.duration`, `db.client.operation.duration`, `db.client.connection.count` (by `db.client.connection.state`), `.max`, `.pending_requests`, with the attributes OpenTelemetry has for them: dashboards and alerts that go by the old names |
 | a list taken as a file with `tells=can`: the file, saying nothing of it | `query_invalid`: ask for it without `tells` |
 | the notice `roka.old.pack_wrong`, to whoever holds `old.manage` | one of `roka.watch`, to whoever holds `watch.look_after` |
 | the notice `roka.hooks.stopped`, to whoever made the hook | the same, but for who holds `watch.look_after`: he is told by `roka.watch` |
@@ -35,14 +36,24 @@ date and no version.
 
 ### New
 
+- [Glances](guide/live.md) of Roka's own: `tasks.unwell`, `watch.wrong`, `hooks.stuck`. So `/api/glances` is in every system. `/api/tasks/stopped`, `/api/tasks/failing`, `/api/inbound/stuck` and `/api/watch` are live.
+- A glance that says until when it holds (`db.holds_until`) is worked out again then; until now it waited for a change, or five minutes.
+- Traces and metrics to an [OpenTelemetry collector](guide/traces.md#logs-traces-and-metrics), tried with a real one: tasks and rounds have spans, a task that is due at once is in the trace of the request that put it in, and each instance
+  is told apart by `service.instance.id`. `APP_OTLP_HEADERS` is for a collector that asks who sends. One that is away or busy gets what it missed when it is back, and the log says so once. The text of an error is no longer sent with a span, and `RUST_LOG=warn` no longer takes the traces away, nor their number in the audit.
+  The audit has the number of the trace for tasks and rounds too, and the log a line each time a task is done.
+  Sending costs a fraction of the processor's time it did, and 8 MB of spans may wait instead of 2,048 of them. A span is made by `tracing::info_span!` only: `opentelemetry::global::tracer` and `OpenTelemetrySpanExt` of `tracing-opentelemetry` reach nothing.
+  Of the `OTEL_…` settings only `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_METRIC_EXPORT_INTERVAL` still do something: `OTEL_TRACES_SAMPLER` and the limits of a span (`OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT` and its like) no longer do. Where another is set, the log says so as the program starts.
+- A connection on which nobody has said a word yet no longer holds a stop up for 20 seconds in a program that also answers HTTP/2.
 - One version takes the place of another while people work ([guide](guide/instances.md#one-after-another)): `SIGUSR1` has an instance finish what it has in hand, however long that takes, and take up nothing more;
   `migrate --try` runs the migrations on a copy with nothing in it and says whom they would keep waiting, and what they take away that the program before may go by (`-- let go … since …` in a migration where it does not); `fits` says whether a program can work with the tables of a later one, and `Program::fits` the same in code;
   `APP_WEB_OTHERS` is where the pages of the versions before are, for those who still have one open.
-- [GraphQL](guide/graphql.md): what a system answers can be asked in one question, by the feature `graphql` and `App::graphql`. `Module::part_of_each` names the rows of a record that whoever sees it sees all of; a list goes from a record to those that name it where it has `.group(…)` by that field.
+- [GraphQL](guide/graphql.md): what a system answers can be asked in one question, by the feature `graphql` and `App::graphql`; by `Whole` a page has what it begins with in one request, each address answered as it answers alone. `Module::part_of_each` names the rows of a record that whoever sees it sees all of; a list goes from a record to those that name it where it has `.group(…)` by that field.
 - [gRPC](guide/grpc.md): the addresses can be called by a client made of a `.proto`, on the same port, by the feature `grpc`, `App::grpc` and the command `proto`; `roka::grpc::ask` asks a partner that speaks it. How long the caller waits is told to the database.
 - A connection nobody uses is kept for two and a half minutes (`roka::web::KEPT`) and no longer for ten seconds, and while the program is about to stop each answer says `Connection: close`. A proxy in
   front kept it longer than the program: now and then it sent something to be saved on one that was just being closed, answered 502, and Caddy with `fail_duration` then took the instance for broken: 503 to all. Have yours let go of it before that ([guide](guide/deployment.md#a-proxy-in-front)).
 - `ask(address, who, handler)`: a `POST` that only reads, for what is asked with too much to stand in an address.
+- `tells=names` of every list that names others by their id: the answer has with it what those are called, by the field and the id, each once, and only what the caller sees ([guide](guide/lists.md)).
+  With `tells=can` as well it is `tells=can,names`. The generated client says in `named` which lists do. `Module::called_as`: as which other kind one is called, an account as whoever has it; a `Page` made by hand has `names: None`.
 - `InParts`: a handler that asks several addresses for one answer has their bytes as they are, for whoever asks, found out once.
 - Databases of others beside the system's own, another PostgreSQL, a MySQL or a MariaDB: `App::source`, `roka::sources`, the features `sources` and `mysql`, both off ([guide](guide/sources.md)). Their tables are listed and changed by the rights of here;
   only looked at where nothing else is said; simulated in a system for trying. The codes `source_away`, `source_unfit`, `source_write_unknown`, `source_too_wide`: generate the client anew.

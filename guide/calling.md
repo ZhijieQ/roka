@@ -39,8 +39,8 @@ An address that is not there, a field that is missing and an answer read wrongly
 what ends on its way it takes up again by itself, some seconds later. Refused (not signed in, not his, not there) it throws as `get` does and is over: what was shown is taken away. A last argument
 `fails` hears that it cannot be had just now. `api.any` asks what is known only as the page runs. A file comes back as a `File`.
 
-Two things are there as the page runs too, where the types are gone: `forms`, the addresses that say at `/form` what has to be filled in, and `refs`, which field of a record is the id of another, and of
-what kind (`'order.store_id': 'store'`). Each file has those of its own.
+Three things are there as the page runs too, where the types are gone: `forms`, the addresses that say at `/form` what has to be filled in, `refs`, which field of a record is the id of another, and of
+what kind (`'order.store_id': 'store'`), and `named`, the lists that [tell with them](lists.md) what those are called. Each file has those of its own.
 
 A type is called in it as in the code. Two that share a name and differ are refused by the command: `#[schema(name = "StockSeen")]` on one of them gives it another.
 
@@ -270,7 +270,7 @@ Roka's own addresses refuse with these besides, 422 where nothing is said:
 | what a task does (`tasks`), a message of a stream | `scratch_full`: what it puts by for the while is more than it said; `key_not_words` |
 | what is old | `record_is_not_old`, `old_is_on` (also of `POST /api/old/unpack-all`, by `cold.on`), `room_too_small` (`values` have `needed` and `left`, in bytes) |
 | what the clock does | `round_paused`, `round_rests`, `round_never_waits`, `round_under_way`, `round_not_due` |
-| GraphQL | `question_invalid`, `question_too_large`, `question_unknown` (400); with a part of an answer `not_told` (403), `not_sent_live` and `question_too_large` ([there](graphql.md#what-comes-back)) |
+| GraphQL | `question_invalid`, `question_too_large`, `question_unknown` (400); with a part of an answer `not_told` (403), `not_a_part` (409), `not_sent_live` and `question_too_large` ([there](graphql.md#what-comes-back)) |
 | what a machine does | `last_for_requests`, `last_for_rounds`: no other one would be left that does it |
 | who is let in: an assistant, another system | `client_unknown`, `redirect_unknown`, `challenge_method_unknown`; `system_off`, `not_let_in`, `asked_too_long_ago`; `no_secret` where a public one is to have one |
 | assistants | `not_waiting`, `tool_gone` where he says yes to a change that waited |

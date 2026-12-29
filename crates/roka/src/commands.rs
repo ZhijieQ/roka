@@ -106,7 +106,7 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
     // What a command warns of is said as it is while it serves: on stderr.
     let _logs = match words.first() {
         None | Some(&("serve" | "help" | "--help" | "-h" | "env" | "ready")) => None,
-        Some(_) => Some(roka_telemetry::start(None, app.name, app.version)?),
+        Some(_) => Some(roka_telemetry::start(None)?),
     };
     let begun = app.begun.clone();
     match words.as_slice() {
@@ -267,8 +267,16 @@ async fn serve(app: App, tried: bool) -> anyhow::Result<()> {
         settings.tried = true;
         settings.part = Part::read("requests").context("a part that answers")?;
     }
-    let (name, version) = (app.name, app.version);
-    let telemetry = roka_telemetry::start(settings.otlp.as_deref(), name, version)?;
+    let to = settings.otlp.as_deref().map(|at| roka_telemetry::To {
+        at,
+        headers: &settings.otlp_headers,
+        service: app.name,
+        version: app.version,
+        machine: &settings.machine,
+        environment: settings.environment.as_str(),
+    });
+    let telemetry = roka_telemetry::start(to.as_ref())?;
+    roka_telemetry::tells_what_is_not_heeded();
     let done = async {
         let program = Program::of_its_own(app, settings).await?;
         let handed_over = told([SignalKind::user_defined1()]);

@@ -8,7 +8,9 @@ use std::{
     time::Duration,
 };
 
+use http::{HeaderName, HeaderValue};
 use jiff::{SignedDuration, Timestamp};
+use percent_encoding::percent_decode_str;
 use roka_accounts::Registration;
 use roka_guard::Keys;
 use roka_values::Clock;
@@ -18,6 +20,15 @@ pub enum Environment {
     #[default]
     Development,
     Production,
+}
+
+impl Environment {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Development => "development",
+            Self::Production => "production",
+        }
+    }
 }
 
 /// A setting of the deployment a system adds to those of Roka: `EnvSetting::new("SHOP_SUPPORT_MAIL", "Where customers write to")`.
@@ -150,6 +161,7 @@ pub struct Settings {
     /// Sites of other addresses whose pages may call this one, with the token of a device: `https://app.example.com`.
     pub cors: Vec<String>,
     pub otlp: Option<String>,
+    pub otlp_headers: Vec<(String, String)>,
     pub drain: Duration,
     pub pages: Option<PathBuf>,
     pub other_pages: Option<PathBuf>,
@@ -241,6 +253,7 @@ pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_CORS_ORIGINS", "Sites of other addresses whose pages may call this one, with the token of a device, never a cookie: https://app.example.com,https://m.example.com. Left out, none.").optional(),
     EnvSetting::new("APP_CLIENT_IP_HEADER", "The header in which the proxy says where a request comes from. Left out, the other end of the connection.").optional(),
     EnvSetting::new("APP_OTLP_ENDPOINT", "Where spans and metrics go, an OTLP/HTTP collector: http://collector:4318, with no login in it. Left out, they are not sent.").optional(),
+    EnvSetting::new("APP_OTLP_HEADERS", "What the collector knows this program by, where it asks for that: Authorization=Basic%20dXNlcjpwYXNz,X-Scope=shop, with what is no plain letter, digit or sign as %20. Left out, nothing.").optional().secret(),
     EnvSetting::new("APP_DRAIN", "How long the program says it is not ready before it stops taking requests. 5s.").optional(),
     EnvSetting::new("APP_WEB_DIR", "The folder of the built pages. Left out, none.").optional(),
     EnvSetting::new("APP_WEB_OTHERS", "A folder with one for each other release, in it the assets/ of its pages: a page opened before an upgrade is still given its parts. Left out, none.").optional(),
@@ -560,6 +573,20 @@ impl Settings {
             &["https://", "http://"],
             "http://collector:4318",
         );
+        let otlp_headers = r.maybe("APP_OTLP_HEADERS").map(|said| headers(&said));
+        if otlp_headers == Some(None) {
+            r.wrong.push(
+                "APP_OTLP_HEADERS is not headers such as Authorization=Basic%20dXNlcjpwYXNz,X-Scope=shop"
+                    .to_owned(),
+            );
+        }
+        let otlp_headers = otlp_headers.flatten().unwrap_or_default();
+        if otlp.is_none() && !otlp_headers.is_empty() {
+            r.wrong.push(
+                "APP_OTLP_HEADERS is set, but not APP_OTLP_ENDPOINT, where they would go"
+                    .to_owned(),
+            );
+        }
         let part = r.or(
             "APP_DOES",
             Part::all(),
@@ -686,6 +713,7 @@ impl Settings {
                 },
             ),
             otlp,
+            otlp_headers,
             drain: r.or(
                 "APP_DRAIN",
                 Duration::from_secs(5),
@@ -1037,6 +1065,17 @@ impl Part {
     }
 }
 
+fn headers(said: &str) -> Option<Vec<(String, String)>> {
+    let one = |said: &str| {
+        let (name, value) = said.split_once('=')?;
+        let name = HeaderName::try_from(name.trim()).ok()?;
+        let value = percent_decode_str(value.trim()).decode_utf8().ok()?;
+        HeaderValue::from_str(&value).ok()?;
+        Some((name.to_string(), value.into_owned()))
+    };
+    said.split(',').map(one).collect()
+}
+
 fn machine(said: &str) -> Option<String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     let fits = (1..=60).contains(&said.len()) && said.chars().all(plain);
@@ -1213,6 +1252,8 @@ mod tests {
         for (name, value) in [
             ("APP_PUBLIC_URL", "https://"),
             ("APP_OTLP_ENDPOINT", "http:///x"),
+            ("APP_OTLP_HEADERS", "Authorization"),
+            ("APP_OTLP_HEADERS", "Authorization=Basic%20abc"),
             ("APP_CORS_ORIGINS", "https://:443"),
             ("APP_CLIENT_IP_HEADER", "X Real IP"),
             ("APP_SESSION_IDLE", "169h"),

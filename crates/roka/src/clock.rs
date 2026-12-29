@@ -432,6 +432,7 @@ impl Rounds {
                 let next = is.after(from, zone);
                 let sql = "UPDATE roka.round SET due = $2, at = $2, tries = 0, silent = 0, failed = NULL, away = NULL, since = NULL, turn = NULL WHERE name = $1";
                 tx.execute(sql, &[&name, &next]).await?;
+                tx.changed(roka_tasks::UNWELL);
                 tx.note("due", due.to_string());
                 tx.wakes();
             }

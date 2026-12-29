@@ -116,12 +116,14 @@ static TOOK: LazyLock<Histogram<f64>> = LazyLock::new(|| {
 static LET_GO: LazyLock<Counter<u64>> = LazyLock::new(|| {
     global::meter("app")
         .u64_counter("app.calls.let_go")
+        .with_unit("{call}")
         .with_description("calls not made because the other side is down")
         .build()
 });
 static RETRIED: LazyLock<Counter<u64>> = LazyLock::new(|| {
     global::meter("app")
         .u64_counter("app.calls.retried")
+        .with_unit("{call}")
         .with_description("calls made again within the budget")
         .build()
 });
@@ -156,6 +158,8 @@ impl Side {
             "call",
             otel.name = format!("call {}", self.name),
             otel.kind = "client",
+            peer.service = self.name,
+            error.type = Empty,
             otel.status_code = Empty
         );
         let (begun, wait) = (
@@ -165,6 +169,7 @@ impl Side {
         let done = tokio::time::timeout(wait, ask())
             .instrument(span.clone())
             .await;
+        let slow = done.is_err();
         let (outcome, result) = match done {
             Ok(Ok(answer)) => ("done", Ok(answer)),
             Ok(Err(No::Refused(e))) => ("refused", Err(Failed::Refused(e))),
@@ -178,6 +183,7 @@ impl Side {
             let mut budget = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
             *budget = (*budget + 1).min(MOST);
         } else {
+            span.record("error.type", if slow { "timeout" } else { "_OTHER" });
             span.record("otel.status_code", "ERROR");
         }
         TOOK.record(

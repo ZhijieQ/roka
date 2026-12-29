@@ -15,8 +15,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    FIRST, Look, MEANS, NOTICE, SIGN_TO, Shown, Watching, beside, looks, sign, troubles,
-    weigh::Kept,
+    FIRST, LOOKED, Look, MEANS, NOTICE, SIGN_TO, Shown, WRONG, Watching, beside, looks, sign,
+    troubles, weigh::Kept,
 };
 
 /// Looked at each minute, it has come to a stop after so long.
@@ -118,7 +118,60 @@ struct SignOfLife {
 
 pub(super) async fn show(db: Reader) -> Result<Json<Watched>> {
     db.require_everywhere(LOOK_AFTER_SYSTEM)?;
-    Ok(Json(watched(&db).await?))
+    db.watch(LOOKED);
+    let watched = watched(&db).await?;
+    if let Some(at) = watched.looked_at.filter(|_| !watched.stands_still) {
+        db.holds_until(at + STILL + SignedDuration::from_secs(1));
+    }
+    Ok(Json(watched))
+}
+
+/// Something that is wrong now.
+#[derive(Serialize, Schema)]
+#[schema(name = "WrongNow")]
+pub(super) struct Wrong {
+    /// Which of the things that are watched it is of.
+    name: String,
+    kind: String,
+    which: String,
+    says: String,
+    since: Timestamp,
+    /// Somebody was told of it: it has been so for some minutes.
+    told: bool,
+    simulated: bool,
+}
+
+pub(super) async fn wrong(db: Reader) -> Result<Vec<Wrong>> {
+    db.require_everywhere(LOOK_AFTER_SYSTEM)?;
+    db.watch(WRONG);
+    let mut all = troubles(&db).await?;
+    all.retain(|one| one.over_at.is_none() && one.calm_at.is_none());
+    if all.is_empty() {
+        return Ok(Vec::new());
+    }
+    let watching = db.shared::<Watching>()?.open(db.context()).await?;
+    all.retain(|one| watching.iter().any(|it| it.name == one.name));
+    let says = Says::of(&db).await?;
+    let each = all.into_iter().map(|one| {
+        let text: Text = serde_json::from_value(one.says)?;
+        Ok(Wrong {
+            kind: kind_of(&text),
+            says: says.say(&text),
+            name: one.name,
+            which: one.which,
+            since: one.since,
+            told: one.told_at.is_some(),
+            simulated: one.simulated,
+        })
+    });
+    each.collect()
+}
+
+fn kind_of(text: &Text) -> String {
+    match text {
+        Text::Words { key, .. } => key.clone(),
+        Text::Plain(_) => String::new(),
+    }
 }
 
 struct Says {
@@ -198,10 +251,7 @@ fn thing<'a>(
     let seen = troubles.filter(|one| one.over_at.is_none()).map(|one| {
         let text: Text = serde_json::from_value(one.says.clone())?;
         Ok(TroubleSeen {
-            kind: match &text {
-                Text::Words { key, .. } => key.clone(),
-                Text::Plain(_) => String::new(),
-            },
+            kind: kind_of(&text),
             which: one.which.clone(),
             says: says.say(&text),
             means: says.say(&beside(&text, MEANS)),

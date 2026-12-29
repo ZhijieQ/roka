@@ -412,7 +412,7 @@ A rolling update, with a proxy in front: `migrate --try` and `fits` say beforeha
 
 ### Monitoring, logs and metrics
 
-The system watches itself: whoever looks after it is told what is wrong, what it means and what to do first. Logs are JSON; traces and metrics go to OpenTelemetry (OTLP, [not tried with a collector yet](#status)), and profiles to pprof with the feature `profiling`. [Watching](guide/watch.md), [logs, traces, metrics](guide/traces.md#logs-traces-and-metrics)
+The system watches itself: whoever looks after it is told what is wrong, what it means and what to do first. Logs are JSON; traces and metrics go to OpenTelemetry (OTLP over HTTP): a request, its statements and its tasks are one trace, and profiles to pprof with the feature `profiling`. [Watching](guide/watch.md), [logs, traces, metrics](guide/traces.md#logs-traces-and-metrics)
 
 ![Monitoring](guide/figures/watch.svg)
 
@@ -488,7 +488,7 @@ Some of what is told here is only days old. Nearly all of it has tests; what tho
 | Kafka, RabbitMQ, a shared cache, ClamAV | the real programs, in containers (Valkey for the cache) | long runs under load |
 | Passkeys | a device made for its tests | real phones, readers and security keys |
 | Tools for assistants (MCP) | the requests of its tests | the assistants people use |
-| Traces and metrics sent out (OTLP) | nothing yet, no test of its own | a collector |
+| Traces and metrics sent out (OTLP) | a real OpenTelemetry Collector, and Grafana with Tempo and Prometheus behind one; away, slow and busy: one that is made up | https with a certificate of one's own |
 | Several machines, a new version while people work | several instances on one machine | two real machines |
 
 ## Documentation

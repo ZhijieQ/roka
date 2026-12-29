@@ -9,8 +9,12 @@
 use std::time::Duration;
 
 use jiff::civil::date;
-use roka::{Putting, RESET, TRY_OUT, prelude::*};
-use roka_testing::{Client, PASSWORD, TestApp, json};
+use roka::{
+    Putting, RESET, TRY_OUT,
+    graphql::{Graphql, Whole},
+    prelude::*,
+};
+use roka_testing::{Client, PASSWORD, TestApp, Value, json};
 use uuid::{Uuid, uuid};
 
 use crate::{
@@ -143,7 +147,11 @@ fn yard() -> App {
 
 /// The yard for trying, filled, and one who may try it.
 async fn filled() -> (TestApp, Client, String) {
-    let app = TestApp::start(yard(), DEVELOP).await;
+    filled_of(yard()).await
+}
+
+async fn filled_of(system: App) -> (TestApp, Client, String) {
+    let app = TestApp::start(system, DEVELOP).await;
     let filled = app.program.seed("yard").await.unwrap().unwrap();
     assert!(filled.administrator.is_some());
     assert!(app.program.seed("yard").await.unwrap().is_none());
@@ -238,6 +246,27 @@ async fn whoever_may_try_sits_in_the_seat_of_one_who_is_made_up() {
     assert_eq!(eve.account().await, id);
     assert_eq!(eve.get("/api/seats/now").await.ok()["seat"], json!(null));
     eve.post("/api/front/back", json!({})).await.ok();
+}
+
+/// What a page begins with at once is of him in whose seat he sits; what is asked as who he is himself he asks alone then.
+#[tokio::test]
+async fn in_the_seat_of_another_what_is_his_own_is_no_part_of_a_whole() {
+    const BEGINS: &[Whole] = &[Whole {
+        id: "begins",
+        addresses: &["/api/me", "/api/me/kept"],
+    }];
+    let (_app, eve, id) = filled_of(yard().graphql(Graphql::new().whole(BEGINS))).await;
+    let told = eve.get("/api/graphql?id=begins").await.ok();
+    assert_eq!(told["data"]["/api/me"]["id"], json!(id));
+    assert_eq!(
+        told["data"]["/api/me/kept"],
+        eve.get("/api/me/kept").await.ok()
+    );
+    sits(&eve, LIN).await;
+    let told = eve.get("/api/graphql?id=begins").await.ok();
+    assert_eq!(told["data"]["/api/me"]["id"], json!(LIN));
+    assert_eq!(told["data"]["/api/me/kept"], Value::Null);
+    assert_eq!(told["errors"][0]["extensions"]["code"], "not_a_part");
 }
 
 /// Nobody else is made to stand for: neither somebody real, nor by who may not, nor by a key.

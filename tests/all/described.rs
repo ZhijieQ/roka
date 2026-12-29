@@ -300,7 +300,10 @@ async fn every_code_the_description_says_is_in_the_guide() {
     let mut lists = vec![&all["components"]["schemas"]["AnyCode"]];
     let mut left = vec![&all["paths"]];
     while let Some(one) = left.pop() {
-        lists.extend(one.pointer("/properties/code/anyOf/1"));
+        // A glance has a code too, which is no refusal: only that of a problem goes on from the codes any address may say.
+        if one.pointer("/properties/code/anyOf/0/$ref").is_some() {
+            lists.extend(one.pointer("/properties/code/anyOf/1"));
+        }
         left.extend(one.as_object().into_iter().flat_map(|all| all.values()));
         left.extend(one.as_array().into_iter().flatten());
     }

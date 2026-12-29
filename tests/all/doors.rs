@@ -295,6 +295,38 @@ async fn a_connection_goes_on_as_another_until_the_program_stops() {
     served.await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_on_which_nobody_said_a_word_does_not_hold_the_stop_up() {
+    for http2 in [false, true] {
+        let app = TestApp::start(App::new("lines", "0.1.0"), &[]).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let (stop, stops) = tokio::sync::watch::channel(false);
+        let longest = std::time::Duration::from_secs(20);
+        let direct = true;
+        let comes = roka::web::Comes { direct, http2 };
+        let served = tokio::spawn(roka::web::serve(
+            listener,
+            app.router(),
+            stops,
+            longest,
+            comes,
+        ));
+        let silent = tokio::net::TcpStream::connect(at).await.unwrap();
+        let after = reqwest::get(format!("http://{at}/healthz")).await.unwrap();
+        assert_eq!(after.status(), 200);
+        let begun = std::time::Instant::now();
+        stop.send_replace(true);
+        served.await.unwrap();
+        assert!(
+            begun.elapsed() < longest / 4,
+            "{http2} {:?}",
+            begun.elapsed()
+        );
+        drop(silent);
+    }
+}
+
 #[tokio::test]
 async fn what_a_browser_opens_for_another_sites_page_is_no_line_to_us() {
     let module =

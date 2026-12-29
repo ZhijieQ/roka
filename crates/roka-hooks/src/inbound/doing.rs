@@ -10,6 +10,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{Received, Sources, Stopped, opened};
+use crate::STUCK;
 
 /// Does what came, as the source's account; where that is shut nothing is done in its name, and what came waits for a person.
 #[derive(Serialize, Deserialize)]
@@ -135,6 +136,7 @@ impl Task for Taking {
                 &[&self.received, &(tx.now() - TOLD), &tx.now()],
             )
             .await?;
+        tx.changed(STUCK);
         let sources: Arc<Sources> = tx.shared()?;
         let Some(Anew {
             source,

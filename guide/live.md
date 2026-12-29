@@ -35,6 +35,14 @@ Module::new("orders")
 | `Glance::first(name, who, listing, asked, 5)` | `{"data": […], "more": true}`: the first of it, 200 at most |
 | `Glance::new(name, who, async fn(Reader) -> Result<T>)` | `T`, for a sum or something of several kinds. It says over what its permission is held as any route does, and `db.watch(topic)` for what it reads by SQL of its own |
 
+Roka has some of its own, for a desktop or a bar at the side to say that somebody has to look:
+
+| Name | For who holds | Its value |
+| --- | --- | --- |
+| `tasks.unwell` | `tasks.manage` | `stopped`, what waits for a person, and `failing`, what is tried again and has not gone well for half an hour |
+| `watch.wrong` | `watch.look_after` | what is wrong now, by the [watch](watch.md) |
+| `hooks.stuck` | `hooks.manage` | how many messages of others wait for a person, by where they came from |
+
 `asked` is written as behind the address of the list (`view=…&store_id=…&sort=…&can=…`), without the pages; best by a view, so that the number and the list one goes on to are the
 same rule. A name the list does not have stops the program as it is put together; two glances of one name, or one whose list lacks an index, do not start.
 

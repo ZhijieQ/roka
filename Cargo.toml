@@ -79,7 +79,7 @@ lettre = { version = "0.11.26", default-features = false, features = ["aws-lc-rs
 memchr = "2.8.4"
 mysql_async = { version = "0.37.1", default-features = false, features = ["aws-lc-rs", "minimal-rust", "rustls-tls", "tls12"] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics", "trace"] }
-opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "metrics", "reqwest-blocking-client", "reqwest-rustls", "trace"] }
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "metrics", "trace"] }
 opentelemetry_sdk = { version = "0.33.0", default-features = false, features = ["metrics", "trace"] }
 percent-encoding = "2.3"
 pprof = { version = "0.15.0", default-features = false }
@@ -121,7 +121,6 @@ tonic-types = "0.14.11"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip", "fs"] }
 tracing = { version = "0.1.45", default-features = false, features = ["attributes", "std"] }
-tracing-opentelemetry = { version = "0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["registry", "std"] }
 uuid = { version = "1.29.3", features = ["serde", "v7"] }
 zstd = { version = "0.13.6", default-features = false }

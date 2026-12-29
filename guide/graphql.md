@@ -71,6 +71,15 @@ const FRONT: Known = Known { id: "front", question: include_str!("front.graphql"
 .graphql(Graphql::new().known(&[FRONT]).only_known())
 ```
 
+What a page begins with, and wants whole, needs no question: `Whole` names the addresses, and `GET /api/graphql?id=begins` has each in `data` by what stands there, as that address answers. In place of eight requests it is one, he is found out once, and what
+one of them refuses is among the `errors` alone.
+
+```rust
+const BEGINS: Whole = Whole { id: "begins", addresses: &["/api/me", "/api/me/permissions", "/api/changes?kinds=person"] };
+
+.graphql(Graphql::new().whole(&[BEGINS]).only_known())
+```
+
 ## What comes back
 
 `{"data": …, "errors": […]}`, with 200. A part that was refused is null, the rest is there, and its error has the `path` and in `extensions` what the address said: `status`, `code`, `values`.
@@ -82,7 +91,7 @@ A question that is not asked at all is answered with 400 and `errors` alone:
 | `question_too_large` | `values` have `what` (one of the limits), `is` and `most`. What an answer brings along that is no list is counted as it comes: then only that part is refused, with 422 |
 | `question_unknown` | there is no question of this `id`, or only known ones are answered |
 
-Two more stand with a part: `not_told` (403) where it is asked what there is, and `not_sent_live` (422).
+Three more stand with a part: `not_told` (403) where it is asked what there is, `not_sent_live` (422), and in a `Whole` `not_a_part` (409): this address is answered as who he is himself, and he sits in the seat of another in a system for trying. Ask it alone.
 
 What there is to ask for is told, as GraphQL asks it (`__schema`) and as text at `GET /api/graphql/schema`, to whoever may read the [description](calling.md): anybody in development, in production whom `App::interface` names.
 

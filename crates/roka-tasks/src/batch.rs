@@ -4,6 +4,7 @@
 use jiff::Timestamp;
 use roka_core::{Account, Context, Id, Reader, Record, Result, Together, Topic, Tx};
 use roka_database::Batch as Statements;
+use roka_telemetry::Place;
 use serde_json::Value as Json;
 use uuid::Uuid;
 
@@ -151,6 +152,7 @@ impl<'a> NewBatch<'a> {
                 return Err(anyhow::anyhow!("{} has a key, and is of no batch", T::NAME).into());
             }
             put.batch = Some(id.uuid());
+            put.trace = put.trace.map(Place::apart);
             tx.together(put);
             total += 1;
         }
@@ -169,6 +171,7 @@ impl<'a> NewBatch<'a> {
                 batch: None,
                 follows: Some(id.uuid()),
                 turn: roka_core::outside::turn(),
+                trace: None,
             });
         }
         tx.together(Begun {
@@ -263,6 +266,7 @@ pub async fn cancel(tx: &Tx, id: Id<Batch>) -> Result<bool> {
     }
     let sql = "WITH gone AS (DELETE FROM roka_tasks.task WHERE batch = $1 AND (until IS NULL OR until <= $2) RETURNING 1) UPDATE roka_tasks.batch SET dropped = dropped + (SELECT count(*) FROM gone) WHERE id = $1";
     tx.execute(sql, &[&id, &now]).await?;
+    tx.changed(crate::UNWELL);
     tx.note("batch", id.to_string());
     looks_after_commit(tx, vec![id.uuid()]);
     Ok(true)

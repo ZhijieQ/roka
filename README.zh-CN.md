@@ -408,7 +408,7 @@ pub fn app() -> App {
 
 ### 监控、日志与指标
 
-系统自己看着自己：管它的人会收到哪里不对、有什么影响、先做什么。日志是 JSON；追踪与指标送到 OpenTelemetry（OTLP，[还没接过真的收集器](#现在到哪了)）；编进特性 `profiling`，还能拿 pprof 的文件。 [看着自己](guide/watch.md)、[日志、追踪、指标](guide/traces.md#logs-traces-and-metrics)
+系统自己看着自己：管它的人会收到哪里不对、有什么影响、先做什么。日志是 JSON；追踪与指标送到 OpenTelemetry（走 HTTP 的 OTLP）：一个请求、它的 SQL、它派的任务是同一条追踪；编进特性 `profiling`，还能拿 pprof 的文件。 [看着自己](guide/watch.md)、[日志、追踪、指标](guide/traces.md#logs-traces-and-metrics)
 
 ![监控](guide/figures/watch.zh.svg)
 
@@ -483,7 +483,7 @@ Roka 还很新，隔几天就有改动，没有发布过版本：你的 `Cargo.l
 | Kafka、RabbitMQ、共用的缓存、ClamAV | 容器里的真程序（缓存用的是 Valkey） | 长时间、大流量地跑 |
 | 通行密钥 | 测试里编的设备 | 真的手机、指纹器、安全钥匙 |
 | 给助手的工具（MCP） | 测试里的请求 | 大家在用的那些助手 |
-| 送出去的追踪与指标（OTLP） | 还没有，也没有专门的测试 | 真的收集器 |
+| 送出去的追踪与指标（OTLP） | 真的 OpenTelemetry Collector，以及后面接着 Tempo、Prometheus 的 Grafana；不在、很慢、说太忙：假的一端 | 自己签的证书的 https |
 | 几台机器、边用边换版本 | 一台机器上的几个实例 | 两台真机器 |
 
 ## 文档

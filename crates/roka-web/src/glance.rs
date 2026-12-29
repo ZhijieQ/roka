@@ -7,7 +7,7 @@ use std::{
     future::Future,
     panic::AssertUnwindSafe,
     sync::{
-        Arc, LazyLock,
+        Arc, LazyLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -21,7 +21,7 @@ use futures_util::{
 use opentelemetry::{KeyValue, global, metrics::Histogram};
 use roka_core::{
     Access, Action, Error, Fault, ListQuery, Listing, Needs, Reader, Refusal, Resource, Result,
-    SIGNED_IN, Schema, Topic, Written,
+    SIGNED_IN, Schema, SentLive, Topic, Written,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -30,7 +30,9 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-use crate::{Module, Output, Reply, Visit, get, handler::InParts, openapi::OF_MODULES};
+use crate::{
+    Module, Output, Reply, Visit, get, handler::InParts, live::until_then, openapi::OF_MODULES,
+};
 
 /// So many are asked for at once at most: more than a page has room for.
 const MOST: usize = 50;
@@ -189,7 +191,8 @@ struct Glances {
     places: Semaphore,
 }
 
-/// How one came out: what is answered of it, what that hangs on, and until when it is good for where it did not come.
+/// How one came out: what is answered of it, what that hangs on, and until when it is good for: where it did not come, and where it is
+/// another by the clock alone.
 struct Came {
     said: Value,
     watched: BTreeSet<Topic>,
@@ -311,11 +314,16 @@ impl Glances {
                     tracing::error!(glance = name, error = %closed, "a glance came to nothing");
                     (Came::code("failed").again(), "failed")
                 }
-                Ok(Ok(Ok((Ok(value), watched)))) => {
+                Ok(Ok(Ok((Ok(value), watched, until)))) => {
                     let came = Came::value(value);
-                    (Came { watched, ..came }, "done")
+                    let came = Came {
+                        watched,
+                        until,
+                        ..came
+                    };
+                    (came, "done")
                 }
-                Ok(Ok(Ok((Err(error), watched)))) => {
+                Ok(Ok(Ok((Err(error), watched, _)))) => {
                     let code = told(&error);
                     let mut came = Came::code(code);
                     if code != "not_allowed" {
@@ -379,22 +387,28 @@ impl Glance {
         }
     }
 
-    /// Its value for who asks, and what that hangs on, also where it came to nothing.
-    async fn works_for(&self, visit: &Visit) -> (Result<Value>, BTreeSet<Topic>) {
+    /// Its value for who asks, and what that hangs on, also where it came to nothing; and until when it holds by the clock, where it
+    /// said so ([`Reader::holds_until`]).
+    async fn works_for(&self, visit: &Visit) -> (Result<Value>, BTreeSet<Topic>, Option<Instant>) {
+        let live = visit.0.between.is_some().then(Arc::<SentLive>::default);
         let action = Action {
             access: self.access,
+            live: live.clone(),
             ..Action::new(self.name)
         };
         let begun = Reader::begin(visit.context(), visit.caller().clone(), action).await;
         let reader = match begun {
             Ok(reader) => reader,
-            Err(error) => return (Err(error), BTreeSet::new()),
+            Err(error) => return (Err(error), BTreeSet::new(), None),
         };
         let value = (self.works)(reader.clone()).await;
         let value = value.and_then(|value| reader.check_weighed().map(|()| value));
+        let until =
+            live.and_then(|live| *live.until.lock().unwrap_or_else(PoisonError::into_inner));
+        let until = until.map(|at| Instant::now() + until_then(at, visit.context().now()));
         match reader.hangs_on() {
-            Ok(watched) => (value, watched),
-            Err(error) => (value.and(Err(error)), reader.watched()),
+            Ok(watched) => (value, watched, until),
+            Err(error) => (value.and(Err(error)), reader.watched(), until),
         }
     }
 }

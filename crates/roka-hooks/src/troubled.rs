@@ -2,12 +2,13 @@
 
 use jiff::Timestamp;
 use roka_core::{
-    Reader, Record, Result, Tx,
+    Reader, Record, Result, Schema, Tx,
     outside::{Outside, Stands, Way},
 };
+use serde::Serialize;
 use uuid::Uuid;
 
-use crate::send::SERVICE;
+use crate::{MANAGE, STUCK, send::SERVICE};
 
 /// A hook that nothing gets through to.
 #[derive(Clone, Debug)]
@@ -64,7 +65,8 @@ fn host_of(url: &str) -> String {
 }
 
 /// What others sent and cannot be done, by where it came from.
-#[derive(Clone, Debug, Record)]
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+#[schema(name = "InboundStuck")]
 pub struct Stuck {
     pub source: String,
     pub n: i64,
@@ -74,4 +76,10 @@ pub struct Stuck {
 pub async fn stuck(db: &Reader) -> Result<Vec<Stuck>> {
     let sql = "SELECT source, count(*) AS n, min(at) AS since FROM roka_hooks.received WHERE state = 'stuck' GROUP BY source ORDER BY source";
     db.all(sql, &[]).await
+}
+
+pub(crate) async fn stuck_now(db: Reader) -> Result<Vec<Stuck>> {
+    db.require_everywhere(MANAGE)?;
+    db.watch(STUCK);
+    stuck(&db).await
 }

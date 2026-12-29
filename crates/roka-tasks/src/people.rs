@@ -1,6 +1,6 @@
 //! What of the queue people see and see to: what waits for one of them, and what does not go well.
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use roka_core::{Reader, Record, Result, Tx};
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -45,6 +45,11 @@ pub struct Failing {
 
 /// Which rows wait for a person: $1 are the kinds this program knows, $2 since when one it does not know has been due.
 const WAITS: &str = "stopped OR ((until IS NULL AND at <= $2 OR until <= $2) AND name <> ALL ($1))";
+
+/// What is told when something waits for a person, or does no more, or goes well again that did not for [`LONG`].
+pub const UNWELL: &str = "roka.tasks.unwell";
+/// What is tried again by itself is looked at by a person once it has not gone well for so long.
+pub const LONG: SignedDuration = SignedDuration::from_mins(30);
 
 impl Queue {
     /// What waits for a person, the oldest first.
@@ -145,6 +150,7 @@ impl Queue {
             .all(&sql, &[&self.names(), &(now - NOBODY), of, &now])
             .await?;
         if !gone.is_empty() {
+            tx.changed(UNWELL);
             tx.note("why", why);
             tx.wakes_from(now);
             let mut batches: Vec<_> = gone.iter().flat_map(|of| of.batches.clone()).collect();

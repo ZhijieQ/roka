@@ -11,12 +11,14 @@ What a route is: [interface](interface.md).
 | `.sort_by([Order::status.up(), Order::placed_at.down()])`, asked by `sort=status,-placed_at` or all of it the other way | `(status, placed_at DESC, id DESC)`: the `id` as the last |
 | the search | `USING gin (roka.letter_pairs(name))`, of several `roka.letter_pairs(coalesce(a, '') \|\| ' ' \|\| coalesce(b, ''))` |
 
-It gives the fields of its own table, and names what else belongs there by its id: the page asks for those once for all it shows (`GET /api/products?id=…,…`), each list by its own rule, so nobody
-is told a name by a list he would not be told by its own.
+It gives the fields of its own table, and names what else belongs there by its id. What those are called comes with it where it is asked for: `tells=names` adds
+`"names": {"store_id": {"0198…": "North"}}`, by the field and the id, each once however many rows name it. It is one trip more for the whole page, by the same rule as a [`Ref`](data.md) is told by: one he does not
+see, or that has no `label()`, is not there. Nothing is declared for it. An account by itself is called nothing; the module that knows the people says once, by `Module::called_as`, of which kind the one with the same id is called.
+For more of them than their names a page asks their own list once for all it shows (`GET /api/products?id=…,…`).
 
 `.can(["approve", "pay"])` lets it be asked for those he can do one of these with now, by the names of the `Operation`s of the kind: `can=approve,pay`. It is the operation itself that is
 asked, who, `when` and `needs`: what is on such a list he can do, and what he can do is on it. It is for "what waits for me"; what the operations look at needs an index, which `check` asks for.
-By the same names a row may say what he can do with it, for buttons in the list: with `tells=can` each has its `can` as an opened record does. That is one statement more for the page,
+By the same names a row may say what he can do with it, for buttons in the list: with `tells=can` (`tells=can,names` for both) each has its `can` as an opened record does. That is one statement more for the page,
 over its rows alone; who does not ask for it pays nothing.
 
 `.view("waiting", rule, [Order::placed_at.up()])` gives some of the list a name: `view=waiting`. What "waiting", "late", "mine" are, and in which order they come, is then written here

@@ -14,7 +14,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{SECRET, Sources, doing::Taking, name_id, opened};
-use crate::MANAGE;
+use crate::{MANAGE, STUCK};
 
 /// Why an account can do nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
@@ -264,6 +264,7 @@ impl Seen {
 /// What could not be done and waits for a person, the newest first.
 pub(crate) async fn stuck(db: Reader, Query(part): Query<PartAsked>) -> Result<Json<Cut<Seen>>> {
     db.require_everywhere(MANAGE)?;
+    db.watch(STUCK);
     let rows = RowsOf {
         list: "stuck",
         kind: "",
@@ -308,6 +309,7 @@ pub(crate) async fn again(tx: Tx, Path(id): Path<Id<Seen>>) -> Result<()> {
         )
         .await?;
     check(changed == 1, "not_stuck")?;
+    tx.changed(STUCK);
     tx.enqueue(Taking {
         received: id.uuid(),
     })?;
@@ -333,6 +335,7 @@ pub(crate) async fn let_go(tx: Tx, Path(id): Path<Id<Seen>>, Json(input): Json<W
         )
         .await?;
     let source = source.ok_or_else(|| roka_core::refuse("not_stuck"))?;
+    tx.changed(STUCK);
     tx.note("source", source.as_str());
     tx.note("why", input.why.as_str());
     tx.about("received", id);
