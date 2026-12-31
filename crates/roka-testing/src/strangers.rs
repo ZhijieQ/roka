@@ -1,12 +1,23 @@
-//! Every route that names a record, in its address or in what it is sent, asked by somebody to whom it is nothing: what he must not see or change is refused, and its
-//! answer says nothing of it.
-
 use std::collections::HashMap;
 
 use axum::http::Method;
+use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 
 use crate::{Client, TestApp};
+
+const AT_ONCE: usize = 8;
+
+struct Asks<'a> {
+    what: String,
+    method: Method,
+    at: String,
+    body: Option<Value>,
+    key: Option<String>,
+    record: &'a str,
+    named: bool,
+    goes_on: &'a Value,
+}
 
 /// What came of asking every route about records that are not the stranger's.
 #[derive(Debug, Default)]
@@ -22,8 +33,9 @@ pub struct Strangers {
 }
 
 impl TestApp {
-    /// Asks every route that names records as `stranger`: with each of `records` in every part of its address; and, where what it
-    /// is sent holds ids of records, with each that is of such a kind in there. What is sent is made from the description of the
+    /// Asks every route that names records as `stranger`: with each of `records` that is of the kind a part of its address is for, or in
+    /// every part that does not say for which; and, where what it is sent holds ids of records, with each that is of such a kind in
+    /// there. A route for other kinds alone is not asked: it can only say that there is none. What is sent is made from the description of the
     /// route; what cannot be made like that (a day that must be to come, a code) is given for it (`("POST",
     /// "/api/orders/{id}/cancel", json!({"reason": "late"}))`), as much of it as is needed. `shown` are things of the records no
     /// answer to him may hold (their names).
@@ -39,7 +51,6 @@ impl TestApp {
             .server
             .describe(self.program.name, self.program.version);
         let mut found = Strangers::default();
-        // Of which kind each is: what is sent names records of one kind in one place.
         let mut kinds: HashMap<&str, &str> = HashMap::new();
         for kind in self.program.cx.kinds.all() {
             let sql = format!(
@@ -56,8 +67,9 @@ impl TestApp {
             kinds.extend(of_it.map(|one| (*one, kind.name)));
         }
         let paths = described["paths"].as_object().cloned().unwrap_or_default();
-        for (path, methods) in paths {
-            for (method, operation) in methods.as_object().cloned().unwrap_or_default() {
+        let mut asks = Vec::new();
+        for (path, methods) in &paths {
+            for (method, operation) in methods.as_object().into_iter().flatten() {
                 let method = method.to_uppercase();
                 let Ok(asked) = Method::from_bytes(method.as_bytes()) else {
                     continue;
@@ -66,10 +78,10 @@ impl TestApp {
                 let sends = asked != Method::GET && asked != Method::DELETE;
                 let given = bodies
                     .iter()
-                    .find(|(m, p, _)| *m == method && *p == path)
+                    .find(|(m, p, _)| *m == method && p == path)
                     .map(|(_, _, body)| body);
-                let named = path.contains('{');
-                let mut sent_already = Vec::new();
+                let parts = parts_of(path, &operation["parameters"]);
+                let mut asked_already = Vec::new();
                 for record in records {
                     let kind = kinds.get(record).copied().unwrap_or_default();
                     let mut made = Made {
@@ -79,43 +91,64 @@ impl TestApp {
                         holds: false,
                     };
                     let mut body = made.of(schema, 0).unwrap_or_else(|| json!({}));
-                    if !named && !(sends && made.holds) {
+                    let holds = sends && body.to_string().contains(*record);
+                    let is_for = |part: &Option<&str>| part.is_none_or(|of| of == kind);
+                    let named = parts.iter().any(is_for);
+                    if !named && !holds {
                         continue;
                     }
                     if let Some(given) = given {
                         lay_over(&mut body, given);
                     }
-                    if !named {
-                        if sent_already.contains(&body) {
-                            continue;
-                        }
-                        sent_already.push(body.clone());
+                    let mut at = path.clone();
+                    for part in &parts {
+                        let one = if is_for(part) {
+                            record
+                        } else {
+                            first_of(&kinds, part, record)
+                        };
+                        let (open, close) = (at.find('{').unwrap(), at.find('}').unwrap());
+                        at.replace_range(open..=close, one);
                     }
-                    let at = in_every_part(&path, record);
+                    if asked_already.contains(&(at.clone(), body.clone())) {
+                        continue;
+                    }
+                    asked_already.push((at.clone(), body.clone()));
                     let key = (asked == Method::POST || asked == Method::PATCH)
                         .then(|| uuid::Uuid::new_v4().to_string());
-                    let answer = stranger
-                        .send(asked.clone(), &at, sends.then_some(body), key.as_deref())
-                        .await;
-                    let said = answer.body.to_string();
-                    // Refused for a record he sent himself, he may be told which.
-                    let tells =
-                        (named && said.contains(record)) || shown.iter().any(|s| said.contains(s));
-                    if (200..300).contains(&answer.status) || tells {
-                        found
-                            .let_in
-                            .push(format!("{method} {path} {}", answer.status));
-                    } else if !matches!(answer.status, 401 | 403 | 404)
-                        // What only sends a browser on somewhere looks nothing up.
-                        && !((300..400).contains(&answer.status) && operation["responses"].get(answer.status.to_string()).is_some())
-                    {
-                        found
-                            .not_reached
-                            .push(format!("{method} {path} {}", answer.status));
-                    }
+                    asks.push(Asks {
+                        what: format!("{method} {path}"),
+                        method: asked.clone(),
+                        at,
+                        body: sends.then_some(body),
+                        key,
+                        record,
+                        named,
+                        goes_on: &operation["responses"],
+                    });
                 }
             }
         }
+        let mut answers = futures_util::stream::iter(&asks)
+            .map(async |one| {
+                let (body, key) = (one.body.clone(), one.key.as_deref());
+                let answer = stranger.send(one.method.clone(), &one.at, body, key).await;
+                (one, answer)
+            })
+            .buffered(AT_ONCE);
+        while let Some((one, answer)) = answers.next().await {
+            let (said, status) = (answer.body.to_string(), answer.status);
+            let tells =
+                (one.named && said.contains(one.record)) || shown.iter().any(|s| said.contains(s));
+            let goes_on =
+                (300..400).contains(&status) && one.goes_on.get(status.to_string()).is_some();
+            if (200..300).contains(&status) || tells {
+                found.let_in.push(format!("{} {status}", one.what));
+            } else if !matches!(status, 401 | 403 | 404) && !goes_on {
+                found.not_reached.push(format!("{} {status}", one.what));
+            }
+        }
+        drop(answers);
         found.not_given.sort();
         found.let_in.dedup();
         found.not_reached.dedup();
@@ -123,16 +156,12 @@ impl TestApp {
     }
 }
 
-/// So deep things stand within each other in what is sent; a thing within itself ends here.
 const DEEP: u8 = 8;
 
-/// What a route may be sent, made from its description: what it must have, and every id of a record.
 struct Made<'a> {
     described: &'a Value,
-    /// The record it is about, by its kind; for another kind the first of the others that is one.
     first: (&'a str, &'a str),
     others: &'a HashMap<&'a str, &'a str>,
-    /// Whether one of the records stands in it.
     holds: bool,
 }
 impl Made<'_> {
@@ -229,7 +258,6 @@ impl Made<'_> {
     }
 }
 
-/// What it is, where it may be nothing too.
 fn kind_of(schema: &Value) -> Option<&str> {
     let kind = schema.get("type")?;
     let several = kind.as_array().map(Vec::as_slice);
@@ -240,7 +268,6 @@ fn kind_of(schema: &Value) -> Option<&str> {
         .find(|one| *one != "null")
 }
 
-/// What is given stands before what was made.
 fn lay_over(made: &mut Value, given: &Value) {
     match (made, given) {
         (Value::Object(made), Value::Object(given)) => {
@@ -252,15 +279,33 @@ fn lay_over(made: &mut Value, given: &Value) {
     }
 }
 
-fn in_every_part(path: &str, record: &str) -> String {
-    let mut out = String::new();
-    let mut rest = path;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let close = rest[open..].find('}').map_or(rest.len(), |c| open + c + 1);
-        out.push_str(record);
-        rest = &rest[close..];
-    }
-    out.push_str(rest);
-    out
+pub(crate) fn parts_of<'a>(path: &str, described: &'a Value) -> Vec<Option<&'a str>> {
+    let all = described.as_array().map(Vec::as_slice).unwrap_or_default();
+    let kind = |name: &str| {
+        let one = all
+            .iter()
+            .find(|one| one["in"] == "path" && one["name"] == name);
+        one.and_then(|one| one["schema"]["x-of"].as_str())
+    };
+    names_in(path).map(kind).collect()
+}
+
+pub(crate) fn names_in(path: &str) -> impl Iterator<Item = &str> {
+    let parts = path.split('{').skip(1);
+    parts.filter_map(|rest| rest.split('}').next())
+}
+
+pub(crate) fn made(described: &Value, schema: &Value) -> Option<Value> {
+    let mut made = Made {
+        described,
+        first: ("", ""),
+        others: &HashMap::new(),
+        holds: false,
+    };
+    made.of(schema, 0)
+}
+
+fn first_of<'a>(kinds: &HashMap<&'a str, &str>, kind: &Option<&str>, else_: &'a str) -> &'a str {
+    let its = kinds.iter().filter(|(_, of)| Some(**of) == *kind);
+    its.map(|(record, _)| *record).min().unwrap_or(else_)
 }

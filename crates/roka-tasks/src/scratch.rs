@@ -43,7 +43,6 @@ impl Scratch {
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder)? {
                 let entry = entry?;
-                // One that was there a moment ago may be gone: a program renames what it has finished.
                 let Ok(said) = entry.metadata() else { continue };
                 if said.is_dir() {
                     folders.push(entry.path());

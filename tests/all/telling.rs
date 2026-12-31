@@ -1,5 +1,3 @@
-//! What a refusal tells besides its code: the same beforehand, of what cannot be done yet, and where it is done all the same; said in
-//! the description of the interface, and a mistake of the program where it is not what was said.
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -23,7 +21,6 @@ const TAKER: Role = Role::new("taker", "Taker", &[TAKE]);
 const BOSS: Role = Role::new("boss", "Boss", &[TAKE, TAKE_MUCH]);
 const KEEPER: Role = Role::new("keeper", "Keeper", &[KEEP]);
 
-/// What whoever may not take much takes at most in all.
 const LITTLE: i64 = 2;
 
 #[derive(Clone, Debug, Serialize, Schema, Record)]
@@ -52,7 +49,6 @@ impl Resource for Kitty {
     }
 }
 
-/// How often it was taken from.
 fn taken(prefix: &str) -> String {
     format!("(SELECT count(*) FROM through.taking WHERE kitty_id = {prefix}id)")
 }
@@ -115,7 +111,6 @@ async fn take(tx: Tx, Path(id): Path<Id<Kitty>>, Json(input): Json<Take>) -> Res
     Ok(Json(kitty))
 }
 
-/// Is away, and whom he names takes in his place.
 async fn away(tx: Tx, Json(by): Json<Id<Account>>) -> Result<()> {
     let who = InPlaceOf {
         by,
@@ -197,7 +192,6 @@ async fn what_is_told_beforehand_is_what_is_told_where_it_is_done_all_the_same()
     let kay = town.with("kay", &["taker", "keeper"]).await;
     assert_eq!(town.can(&ann).await, json!([{"name": "take"}]));
 
-    // What the handler finds: told with the code, and at the field beside another.
     let no = town.takes(&ann, 200).await;
     no.refused(422, "over_what_is_left");
     assert_eq!(no.body["values"], json!({"left": 100}));
@@ -214,7 +208,6 @@ async fn what_is_told_beforehand_is_what_is_told_where_it_is_done_all_the_same()
     );
 
     town.takes(&ann, 80).await.ok();
-    // At its floor: which one it is, only whoever keeps it learns.
     let left = json!({"amount": 20, "currency": "EUR"});
     let of = |floor: Value| json!({"left": left, "floor": floor});
     for (who, floor) in [(&ann, Value::Null), (&kay, json!(20))] {
@@ -228,14 +221,12 @@ async fn what_is_told_beforehand_is_what_is_told_where_it_is_done_all_the_same()
         no.refused(422, "kitty_empty");
         assert_eq!(no.body["values"], values);
     }
-    // Sent again with its key it is the same answer.
     let to = format!("{}/take", town.at());
     let first = ann.post_with_key(&to, json!({"amount": 5}), "one").await;
     let again = ann.post_with_key(&to, json!({"amount": 5}), "one").await;
     assert_eq!(first.body["values"], again.body["values"]);
     assert_eq!(again.body["values"], of(Value::Null));
 
-    // One that is not there to be done is not told of, whatever it would tell.
     let shut = "UPDATE through.kitty SET shut = true RETURNING 1";
     town.app.sql::<i32>(shut, &[]).await;
     assert_eq!(town.can(&ann).await, json!([]));
@@ -258,7 +249,6 @@ async fn by_the_rights_of_several_each_says_why_not() {
     assert_eq!(town.can(&ann).await, json!([own]));
 
     bob.post("/api/away", json!(me)).await.ok();
-    // By the right of the boss he comes further: that is why, and beside it why not by his own.
     let values = json!({"left": {"amount": 20, "currency": "EUR"}, "floor": null});
     let whole =
         json!([{"name": "take", "code": "kitty_empty", "values": values, "others": [often]}]);
@@ -268,14 +258,12 @@ async fn by_the_rights_of_several_each_says_why_not() {
     assert_eq!(no.body["values"], values);
     assert_eq!(no.body["others"], json!([often]));
 
-    // Where one lets him, nothing is said of the other.
     let fill = "UPDATE through.kitty SET left_over = 50 RETURNING 1";
     town.app.sql::<i32>(fill, &[]).await;
     assert_eq!(town.can(&ann).await, json!([{"name": "take"}]));
     town.takes(&ann, 5).await.ok();
 }
 
-/// While he looks, what he may do is taken from him: nothing is told of it any more.
 #[tokio::test]
 async fn what_is_told_goes_with_the_right() {
     let town = Town::open(20, Some(20)).await;

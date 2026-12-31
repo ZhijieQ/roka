@@ -1,6 +1,3 @@
-//! What is deleted goes whole into a bin, each record in a block of its own as what is old is pressed ([`crate::cold`]), with all that goes
-//! with it; and comes back as it was. Its files stay where they are until it is cleared.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jiff::Timestamp;
@@ -25,18 +22,15 @@ pub const BIN_CHANGED: &str = "roka.bin";
 /// The action by which a record comes back, as it is in the audit.
 pub const TAKE_BACK: &str = "bin.take_back";
 
-/// So many are read at once, and looked at for one part of the list.
 const AT_ONCE: usize = 100;
 const LOOKED_AT: usize = 2000;
 
-/// Who may take one back: whoever may do that for which it was locked when it was deleted.
 #[derive(Clone, Debug)]
 pub(crate) struct Asks {
     operation: String,
     asked: Vec<Permission>,
 }
 
-/// One he sees, and by what right he may do each of what was asked.
 pub(crate) struct Judged {
     id: Uuid,
     may: Vec<Option<ByRight>>,
@@ -53,7 +47,6 @@ impl Asks {
     }
 }
 
-/// Which of these rows, that are in no table, he sees as if they were there, and what he may do with each.
 pub(crate) async fn judged<T: Resource>(
     db: Reader,
     rows: Vec<(String, String)>,
@@ -96,7 +89,6 @@ const ENTRY: &str = "SELECT b.id, b.kind, b.record_id, b.at, b.account_id, b.ope
       AND EXISTS (SELECT FROM roka_cold.shape n WHERE n.\"table\" = s.\"table\" AND n.edition > (b.shapes->>s.\"table\")::integer)) AS steps
   FROM roka.bin b WHERE";
 
-/// One that was deleted, as its tables are now.
 pub(crate) struct Entry {
     pub id: Uuid,
     kind: String,
@@ -137,7 +129,6 @@ impl Entry {
             lost,
         })
     }
-    /// He deleted what was his own.
     fn is_his(&self, account: Option<Id<Account>>) -> bool {
         self.operation.is_empty() && self.own && self.by.is_some() && self.by == account
     }
@@ -146,7 +137,6 @@ impl Entry {
     }
 }
 
-/// The rows of blocks by their table, each table once.
 fn by_table<'a>(blocks: impl Iterator<Item = &'a Block>) -> Vec<(String, String)> {
     let mut all: BTreeMap<String, String> = BTreeMap::new();
     for (table, rows) in blocks.flat_map(Block::all) {
@@ -179,7 +169,6 @@ pub struct Deleted {
     pub altered: bool,
 }
 
-/// What finds the statics of permissions by their names.
 type Known<'a> = &'a (dyn Fn(&str) -> Option<Permission> + Send + Sync);
 
 impl Reader {
@@ -195,7 +184,7 @@ impl Reader {
     /// How many are in the bin, whoever sees them.
     #[doc(hidden)]
     pub async fn count_deleted(&self) -> Result<i64> {
-        self.watch(Topic::new(BIN_CHANGED));
+        self.hears(Topic::new(BIN_CHANGED));
         self.scalar_of("SELECT count(*) FROM roka.bin", &[]).await
     }
 
@@ -207,7 +196,7 @@ impl Reader {
         asked: &PartAsked,
         known: Known<'_>,
     ) -> Result<Cut<Deleted>> {
-        self.watch(Topic::new(BIN_CHANGED));
+        self.hears(Topic::new(BIN_CHANGED));
         let list = format!("bin {}", kind.unwrap_or_default());
         let begins = self.begins_at(&list, asked)?;
         let mut came: Vec<Came<Deleted>> = Vec::new();
@@ -248,7 +237,6 @@ impl Reader {
         }
     }
 
-    /// Those he is told of among these, in their order; what one is called, only where he would see it.
     async fn seen_of(&self, entries: &[Entry], known: Known<'_>) -> Result<Vec<Deleted>> {
         let mut judged = self.judged(entries, known).await?;
         let mut by_kind: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
@@ -295,13 +283,11 @@ impl Reader {
     fn is_known(&self, one: &Entry) -> bool {
         self.context().kinds.get(&one.kind).is_some()
     }
-    /// Who is told that it is there, where nothing says any more who would see it.
     fn is_trusted(&self, one: &Entry) -> bool {
         one.by.is_some() && one.by == self.caller().account
             || self.caller().reach(MANAGE_BIN).everything
     }
 
-    /// Those of these he sees, by their own id, and by what right he may take each back.
     async fn judged(
         &self,
         entries: &[Entry],
@@ -346,7 +332,6 @@ impl Reader {
         Ok(all)
     }
 
-    /// Those that have rows of a table and may name somebody in them, or are of the very id.
     pub(crate) async fn deleted_with(
         &self,
         table: &str,
@@ -367,7 +352,6 @@ impl Reader {
         let which = format!("b.id = ANY ($1) ORDER BY b.id{lock}");
         self.entries(&which, &[&ids]).await
     }
-    /// The rows of a statement over a table, `$1` being somebody's account, as they lie in the bin.
     pub(crate) async fn his_in_bin(
         &self,
         table: &str,
@@ -386,7 +370,6 @@ impl Reader {
     }
 }
 
-/// Rows that go with a record, still to be read: those of a table that name one of these.
 struct Below {
     kind: Option<&'static str>,
     table: String,
@@ -396,16 +379,13 @@ struct Below {
     of: Vec<Uuid>,
 }
 
-/// A record with all that goes with it.
 #[derive(Default)]
 struct Whole {
     links: Vec<WarmLink>,
-    /// Those of them that are records.
     kinds: BTreeMap<i32, &'static str>,
     rows: Vec<(i32, String)>,
 }
 
-/// One as it is put into the bin.
 struct Put {
     id: Uuid,
     records: Json,
@@ -428,8 +408,11 @@ impl Tx {
         self.changes().in_bin.clone()
     }
 
-    /// Puts these, which are about to be deleted, into the bin with all that goes with them. In it already, it is the later that counts.
-    pub(super) async fn put_in_bin<T: Resource>(&self, these: Vec<(Uuid, Locked)>) -> Result<()> {
+    pub(super) async fn put_in_bin<T: Resource>(
+        &self,
+        mut these: Vec<(Uuid, Locked)>,
+    ) -> Result<()> {
+        these.retain(|(id, _)| !self.changes().erased.contains_key(&(T::NAME, *id)));
         if these.is_empty() || T::NO_BIN.is_some() || self.changes().for_good {
             return Ok(());
         }
@@ -466,7 +449,6 @@ impl Tx {
             .flat_map(|one| one.tables.iter().map(String::as_str))
             .collect();
         let tables: Vec<&str> = tables.into_iter().collect();
-        // Behind the rows: while they are read nobody changes their tables.
         let shapes: BTreeMap<String, i32> = serde_json::from_value(
             self.scalar_of("SELECT roka.bin_shapes($1)", &[&tables])
                 .await?,
@@ -515,7 +497,6 @@ impl Tx {
         Ok(())
     }
 
-    /// Reads these records with all that goes with them, and has nobody add to it.
     async fn whole_of(
         &self,
         kind: &'static str,
@@ -626,7 +607,6 @@ impl Tx {
         Ok(whole)
     }
 
-    /// What points to these by their kind and id goes with them; what is only let go stays with one that is in the bin.
     pub(super) fn go_along<T: Resource>(&self, ids: Vec<Uuid>) {
         if ids.is_empty() {
             return;
@@ -657,7 +637,6 @@ impl Tx {
     /// Puts one back as it was, with all that went with it.
     #[doc(hidden)]
     pub async fn take_back(&self, kind: &str, id: Uuid, known: Known<'_>) -> Result<()> {
-        // Nobody who goes meets it on its way.
         self.has_the_turn(true).await?;
         let which = "(b.kind, b.record_id) = ($1, $2) FOR UPDATE";
         let one = self.entries(which, &[&kind, &id]).await?.pop();
@@ -700,17 +679,20 @@ impl Tx {
                     op: Some("insert"),
                     unchecked: None,
                     by_right: Some(right.clone()),
+                    erased: None,
                 });
-                self.changed(Topic::of(kind.name, *id));
             }
-            self.changed(Topic::new(kind.name));
+            self.changed_these(kind.name, ids.iter().copied());
+            let context = self.context();
+            if context.places.move_with(&context.kinds, kind.table, None) {
+                self.places_moved();
+            }
         }
         self.changed(Topic::new(BIN_CHANGED));
         self.wakes();
         Ok(())
     }
 
-    /// What it goes with is there, and is none that is old; and what is looked at by it is looked at again.
     async fn stands_under(&self, one: &Entry, records: &[(Kind, &Vec<Uuid>)]) -> Result<()> {
         let own = one.ids();
         let named = |table: &str, ids: &[Uuid], column: &str| {
@@ -742,7 +724,6 @@ impl Tx {
         Ok(())
     }
 
-    /// What is in a column of its own, where that is hidden from nobody.
     fn value_in(&self, one: &Entry, column: &str) -> Option<String> {
         let kind = self.context().kinds.get(&one.kind)?;
         let mut kept = (kind.kept)().into_iter();
@@ -772,7 +753,6 @@ impl Tx {
                 "w{n} AS (INSERT INTO {table} ({columns}) OVERRIDING SYSTEM VALUE SELECT {from} FROM json_populate_recordset(NULL::{table}, ${n}::text::json) AS r)"
             ));
         }
-        // In one statement: what they point to among themselves is looked at once all of them are there.
         let sql = format!("WITH {} SELECT 1", each.join(", "));
         let with: Vec<_> = with
             .iter()
@@ -820,6 +800,20 @@ impl Tx {
         let one = one.ok_or_else(Refusal::not_found)?;
         self.goes_for_good(Some(vec![one.id])).await
     }
+    pub(super) async fn goes_from_bin<T: Resource>(&self, ids: &[Uuid]) -> Result<()> {
+        self.changes()
+            .in_bin
+            .retain(|(kind, id)| *kind != T::NAME || !ids.contains(id));
+        let sql = "SELECT id FROM roka.bin WHERE shapes ? $1 AND records -> $2 ?| $3 ORDER BY id FOR UPDATE";
+        let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+        let rows = self.rows_of(sql, &[&T::TABLE, &T::NAME, &ids]).await?;
+        let its = rows.iter().map(|row| row.try_get(0));
+        let its: Vec<Uuid> = its.collect::<std::result::Result<_, _>>()?;
+        if !its.is_empty() {
+            self.goes_for_good(Some(its)).await?;
+        }
+        Ok(())
+    }
     pub(crate) async fn goes_for_good(&self, ids: Option<Vec<Uuid>>) -> Result<i64> {
         let sql =
             "DELETE FROM roka.bin WHERE $1::uuid[] IS NULL OR id = ANY ($1) RETURNING records";
@@ -844,7 +838,6 @@ impl Tx {
         Ok(i64::try_from(gone.len()).unwrap_or(i64::MAX))
     }
 
-    /// Writes one anew as it is now; without a record of its own it goes.
     pub(crate) async fn deleted_anew(&self, one: Entry) -> Result<()> {
         if one.block.heads("id").next().is_none() {
             return self.goes_for_good(Some(vec![one.id])).await.map(drop);
@@ -859,7 +852,6 @@ impl Tx {
         });
         let (names, keys, tables, pressed) = made.await?;
         let size = i32::try_from(pressed.size).map_err(anyhow::Error::from)?;
-        // One of which it is not known what its tables would be stays as it was written.
         let sql = "UPDATE roka.bin SET names = $2, keys = $3, size = $4, sum = $5, body = $6, shapes = CASE WHEN $7 THEN roka.bin_shapes($8) ELSE shapes END WHERE id = $1";
         let with: super::Asking<'_> = &[
             &one.id,
@@ -875,8 +867,6 @@ impl Tx {
         Ok(())
     }
 
-    /// Seals anew by the first key what others sealed in the next of those in the bin, but for these: which it was, and what of it no key
-    /// there is opens.
     pub(crate) async fn seal_deleted(&self, but: &[Uuid]) -> Result<Option<(Uuid, Resealed)>> {
         let which = "b.keys <> '{}' AND NOT b.keys <@ ARRAY[$1::text] AND b.id <> ALL ($2) ORDER BY b.id LIMIT 1 FOR UPDATE";
         let first = self.context().keys.first().to_owned();
@@ -890,7 +880,6 @@ impl Tx {
     }
 }
 
-/// The steps of a record that keeps who did them.
 const STEPS: Along = Along {
     name: "steps",
     table: "roka.step",

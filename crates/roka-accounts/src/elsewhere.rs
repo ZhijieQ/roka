@@ -1,7 +1,3 @@
-//! Signing in where somebody else knows who he is: the one login of a company, or one open to everybody such as Google's. There may
-//! be several, each by its own name. The first time he is found by his address here, or given an account where everybody may sign up,
-//! or he ties himself from his account; from then on only his number there counts.
-
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::ensure;
@@ -98,7 +94,6 @@ pub fn is_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
-/// Each by its own name, and none twice: who comes from one is not to be taken for who comes from another.
 pub(crate) fn apart(all: &[Elsewhere]) -> anyhow::Result<()> {
     for (i, one) in all.iter().enumerate() {
         ensure!(
@@ -155,41 +150,32 @@ impl Vouches for roka_oidc::Oidc {
     }
 }
 
-/// What he goes there for. He says so before he goes: that he came back signed in here says nothing of what he wanted.
 #[derive(Serialize, Deserialize)]
 enum For {
     SignIn,
-    /// To be tied to this account, which he was signed in to and confirmed.
     Tie(Id<Account>),
-    /// To show once more that it is he.
     Anew,
 }
 
-/// What is kept in his browser while he is away: sealed, so that nobody makes up another.
 #[derive(Serialize, Deserialize)]
 struct Away {
-    /// Who vouches: the answer of one is none of another's.
     by: String,
     state: String,
     kept: Value,
-    /// Where he wanted to go, on this site.
     next: String,
     since: Timestamp,
     purpose: For,
 }
 
-/// The ties of an account: with these gone nobody elsewhere lets him in.
 pub(crate) const OF_ELSEWHERE: [&str; 1] =
     ["DELETE FROM roka_accounts.identity WHERE account_id = $1"];
 
-/// The two addresses: there and back.
 pub(crate) fn router() -> Router {
     Router::new()
         .route("/api/auth/with/{name}/start", get(start))
         .route("/api/auth/with/{name}/callback", get(back))
 }
 
-/// For the description of the interface: where a browser goes, not what a page asks for.
 pub(crate) fn described(start: bool) -> serde_json::Value {
     let asked = |name: &str, about: &str| serde_json::json!({"name": name, "in": "query", "required": false, "schema": {"type": "string"}, "description": about});
     let mut parameters = vec![
@@ -292,7 +278,6 @@ pub(crate) async fn mine(visit: Visit) -> Result<Json<Vec<Mine>>> {
             &[&db.account()?],
         )
         .await?;
-    // They may have to be asked.
     drop(db);
     let all = accounts.elsewhere.iter().map(async |one| Mine {
         name: one.name.clone(),
@@ -306,7 +291,6 @@ pub(crate) async fn mine(visit: Visit) -> Result<Json<Vec<Mine>>> {
     Ok(Json(visit.aside(join_all(all)).await))
 }
 
-/// Who asked to be tied to what, and when.
 #[derive(Serialize, Deserialize)]
 struct Asked {
     account: Id<Account>,
@@ -321,7 +305,6 @@ pub(crate) struct Go {
     go: String,
 }
 
-/// He wants to come in by it from now on: he goes there, and is tied when he is back.
 pub(crate) async fn tie(tx: Tx, Path(name): Path<String>) -> Result<Json<Go>> {
     let accounts: Arc<Accounts> = tx.shared()?;
     accounts.one(&name)?;
@@ -336,7 +319,6 @@ pub(crate) async fn tie(tx: Tx, Path(name): Path<String>) -> Result<Json<Go>> {
     }))
 }
 
-/// He comes in by it no more, until he ties himself anew; only where he gets in without it.
 pub(crate) async fn untie(tx: Tx, Path(name): Path<String>) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let issuer = accounts.one(&name)?.by.issuer();
@@ -358,7 +340,6 @@ pub(crate) async fn untie(tx: Tx, Path(name): Path<String>) -> Result<()> {
 }
 
 impl Accounts {
-    /// Whoever takes away one of his ways in keeps another.
     pub(crate) async fn gets_in(&self, tx: &Tx, me: Id<Account>) -> Result<()> {
         let open: Vec<&str> = self.elsewhere.iter().map(|one| one.by.issuer()).collect();
         let some: bool = tx
@@ -382,8 +363,6 @@ struct Start {
     tie: Option<String>,
 }
 
-/// Sends him there. `?next=/…` is where he goes once he is back; with `anew=1` one who is signed in shows there once more that it
-/// is he; with `tie=…`, which [`tie`] gives, he is tied to it.
 async fn start(visit: Visit, Path(name): Path<String>, Query(start): Query<Start>) -> Response {
     let next = start.next.clone().filter(|to| here(to));
     let next = next.unwrap_or_else(|| "/".to_owned());
@@ -460,10 +439,9 @@ async fn go(visit: &Visit, name: &str, next: &str, purpose: &For) -> Result<(Url
     Ok((to, cx.keys.lend(AWAY, &serde_json::to_vec(&away)?)?))
 }
 
-/// The longest way back that is kept while he is away: a browser drops a cookie of more than 4096 bytes.
+// RFC 6265, 6.1: a browser keeps a cookie of 4096 bytes
 const LONGEST_WAY: usize = 2200;
 
-/// Only a path of this site: no `//host`, nor anything a browser reads as one.
 fn here(to: &str) -> bool {
     to.len() <= LONGEST_WAY
         && to.starts_with('/')
@@ -472,8 +450,6 @@ fn here(to: &str) -> bool {
         && !to.chars().any(char::is_control)
 }
 
-/// It came to nothing. Why is told on the page he lands on, as `login=<code>`, and in full in the log: who wanted to come in lands
-/// where one does, who was in goes on where he was.
 fn lost(purpose: &For, next: &str, error: &roka_core::Error) -> Response {
     let code = match error.refusal() {
         Some(no) => no.code.as_str(),
@@ -498,7 +474,6 @@ fn lost(purpose: &For, next: &str, error: &roka_core::Error) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response()
 }
 
-/// He is back.
 async fn back(
     visit: Visit,
     Path(name): Path<String>,
@@ -514,7 +489,6 @@ async fn back(
             && cx.now().duration_since(a.since) < AWAY_FOR
     });
     let mut response = match away {
-        // Gone too long, or somebody else's way back was put before him.
         None => lost(&For::SignIn, "/", &Refusal::new(400, "login_over").into()),
         Some(away) => match came(&visit, &away, &answer).await {
             Ok(cookie) => {
@@ -535,7 +509,6 @@ async fn back(
     response
 }
 
-/// What he went for is done; the cookie of his session where he signed in.
 async fn came(
     visit: &Visit,
     away: &Away,
@@ -579,10 +552,8 @@ async fn confirmed(visit: &Visit, one: &Elsewhere, who: &Who) -> Result<()> {
     .await
 }
 
-/// From now on he comes in by it too.
 async fn tied(visit: &Visit, one: &Elsewhere, who: &Who, account: Id<Account>) -> Result<()> {
     let (cx, caller) = (visit.context(), visit.caller());
-    // Another may have signed in here meanwhile.
     if caller.account != Some(account) {
         return Err(Refusal::new(400, "login_over").into());
     }
@@ -619,7 +590,6 @@ struct Found {
     active: bool,
 }
 
-/// Lets in whom somebody else vouches for, by his number there; the first time by his address here, which is then tied to it.
 async fn signed_in(
     visit: &Visit,
     accounts: &Accounts,
@@ -633,7 +603,6 @@ async fn signed_in(
     cx.transaction(caller, &Action::new("accounts.vouched"), |tx| {
         let login = login.clone();
         async move {
-            // Whoever comes the first time twice at once is tied once.
             tx.one_at_a_time(&format!("vouched {issuer} {}", who.subject))
                 .await?;
             let tied: Option<Found> = tx
@@ -642,12 +611,10 @@ async fn signed_in(
                     &[&issuer, &who.subject],
                 )
                 .await?;
-            // Taken by his address only where that is said of this one, and it has seen to it that it is his.
             let trusted = one.trusts_address && who.verified;
             let account = match tied {
                 Some(Found { account_id, active: true }) => account_id,
                 Some(_) => return Err(Refusal::new(403, "not_known_here").into()),
-                // He shows here first that it is he, and ties himself from his account.
                 None if !trusted => return Err(Refusal::new(403, "sign_in_here_first").into()),
                 None => {
                     let account = by_address(&tx, accounts, one, &login).await?;
@@ -673,7 +640,6 @@ async fn signed_in(
     .await
 }
 
-/// The account that has the address and is not tied to another there; or a new one, where newcomers get one.
 async fn by_address(
     tx: &Tx,
     accounts: &Accounts,

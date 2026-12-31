@@ -1,5 +1,3 @@
-//! What somebody holds does not count for a time, and then does again (`/api/pauses`, `tx.pause`); what he held on some day is told
-//! afterwards (`/api/held`); and what was done says by which grant (`tx.by_right`).
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -27,7 +25,6 @@ struct Whose {
     office: Option<Uuid>,
 }
 
-/// A system that has its own reasons: here, whenever it is asked.
 async fn hold_back(tx: Tx, Json(input): Json<Whose>) -> Result<Json<Id<Pause>>> {
     let it = match input.office {
         Some(id) => {
@@ -42,13 +39,11 @@ async fn hold_back(tx: Tx, Json(input): Json<Whose>) -> Result<Json<Id<Pause>>> 
 async fn let_go(tx: Tx, Path(id): Path<Id<Pause>>) -> Result<()> {
     tx.go_on(id).await
 }
-/// Gives it as the system does, whatever is there.
 async fn gives(tx: Tx, Json(input): Json<Whose>) -> Result<()> {
     let office = OFFICE.at(input.office.unwrap());
     tx.grant(input.account, &CHIEF, office).await
 }
 
-/// What takes a permission of one role and one of another.
 async fn both_rights(tx: Tx, Path(id): Path<Id<Claim>>) -> Result<Json<Value>> {
     tx.unchanged(&tx.lock(id, may(APPROVE).and(may(EXEMPT))).await?)?;
     let right = tx.by_right(id);
@@ -60,7 +55,6 @@ struct Then {
     account: Id<Account>,
     at: Timestamp,
 }
-/// Whether he could approve in the north at that moment.
 async fn could(db: Reader, Query(then): Query<Then>) -> Result<Json<bool>> {
     let all: Arc<Permissions> = db.shared()?;
     let held = all.held_then(&db, then.account, then.at).await?;
@@ -71,7 +65,6 @@ async fn could(db: Reader, Query(then): Query<Then>) -> Result<Json<bool>> {
     ))
 }
 
-/// Closes somebody's account, as the system does whose person has gone.
 async fn closes(tx: Tx, Json(input): Json<Whose>) -> Result<()> {
     tx.close_account(input.account).await
 }
@@ -94,7 +87,6 @@ pub(crate) async fn grant_of(app: &TestApp, account: &str, role: &str) -> String
     let one = all.find(|one| one["role"] == role).unwrap();
     one["id"].as_str().unwrap().to_owned()
 }
-/// The roles he held then, and as whom.
 async fn held(who: &Client, account: &str, at: Timestamp) -> Vec<String> {
     let all = who
         .get(&format!("/api/held?account={account}&at={at}"))
@@ -128,7 +120,6 @@ async fn what_is_paused_does_not_count_and_then_does_again() {
         claim(&app, &cid, SOUTH).await,
     );
     let own = claim(&app, &ann, NORTH).await;
-    // One grant: what the other gives stays, and whoever stands in for her has as much.
     let grants = boss.get(&format!("/api/grants?account={a}")).await.ok();
     let mut grants = grants["data"].as_array().unwrap().iter();
     let there = grants.find(|one| one["place_id"] == NORTH).unwrap()["id"].clone();
@@ -136,7 +127,6 @@ async fn what_is_paused_does_not_count_and_then_does_again() {
     assert_eq!(waiting(&ann).await, [south.as_str()]);
     assert_eq!(waiting(&ben).await, [south.as_str()]);
     approves(&ann, &north).await.refused(404, "not_found");
-    // Then all of it, for another reason: she still signs in, and sees what is her own.
     let why = json!({"account_id": a, "why": "looked into", "until": app.now() + SignedDuration::from_mins(10)});
     let all = begins(&boss, why).await;
     assert_eq!(waiting(&ann).await, NOTHING);
@@ -148,7 +138,6 @@ async fn what_is_paused_does_not_count_and_then_does_again() {
     let seen = boss.get(&format!("/api/grants?account={a}")).await.ok();
     let seen = seen["data"].as_array().unwrap();
     assert!(seen.iter().all(|one| one["paused"] == true), "{seen:?}");
-    // The one ends by hand, the other by its time: what still holds it back does.
     boss.delete(&format!("/api/pauses/{one}")).await.ok();
     boss.delete(&format!("/api/pauses/{one}"))
         .await
@@ -165,7 +154,6 @@ async fn what_is_paused_does_not_count_and_then_does_again() {
     };
     assert_eq!((list("").await, list("&over=true").await), (0, 2));
     drop(all);
-    // The grant is the one it was.
     let still = boss.get(&format!("/api/grants?account={a}")).await.ok();
     assert!(
         still["data"]
@@ -192,7 +180,6 @@ async fn who_may_pause_what_and_nobody_ends_his_own() {
     app.grant(&a, "giver", Some(("office", NORTH))).await;
     app.grant(&b, "chief", Some(("office", NORTH))).await;
     app.grant(&d, "chief", Some(("office", SOUTH))).await;
-    // Hers to give, hers to pause; not what is elsewhere, nor all that somebody holds.
     let north = grant_of(&app, &b, "chief").await;
     let south = grant_of(&app, &d, "chief").await;
     let one = begins(&ann, json!({"account_id": b, "grant_id": north})).await;
@@ -206,7 +193,6 @@ async fn who_may_pause_what_and_nobody_ends_his_own() {
         .await
         .refused(403, "not_allowed");
     ann.delete(&format!("/api/pauses/{one}")).await.ok();
-    // Her own she may lay down, and not take up again.
     let own = grant_of(&app, &a, "giver").await;
     let other = json!({"name": "giver_too", "title": "Giver", "permissions": ["permissions.manage_grants", "claims.look", "claims.approve", "claims.file"]});
     boss.post("/api/roles", other).await.ok();
@@ -216,7 +202,6 @@ async fn who_may_pause_what_and_nobody_ends_his_own() {
     no.refused(403, "not_allowed");
     assert_eq!(no.body["reason"], "not_to_oneself");
     boss.delete(&format!("/api/pauses/{own}")).await.ok();
-    // Somebody is left who may do everything.
     let me = boss.account().await;
     boss.post("/api/pauses", json!({"account_id": me}))
         .await
@@ -240,7 +225,6 @@ async fn given_anew_it_stays_paused_and_taken_back_it_does_not() {
     let pause = boss.post("/api/hold-back", north.clone()).await.ok();
     let pause = pause.as_str().unwrap();
     assert_eq!(waiting(&ann).await, NOTHING);
-    // Moved about, by hand and by the code: what is held back is held back still, and says what it was.
     let until = json!({"account_id": a, "role": "chief", "scope": "place", "place_kind": "office", "place_id": NORTH, "until": day(&app, 9)});
     boss.post("/api/grants", until).await.ok();
     assert_eq!(waiting(&ann).await, NOTHING);
@@ -249,14 +233,12 @@ async fn given_anew_it_stays_paused_and_taken_back_it_does_not() {
     let now = grant_of(&app, &a, "chief").await;
     let was = boss.get(&format!("/api/grants/{first}")).await.ok();
     assert!(now != first && was["ended_at"].is_string(), "{was}");
-    // Given by the code as he has it, it is the same one.
     boss.post("/api/gives", north.clone()).await.ok();
     assert_eq!(grant_of(&app, &a, "chief").await, now);
     let go = format!("/api/let-go/{pause}");
     boss.post(&go, json!({})).await.ok();
     boss.post(&go, json!({})).await.ok();
     assert_eq!(waiting(&ann).await, [one.as_str()]);
-    // Taken back while it is held back, and given again some day: it counts.
     boss.post("/api/hold-back", north.clone()).await.ok();
     boss.delete(&format!("/api/grants/{now}")).await.ok();
     boss.post("/api/gives", north).await.ok();
@@ -294,7 +276,6 @@ async fn what_he_held_on_some_day_is_told_afterwards() {
     let grant = grant_of(&app, &a, "chief").await;
     boss.delete(&format!("/api/grants/{grant}")).await.ok();
     let gone = app.now();
-    // As it was, whatever has become of it since.
     for (at, hers, his) in [
         (both, vec!["chief"], vec!["chief as another"]),
         (while_paused, vec![], vec![]),
@@ -320,7 +301,6 @@ async fn what_he_held_on_some_day_is_told_afterwards() {
         let asked = format!("/api/could?account={who}&at={at}");
         assert_eq!(boss.get(&asked).await.ok(), json!(yes), "{at}");
     }
-    // Everybody may ask it of himself; of others, who gives roles, and only there.
     assert_eq!(held(&ben, &b, both).await, ["chief as another"]);
     ben.get(&then(both)).await.refused(403, "not_allowed");
     let dan = app.person("dan").await;
@@ -349,14 +329,12 @@ async fn what_was_done_says_by_which_grant() {
         assert_eq!(app.sql::<String>(sql, &[&claim]).await, [kept.as_str()]);
         kept.trim_matches(['{', '}']).to_owned()
     };
-    // Hers, and the same where somebody does it for her.
     let hers = grant_of(&app, &a, "chief").await;
     for who in [&ann, &ben] {
         let one = claim(&app, &cid, NORTH).await;
         approves(who, &one).await.ok();
         assert_eq!(through(&one).await, hers);
     }
-    // Of several the tightest, whichever was given first: in the office before everywhere.
     app.grant(&b, "chief", None).await;
     let everywhere = grant_of(&app, &b, "chief").await;
     app.grant(&b, "chief", Some(("office", SOUTH))).await;
@@ -369,7 +347,6 @@ async fn what_was_done_says_by_which_grant() {
     approves(&ben, &two).await.ok();
     assert_eq!(through(&one).await, south);
     assert_eq!(through(&two).await, everywhere);
-    // What two grants give only together is by both.
     app.grant(&a, "auditor", None).await;
     let auditor = grant_of(&app, &a, "auditor").await;
     let three = claim(&app, &cid, NORTH).await;
@@ -378,13 +355,11 @@ async fn what_was_done_says_by_which_grant() {
         .await
         .ok();
     assert_eq!(by, json!({"of": null, "grants": [hers, auditor]}));
-    // By no grant: it was shared with him.
     let dan = app.person("dan").await;
     let share = json!({"account_id": dan.account().await, "kind": "claim", "record_id": three, "permissions": ["claims.look", "claims.approve"]});
     app.admin().await.post("/api/shares", share).await.ok();
     approves(&dan, &three).await.ok();
     assert_eq!(through(&three).await, "");
-    // The audit says it, and what it names is found when it is over too.
     let boss = app.admin().await;
     boss.delete(&format!("/api/grants/{hers}")).await.ok();
     let found = boss.get(&format!("/api/audit?account={a}")).await.ok();
@@ -398,7 +373,6 @@ async fn what_was_done_says_by_which_grant() {
     assert!(was["ended_at"].is_string());
 }
 
-/// What is paused goes from what is open at once, and comes back when it ends by its time.
 #[tokio::test]
 async fn what_is_open_hears_of_a_pause() {
     let app = TestApp::start(app(), &[]).await;
@@ -419,13 +393,11 @@ async fn what_is_open_hears_of_a_pause() {
     begins(&boss, short).await;
     assert_eq!(how_many(open.next(soon).await), 0);
     assert_eq!(has(menu.next(soon).await), json!([]));
-    // The clock of a test stands; what is open wakes by itself all the same.
     app.later(second * 2);
     assert_eq!(how_many(open.next(soon).await), 1);
     assert_eq!(has(menu.next(soon).await), all);
 }
 
-/// At once: nothing is done by what is paused already, two who give the same leave one, and another instance has it so.
 #[tokio::test]
 async fn at_once_and_on_another_instance() {
     let app = TestApp::start(app(), &[]).await;
@@ -462,7 +434,6 @@ async fn at_once_and_on_another_instance() {
     assert_eq!(app.sql::<i64>(sql, &[&a, &SOUTH]).await, [1]);
 }
 
-/// The last administrator who counts is not held back, and one who was held back for a time is one again when that is over.
 #[tokio::test]
 async fn an_administrator_is_always_left() {
     let app = TestApp::start(app(), &[]).await;
@@ -476,7 +447,6 @@ async fn an_administrator_is_always_left() {
     };
     hold(&boss).await.refused(422, "last_administrator");
     app.grant(&a, "administrator", None).await;
-    // Ann holds the other back for a while: then she is the last.
     let until = app.now() + SignedDuration::from_mins(5);
     let while_away = json!({"account_id": boss, "until": until});
     ann.post("/api/pauses", while_away).await.ok();
@@ -506,7 +476,6 @@ async fn nobody_puts_into_a_role_what_is_not_his_own_for_good() {
     app.grant(&a, "head", None).await;
     app.grant(&b, "helper", None).await;
     stands_in(&ann, &ben, &["head"], json!({"until": day(&app, 1)})).await;
-    // What he may do for her he does not put into a role that he has himself, nor into a new one.
     let refused = |answer: roka_testing::Answer, why: &str| {
         answer.refused(403, "not_allowed");
         assert_eq!(answer.body["reason"], why, "{}", answer.body);
@@ -516,14 +485,12 @@ async fn nobody_puts_into_a_role_what_is_not_his_own_for_good() {
     refused(put, "not_yours_to_give");
     let new = json!({"name": "another", "title": "another", "permissions": ["claims.approve"]});
     refused(ben.post("/api/roles", new).await, "not_yours_to_give");
-    // Who has it himself does, and one that was out of use comes back with all that is in it, so all of it has to be his.
     ann.put("/api/roles/helper", more).await.ok();
     let with_other = ["claims.look", "claims.exempt"];
     let out = helper(&with_other, true);
     boss.put("/api/roles/helper", out).await.ok();
     let back = ann.put("/api/roles/helper", helper(&with_other, false));
     refused(back.await, "not_yours_to_give");
-    // Who has it till a day has nothing to put where it stays.
     let until =
         json!({"account_id": b, "role": "head", "scope": "everything", "until": day(&app, 1)});
     boss.post("/api/grants", until).await.ok();
@@ -564,7 +531,6 @@ async fn who_will_hold_more_is_not_got_hold_of_before() {
     app.grant(&ann.account().await, "chief", None).await;
     let next_week = json!({"for_id": ann.account().await, "by_id": by, "roles": ["chief"], "begins_at": day(&app, 7), "until": day(&app, 8)});
     ann.post("/api/stand-ins", next_week).await.ok();
-    // What was taken from him, he will not have.
     app.grant(gone, "chief", None).await;
     let was = grant_of(&app, gone, "chief").await;
     boss.delete(&format!("/api/grants/{was}")).await.ok();
@@ -607,7 +573,6 @@ async fn nobody_ends_his_own_pause_by_another_right() {
     }
     let until = json!({"until": day(&app, 1)});
     stands_in(&ann, &ben, &["giver"], until).await;
-    // Neither his own nor hers, by what he may do as she.
     let grant = grant_of(&app, &a, "chief").await;
     let mut hers = String::new();
     for account in [&b, &a] {
@@ -616,7 +581,6 @@ async fn nobody_ends_his_own_pause_by_another_right() {
         let over = ben.delete(&format!("/api/pauses/{hers}")).await;
         over.refused(403, "not_allowed");
     }
-    // Nor she by what else she has: to give it up and take it again.
     let over = ann.delete(&format!("/api/pauses/{hers}")).await;
     over.refused(403, "not_allowed");
     ann.delete(&format!("/api/grants/{grant}")).await;
@@ -650,7 +614,6 @@ async fn of_two_administrators_who_pause_each_other_at_once_one_is_left() {
     }
 }
 
-/// What is given for later does not take the place of what he has now, though that is paused.
 #[tokio::test]
 async fn what_is_paused_is_not_replaced_by_what_is_to_begin() {
     let app = TestApp::start(app(), &[]).await;
@@ -668,7 +631,6 @@ async fn what_is_paused_is_not_replaced_by_what_is_to_begin() {
     assert_eq!(held(&boss, &a, app.now()).await, ["chief"]);
 }
 
-/// The system holds back a role he has not been given: whoever may give it lets it go on, before it is given and after.
 #[tokio::test]
 async fn a_role_paused_before_it_was_given_goes_on_as_it_is_given() {
     let app = TestApp::start(app(), &[]).await;
@@ -716,7 +678,6 @@ async fn who_closed_his_account_held_nothing_after() {
     }
 }
 
-/// An account is let in again: what is open of who stands in for him says so.
 #[tokio::test]
 async fn what_is_open_hears_that_an_account_is_let_in_again() {
     let app = TestApp::start(app(), &[]).await;
@@ -735,7 +696,6 @@ async fn what_is_open_hears_that_an_account_is_let_in_again() {
     }
 }
 
-/// Who holds something till a day gets hold of nobody who holds it for longer: he would have it by that account after the day.
 #[tokio::test]
 async fn who_holds_it_till_a_day_does_not_get_hold_of_who_holds_it_longer() {
     let app = TestApp::start(app(), &[]).await;
@@ -751,7 +711,6 @@ async fn who_holds_it_till_a_day_does_not_get_hold_of_who_holds_it_longer() {
     let own = desk.account().await;
     given(&own, "desk", None, Some(5)).await;
     role(&boss, "approver", &["claims.approve"]).await;
-    // Another has it for good, and what the desk gets by him it has only as he does.
     let ann = app.person("ann").await;
     given(&ann.account().await, "approver", None, None).await;
     let link = async |whom: &str| {
@@ -778,14 +737,12 @@ async fn who_holds_it_till_a_day_does_not_get_hold_of_who_holds_it_longer() {
             assert_eq!(answer.body["reason"], "longer_than_his", "{name}");
         }
     }
-    // Nor of one who has it by standing in for somebody: that ends with the shorter of the two.
     for (name, until, may) in [("stands_in", 4, true), ("stands_in_longer", 6, false)] {
         let by = app.person(name).await;
         let when = json!({"until": day(&app, until)});
         stands_in(&ann, &by, &["approver"], when).await;
         assert_eq!(link(&by.account().await).await.status == 200, may, "{name}");
     }
-    // With it for good as well by another role, he may; and his own account is nobody else's.
     given(&own, "approver", None, None).await;
     let whom = app.person("again").await.account().await;
     given(&whom, "approver", None, None).await;
@@ -794,7 +751,6 @@ async fn who_holds_it_till_a_day_does_not_get_hold_of_who_holds_it_longer() {
     link(&own).await.ok();
 }
 
-/// Who may do something till tomorrow shares the record till then: with himself or another, he makes nothing of it for good.
 #[tokio::test]
 async fn what_is_his_till_a_day_is_not_shared_beyond_it() {
     let app = TestApp::start(app(), &[]).await;
@@ -822,7 +778,6 @@ async fn what_is_his_till_a_day_is_not_shared_beyond_it() {
         assert_eq!(no.body["reason"], "longer_than_his");
     }
     share(&ben, &d, Some(day(&app, 1)), &both).await.ok();
-    // Nor beyond what was shared with him: dan has the right to share for good, and the claim only till tomorrow.
     role(&boss, "hands_on", &["records.share"]).await;
     app.grant(&d, "hands_on", None).await;
     let no = share(&dan, &b, None, &["claims.look"]).await;
@@ -830,9 +785,7 @@ async fn what_is_his_till_a_day_is_not_shared_beyond_it() {
     share(&dan, &b, Some(day(&app, 1)), &["claims.look"])
         .await
         .ok();
-    // Whose it is shows it to whom he likes, for as long as he likes.
     share(&cid, &d, None, &["claims.look"]).await.ok();
-    // What he has for good he shares for good.
     give(None).await;
     share(&ben, &d, None, &both).await.ok();
     give(Some(day(&app, 1))).await;
@@ -841,7 +794,6 @@ async fn what_is_his_till_a_day_is_not_shared_beyond_it() {
     approves(&ben, &one).await.refused(404, "not_found");
 }
 
-/// What somebody holds for longer than he who may give it is not his to have count again: nor all of it, by which another is stood in for.
 #[tokio::test]
 async fn who_gives_till_a_day_ends_no_pause_of_what_lasts_longer() {
     let app = TestApp::start(app(), &[]).await;
@@ -879,7 +831,6 @@ async fn who_gives_till_a_day_ends_no_pause_of_what_lasts_longer() {
             }
         }
     }
-    // He holds nothing himself, but stands in for the chief, who holds more than the desk.
     let (ann, ben) = (app.person("ann").await, app.person("ben").await);
     app.grant(&ann.account().await, "chief", None).await;
     stands_in(&ann, &ben, &["chief"], json!({"until": day(&app, 1)})).await;
@@ -889,7 +840,6 @@ async fn who_gives_till_a_day_ends_no_pause_of_what_lasts_longer() {
     assert_eq!(no.body["reason"], "holds_more");
 }
 
-/// Every way on from standing in: for another, for a key, to look, for a link, a hook, a share, a pause.
 #[tokio::test]
 async fn nothing_goes_on_from_standing_in() {
     let app = TestApp::start(app(), &[]).await;
@@ -972,14 +922,11 @@ async fn nothing_goes_on_from_standing_in() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-/// A role in which there is a permission the program has no more is taken out of use, and in use again; it can be taken out of the role,
-/// and is not put into another.
 #[tokio::test]
 async fn a_role_with_what_is_no_more_comes_back() {
     let app = TestApp::start(app(), &[]).await;
     let boss = app.admin().await.copied();
     role(&boss, "helper", &["claims.look"]).await;
-    // As a migration does it that makes two permissions of one.
     let both = "SELECT roka_permissions.also('claims.look', 'claims.stamp')";
     assert_eq!(
         app.sql::<i64>(both, &[]).await,
@@ -1006,7 +953,6 @@ async fn a_role_with_what_is_no_more_comes_back() {
         .refused(422, "permission_unknown");
 }
 
-/// A link given out by hand while somebody held nothing does not open his account once he holds more than who gave it.
 #[tokio::test]
 async fn a_link_from_before_is_not_a_way_to_what_came_after() {
     let app = TestApp::start(app(), &[]).await;
@@ -1050,12 +996,10 @@ async fn a_link_from_before_is_not_a_way_to_what_came_after() {
         let secret = link(&desk, &whom).await;
         given(&whom, role, until).await;
         assert_eq!(opens(&secret).await, may, "{name}");
-        // Whoever holds as much gives another; and may give him his role after the link, as is usual.
         let anew = link(&boss, &whom).await;
         given(&whom, "administrator", None).await;
         assert!(opens(&anew).await, "{name}");
     }
-    // The one who gave it holds less by now, or nothing at all: his account is shut.
     let whom = app.person("ann").await.account().await;
     given(&whom, "approver", Some(1)).await;
     let secret = link(&desk, &whom).await;

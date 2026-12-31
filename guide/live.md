@@ -4,9 +4,11 @@ What a route is: [interface](interface.md).
 
 ## Live answers
 
-A route with `.live()` is answered again when a record it opened or listed changes. What it read by SQL of its own: `db.watch(topic)`, and whoever
-changes that says `tx.changed(topic)`. A topic is a kind of record or one of them, a place, or a name of the module's own, told once by `Module::topics(&["ticks"])`; another
-name is an error. A route with `.live()` takes a `Reader`: a `Visit` does not start. Forgotten is told where the SQL is over the table of a kind (`unchecked`), or where nothing at
+A route with `.live()` is answered again when a record it opened or listed changes, when any record changes of a kind whose table is written in its own SQL,
+and of one that a rule of his looks at (`through`, `along`, a `Rule::new` that reads another table): what he sees may be another though nothing was done to it.
+`db.watch(topic)` is for the rest: `db.watch(id)` to go by that one of the kind and by no other, for what a function or a view of the database reads, and for a table of no
+kind; whoever changes that says `tx.changed(topic)`. An answer that watches a name of the module's own goes by that name instead of by the kinds in its SQL. A topic is a kind of record or one of them, a place, or a name of the module's own, told once by `Module::topics(&["ticks"])`; another
+name is an error. A route with `.live()` takes a `Reader`: a `Visit` does not start. It is an error where there is SQL and nothing at
 all is watched; a table of no kind read beside something that is watched is not, so watch it. An answer put together of several things, of
 which only what has changed is to be worked out again, is made of glances. One that is another by the clock alone says until when it holds, `db.holds_until(at)`,
 and is asked again then.

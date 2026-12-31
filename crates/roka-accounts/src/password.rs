@@ -9,7 +9,6 @@ use roka_core::{Result, check};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Semaphore;
 
-/// How many passwords are worked out at once: each takes 19 MiB and tens of milliseconds.
 static WORKING: Semaphore = Semaphore::const_new(4);
 
 /// How hard a password is to work out: the memory in KiB and the passes over it. A login has to take some tens of
@@ -21,7 +20,6 @@ pub struct Cost {
 }
 
 impl Default for Cost {
-    /// What OWASP gives as the least.
     fn default() -> Self {
         Self {
             memory: 19 * 1024,
@@ -53,7 +51,6 @@ pub fn cost(new: Option<Cost>) -> Cost {
     *COST.get_or_init(|| new.unwrap_or_default())
 }
 
-/// Whether a password was kept by another cost than new ones have.
 pub(crate) fn of_another_cost(hash: &str) -> bool {
     let kept = PasswordHash::new(hash).ok();
     let params = kept.and_then(|kept| Params::try_from(&kept).ok());
@@ -61,8 +58,6 @@ pub(crate) fn of_another_cost(hash: &str) -> bool {
     params.is_some_and(|p| (p.m_cost(), p.t_cost(), p.p_cost()) != (new.memory, new.passes, 1))
 }
 
-/// What a new password has to be: long enough, and nothing somebody guesses who knows the login. No kinds of letters are asked for,
-/// which makes passwords no better.
 pub(crate) fn fit(password: &str, logins: &[String]) -> Result<()> {
     let length = password.chars().count();
     check(length >= 8, "password_too_short")?;
@@ -84,18 +79,14 @@ pub(crate) fn fit(password: &str, logins: &[String]) -> Result<()> {
     check(!is_known(&small), "password_known")
 }
 
-/// The hundred thousand most used passwords, of which every list of a system that was broken into is full: whoever tries passwords
-/// begins with them. The first four bytes of the SHA-256 of each, in order (known/make.py).
 static KNOWN: &[u8] = include_bytes!("../known/known.bin");
 
-/// One in forty thousand others is taken for one of them.
 fn is_known(small: &str) -> bool {
     let print = Sha256::digest(small.as_bytes());
     let (all, _) = KNOWN.as_chunks::<4>();
     all.binary_search_by(|one| one[..].cmp(&print[..4])).is_ok()
 }
 
-/// Whether a password is the one a hash was made of.
 pub(crate) async fn matches(password: String, hash: String) -> Result<bool> {
     apart(move || {
         let kept =
@@ -107,8 +98,6 @@ pub(crate) async fn matches(password: String, hash: String) -> Result<bool> {
     .await
 }
 
-/// Works it out on a thread of its own: it would hold up everything else that is waited for. Who has gone away does not wait
-/// for his turn.
 async fn apart<O: Send + 'static>(
     work: impl FnOnce() -> anyhow::Result<O> + Send + 'static,
 ) -> Result<O> {

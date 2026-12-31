@@ -12,16 +12,12 @@ use crate::{
     commands::{self, Begun},
 };
 
-/// Makes one who vouches for people here out of the settings; none where the deployment does without.
 pub(crate) type LoginOf = fn(&crate::Settings) -> anyhow::Result<Option<roka_accounts::Elsewhere>>;
 
-/// Puts what was made beside the rest that is shared.
 pub(crate) type Put = Box<dyn FnOnce(&mut Shared) + Send>;
-/// Makes one of those ([`App::share_made`]).
 pub(crate) type Make =
     Box<dyn FnOnce(Making) -> BoxFuture<'static, anyhow::Result<Put>> + Send + Sync>;
 
-/// How long the making of one may take.
 const MADE_WITHIN: Duration = Duration::from_secs(60);
 
 /// What there is to make something of at the start ([`App::share_made`]).
@@ -61,7 +57,6 @@ pub struct App {
     pub(crate) settings: Vec<EnvSetting>,
     pub(crate) shared: Shared,
     pub(crate) made: Vec<Make>,
-    /// What it says to whoever chose no language and asked for none it knows, where APP_LANGUAGE says nothing.
     pub(crate) language: &'static str,
     pub(crate) words: Vec<&'static str>,
     #[cfg(feature = "mail")]
@@ -70,10 +65,8 @@ pub struct App {
     pub(crate) channels: Vec<Arc<dyn roka_notices::Channel>>,
     pub(crate) notice_defaults: roka_notices::Defaults,
     pub(crate) troubles: crate::watch::Shown,
-    /// Settings this system wants otherwise where nobody set them: name, value, whether the value fits.
     pub(crate) usual: Vec<(&'static str, serde_json::Value, bool)>,
     pub(crate) proved: Vec<&'static str>,
-    /// The systems outside it calls at addresses its deployment sets.
     pub(crate) partners: Vec<crate::partners::Partner>,
     pub(crate) outside: Vec<crate::outside::Own>,
     #[cfg(feature = "sources")]
@@ -81,7 +74,6 @@ pub struct App {
     #[cfg(feature = "programs")]
     pub(crate) beside: Vec<crate::beside::Beside>,
     pub(crate) simulates: std::collections::BTreeMap<&'static str, crate::partners::Simulates>,
-    /// Who else vouches for people here, beside those of APP_OIDC.
     pub(crate) logins: Vec<LoginOf>,
     #[cfg(feature = "streams")]
     pub(crate) ears: Vec<roka_streams::Ear>,
@@ -90,7 +82,6 @@ pub struct App {
     #[cfg(feature = "streams")]
     pub(crate) streams: Option<roka_streams::Kept>,
     pub(crate) commands: Vec<Command>,
-    /// What its programs are to tell, for a command that ends before the background would.
     pub(crate) begun: Begun,
     pub(crate) seeds: Vec<crate::seed::Seed>,
     pub(crate) prepared: Vec<crate::seed::Prepared>,
@@ -98,7 +89,6 @@ pub struct App {
     pub(crate) graphql: Option<roka_graphql::Graphql>,
     #[cfg(feature = "grpc")]
     pub(crate) grpc: Option<roka_grpc::Grpc>,
-    /// Who may read the description of the interface where the program runs, in production too.
     pub(crate) interface: Option<roka_core::Access>,
     #[cfg(feature = "hooks")]
     pub(crate) inbound: Vec<roka_hooks::Inbound>,
@@ -115,7 +105,6 @@ pub struct Command {
     pub run: fn(App, Vec<String>) -> futures_util::future::BoxFuture<'static, anyhow::Result<()>>,
 }
 
-/// Of the system, what a module needs beside its routes ([`WithApp`]).
 type Needs = Box<dyn FnOnce(App) -> App + Send + Sync>;
 
 /// All of a module in one place: what it needs of the system it is put into comes with it.
@@ -133,7 +122,6 @@ impl WithApp for Module {
     }
 }
 
-/// The first that is there twice.
 fn twice<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let mut there = std::collections::BTreeSet::new();
     names.into_iter().find(|name| !there.insert(*name))
@@ -240,7 +228,6 @@ impl App {
         self
     }
 
-    /// The tables its modules keep when the system is reset ([`Module::keeps`]).
     pub(crate) fn keeps(&self) -> Vec<&'static str> {
         let all = self.modules.iter().flat_map(|one| &one.brought().keeps);
         all.copied().collect()
@@ -270,7 +257,6 @@ impl App {
         &self.commands
     }
 
-    /// What two parts of the system both brought, where only one can be meant.
     pub(crate) fn fits_together(&self) -> anyhow::Result<()> {
         let own = self.commands.iter().map(Command::name);
         if let Some(name) = twice(commands::names().into_iter().chain(own)) {

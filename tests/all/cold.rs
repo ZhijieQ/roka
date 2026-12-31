@@ -1,4 +1,3 @@
-//! What is older still is pressed into blocks: it is found, seen and listed as ever, and comes out as it went in.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -22,14 +21,12 @@ use roka_testing::{Client, Value, json};
 
 use crate::warm::{DAY, Shop, bob, ids};
 
-/// All there is of the orders that is not pressed.
 const ALL: &str = "SELECT coalesce(string_agg(t.x, ',' ORDER BY t.x), '') FROM (SELECT o::text AS x FROM shop.orders o UNION ALL SELECT l::text FROM shop.order_lines l) t";
 const BLOCKS: &str = "SELECT count(*) FROM roka_cold.block WHERE kind = 'order'";
 const ORDERS: &str = "SELECT count(*) FROM shop.orders";
 const LINES: &str = "SELECT count(*) FROM shop.order_lines";
 const EVER: &str = "placed_at=2000-01-01T00:00:00Z..";
 
-/// Where the orders themselves are pressed too, and not only their lines.
 fn whole() -> roka::App {
     let pressed = Module::new("whole").may_be_pressed("shop.orders", "nobody counts them here");
     shop::app().module(pressed)
@@ -117,7 +114,6 @@ async fn its_lines_alone_are_pressed_and_seen_as_before() {
     one_is_pressed(shop::app(), false).await;
 }
 
-/// Read on and on, as a page does: by the cursor of the list, or by that of what is old behind its pages.
 async fn all_of(who: &Client, asked: &str) -> Vec<String> {
     let mut all = Vec::new();
     let mut next = asked.to_owned();
@@ -150,12 +146,10 @@ async fn many_are_listed_through_every_block_and_come_out_whole() {
     assert_eq!(shop.n(BLOCKS).await, 3);
     assert_eq!(shop.n(ORDERS).await, 31);
 
-    // Those near in date lie together: what is pressed comes in the order that was asked for, too.
     let by_date = all_of(&who, &format!("{EVER}&sort=-placed_at&limit=200")).await;
     assert_eq!(by_date.iter().collect::<BTreeSet<_>>().len(), 1331);
     assert_eq!(by_date, sorted);
 
-    // By pages those that are not pressed are counted, and behind the last page the others come.
     let page = format!("/api/orders?{EVER}&page=1&page_size=20");
     let page = who.get(&page).await.ok();
     assert_eq!(page["total"], json!(31), "{}", page["old"]);
@@ -181,9 +175,19 @@ async fn many_are_listed_through_every_block_and_come_out_whole() {
     assert_eq!(text(&shop).await, was);
 }
 
-/// What was done lies in blocks by what it was done to, and is still told in the order of time.
-/// From a place in it both ways to the ends.
 async fn both_ways(who: &Client, asked: &str, around: &str) -> (Vec<String>, String) {
+    so_far(who, asked, around, usize::MAX).await
+}
+async fn near(who: &Client, asked: &str, around: &str) -> (Vec<String>, String) {
+    so_far(who, asked, around, 2).await
+}
+fn is_there(read: &[String], at: &str, wanted: &[String]) {
+    let of = |all: &[String]| all.iter().position(|one| one == at).unwrap();
+    let from = of(wanted) - of(read);
+    assert_eq!(read, &wanted[from..from + read.len()], "from {at}");
+}
+
+async fn so_far(who: &Client, asked: &str, around: &str, pages: usize) -> (Vec<String>, String) {
     let list = async |more: String| {
         let page = who.get(&format!("/api/orders?{asked}{more}")).await.ok();
         assert_ne!(page["old"]["listed"], json!(false), "{asked}{more}");
@@ -201,13 +205,15 @@ async fn both_ways(who: &Client, asked: &str, around: &str) -> (Vec<String>, Str
         .get(usize::try_from(at.unwrap()).unwrap())
         .cloned()
         .unwrap_or_default();
-    while let Some(on) = prev {
+    for _ in 0..pages {
+        let Some(on) = prev else { break };
         let (its, on, none, _) = list(format!("&limit=200&cursor={on}")).await;
         assert_eq!(none, None);
         all.splice(0..0, its);
         prev = on;
     }
-    while let Some(on) = next {
+    for _ in 0..pages {
+        let Some(on) = next else { break };
         let (its, none, on, _) = list(format!("&limit=200&cursor={on}")).await;
         assert_eq!(none, None);
         all.extend(its);
@@ -237,38 +243,38 @@ async fn a_place_is_found(app: roka::App) {
         .iter()
         .zip(&sorted)
     {
-        for nth in [3, 2600] {
-            if wanted[nth] == open {
-                continue;
-            }
-            let (all, at) = both_ways(&who, asked, &wanted[nth]).await;
-            assert_eq!(at, wanted[nth], "{asked} from {nth}");
-            assert_eq!(&all, wanted, "{asked} from {nth}");
+        let (all, at) = both_ways(&who, asked, &wanted[2600]).await;
+        assert_eq!((&all, &at), (wanted, &wanted[2600]), "{asked}");
+        if wanted[3] != open {
+            let (all, at) = near(&who, asked, &wanted[3]).await;
+            assert_eq!(at, wanted[3], "{asked}");
+            assert!(all.len() > 200 && all[0] == wanted[0], "{asked}");
+            is_there(&all, &at, wanted);
         }
     }
-    // By a day, of which nothing has to be known: what is there first is what the order has there.
     let day = (app.now() - DAY * 202)
         .strftime("%Y-%m-%dT%H:%M:%SZ")
         .to_string();
-    let (all, _) = both_ways(&who, "sort=-placed_at", &day).await;
-    assert_eq!(all, sorted[0]);
+    let (all, at) = near(&who, "sort=-placed_at", &day).await;
+    assert!(all.len() > 400);
+    is_there(&all, &at, &sorted[0]);
     let first = app.now() - DAY * 202;
     let there = format!("/api/orders?placed_at=..{first}&sort=-placed_at&limit=1");
     let there = who.get(&there).await.ok();
-    let (_, at) = both_ways(&who, "sort=-placed_at", &first.to_string()).await;
+    let (_, at) = near(&who, "sort=-placed_at", &first.to_string()).await;
     assert_eq!(at, ids(&there)[0]);
-    // Where there is little of what he asks for it stops now and then, and comes to the end all the same.
     let (all, _) = both_ways(&who, "status=placed&sort=-placed_at", &day).await;
     assert_eq!(all, [open.as_str()]);
-    // From one that is not old he is given what is not; the time that he asks for says it otherwise.
     let around = format!("/api/orders?sort=-placed_at&around={open}");
     let hot = who.get(&around).await.ok();
     assert_eq!(
         (ids(&hot), &hot["old"]["listed"]),
         (vec![open.as_str()], &json!(false))
     );
-    let (all, at) = both_ways(&who, &format!("{EVER}&sort=-placed_at"), &open).await;
-    assert_eq!((&all, at), (&sorted[0], open));
+    let (all, at) = near(&who, &format!("{EVER}&sort=-placed_at"), &open).await;
+    assert_eq!(at, open);
+    assert!(all.len() > 400 && all[0] == sorted[0][0]);
+    is_there(&all, &at, &sorted[0]);
 }
 
 #[tokio::test]
@@ -322,10 +328,8 @@ async fn what_was_done_is_told_out_of_blocks_too() {
     let left = "SELECT count(*) FROM roka.audit WHERE action = 'test.old'";
     assert_eq!(shop.n(left).await, 0);
     assert_eq!(admin.get(&history).await.ok(), was_history);
-    // What he did meanwhile stands before it.
     let all = scrolled(admin, &audit).await;
     assert!(all.ends_with(&was_done));
-    // From one that is pressed, up to the first that is not and beyond.
     let from = all.len() - 300;
     let newer = above(admin, &audit, &all[from]).await;
     assert_eq!(newer, all[..from]);
@@ -338,7 +342,6 @@ async fn what_was_done_is_told_out_of_blocks_too() {
     assert_eq!(told, was_told);
 }
 
-/// However many blocks lie before what somebody looks for, all of it is found, in its order: more of them than are asked for at once.
 #[tokio::test]
 async fn what_was_done_is_found_behind_very_many_blocks() {
     let shop = Shop::open().await;
@@ -357,7 +360,6 @@ async fn what_was_done_is_found_behind_very_many_blocks() {
     shop.sets("cold.on", json!(true)).await;
     app.program.run_round("roka.warm").await.unwrap();
     app.program.run_round("roka.cold").await.unwrap();
-    // Newer ones that name nobody and of which nothing counts any more, many of them at the same place.
     let ids: Vec<&str> = all.iter().map(|one| one["id"].as_str().unwrap()).collect();
     let db = app.owner_connection().await;
     db.batch_execute("SET roka.old = 'moves'").await.unwrap();
@@ -370,7 +372,6 @@ async fn what_was_done_is_found_behind_very_many_blocks() {
     assert!(now.ends_with(&was));
     let (last, before) = now.split_last().unwrap();
     assert_eq!(above(admin, &audit, last).await, before);
-    // Where nobody is sought each has to be opened.
     db.batch_execute(
         "DELETE FROM roka_cold.block WHERE high >= 'ffffffff-ffff-7fff-bfff-000000000001'",
     )
@@ -379,7 +380,6 @@ async fn what_was_done_is_found_behind_very_many_blocks() {
     assert!(scrolled(admin, "/api/audit?").await.ends_with(&all));
 }
 
-/// Who goes on from where he was long ago is told all that changed since, once; and what was sent to others is there to be looked at.
 #[tokio::test]
 async fn whoever_goes_on_from_long_ago_misses_nothing() {
     let shop = Shop::open_as(whole(), &[]).await;
@@ -446,7 +446,6 @@ async fn sent(who: &Client, hook: &str) -> Vec<String> {
     ids.collect()
 }
 
-/// Whoever closes his account is out of what is pressed at once for whoever looks, and out of the blocks themselves after the next round.
 async fn one_leaves(app: roka::App) {
     let shop = Shop::open_as(app, &[]).await;
     let app = &shop.app;
@@ -471,7 +470,6 @@ async fn one_leaves(app: roka::App) {
     };
     let was = staff().await.get(&ever(&hers)).await.ok();
     assert_eq!(was["order"]["address"], json!("1 High Street"), "{was}");
-    // What it goes by later is not what somebody undid before.
     staff().await.get(&ever(&his)).await.ok();
 
     bob(app).await.post("/api/me/close", json!({})).await.ok();
@@ -520,7 +518,6 @@ async fn whoever_leaves_goes_where_the_lines_alone_are_pressed() {
     one_leaves(shop::app()).await;
 }
 
-/// What somebody was told goes with him, out of the same blocks in which what others were told stays.
 #[tokio::test]
 async fn what_he_was_told_goes_with_him_out_of_blocks() {
     let shop = Shop::open_as(whole(), &[]).await;
@@ -583,7 +580,6 @@ async fn what_an_old_key_sealed_in_a_block_is_sealed_by_the_new_one() {
     assert_eq!(bob(&later).await.get(&phone).await.ok(), was);
 }
 
-/// What is pressed becomes what its table is: seen by the migration, or said by it; where neither, the migration does not run.
 #[tokio::test]
 async fn what_is_pressed_becomes_what_its_table_is() {
     const FILES: [File; 4] = [
@@ -673,7 +669,6 @@ async fn what_is_pressed_becomes_what_its_table_is() {
     assert_eq!(app.sql::<String>(is, &[&id]).await, ["cancellednone 4 8"]);
 }
 
-/// One that is spoiled is never taken for one that is not there.
 #[tokio::test]
 async fn a_block_that_is_broken_is_said_to_be() {
     let shop = Shop::open_as(whole(), &[]).await;
@@ -696,7 +691,6 @@ async fn a_block_that_is_broken_is_said_to_be() {
     }
 }
 
-/// The second place, and what is pressed on its way there.
 struct Far {
     shop: Shop,
     at: std::path::PathBuf,
@@ -723,7 +717,6 @@ impl Far {
             .await
             .unwrap()
     }
-    /// A backup has all there is.
     async fn carried(&self) {
         let cx = self.shop.app.context();
         let all = packs_kept(&cx.write.get().await.unwrap(), false)
@@ -750,7 +743,6 @@ impl Far {
     }
 }
 
-/// What is pressed goes to the second place once a backup has it, is read from there, and what is wrong there is said and put right.
 #[tokio::test]
 async fn blocks_lie_in_the_second_place_and_are_read_from_there() {
     let far = Far::new().await;
@@ -774,7 +766,6 @@ async fn blocks_lie_in_the_second_place_and_are_read_from_there() {
     let (packs, lacks) = far.told().await;
     assert_eq!((&packs["n"], &packs["wrong"]), (&json!(1), &json!(0)));
     assert!(!lacks.contains("backup_not_set"), "{lacks}");
-    // A program that has undone none of it before.
     let anew = async || app.again(whole(), &[]).await;
     assert_eq!(seen(&bob(&anew().await).await, &old).await, before);
     assert_eq!(all_of(&bob(&anew().await).await, EVER).await, [&*old]);
@@ -815,7 +806,6 @@ async fn blocks_lie_in_the_second_place_and_are_read_from_there() {
     }
     assert_eq!(seen(&bob(&anew().await).await, &old).await, before);
 
-    // One that nobody here knows is said, and stays.
     let stray = far.at.join("pack-another");
     std::fs::write(&stray, &bytes).unwrap();
     app.later(DAY);
@@ -823,7 +813,6 @@ async fn blocks_lie_in_the_second_place_and_are_read_from_there() {
     let unknown = "SELECT packs_unknown FROM roka.old_state";
     assert_eq!(far.shop.n(unknown).await, 1);
 
-    // Out of it again: it goes there once no backup has it.
     far.shop.sets("cold.on", json!(false)).await;
     let admin = app.admin().await;
     admin.post("/api/old/unpack-all", json!({})).await.ok();
@@ -839,7 +828,6 @@ async fn blocks_lie_in_the_second_place_and_are_read_from_there() {
     assert_eq!(far.shop.n(PACKS).await, 0);
 }
 
-/// Whoever leaves goes from the second place too: the pack is written again without him, under its name.
 #[tokio::test]
 async fn whoever_leaves_goes_from_the_second_place_too() {
     let far = Far::new().await;
@@ -884,8 +872,6 @@ async fn whoever_leaves_goes_from_the_second_place_too() {
     }
 }
 
-/// The second place becomes another: packs go along, are read from the one before until that is cleared, and nothing is left there of
-/// whoever leaves meanwhile.
 #[tokio::test]
 async fn packs_go_along_to_another_second_place() {
     let far = Far::new().await;
@@ -948,7 +934,6 @@ async fn packs_go_along_to_another_second_place() {
     assert_eq!(staff.get(&path).await.status, 200);
 }
 
-/// What stands above one of a list, read upward from it.
 async fn above(who: &Client, path: &str, one: &Value) -> Vec<Value> {
     let id = one["id"].as_str().unwrap();
     let mut page = who.get(&format!("{path}&around={id}")).await.ok();

@@ -1,6 +1,3 @@
-//! Messages about accounts as mail: Roka's own way to deliver them, in the words of `roka.letter.<what>.subject` and `.text`, which a
-//! system puts its own in the place of ([`crate::App::words`]), as text and as HTML made of it.
-
 use futures_util::future::BoxFuture;
 use roka_accounts::{Deliver, Message, What};
 use roka_core::{Account, Context, Id, Reader, Result, Tx};
@@ -8,7 +5,6 @@ use roka_mail::{Mail, SendMail};
 use roka_words::Text;
 use serde_json::json;
 
-/// Delivers messages about accounts by mail.
 pub(crate) struct ByMail;
 
 impl Deliver for ByMail {
@@ -42,7 +38,6 @@ impl Deliver for ByMail {
     }
 }
 
-/// Notices by mail, to the address of the account, in his language already.
 pub(crate) struct MailChannel;
 
 impl roka_notices::Channel for MailChannel {
@@ -65,8 +60,6 @@ impl roka_notices::Channel for MailChannel {
     }
 }
 
-/// As much of the first line as a list of letters shows, never half a word or half a number: where it is long, up to where it
-/// pauses, if that is not near its beginning.
 fn subject_of(line: &str) -> String {
     const MOST: usize = 80;
     let Some((most, _)) = line.char_indices().nth(MOST) else {
@@ -98,7 +91,6 @@ pub async fn address_bounced(tx: &Tx, address: &str) -> Result<()> {
     Ok(())
 }
 
-/// Where mail goes: where a test keeps it, else as the settings say.
 pub(crate) fn mailer(
     given: Option<roka_mail::Mailer>,
     settings: &crate::Settings,
@@ -111,7 +103,6 @@ pub(crate) fn mailer(
     })
 }
 
-/// Where an account gets its mail.
 pub(crate) struct AccountMail;
 
 impl roka_mail::Addresses for AccountMail {
@@ -139,7 +130,6 @@ impl roka_mail::Addresses for AccountMail {
             let caller = roka_core::Caller::system("mail");
             let action = roka_core::Action::new("mail.bounced");
             cx.transaction(&caller, &action, |tx| async move {
-                // Only where it is still his: he may have given another since.
                 let his = roka_accounts::address_of_account(&tx, account).await?;
                 if his.is_some_and(|(at, _)| at.eq_ignore_ascii_case(address)) {
                     address_bounced(&tx, address).await?;
@@ -163,9 +153,7 @@ mod tests {
             subject_of(to),
             "Send it to Rua do Armazem 10, 1950-001 Lisboa, and write on the parcel the…"
         );
-        // Nowhere to pause: as much as there is room for.
         assert_eq!(subject_of(&"x".repeat(90)), format!("{}…", "x".repeat(80)));
-        // Only right after the greeting: that says nothing.
         let greeting = format!("您好，{}", "订".repeat(90));
         assert_eq!(subject_of(&greeting), format!("您好，{}…", "订".repeat(77)));
     }

@@ -1,5 +1,3 @@
-//! A list in groups of what has a field the same: the group with the newest of all first, of each the first few and how many there are.
-
 use std::collections::HashMap;
 
 use serde::Serialize;
@@ -12,10 +10,8 @@ use super::{
 };
 use crate::label::shown;
 
-/// How many groups there are where nothing is said, and how many of each.
 pub(super) const USUAL: i64 = 20;
 pub(super) const EACH: i64 = 5;
-/// There are many groups on a page: each is counted no further.
 const MOST_OF_ONE: i64 = 1000;
 
 /// What was asked for by `group=`: the group with the newest of all first.
@@ -68,7 +64,6 @@ impl Reader {
             return Ok(None);
         };
         self.begun(how)?;
-        // What is old is in no group.
         let side = self.side(how, &asked).await?;
         let kind = match side.goes {
             true => Some(T::NAME.to_owned()),
@@ -90,15 +85,20 @@ impl Reader {
         let make = |_: Look| -> Result<(String, Params)> {
             let mut params = Params::default();
             let wanted = self.wanted(how, &asked, &mut params)?;
-            let his = sees::<T>(self, by.name, &mut params);
+            let his = sees::<T>(self, by.column, &mut params);
             let seen = by.seen(self, (T::TABLE, his), &mut params)?;
             let begins = last.map(|last| params.add(last));
             let (size, each) = (params.add(asked.size), params.add(each));
             let columns = crate::field::select::<T>(self, &mut params, false, false);
+            let (beside, columns) =
+                asked
+                    .order
+                    .beside::<T>(self, side.from::<T>(), columns, &mut params);
             let sql = Walk {
                 from: &side.from::<T>(),
+                beside: &beside,
                 wanted: &wanted,
-                column: by.name,
+                column: &by.compared,
                 seen: seen.as_deref(),
                 begins: begins.as_deref(),
             }
@@ -117,7 +117,7 @@ impl Reader {
                 let total: i64 = row.try_get("its total")?;
                 let value = match row.try_get("its none")? {
                     true => Json::Null,
-                    false => serde_json::to_value(&there)?[by.name].take(),
+                    false => serde_json::to_value(&there)?[by.column].take(),
                 };
                 let group = Group {
                     value,
@@ -144,7 +144,6 @@ impl Reader {
         }))
     }
 
-    /// What a group has the same is told as each of them tells it: by what it is called.
     async fn name_groups<T>(
         &self,
         names: Option<&'static str>,
@@ -175,7 +174,7 @@ impl Reader {
             true => {
                 let all = groups.iter().flat_map(|group| &group.data);
                 let ids = all.filter_map(crate::Record::id).collect();
-                self.can_each::<T>(ids, &how.can).await?
+                self.can_each::<T>(ids, &how.told).await?
             }
         };
         let mut one = |record: T| InList {
@@ -192,15 +191,13 @@ impl Reader {
     }
 }
 
-/// How the groups are found: from the newest on, each next one is the newest that is in none of the groups met so far. So a great many
-/// of one group are passed over at once, whatever number of groups there is (1 M rows in 50 000 groups, the newest 300 000 in three of
-/// them: 0.2 s; asking of each row whether it is the newest of its group: 3.7 s).
+// 1 M rows in 50 000 groups, the newest 300 000 in three of them: 0.2 s, and 3.7 s where each row is asked whether it is the newest of its group
 struct Walk<'a> {
     from: &'a str,
+    beside: &'a str,
     wanted: &'a str,
     column: &'a str,
     seen: Option<&'a str>,
-    /// Behind this one: the groups with something from there on were had.
     begins: Option<&'a str>,
 }
 
@@ -208,6 +205,7 @@ impl Walk<'_> {
     fn sql(&self, columns: &str, by: &str, size: &str, each: &str) -> String {
         let Self {
             from,
+            beside,
             wanted,
             column,
             seen,
@@ -239,7 +237,7 @@ impl Walk<'_> {
         let is_new = format!("SELECT NOT ({} OR {}) AS is_new", had(&same), had(&none));
         let part = |these: &str| {
             format!(
-                "(SELECT {columns} FROM {from} WHERE {wanted} AND {these} ORDER BY {by} LIMIT {each})"
+                "(SELECT {columns} FROM {beside} WHERE {wanted} AND {these} ORDER BY {by} LIMIT {each})"
             )
         };
         let count = |these: &str| {

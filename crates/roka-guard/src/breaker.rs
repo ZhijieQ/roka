@@ -17,7 +17,6 @@ const IN_A_ROW: usize = 5;
 const OVER: Duration = Duration::from_secs(1);
 const FIRST: Duration = Duration::from_secs(1);
 const LONGEST: Duration = Duration::from_secs(15);
-/// Once it answers again, until it is open.
 const SOON: Duration = Duration::from_millis(200);
 const ANSWERS: u32 = 3;
 
@@ -50,7 +49,6 @@ impl Breaker {
             State::Shut { next, gap, .. } => {
                 let due = now >= *next;
                 if due {
-                    // Only this one: the others wait for what it brings, or for the next.
                     *next = now + *gap;
                 }
                 due

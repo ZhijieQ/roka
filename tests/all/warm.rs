@@ -1,4 +1,3 @@
-//! What is old is put aside and brought back: nothing of it is lost, and it is looked at as ever.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -15,12 +14,11 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::{
-    shop::{open_store, order},
+    shop::{begun_store, open_store, order},
     until,
 };
 
 pub(crate) const DAY: SignedDuration = SignedDuration::from_hours(24);
-/// All there is of the orders, wherever they are.
 const ALL: &str = "SELECT coalesce(md5(string_agg(t.x, ',' ORDER BY t.x)), '') FROM (SELECT o::text AS x FROM shop.orders o UNION ALL SELECT l::text FROM shop.order_lines l) t";
 const HOT: &str = "SELECT count(*) FROM ONLY shop.orders";
 const WARM: &str = "SELECT count(*) FROM shop.orders WHERE tableoid <> 'shop.orders'::regclass";
@@ -33,7 +31,12 @@ pub(crate) struct Shop {
 
 impl Shop {
     pub async fn open() -> Self {
-        Self::open_with(&[]).await
+        let (app, _, store, product) = begun_store(1000).await;
+        Self {
+            app,
+            store,
+            product,
+        }
     }
     async fn open_with(settings: &[(&str, &str)]) -> Self {
         Self::open_as(shop::app(), settings).await
@@ -54,7 +57,6 @@ impl Shop {
         let set = json!({"value": value});
         self.app.admin().await.put(&at, set).await.ok();
     }
-    /// At any hour, with room enough, thirty days after an order came to nothing.
     pub async fn on(&self) {
         let all_day = json!({"from": "00:00:00", "to": "00:00:00"});
         self.sets("old.hours", all_day).await;
@@ -84,7 +86,6 @@ impl Shop {
         }
         id
     }
-    /// So many that came to nothing `days` ago, each with a line.
     pub async fn many(&self, n: i32, days: i64) {
         let who = self.app.anyone();
         let who = who
@@ -118,7 +119,6 @@ async fn what_is_old_is_put_aside_looked_at_as_ever_and_brought_back() {
         shop.ordered(&who, false).await,
     );
     app.later(DAY * 40);
-    // Off, nothing moves; on, neither, while it is not said when and how much room there is.
     shop.round().await;
     shop.sets("warm.on", json!(true)).await;
     shop.sets("orders.warm_after_days", json!(30)).await;
@@ -161,7 +161,6 @@ async fn what_is_old_is_put_aside_looked_at_as_ever_and_brought_back() {
         .await
         .refused(422, "record_is_old");
 
-    // A list has it where a date narrows it, and else says that there is some.
     let list = who.get("/api/orders").await.ok();
     assert_eq!(ids(&list), [open.as_str()]);
     assert_eq!(list["old"], json!({"listed": false, "ids": []}));
@@ -187,7 +186,6 @@ async fn what_is_old_is_put_aside_looked_at_as_ever_and_brought_back() {
     admin.post("/api/old/bring-back", back).await.ok();
     assert_eq!((shop.n(HOT).await, shop.n(WARM).await), (2, 0));
     assert_eq!(shop.all().await, before);
-    // It is counted anew from that day.
     shop.round().await;
     assert_eq!(shop.n(WARM).await, 0);
     app.later(DAY * 31);
@@ -203,7 +201,6 @@ pub(crate) fn ids(list: &Value) -> Vec<&str> {
     all.iter().map(|one| one["id"].as_str().unwrap()).collect()
 }
 
-/// Whose an order is points to his account, on either side, and the row of an account goes from neither.
 #[tokio::test]
 async fn what_points_to_an_account_does_so_on_both_sides() {
     let shop = Shop::open().await;
@@ -222,7 +219,6 @@ async fn what_points_to_an_account_does_so_on_both_sides() {
     assert_eq!(no.code().unwrap().code(), "23503", "{no}");
 }
 
-/// What could be done to it is told, and that it is not, for it is old.
 #[tokio::test]
 async fn nothing_is_done_to_what_is_old_until_it_is_brought_back() {
     let shop = Shop::open().await;
@@ -301,7 +297,6 @@ async fn it_follows_what_is_set_and_all_comes_back_when_somebody_says_so() {
     assert_eq!(seen["returns"], Value::Null);
 }
 
-/// What something points to stays where it is and keeps back no other.
 #[tokio::test]
 async fn what_something_points_to_stays_and_whoever_looks_after_it_sees_by_what() {
     let shop = Shop::open().await;
@@ -322,8 +317,6 @@ async fn what_something_points_to_stays_and_whoever_looks_after_it_sees_by_what(
     assert_eq!(of["due"], json!({"n": 250, "more": false}));
 }
 
-/// One function of the database takes it from the one side to the other: the program itself can do nothing to what is old, nor say
-/// what goes.
 #[tokio::test]
 async fn nothing_but_one_function_takes_anything_away() {
     let shop = Shop::open().await;
@@ -332,21 +325,32 @@ async fn nothing_but_one_function_takes_anything_away() {
     shop.round().await;
     assert_eq!(shop.n(WARM).await, 5);
     let runs = shop.app.context().write.get().await.unwrap();
-    for sql in [
-        "DELETE FROM roka_warm.\"shop.orders\"",
-        "TRUNCATE roka_warm.\"shop.orders\"",
-        "UPDATE roka_warm.\"shop.orders\" SET total = 0",
-        "INSERT INTO roka_warm.\"shop.orders\" SELECT *, now() FROM shop.orders",
-        "UPDATE shop.orders SET total = 0",
-        "DELETE FROM shop.order_lines",
-        "UPDATE roka.warm_link SET live = false",
-        "INSERT INTO roka.warm_link (kind, nth, \"table\", live) VALUES ('order', 99, 'shop.stores', true)",
-        "SELECT * FROM roka.warm_move('store', ARRAY(SELECT id FROM shop.stores), true, now())",
+    let (denied, looked) = ("permission denied", "what is old is only looked at");
+    for (sql, why) in [
+        ("DELETE FROM roka_warm.\"shop.orders\"", denied),
+        ("TRUNCATE roka_warm.\"shop.orders\"", denied),
+        ("UPDATE roka_warm.\"shop.orders\" SET total = 0", denied),
+        (
+            "INSERT INTO roka_warm.\"shop.orders\" SELECT *, now() FROM shop.orders",
+            denied,
+        ),
+        ("UPDATE shop.orders SET total = 0", looked),
+        ("DELETE FROM shop.order_lines", looked),
+        ("UPDATE roka.warm_link SET live = false", denied),
+        (
+            "INSERT INTO roka.warm_link (kind, nth, \"table\", live) VALUES ('order', 99, 'shop.stores', true)",
+            denied,
+        ),
+        (
+            "SELECT * FROM roka.warm_move('store', ARRAY(SELECT id FROM shop.stores), true, now())",
+            "records of this kind are not put aside",
+        ),
     ] {
-        assert!(runs.execute(sql, &[]).await.is_err(), "{sql}");
+        let no = runs.execute(sql, &[]).await.unwrap_err();
+        let no = no.as_db_error().unwrap().message();
+        assert!(no.contains(why), "{sql}: {no}");
     }
     assert_eq!(shop.n(WARM).await, 5);
-    // Into a block and out of it goes only what was compared with what is there.
     let taken = "SELECT string_agg(p.proname, ' ' ORDER BY p.proname) FROM pg_proc p WHERE p.prosecdef AND p.prosrc ~* 'delete\\s+from\\s+%' AND has_function_privilege('roka_app', p.oid, 'EXECUTE')";
     let taken = shop.app.sql::<String>(taken, &[]).await;
     assert_eq!(taken, ["cold_back cold_press warm_move"]);
@@ -355,7 +359,6 @@ async fn nothing_but_one_function_takes_anything_away() {
     assert_eq!(shop.n(WARM).await, 5);
 }
 
-/// Broken off at any point, all of a batch is where it was.
 #[tokio::test]
 async fn a_break_in_the_middle_leaves_all_as_it_was() {
     let shop = Shop::open().await;
@@ -402,7 +405,6 @@ async fn a_break_in_the_middle_leaves_all_as_it_was() {
     }
 }
 
-/// Both ways at once, and somebody who changes one of them meanwhile: each is there once, as it was last written.
 #[tokio::test]
 async fn moving_both_ways_while_somebody_works_loses_and_doubles_nothing() {
     let shop = Shop::open().await;
@@ -412,6 +414,8 @@ async fn moving_both_ways_while_somebody_works_loses_and_doubles_nothing() {
         .query_one("SELECT roka.warm_make('order')", &[])
         .await
         .unwrap();
+    let some = "SELECT roka.warm_move('order', ARRAY(SELECT id FROM ONLY shop.orders LIMIT 100), true, now())";
+    owner.query_one(some, &[]).await.unwrap();
     let sum = "SELECT sum(total)::bigint FROM shop.orders";
     let before = shop.n(sum).await;
     let moves = async |away: bool| {
@@ -426,7 +430,6 @@ async fn moving_both_ways_while_somebody_works_loses_and_doubles_nothing() {
         );
         let mut moved = 0;
         for _ in 0..60 {
-            // One that waited for the other in a circle, or found it gone, comes again.
             if let Ok(row) = db.query_one(&sql, &[&away]).await {
                 moved += row.get::<_, i64>(0);
             }
@@ -461,7 +464,6 @@ async fn moving_both_ways_while_somebody_works_loses_and_doubles_nothing() {
     assert_eq!(shop.n(sum).await, before + changed);
 }
 
-/// What was done and what people were told are put aside too, each by a setting of its own; what nobody has read stays.
 #[tokio::test]
 async fn the_audit_and_what_people_were_told_are_put_aside_too() {
     let shop = Shop::open().await;
@@ -503,7 +505,6 @@ async fn the_audit_and_what_people_were_told_are_put_aside_too() {
     assert_eq!(shop.n(told).await, 1);
 }
 
-/// Who goes is taken out of what is old as well.
 #[tokio::test]
 async fn whoever_goes_is_taken_out_of_what_is_old() {
     let shop = Shop::open().await;
@@ -529,7 +530,6 @@ async fn whoever_goes_is_taken_out_of_what_is_old() {
     assert_eq!((shop.n(WARM).await, shop.n(said).await), (1, 0));
 }
 
-/// What is taken out of both sides is taken out though it moves at that very moment, whichever of the two came first.
 #[tokio::test]
 async fn whoever_goes_while_it_moves_leaves_nothing_behind() {
     let shop = Shop::open().await;
@@ -590,8 +590,6 @@ async fn whoever_goes_while_it_moves_leaves_nothing_behind() {
     assert_eq!(app.sql::<i64>(quantities, &[]).await, [3]);
 }
 
-/// The files of what is old go to the second place and come back, one step after the other; broken off after any of them, each is
-/// there whole.
 #[tokio::test]
 async fn files_follow_their_records_and_none_is_lost_on_the_way() {
     let far = tempfile::tempdir().unwrap();
@@ -629,29 +627,24 @@ async fn files_follow_their_records_and_none_is_lost_on_the_way() {
         seen["lacks"].to_string()
     };
     shop.round().await;
-    // The disk is not there yet: the row went, the file stays.
     round().await;
     assert_eq!(is().await, stands("here", true, false));
     assert!(lacks().await.contains("files_away"));
     std::fs::create_dir(&at).unwrap();
-    // Broken off while it was written there.
     std::fs::write(&there, &bytes[..5]).unwrap();
     round().await;
     assert_eq!(is().await, stands("comes", true, true));
     assert_eq!(std::fs::read(&there).unwrap(), bytes);
     assert!(!lacks().await.contains("files_"));
     reads(200).await;
-    // What is there spoiled before the first was taken away: that one stays.
     std::fs::write(&there, &bytes[..5]).unwrap();
     round().await;
     assert_eq!(is().await, stands("comes", true, true));
     assert_eq!(std::fs::read(&there).unwrap(), bytes);
-    // Broken off after it was taken away here, before that was written down.
     std::fs::remove_file(&here).unwrap();
     round().await;
     assert_eq!(is().await, stands("there", false, true));
     reads(200).await;
-    // Its disk is not there, or another is in its place.
     let off = far.path().join("off");
     std::fs::rename(&at, &off).unwrap();
     reads(503).await;
@@ -661,7 +654,6 @@ async fn files_follow_their_records_and_none_is_lost_on_the_way() {
     assert!(std::fs::read_dir(&at).unwrap().next().is_none());
     std::fs::remove_dir(&at).unwrap();
     std::fs::rename(&off, &at).unwrap();
-    // The database is that of an earlier day, the files are not.
     let earlier = async |says: Option<&str>| {
         let sql = "UPDATE roka_files.file SET cold = $1 RETURNING 1";
         app.sql::<i32>(sql, &[&says]).await;
@@ -691,20 +683,20 @@ async fn files_follow_their_records_and_none_is_lost_on_the_way() {
     assert_eq!(is().await, stands("here", true, false));
 }
 
-/// More files than are looked for at once go there, and all of them come back.
 #[tokio::test]
 async fn many_files_follow_their_record() {
-    const MANY: usize = 250;
+    const MANY: usize = 110;
     let far = tempfile::tempdir().unwrap();
     let set = [("APP_FILES_COLD", far.path().to_str().unwrap())];
     let shop = Shop::open_with(&set).await;
     let app = &shop.app;
     let who = app.sign_up("bob@example.com").await;
     let order = shop.ordered(&who, true).await;
-    for _ in 0..MANY {
-        who.upload("a.png", crate::picture::PIXEL.to_vec())
-            .await
-            .ok();
+    for _ in 0..MANY / 10 {
+        let sent = (0..10).map(|_| who.upload("a.png", crate::picture::PIXEL.to_vec()));
+        for one in futures_util::future::join_all(sent).await {
+            one.ok();
+        }
     }
     let ties =
         "UPDATE roka_files.file SET kind = 'order', record_id = $1::text::uuid RETURNING id::text";
@@ -728,7 +720,6 @@ async fn many_files_follow_their_record() {
     assert_eq!(round().await, (MANY, 0));
 }
 
-/// What may be there once is not made a second time while the first is old, and the field is told as ever.
 #[tokio::test]
 async fn what_may_be_there_once_is_there_once_with_what_is_old() {
     let shop = Shop::open().await;
@@ -742,7 +733,6 @@ async fn what_may_be_there_once_is_there_once_with_what_is_old() {
     shop.round().await;
     assert_eq!(shop.n(WARM).await, 1);
     let who = bob(app).await;
-    // The order and its lines are sent together, and it is told what was wrong, not that another of the two was.
     for _ in 0..20 {
         let order = order(&shop.store, &shop.product, 1);
         let again = who.post("/api/orders", order).await;

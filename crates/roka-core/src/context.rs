@@ -16,7 +16,8 @@ use futures_util::future::BoxFuture;
 use uuid::Uuid;
 
 use crate::{
-    Code, Events, Id, Places, Pointer, Reader, Resource, Result, TaskDue, Topic, due::Dues,
+    Code, Events, Id, Places, Pointer, Reader, Resource, Result, TaskDue, Topic, closed::Closed,
+    due::Dues,
 };
 
 /// What is told where something was put in to be done in the background, so that nobody waits until he looks by himself.
@@ -33,6 +34,8 @@ pub struct Parts {
     /// A copy that follows it, for reports and exports alone (APP_DATABASE_URL_REPORTS), with how long a report waits for
     /// it before it reads the database itself ([`crate::Reader::for_reports`]).
     pub reports: Option<(Pool, std::time::Duration)>,
+    /// Numbers that nobody waits for ([`crate::Tx::running_number`]).
+    pub running: crate::Running,
     pub clock: Clock,
     /// It is not in production: what is most likely a mistake of who wrote the system is told where it is made, at the cost of looking
     /// for it. In production it goes on as ever, and the worst of them are written into the log.
@@ -77,7 +80,6 @@ pub struct Kind {
     pub sees: fn(Reader, Uuid) -> BoxFuture<'static, Result<bool>>,
     /// Which of these he sees, in one statement.
     pub which: fn(Reader, Vec<Uuid>) -> BoxFuture<'static, Result<Vec<Uuid>>>,
-    /// Which of these are there and out of his sight.
     pub(crate) unseen: fn(Reader, Vec<Uuid>) -> BoxFuture<'static, Result<Vec<Uuid>>>,
     /// Which of these others see one, in their order ([`Reader::lets_each`]).
     pub seen_by_each: fn(Reader, Uuid, Vec<crate::Caller>) -> BoxFuture<'static, Result<Vec<bool>>>,
@@ -107,11 +109,8 @@ pub struct Kind {
     pub visible: fn(&Reader, &str, &mut crate::Params) -> String,
     /// It has something it is called by where another names it ([`Resource::label`]).
     pub labelled: bool,
-    /// SQL of what those of these are called that the caller sees: `(id, label)`.
     pub(crate) labels: fn(&Reader, Vec<Uuid>, &mut crate::Params) -> String,
-    /// SQL of what these are called, whoever asks: `(id, label)` ([`Reader::called`]).
     pub(crate) called: fn(Vec<Uuid>, &mut crate::Params) -> String,
-    /// SQL of whether he sees the one this column names.
     pub(crate) seen_at: fn(&Reader, &str, &mut crate::Params) -> String,
     /// The columns its rule finds rows by (table, column), of other tables and of its own: each wants an index ([`crate::through`],
     /// [`crate::owned`]).
@@ -122,9 +121,7 @@ pub struct Kind {
     pub history_by: fn() -> Option<(BTreeSet<&'static str>, BTreeSet<&'static str>)>,
     /// What was done to one, for whom its kind lets see it ([`Resource::history`]).
     pub history: fn(Reader, Uuid, crate::PartAsked) -> BoxFuture<'static, Result<crate::History>>,
-    /// It keeps who did what was done with one ([`crate::Operation::signed`], [`Resource::apart`]).
     pub(crate) steps: bool,
-    /// What he sees of some that lie in the bin, and who may take which back.
     pub(crate) judged: fn(
         Reader,
         Vec<(String, String)>,
@@ -366,15 +363,11 @@ pub struct Kinds {
     warm: Vec<crate::GoesWarm>,
     pub(crate) cold: Vec<crate::GoesCold>,
     pub(crate) pressed: Vec<crate::MayBePressed>,
-    /// The tables of which some rows may be old.
     warm_tables: std::sync::OnceLock<std::collections::HashSet<String>>,
     keeps_hot: Vec<&'static str>,
     belongs: Option<Belonging>,
-    /// Types whose records are known by name as those of another kind are, each with that one.
     called_as: HashMap<&'static str, &'static str>,
-    /// What goes on by itself the moment something holds of a record, in the order it was said.
     pub(crate) whenever: Vec<crate::Watched>,
-    /// With what a module refuses what another tells it, whatever is done there.
     heard: Vec<Code>,
 }
 
@@ -397,7 +390,6 @@ impl Kinds {
     pub fn add_called_as(&mut self, one: CalledAs) -> Option<&'static str> {
         self.called_as.insert(one.one, one.other)
     }
-    /// The kind that says what a record of this type is called; none where it is called nothing.
     pub(crate) fn called_as(&self, type_name: &str) -> Option<Kind> {
         let of = self.called_as.get(type_name).copied().unwrap_or(type_name);
         self.of_type(of).filter(|kind| kind.labelled)
@@ -471,7 +463,6 @@ impl Kinds {
     pub fn set_belonging(&mut self, it: Belonging) {
         self.belongs = Some(it);
     }
-    /// The fields of a record that name something which is then its own.
     pub(crate) fn owning(
         &self,
         points: &'static [Pointer],
@@ -498,7 +489,6 @@ impl Kinds {
         all.sort();
         all
     }
-    /// What goes with a record that goes.
     pub(crate) fn along(&self) -> &[Along] {
         &self.along
     }
@@ -519,7 +509,10 @@ impl Kinds {
     pub fn is_part(&self, table: &str) -> bool {
         self.parts.iter().any(|p| p.table == table)
     }
-    /// Whether a table is read by Roka alone: that of a kind, or of its parts.
+    pub(crate) fn parts_of(&self, table: &str) -> impl Iterator<Item = &'static str> {
+        let its = move |part: &&PartKind| self.get(part.of).is_some_and(|of| of.table == table);
+        self.parts().filter(its).map(|part| part.table)
+    }
     pub(crate) fn has_table(&self, table: &str) -> bool {
         self.is_part(table) || self.all.values().any(|kind| kind.table == table)
     }
@@ -527,7 +520,7 @@ impl Kinds {
 
 /// The parts of a running system, held by everything that works in it.
 #[derive(Clone)]
-pub struct Context(Arc<Whole>);
+pub struct Context(Closed<Whole>);
 
 struct Whole {
     parts: Parts,
@@ -538,14 +531,13 @@ struct Whole {
 
 impl Context {
     pub fn new(parts: Parts) -> Self {
-        Self(Arc::new(Whole {
+        Self(Closed::new(Whole {
             parts,
             unseen: crate::audit::Unseen::default(),
             proving: crate::proof::Kept::default(),
             order: crate::tx::Order::default(),
         }))
     }
-    /// In which order its kinds are locked, as it was met.
     pub(crate) fn order(&self) -> &crate::tx::Order {
         &self.0.order
     }
@@ -567,7 +559,7 @@ impl Context {
     }
     /// The same for a task that is due from this moment on: whoever does them looks at none that was due before it.
     pub fn wake_from(&self, at: Timestamp) {
-        let at = at.min(self.now()); // of what is due later it is enough to look again from now on
+        let at = at.min(self.now());
         self.due.tell(TaskDue::From(at));
         self.events.tell([TaskDue::topic(at)]);
     }

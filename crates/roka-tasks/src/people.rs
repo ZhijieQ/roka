@@ -1,5 +1,3 @@
-//! What of the queue people see and see to: what waits for one of them, and what does not go well.
-
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{Reader, Record, Result, Tx};
 use serde::Serialize;
@@ -43,7 +41,6 @@ pub struct Failing {
     pub next: Option<Timestamp>,
 }
 
-/// Which rows wait for a person: $1 are the kinds this program knows, $2 since when one it does not know has been due.
 const WAITS: &str = "stopped OR ((until IS NULL AND at <= $2 OR until <= $2) AND name <> ALL ($1))";
 
 /// What is told when something waits for a person, or does no more, or goes well again that did not for [`LONG`].
@@ -102,7 +99,6 @@ impl Queue {
     /// The same for some of them, each of whatever kind: what one page shows as one. Gives how many were there still.
     pub async fn retry_these(&self, tx: &Tx, ids: &[i64], why: &str) -> Result<i64> {
         let gone = self.resolved(tx, "id", &ids, true, why).await?;
-        // Those that were gone by then are not said to have been tried again.
         if !gone.is_empty() {
             let mut done: Vec<i64> = gone.iter().flat_map(|of| of.ids.clone()).collect();
             done.sort_unstable();
@@ -113,7 +109,6 @@ impl Queue {
         Ok(gone.iter().map(|of| of.many).sum())
     }
 
-    /// Those whose `by` is one of these, by kind.
     async fn resolved(
         &self,
         tx: &Tx,
@@ -130,8 +125,6 @@ impl Queue {
         } else {
             ("DELETE FROM roka_tasks.task", WAITS.to_owned())
         };
-        // Of a whole kind there may be very many: which they were is not said.
-        // Those taken away are no more to be done of their batches.
         let less = if again {
             ""
         } else {
@@ -162,7 +155,6 @@ impl Queue {
     }
 }
 
-/// What waited for a person and does no more: of which kind, and how many.
 #[derive(Record)]
 struct Resolved {
     name: String,

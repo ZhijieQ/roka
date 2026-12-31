@@ -1,7 +1,3 @@
-//! Whoever manages accounts puts right what somebody signs in by: a username, an address or a telephone number that was typed wrong, or that
-//! is another now. What is new is the account's at once, but opens nothing before he has shown that it is his: until then nobody
-//! gets back in by the address or signs in by the number. He is told by whom, and so is the address or the number before.
-
 use std::sync::Arc;
 
 use roka_core::{Account, Happening, Id, Result, ResultExt, Schema, Tx, check};
@@ -37,8 +33,6 @@ impl Happening for SetRight {
     const NAME: &'static str = "accounts.set_right";
 }
 
-/// One whose logins may be put right by who asks: whoever would get into it by the new one holds no more than he does.
-/// `of`: whose it can be.
 async fn opened(tx: &Tx, account: Id<Account>, of: &[Kind]) -> Result<AccountSeen> {
     tx.require_everywhere(MANAGE_ACCOUNTS)?;
     alone(tx, account).await?;
@@ -52,7 +46,6 @@ async fn opened(tx: &Tx, account: Id<Account>, of: &[Kind]) -> Result<AccountSee
     Ok(seen)
 }
 
-/// Tells him, but for what he did himself.
 async fn tell(tx: &Tx, account: Id<Account>, what: LoginKind) -> Result<()> {
     match tx.caller().account.filter(|by| *by != account) {
         Some(by) => tx.tell(SetRight { account, by, what }).await,
@@ -68,7 +61,6 @@ pub(crate) struct Username {
     username: String,
 }
 
-/// The one before is free again: it was a mistake, and may be another's name.
 pub(crate) async fn username(
     tx: Tx,
     Path(account): Path<Id<Account>>,
@@ -86,15 +78,12 @@ pub(crate) async fn username(
     .await
     .if_exists("login_taken")
     .at_field("username")?;
-    // A guest is told of nothing: whoever changed it tells him.
     if seen.kind == Kind::Person {
         tell(&tx, account, LoginKind::Username).await?;
     }
     standing(&tx, account).await
 }
 
-/// A letter goes to the new address: with a link to show that it is his, or, where he never came in yet, to set his password by. The same
-/// address again sends another, as long as he has not shown it.
 pub(crate) async fn email(
     tx: Tx,
     Path(account): Path<Id<Account>>,
@@ -107,7 +96,6 @@ pub(crate) async fn email(
     if same && seen.email_verified {
         return Ok(Json(seen));
     }
-    // What went to the wrong address opens nothing any more.
     void_now(&tx, account).await?;
     if !same {
         tx.execute(
@@ -151,7 +139,6 @@ pub(crate) async fn email(
     standing(&tx, account).await
 }
 
-/// He shows that it is his where he gives a number himself. Whoever came in by the one before is out.
 pub(crate) async fn number(
     tx: Tx,
     Path(account): Path<Id<Account>>,

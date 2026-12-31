@@ -6,8 +6,6 @@ use roka_web::{Created, Json, Visit};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// How long a program that says it is an assistant's is known before anybody lets it in; and how long after the last time somebody
-/// did, once nobody has it in any more.
 const NEW: SignedDuration = SignedDuration::from_hours(24);
 const UNUSED: SignedDuration = SignedDuration::from_hours(90 * 24);
 
@@ -59,13 +57,11 @@ impl ClientRow {
     }
 }
 
-/// Whether there is any system people sign in to by their account here: without one the addresses for them are not there.
 pub(crate) async fn any_system(db: &Reader) -> Result<bool> {
     let sql = "SELECT EXISTS (SELECT FROM roka_oauth.client WHERE kind = 'system')";
     db.scalar(sql, &[]).await
 }
 
-/// Where a code may be sent: to a site, or to a program on the person's own machine.
 pub(crate) fn fits(uri: &str) -> bool {
     let Ok(url) = url::Url::parse(uri) else {
         return false;
@@ -74,8 +70,6 @@ pub(crate) fn fits(uri: &str) -> bool {
         && match url.scheme() {
             "https" => true,
             "http" => is_loopback(&url),
-            // A program's own scheme (`cursor://`, `com.example.app:/`): only that program opens it. What a browser runs or
-            // reads itself is none.
             "javascript" | "data" | "file" | "vbscript" | "about" | "blob" | "ftp" | "ws"
             | "wss" => false,
             other => other.len() > 2,
@@ -86,8 +80,6 @@ fn is_loopback(url: &url::Url) -> bool {
     matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
 }
 
-/// The same for a system: written out in full, for it is compared as it is written, and a scheme of its own only where it can keep no
-/// secret, by a name that is its maker's (`com.example.app:/`).
 pub(crate) fn fits_system(uri: &str, public: bool) -> bool {
     let Ok(url) = url::Url::parse(uri) else {
         return false;
@@ -101,7 +93,6 @@ pub(crate) fn fits_system(uri: &str, public: bool) -> bool {
     plain && known && fits(uri)
 }
 
-/// What tells where a code goes: the host, or the scheme where it is a program's own (`cursor:`).
 pub(crate) fn goes_to(uri: &str) -> String {
     match url::Url::parse(uri) {
         Ok(url) if matches!(url.scheme(), "https" | "http") => {
@@ -135,7 +126,6 @@ pub(crate) struct Registered {
     response_types: Vec<String>,
 }
 
-/// A program of an assistant says what it is: nobody signs in for that.
 pub(crate) async fn register(
     visit: Visit,
     Json(input): Json<Registering>,
@@ -173,8 +163,6 @@ pub(crate) async fn register(
     }))
 }
 
-/// Lets go of programs of assistants nobody let in within a day, and of those nobody has in any more, long after: anybody may say he is
-/// one, and one that comes again says it again.
 pub(crate) async fn forget_clients(due: Due) -> Result<()> {
     let cx = due.context();
     clear_out(

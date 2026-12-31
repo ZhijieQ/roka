@@ -1,23 +1,15 @@
-//! `GET /api/changes`: what became of records of some kinds, of those the caller sees, in an order in which nothing is passed by.
-//! Only which one, what was done, and its version: the rest he fetches as himself. A deleted one is told to who would have seen it
-//! as the audit kept it, and one that a change took from him to who saw it before: he has it still, and is to let it go. Nothing new: an empty page at once; whoever wants to wait asks for it live (`Accept: text/event-stream`)
-//! and is sent it again when something he sees changes. Of what he does not see he is not told that there was a change either: the
-//! answer stays as it was, and how far it was read is kept here.
-
 use std::collections::{BTreeMap, HashSet};
 
 use jiff::Timestamp;
-use roka_core::{
-    Error, InOrder, Kind, Params, Reader, Record, Refusal, Result, Schema, Sought, Topic,
-};
+use roka_core::{Error, InOrder, Kind, Params, Reader, Record, Refusal, Result, Schema, Sought};
 use roka_web::{Json, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-/// Read at most in one go, before what he does not see is left out.
+use crate::told::{Told, told};
+
 const PAGE: i64 = 200;
-/// Of an answer that is sent live, where nothing of what was read is for him: so often it reads on at once, and then after a moment.
 const PAGES: usize = 20;
 
 #[derive(Deserialize, Schema)]
@@ -52,14 +44,12 @@ pub(crate) struct Change {
     at: Timestamp,
 }
 
-/// Where somebody has read to: all of the transactions before `xid`, and of `xid` itself the changes up to `id`.
 #[derive(Clone, Debug, Record)]
 pub(crate) struct Place {
     pub xid: String,
     pub id: Uuid,
 }
 
-/// One line of the audit that says what became of a record.
 #[derive(Record)]
 pub(crate) struct Line {
     pub id: Uuid,
@@ -73,20 +63,15 @@ pub(crate) struct Line {
 }
 
 impl Line {
-    /// The order in which they are told.
     fn at_in_order(&self) -> (u64, Uuid) {
         (self.xid.parse().unwrap_or_default(), self.id)
     }
 }
 
-/// How far what changed can be told by now. What is read up to there has to be read by a later look than this one: a transaction
-/// that was under way for this one and has ended since is not behind the point given, and its changes are not in what this one sees.
 pub(crate) async fn horizon(db: &Reader) -> Result<String> {
     db.scalar("SELECT roka_hooks.horizon()::text", &[]).await
 }
 
-/// What became of records of these kinds from `from` on up to a [`horizon`] taken before, `most` at once; with where to go on from,
-/// and whether there may be more by then.
 pub(crate) async fn since(
     db: &Reader,
     from: &Place,
@@ -117,7 +102,6 @@ pub(crate) async fn since(
             xid: last.xid.clone(),
             id: last.id,
         },
-        // All before the point was read, of the kinds that are wanted: what comes later is after it.
         _ => {
             if number(up_to) > number(&from.xid) {
                 Place {
@@ -132,19 +116,12 @@ pub(crate) async fn since(
     Ok((lines, next, more))
 }
 
-/// What there is to be told by now, for who has read to somewhere.
 #[derive(Record)]
 struct Tail {
-    /// The [`horizon`].
     up_to: String,
-    /// Something is still under way before what others may have done since: that is told once it is over, of which nobody hears.
-    held: bool,
-    /// He has read further than there is anything: that was before the database was put back into another cluster, which counts its
-    /// transactions anew. What he had read is of moment 0 there now.
     ahead: bool,
 }
 
-/// Where he has read to, as it was given to him.
 fn place(after: &str) -> Result<Place> {
     let at = after
         .split_once(':')
@@ -167,24 +144,23 @@ pub(crate) async fn changes(db: Reader, Query(asked): Query<Asked>) -> Result<Js
         if db.context().kinds.get(kind).is_none() {
             return Err(Refusal::new(422, "kind_unknown").into());
         }
-        db.watch(Topic::new(kind.clone()));
+        db.watch(told(kind));
+    }
+    if db.is_live() {
+        db.context().shared::<Told>()?.waits(&kinds);
     }
     let sight = db.caller().sight(db.context());
     let written = |at: Place| format!("{}:{}", at.xid, at.id);
     let read = asked.after.as_deref().map(place).transpose()?;
     let read = read.as_ref().map(|read| &read.xid);
-    let Tail { up_to, held, ahead } = db
+    let Tail { up_to, ahead } = db
         .one(
-            "SELECT h::text AS up_to, h < pg_snapshot_xmax(pg_current_snapshot()) AS held,
+            "SELECT h::text AS up_to,
                coalesce($1::text::xid8 > pg_snapshot_xmax(pg_current_snapshot()), false) AS ahead
              FROM roka_hooks.horizon() AS h",
             &[&read],
         )
         .await?;
-    if held {
-        db.is_not_all();
-    }
-    // From now on: all that comes after the oldest transaction still under way.
     let from_moment = |xid: &str| Place {
         xid: xid.to_owned(),
         id: Uuid::nil(),
@@ -224,9 +200,7 @@ pub(crate) async fn changes(db: Reader, Query(asked): Query<Asked>) -> Result<Js
     Ok(Json(nothing(after)))
 }
 
-/// Those of these that are of what he sees, and of what he saw until one of them: that this one is not his any more he is told once.
 async fn seen(db: &Reader, lines: Vec<Line>) -> Result<Vec<Change>> {
-    // Those he sees as they are, kind by kind in one statement; the deleted by what the audit kept of them.
     let mut alive: BTreeMap<&str, Vec<Uuid>> = BTreeMap::new();
     let mut gone: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for line in &lines {
@@ -274,9 +248,7 @@ fn kind_of(db: &Reader, name: &str) -> Result<Kind> {
     kind.ok_or_else(|| Error::from(Refusal::not_found()))
 }
 
-/// Of these lines, whose records he does not see, the first of each he saw before it.
 async fn lost_to(db: &Reader, kind: &Kind, lines: Vec<&Line>) -> Result<Vec<Uuid>> {
-    // Only what the rule asks of a record itself can take it from him by a change of it: mostly it is something else that changed.
     let rule = (kind.visible)(db, "its.", &mut Params::default());
     let asked = |line: &&&Line| {
         let fields = line.changes.as_ref().and_then(Value::as_object);
@@ -289,7 +261,6 @@ async fn lost_to(db: &Reader, kind: &Kind, lines: Vec<&Line>) -> Result<Vec<Uuid
             firsts.entry(line.record_id).or_insert(line);
         }
     }
-    // One that was made since was not there before.
     firsts.retain(|_, line| line.op == "update");
     let Some(from) = firsts.values().min_by_key(|line| line.at_in_order()) else {
         return Ok(Vec::new());
@@ -306,7 +277,6 @@ async fn lost_to(db: &Reader, kind: &Kind, lines: Vec<&Line>) -> Result<Vec<Uuid
             &[&kind.name, &ids, &from.xid, &from.id],
         )
         .await?;
-    // As each was before its first: what was done since is taken back, the last first.
     let mut were: BTreeMap<Uuid, Map<String, Value>> = BTreeMap::new();
     for line in &since {
         let first = firsts.get(&line.record_id);
@@ -325,7 +295,6 @@ async fn lost_to(db: &Reader, kind: &Kind, lines: Vec<&Line>) -> Result<Vec<Uuid
         .collect())
 }
 
-/// A record before what was done to it, field by field as the audit kept it: all of one that is gone.
 pub(crate) fn as_it_was(changes: Option<&Value>, id: Uuid) -> Value {
     let mut fields: Map<String, Value> = changes
         .and_then(Value::as_object)

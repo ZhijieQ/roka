@@ -1,7 +1,3 @@
-//! What an assistant would change, as the person sees it in our pages: he confirms it, and it is done as he would do it, by way of
-//! the assistant; or he says no. One whose tool went meanwhile (another version of the system runs now) can only be said no to.
-//! Ten minutes and it is gone; what the assistant says about the person's yes counts for nothing.
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -33,7 +29,6 @@ pub(crate) struct Seen {
 
 const SEEN: &str = "SELECT w.id, w.tool, true AS there, w.asked, s.name AS by, w.made_at, w.until, w.state FROM roka_mcp.waiting w LEFT JOIN roka_accounts.session s ON s.id = w.session_id";
 
-/// What waits for him now.
 pub(crate) async fn mine(db: roka_core::Reader) -> Result<Json<Vec<Seen>>> {
     let me = db.account()?;
     let mut all: Vec<Seen> = db
@@ -49,8 +44,6 @@ pub(crate) async fn mine(db: roka_core::Reader) -> Result<Json<Vec<Seen>>> {
     Ok(Json(all))
 }
 
-/// The tool a change waits to be done by, and what it is asked with; none where the system has no such tool for assistants any
-/// more, or cannot read what was kept for it.
 fn tool(served: &Served, name: &str, asked: &Value) -> Result<Option<(Arc<Endpoint>, Asked)>> {
     let server = served
         .server()
@@ -77,7 +70,6 @@ pub(crate) struct Outcome {
     answer: Value,
 }
 
-/// He confirms it: done as he would do it himself, by way of the assistant, once whatever happens.
 pub(crate) async fn confirm(visit: Visit, Path(id): Path<Id<Waiting>>) -> Result<Json<Outcome>> {
     let me = visit.caller().account()?;
     let taken: Option<Taken> = visit
@@ -97,13 +89,11 @@ pub(crate) async fn confirm(visit: Visit, Path(id): Path<Id<Waiting>>) -> Result
         .server()
         .ok_or_else(|| anyhow::anyhow!("no interface"))?;
     let Some((tool, asked)) = tool(&served, &taken.tool, &taken.asked)? else {
-        // Told to him now, and to the assistant when it asks.
         let gone = || roka_core::refuse("tool_gone");
         let (status, body) = crate::mcp::problem(gone());
         became(&visit, id, status, &body).await?;
         return Err(gone());
     };
-    // His, as he is now, by way of the assistant that asked for it.
     let caller = Caller {
         way: Way::Assistant,
         key: Some(taken.session_id),
@@ -120,7 +110,6 @@ pub(crate) async fn confirm(visit: Visit, Path(id): Path<Id<Waiting>>) -> Result
     Ok(Json(Outcome { status, answer }))
 }
 
-/// Writes down how one ended, for the assistant that asked for it, and gives what was answered.
 async fn became(visit: &Visit, id: Id<Waiting>, status: u16, body: &[u8]) -> Result<Value> {
     let answer: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let state = if (200..300).contains(&status) {
@@ -145,7 +134,6 @@ async fn became(visit: &Visit, id: Id<Waiting>, status: u16, body: &[u8]) -> Res
     Ok(answer)
 }
 
-/// He says no, or takes off one whose tool is gone.
 pub(crate) async fn refuse(tx: roka_core::Tx, Path(id): Path<Id<Waiting>>) -> Result<()> {
     let me = tx.account()?;
     let n = tx
@@ -161,7 +149,6 @@ pub(crate) async fn refuse(tx: roka_core::Tx, Path(id): Path<Id<Waiting>>) -> Re
     Ok(())
 }
 
-/// Why it cannot be confirmed or refused: not his, which is as if it were not there (404); or no longer waiting.
 async fn no_more(
     db: &roka_core::Reader,
     id: Id<Waiting>,
@@ -188,7 +175,6 @@ struct Became {
     answer: Option<Value>,
 }
 
-/// What became of one, for the assistant that asked for it.
 pub(crate) async fn outcome(visit: &Visit, id: Uuid) -> Result<Value> {
     let caller = visit.caller();
     let session = caller.key.ok_or_else(Refusal::not_signed_in)?;
@@ -202,7 +188,6 @@ pub(crate) async fn outcome(visit: &Visit, id: Uuid) -> Result<Value> {
     let Some(became) = became else {
         return Ok(crate::mcp::data(404, br#"{"code":"not_found"}"#));
     };
-    // Running: it was begun, and nothing says how it ended (the program stopped meanwhile); the record it was about says.
     let state = if became.state == "waiting" && became.until <= db.now() {
         "gone"
     } else {
@@ -213,7 +198,6 @@ pub(crate) async fn outcome(visit: &Visit, id: Uuid) -> Result<Value> {
     Ok(crate::mcp::data(200, &serde_json::to_vec(&said)?))
 }
 
-/// Lets go of what waited, a day after.
 pub(crate) async fn forget_old(due: Due) -> Result<()> {
     due.transaction(|tx| async move {
         tx.execute(

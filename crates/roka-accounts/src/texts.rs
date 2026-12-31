@@ -1,8 +1,3 @@
-//! Signing in by a code sent to a telephone number, where the deployment has it so. It is one thing shown, and the weakest: a text can
-//! be read on the way, and whoever talks the telephone company into it has the number. So it is never the second factor, a session
-//! begun by it alone has not shown that it is he (what asks for that asks for his password or a passkey), and nobody signs up by
-//! it. Whoever asks for a code is told the same whether the number is somebody's or not.
-
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
@@ -42,16 +37,11 @@ pub struct Reach {
     pub a_day: i64,
 }
 
-/// How long a code is good, from when it is sent, and how long it may take until it is.
 const GOOD: SignedDuration = SignedDuration::from_mins(5);
-/// Tries of one code. With [`MOST_CODES`] that makes thirty a day for a number, of a million.
 const MOST_TRIES: i32 = 3;
-/// So many a number gets in a day, or an account asks for; and one a minute.
 pub(crate) const MOST_CODES: i64 = 10;
-/// So many are asked for from one place in an hour.
 const MOST_FROM: i64 = 50;
 
-/// A code, together with the id it was asked for by.
 const CODE: Place = Place {
     purpose: For::Field,
     table: "roka_accounts.text_code",
@@ -61,18 +51,15 @@ const CODE: Place = Place {
 };
 
 const ITS_CODES: &str = "DELETE FROM roka_accounts.text_code WHERE account_id = $1 OR number = (SELECT value FROM roka_accounts.number WHERE account_id = $1)";
-/// What goes when somebody lost his telephone. One he never showed to be his signs in nobody, and stays.
 pub(crate) const OF_THE_NUMBER_SHOWN: [&str; 2] = [
     ITS_CODES,
     "DELETE FROM roka_accounts.number WHERE account_id = $1 AND since IS NOT NULL",
 ];
-/// What goes when he closes his account, or takes the number off.
 pub(crate) const OF_THE_NUMBER: [&str; 2] = [
     ITS_CODES,
     "DELETE FROM roka_accounts.number WHERE account_id = $1",
 ];
 
-/// A number as it is kept, `+491511234567`: the blanks and signs people write in it do not count.
 pub(crate) fn plain(number: &str) -> Option<String> {
     let number: String = number
         .chars()
@@ -88,13 +75,11 @@ pub(crate) fn plain(number: &str) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, roka_core::Choice)]
 enum Purpose {
     SignIn,
-    /// The number is to be his.
     Number,
 }
 
 #[derive(Record)]
 struct Counted {
-    /// When the last went there, and those that have to grow old before there is room again.
     last: Option<Timestamp>,
     fills: Option<Timestamp>,
     mine: Option<Timestamp>,
@@ -107,7 +92,6 @@ impl Accounts {
         there.ok_or_else(|| Refusal::new(403, "text_sign_in_off").into())
     }
 
-    /// A number as it is kept, if codes are sent to such a one.
     pub(crate) fn reached(&self, number: &str) -> Result<String> {
         let (reach, _) = self.reach()?;
         let number = plain(number).ok_or_else(|| roka_core::refuse("number_invalid"))?;
@@ -118,8 +102,6 @@ impl Accounts {
         Ok(number)
     }
 
-    /// Asks for a code for a number, and gives the id it is shown with. All the same whether it is somebody's: that is looked at
-    /// by the task that sends it.
     async fn ask_for(&self, tx: &Tx, purpose: Purpose, number: &str) -> Result<Asked> {
         let number = self.reached(number)?;
         let (now, me) = (tx.now(), tx.caller().account);
@@ -173,7 +155,6 @@ impl Accounts {
         Ok(Asked { id })
     }
 
-    /// Words with a code in them; the last line lets a browser fill it in on the pages of this system alone.
     fn say(&self, words: &Words, language: &str, key: &str, code: Option<&str>) -> String {
         let with = json!({"code": code});
         let said = Text::words(key, with).say(words, language);
@@ -201,18 +182,15 @@ pub(crate) struct Asked {
     id: Id<Asked>,
 }
 
-/// Sends a code to a number, if it is that of an account.
 pub(crate) async fn begin(tx: Tx, Json(input): Json<Number>) -> Result<Json<Asked>> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let asked = accounts.ask_for(&tx, Purpose::SignIn, &input.number);
     asked.await.map(Json)
 }
 
-/// Makes the code and sends it. That a number is nobody's is known only here.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct SendCode {
     id: Uuid,
-    /// The languages of whoever asked, best first.
     languages: Vec<String>,
 }
 
@@ -242,10 +220,9 @@ impl Task for SendCode {
 async fn send_code(tx: &Tx, id: Uuid, languages: &[String]) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let Ok((reach, texts)) = accounts.reach() else {
-        return Ok(()); // switched off meanwhile
+        return Ok(());
     };
     let now = tx.now();
-    // One that waited too long is not sent any more: he has asked for another.
     let waiting: Option<Waiting> = tx
         .maybe(
             "SELECT purpose, number, account_id FROM roka_accounts.text_code WHERE id = $1 AND sent_at IS NULL AND until > $2 FOR UPDATE",
@@ -264,7 +241,6 @@ async fn send_code(tx: &Tx, id: Uuid, languages: &[String]) -> Result<()> {
     let Some(whose) = whose else {
         return Ok(());
     };
-    // One after the other, so that they are counted right.
     tx.one_at_a_time("texts of a day").await?;
     let sent: i64 = tx
         .scalar(
@@ -297,14 +273,12 @@ async fn send_code(tx: &Tx, id: Uuid, languages: &[String]) -> Result<()> {
     texts.text(tx, &waiting.number, &tx.context().secret(&said)?)
 }
 
-/// A code somebody shows, found and held until the transaction is over.
 struct Shown {
     account: Option<Id<Account>>,
     number: String,
     right: bool,
 }
 
-/// Looks at a code without using it; none where there is none to be shown any more.
 async fn look(
     cx: &Context,
     tx: &Db,
@@ -314,7 +288,6 @@ async fn look(
     now: Timestamp,
 ) -> Result<Option<Shown>> {
     let mut ask = Batch::default();
-    // Whoever changes how he signs in meanwhile is waited for, before anything is held.
     ask.read(
         "a texted code",
         "SELECT pg_advisory_xact_lock_shared($1, hashtext((SELECT account_id::text FROM roka_accounts.text_code WHERE id = $2)))",
@@ -343,7 +316,6 @@ async fn look(
     }))
 }
 
-/// It was wrong: that counts.
 async fn missed(tx: Db, id: Uuid) -> Result<()> {
     let mut last = Batch::default();
     last.change(
@@ -356,7 +328,6 @@ async fn missed(tx: Db, id: Uuid) -> Result<()> {
     Ok(())
 }
 
-/// No code he asked for to sign in, or for his number, is good any more.
 pub(crate) fn used(into: &mut Batch, account: Id<Account>, now: Timestamp) {
     into.change(
         "a texted code",
@@ -385,8 +356,6 @@ pub(crate) struct Login {
     device: Option<String>,
 }
 
-/// Lets in whoever shows the code; who has a second factor shows it too. A wrong one of either counts, and is the same as one that is
-/// used up, old, or was never sent.
 pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<SignedIn> {
     let (cx, caller) = (visit.context(), visit.caller());
     let accounts: Arc<Accounts> = cx.shared()?;
@@ -413,7 +382,6 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Sign
         missed(tx, input.id).await?;
         return refused().await;
     };
-    // The account may be shut since, or the number another's.
     let Some(admitted) = admit(&tx, account, By::Number(shown.number)).await? else {
         drop(tx);
         return refused().await;
@@ -425,7 +393,6 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Sign
             last = used;
             true
         }
-        // What was sent stays good until it is used with it.
         Second::Missing => return Err(Refusal::new(401, "code_required").into()),
         Second::Wrong => {
             missed(tx, input.id).await?;
@@ -444,7 +411,6 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Sign
     Ok(opening.done())
 }
 
-/// Sends a code to the number that is to be his.
 pub(crate) async fn change(tx: Tx, Json(input): Json<Number>) -> Result<Json<Asked>> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let asked = accounts.ask_for(&tx, Purpose::Number, &input.number);
@@ -469,17 +435,13 @@ struct Value {
 #[derive(Record)]
 struct Had {
     value: String,
-    /// He has shown that it is his.
     verified: bool,
 }
 
-/// He reads what is sent there: from now on the number is his, and that of nobody else. His other sessions are over; he is told by
-/// mail, and by a text to the number before.
 pub(crate) async fn verify(visit: Visit, Json(input): Json<Verify>) -> Result<()> {
     let (cx, me) = (visit.context(), visit.caller().account()?);
     let accounts: Arc<Accounts> = cx.shared()?;
     accounts.reach()?;
-    // Counted whatever comes after: what is refused leaves nothing else.
     let now = cx.now();
     let tx = Db::begin(&cx.write, Mode::Write).await?;
     let shown = look(cx, &tx, Purpose::Number, input.id, &input.sent, now).await?;
@@ -505,8 +467,6 @@ pub(crate) async fn verify(visit: Visit, Json(input): Json<Verify>) -> Result<()
 async fn is_his(tx: &Tx, me: Id<Account>, number: &str) -> Result<()> {
     himself(tx).await?;
     let before = number_of(tx, me).await?;
-    // Whoever had it reads no more what is sent there. He is not named to the one who has it now. One who was only given it by
-    // somebody else never came in by it, and is not told.
     let other: Option<Uuid> = tx
         .scalar(
             "WITH gone AS (DELETE FROM roka_accounts.number WHERE value = $1 AND account_id <> $2 RETURNING account_id, since) SELECT (SELECT account_id FROM gone WHERE since IS NOT NULL)",
@@ -533,7 +493,6 @@ async fn is_his(tx: &Tx, me: Id<Account>, number: &str) -> Result<()> {
     only_this_session(tx)
 }
 
-/// He signs in by it no more. His other sessions are over; he is told by mail, and by a text to it.
 pub(crate) async fn remove(tx: Tx) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let me = himself(&tx).await?;
@@ -542,7 +501,6 @@ pub(crate) async fn remove(tx: Tx) -> Result<()> {
     forget(&tx, me, &OF_THE_NUMBER).await?;
     accounts.gets_in(&tx, me).await?;
     tx.about("account", me);
-    // It signed nobody in.
     if !number.verified {
         return Ok(());
     }
@@ -551,7 +509,6 @@ pub(crate) async fn remove(tx: Tx) -> Result<()> {
     only_this_session(&tx)
 }
 
-/// Tells a number that it signs nobody in here any more; where texts are switched off, there is no way to.
 pub(crate) fn goodbye(tx: &Tx, number: &str) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let Ok((_, texts)) = accounts.reach() else {

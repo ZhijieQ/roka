@@ -31,7 +31,6 @@ impl Second {
     fn place(&self) -> anyhow::Result<&Place> {
         self.0.cold().context("there is no second place")
     }
-    /// Where one is looked for: where they are, then where they were before all was copied there ([`crate::moving`]).
     fn places(&self) -> impl Iterator<Item = &Place> {
         let before = self
             .0
@@ -42,7 +41,6 @@ impl Second {
             .into_iter()
             .chain(before.map(|(_, place)| place))
     }
-    /// Only a place that is there and the one it was can say that it has not got it.
     async fn size_of(&self, name: &str) -> Result<u64, Lacks> {
         let mut lacks = None;
         for place in self.places() {
@@ -62,7 +60,6 @@ impl Outside for Second {
     fn answers<'a>(&'a self, cx: &'a Context) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move { cold::is_that(self.place()?, cold::some_there(cx).await?).await })
     }
-    /// The one before of the same name goes where they were too; where that does not answer, once it is cleared.
     fn put<'a>(&'a self, name: &'a str, bytes: Vec<u8>) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
             self.place()?.put(name, crate::whole(bytes)).await?;
@@ -120,7 +117,6 @@ impl Outside for Second {
     fn list(&self) -> BoxFuture<'_, anyhow::Result<Vec<(String, u64)>>> {
         Box::pin(async move {
             let mut all = BTreeMap::new();
-            // One that is only where they were is asked for by itself where that cannot be listed.
             for before in self.places().skip(1) {
                 all.extend(before.list(PACK).await.unwrap_or_default());
             }

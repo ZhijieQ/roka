@@ -1,6 +1,5 @@
 //! The addresses of a system as calls of gRPC, for programs others make a client for from a `.proto`. A call becomes the request of
 //! its address and goes through the same door, so who may, what is checked, what comes twice and what is written down are its own.
-//!
 //! The `.proto` is made from the routes and kept in the project, for it is where the numbers of the fields stand: the command `proto`
 //! writes it, and a program whose routes say something else does not begin.
 
@@ -22,7 +21,6 @@ use roka_core::Access;
 use roka_web::{Module, Server};
 use serde_json::Value;
 
-/// Where the file is told, to whom the description of the interface is.
 pub(crate) const AT: &str = "/api/grpc.proto";
 
 /// What is called in gRPC, and the file it is described in: `Grpc::new(include_str!("../shop.proto"))`.

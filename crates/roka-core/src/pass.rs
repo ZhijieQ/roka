@@ -1,7 +1,3 @@
-//! What is in somebody's hands and lets something in, or has something done, as an account: a key of a program, a webhook that is told
-//! what the account sees, a source whose messages are done as it. Whoever made it held all that the account held then. When the account
-//! gets more, he would have it too: so it is looked, as it gets it, who stands for each ([`Passes`]).
-
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
@@ -59,7 +55,6 @@ impl Passes {
             .into_iter()
             .filter(others)
             .collect();
-        // Those who tell of them are heard in no order.
         found.sort_by_key(|pass| (pass.kind, pass.id));
         Ok(found)
     }

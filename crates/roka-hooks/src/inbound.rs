@@ -1,9 +1,3 @@
-//! What other systems send here: `POST /api/inbound/{source}` (GET too, where a source sends so). Each source is said in code: how
-//! it is seen to be from it, how the same thing sent again is known, and what is done with it. What is not from it is refused (401)
-//! and kept nowhere; what is, is kept and answered at once, in the words that system wants to hear, and done by a task as the
-//! source's own account, which the people who run the system choose. What cannot be done waits for a person, with what came, for
-//! thirty days.
-
 mod arrive;
 mod doing;
 mod looked_at;
@@ -39,7 +33,6 @@ pub(crate) const SECRET: Place = Place {
     column: "secret",
     marked: false,
 };
-/// What came of a source that has it sealed ([`Inbound::sealed`]).
 pub(crate) const BODY: Place = Place {
     purpose: Purpose::Field,
     table: "roka_hooks.received",
@@ -150,7 +143,6 @@ pub struct Answer {
     pub body: Bytes,
 }
 
-/// 204: it was taken.
 impl Default for Answer {
     fn default() -> Self {
         Self {
@@ -242,14 +234,12 @@ impl Judge for Verify {
             None => Arrival::NotFromThere,
         }
     }
-    /// Standard Webhooks signs with the bytes of a base64 secret.
     fn fits(&self, secret: &str) -> bool {
         !matches!(self, Self::StandardWebhooks) || sign::fits(secret)
     }
 }
 
 impl Verify {
-    /// Its id where it is from the source.
     fn its_id(&self, got: &Arrived<'_>) -> Option<String> {
         let id_at = |at: &str| -> Option<String> {
             if let Some(name) = at.strip_prefix("header:") {
@@ -267,7 +257,6 @@ impl Verify {
                 sign::verify(got.secret, id, at, said, got.body, got.now.as_second())
                     .then(|| id.to_owned())
             }
-            // What tells the same one again has to be signed with it: a header beside the signature could be changed to replay it.
             Self::BodyHmac { header, prefix, id } if !id.starts_with("header:") => {
                 sign::body_hmac(got.secret, prefix, got.header(header)?, got.body)
                     .then(|| id_at(id))?
@@ -280,7 +269,6 @@ impl Verify {
     }
 }
 
-/// A number or a word at a place of the body, a JSON pointer.
 fn said_at(body: &Value, at: &str) -> Option<String> {
     match body.pointer(at)? {
         Value::String(said) => Some(said.clone()),
@@ -328,14 +316,10 @@ pub struct Stopped {
 type Take = Arc<dyn Fn(Tx, Received) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 type Told = Arc<dyn Fn(Tx, Stopped) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
-/// What a module says of a source.
 #[derive(Clone)]
 enum Says {
-    /// How it is seen, and what does all it sends.
     All(Arc<dyn Judge>, Take),
-    /// How it is seen, and the field of the body that says the type of a message.
     ByType(Arc<dyn Judge>, &'static str),
-    /// What does the messages of these types.
     Types(Vec<&'static str>, Take),
 }
 
@@ -344,12 +328,10 @@ enum Says {
 pub struct Inbound {
     pub name: &'static str,
     says: Says,
-    /// The number the other system knows it by, out of what it sent.
     about: Option<&'static str>,
     keeps: Vec<&'static str>,
     sealed: bool,
     needs: Vec<&'static str>,
-    /// Told of what stopped.
     stopped: Option<Told>,
 }
 
@@ -448,12 +430,10 @@ impl Inbound {
     }
 }
 
-/// An id for the secret of a source, which the seal is bound to.
 fn name_id(name: &str) -> Uuid {
     roka_guard::id_of_name("source", name)
 }
 
-/// What came, out of the row it is kept in.
 fn opened(
     cx: &Context,
     id: Uuid,
@@ -531,9 +511,7 @@ mod tests {
             Some("7")
         );
         assert_eq!(its_id(how, &token, body, "another secret"), None);
-        // Without an id it cannot be known when it comes again: it is not taken.
         assert_eq!(its_id(how, &token, b"{}", "a long secret"), None);
-        // A body signed in hex is known again only by what the signature covers: an id in a header beside it is none.
         let mut signed = HeaderMap::new();
         signed.insert(
             "x-signature",

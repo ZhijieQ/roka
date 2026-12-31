@@ -1,9 +1,3 @@
-//! The keys of the program: what is kept sealed, what is given out and has to come back as it was, and marks by which
-//! something sealed is found. Nothing else does any of this by itself.
-//!
-//! There are several keys: the first seals, the others only open what they sealed, until it is all sealed anew by the first
-//! and they can go. Of each a key for every [`Purpose`] is worked out, so that one that gets out gives nothing away of the rest.
-
 use std::{
     fmt,
     sync::{PoisonError, RwLock},
@@ -33,7 +27,7 @@ pub enum Purpose {
 impl Purpose {
     const ALL: [Self; 4] = [Self::SecondFactor, Self::Field, Self::Cookie, Self::Link];
 
-    /// Goes into the key: another word, and what was sealed is lost.
+    // SAFETY: with another word, what was sealed is lost
     fn word(self) -> &'static str {
         match self {
             Self::SecondFactor => "second factor",
@@ -79,7 +73,6 @@ pub enum Shut {
     Broken,
 }
 
-/// The form of what is sealed: this, how long the name of the key is, its name, a nonce, and the text with its tag.
 const FORM: u8 = 1;
 
 /// All keys there are, the one in use first. Without any nothing is sealed or signed.
@@ -92,11 +85,9 @@ pub struct Keys {
 struct One {
     name: String,
     root: Prk,
-    /// As [`Purpose::ALL`] has them.
     of: Vec<Own>,
 }
 
-/// What is worked out of a key for one purpose.
 struct Own {
     seals: RandomizedNonceKey,
     signs: hmac::Key,
@@ -115,14 +106,12 @@ impl Own {
     }
 }
 
-/// Another key, out of one.
 pub(crate) fn worked_out(root: &Prk, info: &[&[u8]]) -> Option<[u8; 32]> {
     let mut out = [0; 32];
     let okm = root.expand(info, HKDF_SHA256).ok()?;
     okm.fill(&mut out).ok().map(|()| out)
 }
 
-/// What a key is called stands in what it sealed and signed.
 fn name_fits(name: &str) -> bool {
     (1..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
@@ -214,7 +203,6 @@ impl Keys {
         self.all.first().map_or("", |one| &one.name)
     }
 
-    /// The key in use, or the one of this name, to work others out of.
     pub(crate) fn root(&self, name: Option<&str>) -> Option<(&str, &Prk)> {
         let mut all = self.all.iter();
         let one = all.find(|one| name.is_none_or(|name| one.name == name))?;
@@ -309,7 +297,6 @@ impl Keys {
     }
 }
 
-/// Never what they are.
 impl fmt::Debug for Keys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list()
@@ -323,12 +310,10 @@ fn own(one: &One, purpose: Purpose) -> &Own {
 }
 
 pub(crate) fn head(name: &str) -> Vec<u8> {
-    // No name is longer than 16.
     let long = u8::try_from(name.len()).unwrap_or_default();
     [&[FORM, long], name.as_bytes()].concat()
 }
 
-/// The name of the key something is sealed by, and what follows it.
 pub(crate) fn parted(sealed: &[u8]) -> Option<(&str, &[u8])> {
     let (&[form, long], rest) = sealed.split_first_chunk()?;
     let (name, rest) = rest.split_at_checked(usize::from(long))?;
@@ -336,7 +321,6 @@ pub(crate) fn parted(sealed: &[u8]) -> Option<(&str, &[u8])> {
     (form == FORM && name_fits(name)).then_some((name, rest))
 }
 
-/// What something sealed is tied to. No name of a table or a column has a | in it.
 fn tied(at: &Place, id: Uuid) -> Vec<u8> {
     [
         format!("{}|{}|", at.table, at.column).as_bytes(),
@@ -345,7 +329,6 @@ fn tied(at: &Place, id: Uuid) -> Vec<u8> {
     .concat()
 }
 
-/// So that none can be read as another, however the two are cut.
 fn named(what: &str, said: &[u8]) -> Vec<u8> {
     [&(what.len() as u64).to_be_bytes(), what.as_bytes(), said].concat()
 }

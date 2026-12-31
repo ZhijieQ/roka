@@ -1,4 +1,3 @@
--- Jobs given to workers with tools: what is asked of whoever does it (forms.rs).
 CREATE TABLE through.worker (id uuid PRIMARY KEY, branch uuid NOT NULL, name text NOT NULL, away boolean NOT NULL DEFAULT false);
 CREATE TABLE through.tool (id uuid PRIMARY KEY, branch uuid NOT NULL, name text NOT NULL);
 CREATE TABLE through.job (
@@ -7,7 +6,6 @@ CREATE TABLE through.job (
   title   text NOT NULL,
   closed  boolean NOT NULL DEFAULT false,
   hours   integer NOT NULL,
-  -- How many hours whoever plans it lets it have at most.
   ceiling integer,
   worker  uuid REFERENCES through.worker,
   version bigint NOT NULL DEFAULT 1

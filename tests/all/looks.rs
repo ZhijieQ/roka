@@ -1,4 +1,3 @@
-//! What the pages remember for somebody.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -31,14 +30,12 @@ async fn what_is_kept_for_somebody_is_his_wherever_he_sits_and_nobody_elses() {
     .ok();
     let seen = there.get(KEPT).await.ok();
     assert_eq!(seen["values"]["ways/orders"], "table");
-    // What is not named stays, and what is nothing goes.
     keep(&there, &hers, json!({"ways/orders": null, "big": 1.2}))
         .await
         .ok();
     let now = json!({"of": hers, "values": {"dress": {"style": "ink"}, "big": 1.2}});
     assert_eq!(ann.get(KEPT).await.ok(), now);
     assert_eq!(bob.get(KEPT).await.ok(), json!({"of": his, "values": {}}));
-    // Sent late, when another has come in.
     keep(&bob, &hers, json!({"big": 2}))
         .await
         .refused(409, "kept_of_another");
@@ -77,7 +74,6 @@ async fn so_much_is_kept_for_one_and_no_more() {
     keep(&ann, &of, many(14, 3, large(16_000)))
         .await
         .refused(422, "kept_too_large");
-    // Of what is refused nothing is kept.
     let values = ann.get(KEPT).await.ok()["values"]
         .as_object()
         .unwrap()

@@ -1,6 +1,3 @@
-//! Writes down where the processor was as the viewers of pprof read it: `perftools.profiles.Profile`, in the encoding of protobuf.
-//! What is written is no more than they need: how often each way of calls was seen, in which thread, and where each call is.
-
 use std::{
     collections::HashMap,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -8,7 +5,6 @@ use std::{
 
 use pprof::{Frames, Report, Symbol};
 
-/// A message of protobuf: fields, each a number and what it holds. Nothing is written for a zero, which is what is read then.
 #[derive(Default)]
 struct Message(Vec<u8>);
 
@@ -45,7 +41,6 @@ impl Message {
     }
 }
 
-/// Each text once, by its number: the first is the empty one.
 struct Texts {
     at: HashMap<String, u64>,
     all: Vec<String>,
@@ -70,7 +65,6 @@ struct Places {
 }
 
 impl Places {
-    /// The number of the place where a call is, written down when it is met first.
     fn of(&mut self, symbol: &Symbol, texts: &mut Texts, into: &mut Message) -> u64 {
         let (name, file) = (texts.of(&symbol.name()), texts.of(&symbol.filename()));
         let next = self.functions.len() as u64 + 1;
@@ -101,14 +95,12 @@ impl Places {
     }
 }
 
-/// How it was looked: so often a second, from when on, for how long.
 struct Looked {
     often: i32,
     begun: SystemTime,
     lasted: Duration,
 }
 
-/// The whole file.
 pub(crate) fn of(report: &Report) -> Vec<u8> {
     let timing = &report.timing;
     let looked = Looked {
@@ -138,7 +130,6 @@ fn written(data: &HashMap<Frames, isize>, looked: &Looked) -> Vec<u8> {
     let thread = texts.of("thread");
     for (seen, times) in data {
         let times = times.unsigned_abs() as u64;
-        // From where it was to where it was called from.
         let symbols = seen.frames.iter().flatten();
         let way: Vec<u64> = symbols
             .map(|symbol| places.of(symbol, &mut texts, &mut file))
@@ -168,7 +159,6 @@ fn written(data: &HashMap<Frames, isize>, looked: &Looked) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// What it writes was read once by the viewer itself (`go tool pprof -raw`): one place called from another, three times.
     #[test]
     fn it_is_what_the_viewers_read() {
         let symbol = |name: &str, line: u32| Symbol {

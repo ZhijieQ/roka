@@ -1,4 +1,3 @@
--- Files that a record and its rows name in a field (pictured.rs).
 CREATE TABLE through.album (
   id         uuid PRIMARY KEY,
   account_id uuid NOT NULL,

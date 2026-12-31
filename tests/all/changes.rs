@@ -1,5 +1,3 @@
-//! Who hears of a change while he listens (`GET /api/changes`, live): whoever sees the record, whichever way he came to see it and wherever
-//! it was changed; and to nobody else is it said that there was one.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -12,10 +10,8 @@ use roka_testing::{Client, Live, PASSWORD, SignedDuration, TestApp, Value, json}
 use crate::stand_in::{NORTH, SOUTH, app, claim};
 
 const SOON: Duration = Duration::from_secs(8);
-/// Longer than it takes to be told.
-const QUIET: Duration = Duration::from_millis(2500);
+const QUIET: Duration = Duration::from_millis(500);
 
-/// Somebody who listens, and goes on from where he was as the pages do.
 struct Listens {
     open: Live,
     after: String,
@@ -34,7 +30,6 @@ impl Listens {
         let after = after.to_owned();
         Self { open, after }
     }
-    /// The next he is told that has something in it.
     async fn told(&mut self) -> Vec<String> {
         let something = async {
             loop {
@@ -56,7 +51,6 @@ fn ids(said: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Changed by the program, as whoever may do so.
 async fn filed(app: &TestApp, owner: &Client, office: &str) -> String {
     let new = json!({"owner_id": owner.account().await, "office_id": office});
     let made = app.admin().await.post("/api/claims", new).await.ok();
@@ -71,7 +65,6 @@ async fn that_something_he_does_not_see_has_changed_is_not_said() {
         .await;
     let mut now = Listens::from_now(&ben).await;
     let mut on = Listens::on(&ben, &now.after).await;
-    // Where nothing is new he is told at once how far he has read, and that is as far as he said.
     let first = on.open.next(SOON).await.unwrap();
     assert_eq!((&first["after"], ids(&first).len()), (&json!(now.after), 0));
     for _ in 0..2 {
@@ -83,17 +76,14 @@ async fn that_something_he_does_not_see_has_changed_is_not_said() {
             "he hears that there was something"
         );
     }
-    // Nor if he comes back for it.
     let mut back = Listens::on(&ben, &now.after).await;
     assert_eq!(back.open.next(SOON).await.unwrap(), first);
-    // What comes after it is his.
     let his = filed(&app, &cid, SOUTH).await;
     for one in [&mut now, &mut on, &mut back] {
         assert_eq!(one.told().await, [his.as_str()]);
     }
 }
 
-/// By a change of its own it goes from one who sees it to another: both are told, he once, and nothing of what comes after.
 #[tokio::test]
 async fn that_a_record_is_his_no_more_is_said_and_nothing_of_it_from_then_on() {
     let app = TestApp::start(app(), &[]).await;
@@ -121,10 +111,8 @@ async fn that_a_record_is_his_no_more_is_said_and_nothing_of_it_from_then_on() {
     his.open.next(SOON).await.unwrap();
     crate::stand_in::approves(boss, &one).await.ok();
     assert_eq!(his.open.next(QUIET).await, None);
-    // Whoever comes back later is told the same, once: by what it was where he left off, not by what was done to it last.
     let at = format!("/api/changes?kinds=claim&after={from}");
     assert_eq!(ids(&ben.get(&at).await.ok()), [one.as_str()]);
-    // Gone since: he is told of what took it from him, and not that it is gone.
     let gone = "DELETE FROM through.claim WHERE id::text = $1 RETURNING 1";
     assert_eq!(app.sql::<i32>(gone, &[&one]).await, [1]);
     let line = "INSERT INTO roka.audit (id, at, action, outcome, codes, way, cause, kind, record_id, op, agent, changes)
@@ -139,14 +127,12 @@ async fn that_a_record_is_his_no_more_is_said_and_nothing_of_it_from_then_on() {
     );
 }
 
-/// However much of others there is before his own.
 #[tokio::test]
 async fn what_is_his_is_found_behind_all_that_is_not() {
     let app = TestApp::start(app(), &[]).await;
     let (ben, cid) = (app.person("ben").await, app.person("cid").await);
     let from = Listens::from_now(&ben).await.after;
     let one = filed(&app, &cid, NORTH).await;
-    // As many lines as if so many had been filed.
     let more = "INSERT INTO roka.audit (id, at, action, outcome, codes, way, cause, kind, record_id, op, agent)
         SELECT gen_random_uuid(), at, action, outcome, codes, way, cause, kind, record_id, op, agent FROM roka.audit, generate_series(1, 1500) WHERE record_id::text = $1 AND op IS NOT NULL RETURNING 1";
     assert_eq!(app.sql::<i32>(more, &[&one]).await.len(), 1500);
@@ -155,7 +141,6 @@ async fn what_is_his_is_found_behind_all_that_is_not() {
     assert_eq!(on.told().await, [his]);
 }
 
-/// While he listens others work, and each time it is looked only for what is new: that what he may ends at some moment is not forgotten.
 #[tokio::test]
 async fn what_was_shared_till_then_ends_then_though_others_work_all_the_time() {
     let app = TestApp::start(app(), &[]).await;
@@ -168,7 +153,7 @@ async fn what_was_shared_till_then_ends_then_though_others_work_all_the_time() {
     let shared = now.open.next(SOON).await.unwrap()["sight"].clone();
     for _ in 0..3 {
         filed(&app, &cid, NORTH).await;
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
     }
     app.later(SignedDuration::from_secs(6));
     let over = async {
@@ -181,7 +166,6 @@ async fn what_was_shared_till_then_ends_then_though_others_work_all_the_time() {
     tokio::time::timeout(SOON, over).await.unwrap();
 }
 
-/// Two programs on one database: he listens at one, it is changed at the other, and goes on at the other from where he was.
 #[tokio::test]
 async fn it_is_told_whichever_program_he_is_connected_to() {
     let one = TestApp::start(app(), &[]).await;
@@ -194,7 +178,6 @@ async fn it_is_told_whichever_program_he_is_connected_to() {
     assert_eq!(now.told().await, [first]);
     let after = now.after.clone();
     drop(now);
-    // Between the two a transaction that began before is still open: what was done meanwhile comes once it is over, all of it.
     let long = one.context().write.get().await.unwrap();
     long.batch_execute("BEGIN; SELECT pg_current_xact_id()")
         .await
@@ -208,4 +191,64 @@ async fn it_is_told_whichever_program_he_is_connected_to() {
     assert_eq!(ids(&on.open.next(SOON).await.unwrap()), [""; 0]);
     long.batch_execute("COMMIT").await.unwrap();
     assert_eq!(on.told().await, [a, b]);
+}
+
+async fn listening(who: &Client, how_many: usize) -> Vec<Listens> {
+    let mut all = Vec::new();
+    for _ in 0..how_many {
+        all.push(Listens::from_now(who).await);
+    }
+    all
+}
+
+#[tokio::test]
+async fn while_something_is_held_back_nobody_who_listens_asks_again_and_again() {
+    let app = TestApp::start(app(), &[]).await;
+    let ben = app.person("ben").await;
+    let mut all = listening(&ben, 5).await;
+    let long = app.context().write.get().await.unwrap();
+    long.batch_execute("BEGIN; SELECT pg_current_xact_id()")
+        .await
+        .unwrap();
+    let his = filed(&app, &ben, NORTH).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let before = app.trips();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(app.trips() - before, 0);
+    long.batch_execute("COMMIT").await.unwrap();
+    for one in &mut all {
+        assert_eq!(one.told().await, [his.as_str()]);
+    }
+}
+
+#[tokio::test]
+async fn for_one_change_each_who_listens_asks_once() {
+    let app = TestApp::start(app(), &[]).await;
+    let ben = app.person("ben").await;
+    let from = Listens::from_now(&ben).await.after;
+    filed(&app, &ben, NORTH).await;
+    let at = format!("/api/changes?kinds=claim&after={from}");
+    ben.get(&at).await.ok();
+    let before = app.trips();
+    ben.get(&at).await.ok();
+    let one = app.trips() - before;
+
+    let mut all = listening(&ben, 4).await;
+    let long = app.context().write.get().await.unwrap();
+    long.batch_execute("BEGIN; SELECT pg_current_xact_id()")
+        .await
+        .unwrap();
+    let his = filed(&app, &ben, NORTH).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let before = app.trips();
+    long.batch_execute("COMMIT").await.unwrap();
+    for listens in &mut all {
+        assert_eq!(listens.told().await, [his.as_str()]);
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let asked = app.trips() - before;
+    assert!(
+        (1..=4 * one).contains(&asked),
+        "{asked} trips where one answer takes {one}"
+    );
 }

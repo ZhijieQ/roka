@@ -5,7 +5,7 @@ use jiff::{
     civil::{Date, DateTime, Time},
 };
 use roka_database::Param;
-use roka_values::{Decimal, Money, Quantity};
+use roka_values::{Decimal, Money, Quantity, Serial};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 use tokio_postgres::{
@@ -81,6 +81,8 @@ pub struct Kept {
     pub hidden: bool,
     /// The words it can be, where it is one of a few the program has.
     pub words: &'static [&'static str],
+    /// It is a [`Serial`]: an index of it is one of `roka.serial(…)`.
+    pub serial: bool,
     /// Whether it can be read out of a column of this type, and written into one.
     pub reads: fn(&Type) -> bool,
     pub writes: fn(&Type) -> bool,
@@ -99,6 +101,7 @@ impl Kept {
             optional,
             hidden: false,
             words: &[],
+            serial: false,
             reads: <T as FromSql>::accepts,
             writes: <T as ToSql>::accepts,
         }
@@ -146,6 +149,8 @@ pub trait Field: Sized {
     const FEW: bool = false;
     /// It names another record, and only whoever sees that one learns which ([`crate::Ref`]).
     const REF: bool = false;
+    /// Two are the same however they are written ([`Serial`]): the database compares them by `roka.serial(…)`.
+    const SERIAL: bool = false;
     /// How one of several columns is written in a filter, for whoever reads what a list takes.
     const WRITTEN: &'static str = "";
 
@@ -160,11 +165,19 @@ pub trait Field: Sized {
     fn kept(field: &'static str, into: &mut Vec<Kept>);
     fn read(row: &Row, name: &str, at: &mut usize) -> Result<Self, PgError>;
     fn write(&self, into: &mut Vec<Param>);
-    /// How it stands in a statement, for each of its columns: as parameters.
+    /// How it stands in a statement where it is compared, for each of its columns: as parameters.
     fn marks(&self, params: &mut Params) -> Vec<String> {
         let mut all = Vec::new();
         self.write(&mut all);
         all.into_iter().map(|value| params.push(value)).collect()
+    }
+    /// What stands in a statement where this column of it is compared, ordered or searched: itself, but of a [`Serial`] which one it is.
+    fn compared(column: &str) -> String {
+        if Self::SERIAL {
+            format!("roka.serial({column})")
+        } else {
+            column.to_owned()
+        }
     }
     /// That its columns hold one of these, of which there is one at least.
     fn one_of(values: &[Self], columns: &[String], params: &mut Params) -> String {
@@ -206,6 +219,8 @@ pub trait Single: ToSql + for<'a> FromSql<'a> + Clone + Send + Sync + 'static {
     const FEW: bool = false;
     /// It names another record, and only whoever sees that one learns which ([`crate::Ref`]).
     const REF: bool = false;
+    /// Two are the same however they are written ([`Serial`]): the database compares them by `roka.serial(…)`.
+    const SERIAL: bool = false;
     /// The words it can be, where it is one of a few the program has.
     const WORDS: &'static [&'static str] = &[];
     fn parse(_: &str) -> Option<Self> {
@@ -241,10 +256,12 @@ impl<T: Single> Field for T {
     const OPTIONAL: bool = <T as Single>::OPTIONAL;
     const FEW: bool = <T as Single>::FEW;
     const REF: bool = <T as Single>::REF;
+    const SERIAL: bool = <T as Single>::SERIAL;
 
     fn kept(field: &'static str, into: &mut Vec<Kept>) {
         into.push(Kept {
             words: T::WORDS,
+            serial: <T as Single>::SERIAL,
             ..Kept::of::<T>(field, "", <T as Single>::OPTIONAL)
         });
     }
@@ -266,16 +283,19 @@ impl<T: Single> Field for T {
     fn marks(&self, params: &mut Params) -> Vec<String> {
         vec![match self.word() {
             Some(word) => format!("'{word}'"),
-            None => params.add(self.clone()),
+            None => Self::compared(&params.add(self.clone())),
         }]
     }
-    /// One array, however many they are: the statement stays the same.
     fn one_of(values: &[Self], columns: &[String], params: &mut Params) -> String {
-        let column = columns.join(", ");
+        let column = Self::compared(&columns.join(", "));
         let words: Option<Vec<_>> = values.iter().map(Single::word).collect();
         match (words, values) {
             (Some(words), _) => format!("{column} IN ('{}')", words.join("', '")),
-            (None, [one]) => format!("{column} = {}", params.add(one.clone())),
+            (None, [one]) => format!("{column} = {}", Self::compared(&params.add(one.clone()))),
+            (None, _) if <T as Single>::SERIAL => format!(
+                "{column} = ANY (ARRAY(SELECT roka.serial(one) FROM unnest({}::text[]) AS one))",
+                params.add(values.to_vec())
+            ),
             (None, _) => format!("{column} = ANY ({})", params.add(values.to_vec())),
         }
     }
@@ -292,7 +312,6 @@ impl<T: Single> Field for T {
     }
 }
 
-/// The column of this name: mostly the next one, for a query lists them as the struct does.
 fn one<T: for<'a> FromSql<'a>>(
     row: &Row,
     name: &str,
@@ -322,6 +341,19 @@ macro_rules! single {
 }
 single!(true: i16, i32, f32, f64, Date, DateTime, Decimal, Time, Timestamp);
 single!(false: String);
+impl Single for Serial {
+    const SERIAL: bool = true;
+    fn parse(raw: &str) -> Option<Self> {
+        raw.parse().ok()
+    }
+}
+
+/// What is found by some of its letters ([`crate::Listing::search`]).
+pub trait Lettered: Field {}
+impl Lettered for String {}
+impl Lettered for Serial {}
+impl<T: Lettered + Single> Lettered for Option<T> {}
+
 impl Single for i64 {
     const RANGED: bool = true;
     fn parse(raw: &str) -> Option<Self> {
@@ -369,6 +401,7 @@ impl<T: Single> Single for Option<T> {
     const OPTIONAL: bool = true;
     const FEW: bool = T::FEW;
     const REF: bool = T::REF;
+    const SERIAL: bool = T::SERIAL;
     const WORDS: &'static [&'static str] = T::WORDS;
 
     fn parse(raw: &str) -> Option<Self> {
@@ -404,7 +437,6 @@ impl Field for Money {
         into.push(Box::new(self.amount));
         into.push(Box::new(self.currency.clone()));
     }
-    /// `EUR:1250`.
     fn parse(raw: &str) -> Option<Self> {
         let (currency, amount) = raw.split_once(':')?;
         Some(Self::new(amount.parse().ok()?, currency))
@@ -460,7 +492,6 @@ impl Field for Quantity {
         into.push(Box::new(self.amount));
         into.push(Box::new(self.unit.clone()));
     }
-    /// `kg:12.5`.
     fn parse(raw: &str) -> Option<Self> {
         let (unit, amount) = raw.split_once(':')?;
         Some(Self::new(amount.parse().ok()?, unit))
@@ -519,10 +550,12 @@ impl<T, V> Clone for Column<T, V> {
 impl<T, V> Copy for Column<T, V> {}
 
 impl<T, V: Field> Column<T, V> {
-    /// What the field is ordered by: an amount by its currency first, a quantity by its unit.
     pub(crate) fn sorted(self) -> Vec<String> {
         let all = V::SUFFIXES.iter().rev();
         all.map(|suffix| format!("{}{suffix}", self.name)).collect()
+    }
+    pub(crate) fn ordered_by(self) -> Vec<String> {
+        self.sorted().iter().map(|c| V::compared(c)).collect()
     }
     pub(crate) fn columns(self) -> Vec<String> {
         let mut all = Vec::new();

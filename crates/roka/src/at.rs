@@ -21,7 +21,6 @@ impl At {
         }
     }
 
-    /// Refuses who does not hold it there.
     pub(crate) fn require(&self, tx: &Tx, permission: Permission) -> Result<()> {
         match self.place(tx)? {
             Some(at) => tx.require(permission, at),

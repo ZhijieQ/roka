@@ -1,6 +1,3 @@
-//! Who may do what, and to which data. An action has a [`Permission`]; a [`Role`] is a set of them, which is data and can be
-//! changed while the system runs; a [`Grant`] gives somebody a role within a [`Scope`]. What is not granted is not allowed.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
@@ -178,7 +175,7 @@ impl From<PlaceAt> for Topic {
 }
 
 /// Over which data a role is held.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {
     Everything,
     /// What belongs to whoever holds it.
@@ -229,13 +226,9 @@ pub struct Grant {
 pub struct Held {
     pub(crate) grants: Vec<Grant>,
     trees: Arc<Trees>,
-    /// With a key that is only for some things, no more than these.
     pub(crate) only: Option<Arc<BTreeSet<String>>>,
-    /// What he may do with some record or other that was shared with him, and a mark of with which: another where these are others.
     pub(crate) shared: BTreeMap<String, String>,
-    /// How far each permission goes, once it was asked: a request asks the same of every kind and every operation.
     reached: Arc<Mutex<HashMap<String, Arc<Reach>>>>,
-    /// Those he stands in for now. What else is said here of what he holds is of what is his own.
     pub(crate) stands_for: Arc<Vec<StandsFor>>,
 }
 
@@ -280,7 +273,6 @@ impl Reach {
                         .all(|id| mine.is_some_and(|m| m.binary_search(id).is_ok()))
                 }))
     }
-    /// Both together. What is `own` to the other is not his.
     fn and_as(&mut self, other: &Self) {
         self.everything |= other.everything;
         for (kind, more) in &other.places {
@@ -347,7 +339,6 @@ impl Held {
         }
     }
 
-    /// The grants that give any of these, as they were given: in an order that stays while a statement is under way.
     pub(crate) fn giving(&self, permissions: &[Permission]) -> Vec<&Grant> {
         let gives = |grant: &&Grant| {
             permissions.iter().any(|one| {
@@ -358,7 +349,6 @@ impl Held {
         all.sort_unstable_by_key(|grant| grant.id.uuid());
         all
     }
-    /// He with this grant alone; with none, what was shared with him.
     pub(crate) fn by(&self, one: Option<&Grant>) -> Self {
         let shared = match one {
             Some(_) => BTreeMap::new(),
@@ -374,9 +364,19 @@ impl Held {
         }
     }
 
-    /// He without the role that has all there is, his own and that of those he stands in for: what was given to him by name. None where
-    /// nothing of it is by that role.
-    pub(crate) fn as_given(&self) -> Option<Self> {
+    /// What was given to him by name: all he holds but for a role that may do everything, his own and that of those he stands in for.
+    /// For what falls to somebody because of the post he has: an administrator may do it too, and it is not his for that alone. It is
+    /// never more than he holds, and what was shared with him and what his key is for stay as they are.
+    /// `None` is not that he holds nothing: no role that may do everything is in it, so what he holds is what was given to him by
+    /// name, and is to be asked as it is. Who has such a role and nothing beside it gets a `Held` with no grant in it.
+    /// ```
+    /// # fn falls_to_him(held: &roka_core::Held) -> bool {
+    /// let given = held.as_given();
+    /// given.as_ref().unwrap_or(held).has("orders.approve")
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn as_given(&self) -> Option<Self> {
         let has_all = |held: &Self| held.grants.iter().any(|grant| grant.role.all);
         let others = self.stands_for.iter();
         if !has_all(self) && !others.clone().any(|one| has_all(&one.held)) {
@@ -397,24 +397,20 @@ impl Held {
         Some(given(self).standing_for(others.collect()))
     }
 
-    /// Which place is within which, as it was when it was asked what he holds.
     pub(crate) fn trees(&self) -> &Trees {
         &self.trees
     }
 
-    /// Whether whatever it is that lets him do this is open to him at all, with this key.
     pub(crate) fn lets(&self, permission: &str) -> bool {
         self.only
             .as_ref()
             .is_none_or(|only| only.contains(permission))
     }
 
-    /// Whether some record or other was shared with him for this, and is open to him with this key.
     pub(crate) fn shared(&self, permission: &str) -> bool {
         self.shared.contains_key(permission) && self.lets(permission)
     }
 
-    /// How many places a grant in one of them goes over.
     pub(crate) fn how_many(&self, kind: &str, id: Uuid, below: bool) -> usize {
         match below {
             true => self.trees.within(kind, id).len(),
@@ -433,16 +429,22 @@ impl Held {
         reach
     }
 
-    fn weighed(&self, permission: &str) -> Reach {
+    pub(crate) fn weighed(&self, permission: &str) -> Reach {
+        self.goes(self.scopes(permission, false))
+    }
+    pub(crate) fn scopes(&self, permission: &str, by_name: bool) -> impl Iterator<Item = &Scope> {
+        let gives = move |grant: &&Grant| match grant.role.all {
+            true => !by_name,
+            false => grant.role.permissions.contains(permission),
+        };
+        let grants = self.lets(permission).then_some(&self.grants);
+        let grants = grants.into_iter().flatten().filter(gives);
+        grants.map(|grant| &grant.scope)
+    }
+    pub(crate) fn goes<'a>(&self, scopes: impl IntoIterator<Item = &'a Scope>) -> Reach {
         let mut reach = Reach::default();
-        if !self.lets(permission) {
-            return reach;
-        }
-        for grant in &self.grants {
-            if !grant.role.all && !grant.role.permissions.contains(permission) {
-                continue;
-            }
-            match &grant.scope {
+        for scope in scopes {
+            match scope {
                 Scope::Everything => reach.everything = true,
                 Scope::Own => reach.own = true,
                 Scope::Place { kind, id, below } => {
@@ -483,7 +485,6 @@ impl Held {
         each
     }
 
-    /// How far it goes by what is his own and by what those he stands in for hold.
     pub(crate) fn reach_with_others(&self, permission: &str) -> Arc<Reach> {
         let own = self.reach(permission);
         if self.stands_for.is_empty() || own.everything {
@@ -545,14 +546,31 @@ impl Held {
         self.shared.is_empty() && !self.grants.iter().any(gives)
     }
 
+    pub(crate) fn of_all() -> Self {
+        let role = RoleNow {
+            all: true,
+            ..RoleNow::default()
+        };
+        let grants = vec![Grant {
+            id: Id::new(Uuid::nil()),
+            role: Arc::new(role),
+            scope: Scope::Everything,
+            until: None,
+            given_by: None,
+        }];
+        Self {
+            grants,
+            ..Self::default()
+        }
+    }
+
     /// Whether he holds it over anything at all.
     pub fn has(&self, permission: &str) -> bool {
-        self.lets(permission)
-            && (self.shared.contains_key(permission)
-                || self
-                    .grants
-                    .iter()
-                    .any(|g| g.role.all || g.role.permissions.contains(permission)))
+        self.shared(permission) || self.has_by_grant(permission)
+    }
+    pub(crate) fn has_by_grant(&self, permission: &str) -> bool {
+        let gives = |one: &Grant| one.role.all || one.role.permissions.contains(permission);
+        self.lets(permission) && self.grants.iter().any(gives)
     }
 
     /// The same, or somebody he stands in for does.

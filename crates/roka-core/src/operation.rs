@@ -1,6 +1,3 @@
-//! What can be done with a record, said once for its kind: who may, and what has to hold for it to be done. The same rule refuses
-//! whoever does it all the same ([`crate::Tx::lock`]) and tells a page beforehand what it may offer ([`crate::Reader::open`]).
-
 use std::collections::HashMap;
 
 use serde::Serialize;
@@ -16,20 +13,14 @@ use crate::{
     warm::{is_old, record_is_old},
 };
 
-/// Something that has to hold for it to be done.
 pub(crate) struct When<T> {
     pub(crate) holds: Rule<T>,
-    /// What it is refused with.
     code: Code,
-    /// What is told with the code.
     tells: Vec<(&'static str, Told<T>)>,
-    /// Whoever may do it is told beforehand that it does not hold.
     told: bool,
 }
 
 impl<T: Resource> When<T> {
-    /// What is told with the code, as columns of the statement that asks whether it holds; `at` tells them from others. `by`: by the
-    /// rights of whom, and what stands before the columns of the record.
     pub(crate) fn columns(
         &self,
         db: &Reader,
@@ -41,7 +32,6 @@ impl<T: Resource> When<T> {
         each.flat_map(|(name, value)| value.columns(db, by, &format!("told {at} {name}"), params))
             .collect()
     }
-    /// Why it cannot be done where this does not hold, by those columns.
     pub(crate) fn why(&self, row: &Row, at: &str) -> Result<WhyNot> {
         let each = self.tells.iter().map(|(name, value)| {
             let value = value.read(row, &format!("told {at} {name}"))?;
@@ -59,19 +49,13 @@ pub struct Operation<T> {
     pub(crate) name: &'static str,
     pub(crate) who: Rule<T>,
     when: Vec<When<T>>,
-    /// That he did none of the steps it is kept apart from ([`Resource::apart`]).
     apart: Option<When<T>>,
     pub(crate) only: Vec<(&'static str, Rule<T>)>,
     pub(crate) given: Vec<&'static str>,
-    /// Who did it, and when, is kept with the record and told of it.
     pub(crate) signed: bool,
-    /// The steps that come to nothing by it.
     pub(crate) undoes: Vec<&'static str>,
-    /// The types of the files that are put to the record by it.
     pub(crate) files: Option<&'static [&'static str]>,
-    /// No address does it.
     pub(crate) unaddressed: bool,
-    /// What is wrong with how it was said.
     wrong: Option<&'static str>,
 }
 
@@ -99,7 +83,6 @@ impl<T> Operation<T> {
     /// "order_not_open")`. Elsewhere a page does not hear of it, and whoever does it all the same is refused with the code. The first
     /// that does not hold is told. What hangs on other tables, which others may change meanwhile, is asked again once the record is
     /// locked.
-    ///
     /// Refused is a 422: not now. Where it is that it is not his, whatever its state, and he is to be told more of it than that he may not,
     /// `.when(at_his_store, Code::forbidden("not_your_store"))` is a 403.
     #[must_use]
@@ -182,7 +165,6 @@ impl<T> Operation<T> {
     pub fn name(&self) -> &'static str {
         self.name
     }
-    /// What has to hold, in the order in which it is told. What he cannot change is told last.
     pub(crate) fn whens(&self) -> impl Iterator<Item = &When<T>> {
         self.when.iter().chain(&self.apart)
     }
@@ -194,15 +176,12 @@ impl<T> Operation<T> {
         let when = self.when.into_iter().chain(self.apart);
         crate::all(std::iter::once(self.who).chain(when.map(|one| one.holds)))
     }
-    /// Whose rights it is weighed by, one after the other. By each as a whole: who may, what has to hold and which fields are his go
-    /// together, and nobody does by the right of one what only another may.
     pub(crate) fn turns<'a>(
         &self,
         caller: &'a Caller,
     ) -> impl Iterator<Item = Option<&'a StandsFor>> + use<'a, T> {
         self.who.turns(caller)
     }
-    /// That he can do it now: that it is for him, and all holds that has to. None: it is for him with nothing at all.
     pub(crate) fn can_be_done(&self, says: &mut impl FnMut(&Rule<T>) -> String) -> Option<String> {
         let who = says(&self.who);
         if who == NO {
@@ -213,8 +192,6 @@ impl<T> Operation<T> {
         all.extend(when.map(|rule| format!("({})", says(rule))));
         Some(all.join(" AND "))
     }
-    /// The columns that ask how it stands with a record, by the rights of each he may do it by; `at` tells them from those of others.
-    /// `says`: what a rule says by the rights of one.
     fn columns(
         &self,
         db: &Reader,
@@ -250,8 +227,6 @@ impl<T> Operation<T> {
         }
         columns
     }
-    /// What those columns say: the furthest he comes with it ([`furthest`]); none where it is not for him. `all`: also what is in the way
-    /// where it is not there to be done, which an opened record does not name.
     fn stands(&self, db: &Reader, row: &Row, at: &str, all: bool) -> Result<Option<Can>>
     where
         T: Resource,
@@ -267,7 +242,6 @@ impl<T> Operation<T> {
         }
         Ok(can)
     }
-    /// The same by the rights of one, and how far he comes by them.
     fn stands_by(&self, row: &Row, at: &str, all: bool) -> Result<Option<(usize, Can)>>
     where
         T: Resource,
@@ -304,7 +278,6 @@ impl<T> Operation<T> {
         };
         Ok(Some((far, can)))
     }
-    /// By which columns those few are found that he can do it with: its own, and those of other tables.
     pub(crate) fn found_by(&self) -> Vec<(&'static str, &'static str)>
     where
         T: Resource,
@@ -329,12 +302,10 @@ impl<T> Operation<T> {
         let of_files = of_files.map(|code| Code::from(*code));
         (self.name, each.chain(of_files).collect())
     }
-    /// How it is refused with this code, which is one of its own.
     pub(crate) fn status_of(&self, code: &str) -> u16 {
         let mut all = self.whens().map(|one| &one.code);
         all.find(|one| one.name() == code).map_or(422, Code::status)
     }
-    /// What is wrong with how its rules were made.
     fn broken(&self) -> Option<String> {
         if let Some(wrong) = self.wrong {
             return Some(format!("the operation {} {wrong}", self.name));
@@ -346,7 +317,6 @@ impl<T> Operation<T> {
     }
 }
 
-/// A rule by itself says who may, and nothing of when.
 impl<T> From<Rule<T>> for Operation<T> {
     fn from(who: Rule<T>) -> Self {
         Self {
@@ -384,7 +354,6 @@ pub struct Can {
 }
 
 impl Can {
-    /// Nothing is done with what is old: it is brought back first.
     fn of_old(&mut self) {
         self.why = Some(WhyNot {
             code: record_is_old().code,
@@ -408,7 +377,6 @@ pub struct LargestFile {
     pub less: Vec<(&'static str, usize)>,
 }
 impl LargestFile {
-    /// The most one of any of these types may have.
     fn of(&self, types: &[&str]) -> usize {
         let each = types.iter().map(|kind| {
             let less = self.less.iter().find(|(name, _)| name == kind);
@@ -491,7 +459,6 @@ impl<T: Schema + Resource> Schema for Opened<T> {
     }
 }
 
-/// The schema of a record with more beside its fields, each with whether it is always there, called by this and its own name.
 fn with_more<T: Schema>(called: &str, more: Vec<(&str, Json, bool)>) -> Json {
     let mut schema = T::schema();
     if let Some(title) = schema.get("title").and_then(Json::as_str) {
@@ -522,7 +489,6 @@ impl<T: Schema> Schema for InList<T> {
     }
 }
 
-/// What is wrong with the operations of a kind, if anything: the program does not start with it.
 pub(crate) fn wrong<T: Resource>() -> Option<String> {
     let all = T::operations();
     if let Some(said) = all.iter().find_map(Operation::broken) {
@@ -553,8 +519,6 @@ pub(crate) fn wrong<T: Resource>() -> Option<String> {
         .map(|name| format!("{} says the operation {name} twice", T::NAME))
 }
 
-/// A kind of place it lies in, in which none of the permissions its rules ask can be held: no role given there would do anything
-/// with it, so it says so nowhere.
 fn nowhere_held<T: Resource>(operations: &[Operation<T>]) -> Option<String> {
     let asks = |rule: &Rule<T>| rule.permissions().to_vec();
     let mut asked = asks(&T::visible());
@@ -574,8 +538,6 @@ fn nowhere_held<T: Resource>(operations: &[Operation<T>]) -> Option<String> {
     ))
 }
 
-/// What he can do now by one right counts before what another lets him do later; and where none lets him yet, the one by which he comes
-/// furthest says why, as where he does it all the same ([`crate::Tx::lock`]), and beside it the others.
 fn furthest(mut each: Vec<(usize, Can)>) -> Option<Can> {
     each.sort_by_key(|(far, _)| std::cmp::Reverse(*far));
     let all = each.iter_mut().filter_map(|(_, can)| can.why.take());
@@ -598,12 +560,11 @@ impl Reader {
     /// The same, and none where he does not see it: for the answer to what may have taken it from his sight.
     pub async fn open_maybe<T: Resource>(&self, id: Id<T>) -> Result<Option<Opened<T>>> {
         self.known::<T>()?;
-        self.watch(id);
+        self.hears(id);
         let mut params = Params::default();
         let at = params.add(id);
         let mut columns = vec![crate::field::select::<T>(self, &mut params, false, false)];
         let visible = self.rule(&T::visible(), &mut params);
-        // Asked aside: what he may do lets him do nothing here, so it is not over this that the route's permission is weighed.
         let operations = T::operations();
         let says = |turn: Option<&StandsFor>, rule: &Rule<T>, params: &mut Params| {
             self.aside_in(turn, rule, params)
@@ -655,7 +616,6 @@ impl Reader {
         }))
     }
 
-    /// What the caller may do with each of these now, of the operations of these names: as each says it where it is opened, all in one statement.
     pub(crate) async fn can_each<T: Resource>(
         &self,
         ids: Vec<uuid::Uuid>,
@@ -698,15 +658,13 @@ impl Reader {
         Ok(each)
     }
 
-    /// Opens one to do this to it, with how that stands: 404 as [`Reader::find`], 403 where it is not for him. What is in the way is all
-    /// told, as where he does it.
     pub(crate) async fn about_to<T: Resource>(
         &self,
         id: Id<T>,
         operation: &Operation<T>,
     ) -> Result<(T, Can)> {
         self.known::<T>()?;
-        self.watch(id);
+        self.hears(id);
         let mut params = Params::default();
         let at = params.add(id);
         let mut columns = vec![crate::field::select::<T>(self, &mut params, false, false)];

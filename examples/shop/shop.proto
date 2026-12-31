@@ -200,7 +200,7 @@ message AskedForm {
 message AskedField {
   // What it is sent by.
   string name = 1;
-  // What is written there: `id` names a record, of the kind that `of` says; `choice` is one of the options; `row` has fields of its own. One of: any, boolean, choice, currency, date, decimal, email, id, integer, local_date_time, money, number, quantity, rate, row, text, time, timestamp, unit, uuid.
+  // What is written there: `id` names a record, of the kind that `of` says; `choice` is one of the options; `row` has fields of its own. One of: any, boolean, choice, currency, date, decimal, email, id, integer, local_date_time, money, number, quantity, rate, row, serial, text, time, timestamp, unit, uuid.
   string type = 2;
   // The kind of record it names.
   optional string of = 3;

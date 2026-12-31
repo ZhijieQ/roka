@@ -7,6 +7,7 @@
     reason = "a test stops where something is not as it should be"
 )]
 
+mod begun;
 mod client;
 mod company;
 mod database_of;
@@ -14,6 +15,9 @@ mod database_of;
 pub use database_of::{migrations_block_nobody, server};
 pub use tokio_postgres::Client as DatabaseClient;
 mod device;
+mod did;
+mod owner;
+mod reads;
 mod receiver;
 mod sessions;
 mod source;
@@ -26,7 +30,9 @@ pub use axum::{
 pub use client::{Answer, Client, Live};
 pub use company::Company;
 pub use device::Device;
+pub use did::writes_nothing_down;
 pub use jiff::SignedDuration;
+pub use reads::Reads;
 pub use receiver::{Got, Receiver};
 pub use roka::mail::Sent;
 pub use serde_json::{Value, json};
@@ -51,13 +57,11 @@ pub struct TestApp {
     pub program: Program,
     router: Router,
     made: Arc<database_of::Made>,
-    /// The administrator, made when he is first asked for.
     admin: OnceLock<Client>,
     sessions: Arc<sessions::Sessions>,
-    /// Whether he is there already: made in the system this one goes on from.
+    owner: Arc<owner::Owner>,
     has_admin: bool,
     settings_given: Vec<(String, String)>,
-    /// Goes with it: what listens to a database that is gone would try again each second, and fill the log of the tests after it.
     listening: Listening,
 }
 
@@ -69,9 +73,6 @@ pub struct Left {
     mails: Vec<Sent>,
 }
 
-/// What a test waits for, kept on the heap: unoptimised, a test's own function has room on its stack for each thing it waits for, all
-/// of them at once, and a test that asks for much runs out of the two megabytes a thread has. Made in a function of its own, so that
-/// its room is given back before it is waited for.
 #[inline(never)]
 fn on_heap<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
@@ -119,35 +120,15 @@ impl TestApp {
     }
 
     async fn begin(app: App, settings: &[(&str, &str)], new: String) -> Self {
-        // What goes wrong inside is in the log, which the test shows where it fails.
-        static LOG: OnceLock<()> = OnceLock::new();
-        LOG.get_or_init(|| {
-            if let Err(error) = roka_telemetry::start(None) {
-                eprintln!("no log: {error}");
-            }
-        });
-        roka::accounts::cost(Some(roka::accounts::Cost {
-            memory: 64,
-            passes: 1,
-        }));
+        begins();
         let made = Arc::new(database_of::Made(new));
         std::fs::create_dir_all(made.files()).unwrap();
-        let keys = format!("test:{}", "ab".repeat(32));
         let mut all = places(&made);
-        all.extend(given(&[
-            ("APP_ENVIRONMENT", "development"),
-            ("APP_KEYS", &keys),
-            ("APP_PUBLIC_URL", "https://example.test"),
-            ("APP_CLOCK", "2027-01-04T09:00:00Z"),
-            ("APP_DB_MAX_CONNS", "8"),
-            ("APP_RATE", "1000"),
-            ("APP_BURST", "1000"),
-        ]));
+        all.extend(usual());
         all.extend(given(settings));
         on_heap(|| Self::on(app, made, all, false, Vec::new())).await
     }
 
-    /// The system on a database that is there, with these settings.
     async fn on(
         app: App,
         made: Arc<database_of::Made>,
@@ -156,14 +137,15 @@ impl TestApp {
         mails: Vec<Sent>,
     ) -> Self {
         let program = program_of(app, &all, mails).await;
-        let router = program.router().unwrap();
+        let router = did::told(&program, program.router().unwrap());
         let listening = listening(&program).await;
-        // A daily one is due from now on, as in a running system: a test that turns the clock sees it done.
         program.know_rounds().await.unwrap();
+        let owner = Arc::new(owner::Owner::of(&made.0));
         Self {
             program,
             router,
-            sessions: Arc::new(sessions::Sessions::of(&made.0)),
+            sessions: Arc::new(sessions::Sessions::of(owner.clone())),
+            owner,
             made,
             admin: OnceLock::new(),
             has_admin,
@@ -174,6 +156,7 @@ impl TestApp {
 
     /// Ends it, and keeps what it has come to for others to go on from: what many tries begin with alike is done once.
     pub async fn leave(self) -> Left {
+        self.sessions.keep_up().await;
         let (now, mails) = (self.now().to_string(), self.mails());
         let has_admin = self.has_admin || self.admin.get().is_some();
         let mut settings_given = self.settings_given;
@@ -210,8 +193,8 @@ impl TestApp {
     pub fn now(&self) -> Timestamp {
         self.program.cx.now()
     }
-    /// Turns the clock on by so long. Nothing is done by it: [`TestApp::rounds`] and [`TestApp::work`] do what has come due.
-    ///
+    /// Turns the clock on by so long. Nothing is done by it but that what is open looks again where its time has come: [`TestApp::rounds`]
+    /// and [`TestApp::work`] do what has come due.
     /// Whoever is signed in stays so, as one who is there all the while: what he showed lately, his password too, he has shown as lately as
     /// before, and what asks for it goes on without asking. [`TestApp::away`] is for what ends unused, and for what runs out.
     pub fn later(&self, by: jiff::SignedDuration) {
@@ -287,7 +270,6 @@ impl TestApp {
             .ok();
         let secret = match added["link"].as_str() {
             Some(link) => link.rsplit_once('#').unwrap().1.to_owned(),
-            // It went to his address instead.
             None => {
                 self.work().await;
                 self.link_to(login)
@@ -419,12 +401,13 @@ impl TestApp {
         let mut all = self.settings_given.clone();
         all.extend(given(settings));
         let program = program_of(app, &all, Vec::new()).await;
-        let router = program.router().unwrap();
+        let router = did::told(&program, program.router().unwrap());
         let listening = listening(&program).await;
         Self {
             program,
             router,
             sessions: self.sessions.clone(),
+            owner: self.owner.clone(),
             made: self.made.clone(),
             admin: OnceLock::new(),
             has_admin: self.has_admin || self.admin.get().is_some(),
@@ -436,15 +419,7 @@ impl TestApp {
     /// Waits until this instance has heard all that `other` (it may be this one) has changed so far, and forgotten what it keeps of
     /// it: what is asked here from then on is answered as it is now, and what is kept from then on stays kept.
     pub async fn hears(&self, other: &Self) {
-        let mut heard = self.context().events.listen();
-        // It is told behind all that is gathered: topics go in the order of their names.
-        let mark = roka::core::Topic::new(format!("~{}", uuid::Uuid::new_v4()));
-        let mark = std::collections::BTreeSet::from([mark]);
-        other.context().events.tell(mark.clone());
-        let hears = async { while !heard.recv().await.unwrap().is_about(&mark) {} };
-        tokio::time::timeout(std::time::Duration::from_secs(10), hears)
-            .await
-            .expect("what the instance tells is not heard");
+        heard_by(&self.context().events, &other.context().events).await;
     }
 
     /// A query as the owner of the tables, beside the system.
@@ -453,9 +428,7 @@ impl TestApp {
         sql: &str,
         with: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     ) -> Vec<T> {
-        let db = roka_database::single(&database_of::address(database_of::OWNS, &self.made.0))
-            .await
-            .unwrap();
+        let db = self.owner.connection().await;
         let rows = db
             .query(sql, with)
             .await
@@ -466,10 +439,34 @@ impl TestApp {
     /// A connection of its own as the owner of the tables, beside the system: for a transaction that stays open while the system
     /// works.
     pub async fn owner_connection(&self) -> tokio_postgres::Client {
-        roka_database::single(&database_of::address(database_of::OWNS, &self.made.0))
-            .await
-            .unwrap()
+        self.owner.anew().await
     }
+}
+
+fn begins() {
+    static LOG: OnceLock<()> = OnceLock::new();
+    LOG.get_or_init(|| {
+        if let Err(error) = roka_telemetry::start(None) {
+            eprintln!("no log: {error}");
+        }
+    });
+    roka::accounts::cost(Some(roka::accounts::Cost {
+        memory: 64,
+        passes: 1,
+    }));
+}
+
+fn usual() -> Vec<(String, String)> {
+    let keys = format!("test:{}", "ab".repeat(32));
+    given(&[
+        ("APP_ENVIRONMENT", "development"),
+        ("APP_KEYS", &keys),
+        ("APP_PUBLIC_URL", "https://example.test"),
+        ("APP_CLOCK", "2027-01-04T09:00:00Z"),
+        ("APP_DB_MAX_CONNS", "8"),
+        ("APP_RATE", "1000"),
+        ("APP_BURST", "1000"),
+    ])
 }
 
 fn given(settings: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -477,7 +474,6 @@ fn given(settings: &[(&str, &str)]) -> Vec<(String, String)> {
     settings.iter().map(one).collect()
 }
 
-/// Where a system keeps what it has: its database and its files.
 fn places(made: &database_of::Made) -> Vec<(String, String)> {
     given(&[
         (
@@ -505,8 +501,6 @@ fn copied(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-/// The system on settings given as they would be in the environment, the last of a name counting, with the mail that waits to be
-/// looked at.
 async fn program_of(app: App, all: &[(String, String)], mails: Vec<Sent>) -> Program {
     let get = |name: &str| {
         all.iter()
@@ -515,8 +509,8 @@ async fn program_of(app: App, all: &[(String, String)], mails: Vec<Sent>) -> Pro
             .map(|(_, v)| v.clone())
     };
     let read = Settings::read(&get, &app_settings(&app));
-    let read = read.unwrap_or_else(|wrong| panic!("the settings of the test: {wrong}"));
-    // Many tests share one database server and one disk: what those are short of is nothing the system under test is to tell anybody of.
+    let mut read = read.unwrap_or_else(|wrong| panic!("the settings of the test: {wrong}"));
+    read.live_apart = std::time::Duration::from_millis(20);
     let app = app
         .usual(&roka::CONNECTIONS, 100)
         .usual(&roka::DISK_LEFT, 1)
@@ -531,18 +525,16 @@ async fn program_of(app: App, all: &[(String, String)], mails: Vec<Sent>) -> Pro
         .unwrap_or_else(|e| panic!("the tables do not go with the system: {e:#}"));
     program
         .permissions
-        .bring_up_to_date(&program.cx.write)
+        .bring_up_to_date(&program.cx)
         .await
         .unwrap();
     program
 }
 
-/// The settings the system adds, out of the app; they are read like Roka's own.
 fn app_settings(app: &App) -> Vec<roka::EnvSetting> {
     app.own_settings().to_vec()
 }
 
-/// Hears what instances tell from when it is listening: before, what is said at the start would come in the middle of a test.
 async fn listening(program: &roka::Program) -> Listening {
     let mut heard = program.cx.events.listen();
     let listening = Listening(program.spawn_events());
@@ -559,7 +551,17 @@ async fn listening(program: &roka::Program) -> Listening {
     listening
 }
 
-/// What hears what other instances tell, until it is dropped.
+async fn heard_by(one: &roka::core::Events, other: &roka::core::Events) {
+    let mut heard = one.listen();
+    let mark = roka::core::Topic::new(format!("~{}", uuid::Uuid::new_v4()));
+    let mark = std::collections::BTreeSet::from([mark]);
+    other.tell(mark.clone());
+    let hears = async { while !heard.recv().await.unwrap().is_about(&mark) {} };
+    tokio::time::timeout(std::time::Duration::from_secs(10), hears)
+        .await
+        .expect("what the instance tells is not heard");
+}
+
 struct Listening(Vec<tokio::task::JoinHandle<()>>);
 
 impl Drop for Listening {

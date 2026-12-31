@@ -1,26 +1,18 @@
-//! What a file is, told by its bytes and not by its name: by how it begins, or, where it is an archive (zip), as those of an
-//! office are, by the names of what is in it. Nothing of an archive is unpacked: only its directory is read, and of that no more
-//! than a little.
-
 use anyhow::Context as _;
 use futures_util::TryStreamExt;
 use roka_web::{FileType, Told};
 
 use crate::Place;
 
-/// How much of the beginning tells what a file is.
 pub(crate) const HEAD: usize = 512;
 
-/// What none of them is.
 const NONE: &str = "application/octet-stream";
 const ZIP: &str = "application/zip";
 
-/// Those Roka tells. One of several rows is enough.
 const KNOWN: &[FileType] = &[
     begins("image/jpeg", &[(0, b"\xFF\xD8\xFF")]),
     begins("image/png", &[(0, b"\x89PNG\r\n\x1a\n")]),
     begins("image/gif", &[(0, b"GIF87a"), (0, b"GIF89a")]),
-    // Behind `RIFF` and its length.
     begins("image/webp", &[(8, b"WEBP")]),
     begins("application/pdf", &[(0, b"%PDF-")]),
     begins(ZIP, &[(0, b"PK\x03\x04")]),
@@ -93,14 +85,11 @@ const fn begins(name: &'static str, with: &'static [(usize, &'static [u8])]) -> 
     }
 }
 
-/// How the files of one system are told: those Roka knows, and those its modules add.
 pub(crate) struct Kinds(Vec<FileType>);
 
-/// What the beginning of a file says of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Seen {
     Is(&'static str),
-    /// An archive: what is in it says more, once it is there whole.
     Archive,
 }
 
@@ -111,7 +100,6 @@ impl Kinds {
     pub(crate) fn add(&mut self, more: &[FileType]) {
         self.0.extend_from_slice(more);
     }
-    /// The types a file can be told to be.
     pub(crate) fn names(&self) -> Vec<&'static str> {
         let mut all: Vec<&'static str> = Vec::new();
         for kind in &self.0 {
@@ -122,7 +110,6 @@ impl Kinds {
         all
     }
 
-    /// By its first bytes ([`HEAD`]): of those it begins as, the one that says most; else the first that knows it by a look.
     pub(crate) fn by_head(&self, head: &[u8]) -> Seen {
         let head = head.get(..HEAD).unwrap_or(head);
         let said = |kind: &FileType| match kind.told {
@@ -145,14 +132,12 @@ impl Kinds {
         Seen::Is(self.0.iter().find(looks).map_or(NONE, |k| k.name))
     }
 
-    /// Whether one of these is an archive, told by what is in it.
     pub(crate) fn looks_inside(&self, types: &[&str]) -> bool {
         self.0
             .iter()
             .any(|k| matches!(k.told, Told::Holds(_)) && types.contains(&k.name))
     }
 
-    /// What an archive is that is kept whole at `at`. Those the modules add are asked first.
     pub(crate) async fn by_inside(
         &self,
         place: &Place,
@@ -168,8 +153,6 @@ impl Kinds {
     }
 }
 
-/// Whether a file of this type, opened on the system's own address, would run in the reader's name: it is never kept. Or it is no
-/// type at all.
 pub(crate) fn runs(name: &str) -> bool {
     let plain = |part: &str| {
         !part.is_empty()
@@ -190,13 +173,10 @@ pub(crate) fn runs(name: &str) -> bool {
         || name == "text/xsl"
 }
 
-/// The end of an archive says where its directory is: 22 bytes, and a remark of up to 65535 behind them.
+// https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT, 4.3.16: 22 bytes, and a remark of up to 65 535 behind them
 const END: u64 = 22 + 65_535;
-/// More of a directory is not read: tens of thousands of names.
 const DIRECTORY: u64 = 4 << 20;
 
-/// The names in an archive as its directory has them. None: it has none that can be read, one that is too large, or two of one
-/// name (which of them is meant, two readers would not agree on).
 async fn names_in(place: &Place, at: &str, size: u64) -> anyhow::Result<Option<Vec<String>>> {
     let some = async |from: u64, to: u64| -> anyhow::Result<Vec<u8>> {
         let all: Vec<bytes::Bytes> = place
@@ -229,10 +209,8 @@ fn number(bytes: &[u8], at: usize, long: usize) -> Option<u64> {
     Some(bytes.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b)))
 }
 
-/// Where the directory begins and how long it is, by the last bytes of an archive.
 fn directory(end: &[u8]) -> Option<(u64, u64)> {
     let at = (0..=end.len().checked_sub(22)?).rev().find(|at| {
-        // The remark goes to the very end: one that is written in a remark is none.
         end.get(*at..).is_some_and(|x| x.starts_with(b"PK\x05\x06"))
             && number(end, at + 20, 2).is_some_and(|remark| {
                 usize::try_from(remark).is_ok_and(|remark| at + 22 + remark == end.len())
@@ -259,7 +237,6 @@ fn names(mut directory: &[u8]) -> Option<Vec<String>> {
 mod tests {
     use super::*;
 
-    /// An archive of files that are empty, said to be larger than any disk.
     fn archive(files: &[&str]) -> Vec<u8> {
         let (mut all, mut directory) = (Vec::new(), Vec::new());
         for name in files {
@@ -346,13 +323,11 @@ mod tests {
         ] {
             assert_eq!(told(&kinds, archive(&files)).await, is, "{files:?}");
         }
-        // A remark at the end, one with the end of another archive in it, and an archive that is cut off.
         let mut remark = archive(&[types, "xl/workbook.xml"]);
         let long = remark.len();
         let other = archive(&["a"]);
         remark[long - 2..].copy_from_slice(&u16::try_from(other.len()).unwrap().to_le_bytes());
         remark.extend_from_slice(&other);
-        // The last end that goes to the end is the one: read as others read it, it is what stands behind.
         assert_eq!(told(&kinds, remark).await, ZIP);
         let mut cut = archive(&[types, "xl/workbook.xml"]);
         cut.truncate(cut.len() - 30);
@@ -365,7 +340,6 @@ mod tests {
         let mut kinds = Kinds::new();
         kinds.add(&[
             begins("application/x-old-office", &[(0, b"\xD0\xCF\x11\xE0")]),
-            // Begins as an archive, and says more.
             begins(
                 "application/vnd.oasis.opendocument.text",
                 &[(30, b"mimetypeapplication/vnd.oasis.opendocument.text")],

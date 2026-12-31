@@ -1,5 +1,3 @@
-//! What devices report, told to a Kafka or a RabbitMQ and heard back by two instances of a group: each once. Run by hand with the
-//! two running (APP_TEST_KAFKA_URL, APP_TEST_AMQP_URL): `cargo nextest run -p roka-tests --run-ignored all -E "test(brokers::)"`.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -38,8 +36,6 @@ fn heard_by(topic: &'static str, heard: &Arc<Mutex<Vec<String>>>) -> Ear {
     })
 }
 
-/// The same, where the database goes away so many times while something is taken in: more often than a RabbitMQ gives one again by
-/// itself (twenty times).
 fn heard_at_last(
     topic: &'static str,
     heard: &Arc<Mutex<Vec<String>>>,
@@ -73,7 +69,6 @@ async fn rabbitmq_lets_nothing_go_however_often_it_was_given() {
         app.context().clone(),
     );
     let mut said = false;
-    // Listens anew each time, for by itself it would wait longer and longer.
     for nth in 1..=26 {
         let (stop, stops) = tokio::sync::watch::channel(false);
         let (streams, cx) = (streams.clone(), cx.clone());

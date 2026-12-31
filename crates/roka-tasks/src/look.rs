@@ -6,21 +6,11 @@ use roka_database::{Batch, Got, Mode};
 
 use crate::Queue;
 
-/// Whoever takes something up has it for so much longer than it may take, so that a clock that goes a little otherwise takes nothing
-/// from him.
 pub(crate) const LONGER: SignedDuration = SignedDuration::from_mins(1);
 
-/// One look at a time, and the last number there was before this transaction had its own.
 const BEGINS: &str = "INSERT INTO roka_tasks.look AS l (one, now) SELECT true, CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM roka_tasks.task_number
 ON CONFLICT (one) DO UPDATE SET now = excluded.now";
 
-/// Of each kind there ever was, since when the first that nobody has taken up is due, whatever was heard of it, at $1. It goes on from what
-/// the last look left written down, so that neither what was done and is not cleared away yet is gone through, nor anything missed: what has
-/// come since has a higher number. What somebody took up who did not say in time how it went is there for all again, from then on.
-///
-/// How far it got holds only once no transaction is under way any more that may have a lower number. One written down in another
-/// database, from which this one was restored, is over in this one. Up to when what is somebody's was found holds because whoever takes
-/// something up for less long, as after the clock was turned back, writes that down with it.
 const LOOK: &str = "WITH was AS MATERIALIZED (
   SELECT l.*, l.next_xid <= pg_snapshot_xmin(s) OR l.next_xid >= pg_snapshot_xmax(s) AS sure
   FROM roka_tasks.look l, pg_current_snapshot() s
@@ -57,7 +47,6 @@ SELECT k.name, least(k.first, (SELECT min(a.at) FROM again a WHERE a.name = k.na
 impl Queue {
     pub(crate) async fn look(&self, cx: &Context) -> Result<HashMap<String, Option<Timestamp>>> {
         let mut ask = Batch::default();
-        // Where the database ends and forgets it, it stands as it did before, and so does all it speaks of.
         ask.say("SET LOCAL synchronous_commit = off");
         ask.read("tasks", BEGINS, vec![]);
         ask.read("tasks", LOOK, vec![Box::new(cx.now())]);

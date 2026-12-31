@@ -1,6 +1,3 @@
-//! Many pieces of work put in as one: how far it is, to be stopped, and what is done when nothing of it is left. One long piece of
-//! work is seen in the same way, as a batch of one.
-
 use jiff::Timestamp;
 use roka_core::{Account, Context, Id, Reader, Record, Result, Together, Topic, Tx};
 use roka_database::Batch as Statements;
@@ -50,8 +47,6 @@ FROM roka_tasks.batch b CROSS JOIN LATERAL (
   FROM roka_tasks.task WHERE batch = b.id
 ) t";
 
-/// Ends each batch ($1; all, where it is none) of which nothing is left to be done by itself, at $2, and puts in what is to be done
-/// then. Whoever did the last of it sees that there is none, for he looks after his own was committed; and a batch ends once.
 pub(crate) const END: &str = "WITH over AS (
   UPDATE roka_tasks.batch b SET ended = $2
   WHERE b.ended IS NULL AND ($1::uuid IS NULL OR b.id = $1) AND NOT EXISTS (SELECT FROM roka_tasks.task t WHERE t.batch = b.id AND NOT t.stopped)
@@ -62,19 +57,15 @@ pub(crate) const END: &str = "WITH over AS (
 )
 SELECT id FROM over";
 
-/// Takes away one that is under way ($1, $2 whose it is) and whose batch was cancelled meanwhile.
 pub(crate) const DROP_CANCELLED: &str = "WITH gone AS (
   DELETE FROM roka_tasks.task t USING roka_tasks.batch b WHERE t.id = $1 AND t.hold = $2 AND b.id = t.batch AND b.cancelled_at IS NOT NULL RETURNING b.id
 )
 UPDATE roka_tasks.batch b SET dropped = dropped + 1 FROM gone WHERE b.id = gone.id";
 
-/// What changes when a batch gets on; by the id of an account, when that one puts in another.
 pub(crate) fn topic(id: Uuid) -> Topic {
     Topic::new(format!("batch/{id}"))
 }
 
-/// One less there is to do. Looks whether that was the last, and says that it got on: after what became of it was committed, or two that
-/// were the last at the same moment would each see the other.
 pub(crate) async fn got_on(cx: &Context, batch: Uuid) -> Result<()> {
     let now = cx.now();
     let over = {
@@ -88,7 +79,6 @@ pub(crate) async fn got_on(cx: &Context, batch: Uuid) -> Result<()> {
     Ok(())
 }
 
-/// The same for what a transaction takes away: whoever did this finds it ended.
 pub(crate) fn looks_after_commit(tx: &Tx, batches: Vec<Uuid>) {
     let cx = tx.context().clone();
     tx.after_commit_waiting(move || async move {
@@ -114,7 +104,6 @@ pub async fn tidy(cx: &Context) -> Result<()> {
     roka_core::clear_out(cx, "roka_tasks.batch", "ended < $1", &[&before]).await
 }
 
-/// How long it can be seen that a batch ended, and how.
 const KEPT: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
 
 /// A batch that is being put in: `tx.batch("billing.invoices").then(Mail { month })?.enqueue(invoices)?`.
@@ -157,7 +146,6 @@ impl<'a> NewBatch<'a> {
             total += 1;
         }
         let mut then = self.then;
-        // Of none there is no last that would see to it.
         if total == 0
             && let Some((name, input)) = then.take()
         {
@@ -191,7 +179,6 @@ impl<'a> NewBatch<'a> {
     }
 }
 
-/// A batch put in, until the commit.
 struct Begun {
     id: Uuid,
     name: &'static str,

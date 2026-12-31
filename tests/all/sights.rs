@@ -1,5 +1,3 @@
-//! What somebody sees has become another, and he is told that it has and not what (`sight` in `GET /api/me` and `GET /api/changes`): for
-//! every reason there is, where he has a page open too, and for none that is somebody else's.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -24,7 +22,6 @@ fn text(said: &Value) -> String {
     said.as_str().unwrap().to_owned()
 }
 
-/// Somebody who keeps a page open.
 struct Looks<'a> {
     who: &'a Client,
     open: Live,
@@ -39,14 +36,11 @@ impl<'a> Looks<'a> {
         assert_eq!(last, sight(who).await);
         Self { who, open, last }
     }
-    /// He is told, with nothing else, and whoever asks anew is told the same.
     async fn hears(&mut self, why: &str) {
         let another = async {
             loop {
-                // It may be sent again with nothing in it but how far it was read.
                 let told = self.open.next(SOON).await;
                 let told = told.unwrap_or_else(|| panic!("not told: {why}"));
-                // Of the places themselves he is told as of any record.
                 let of = |one: &Value| one["kind"] != "site";
                 assert!(
                     !told["data"].as_array().unwrap().iter().any(of),
@@ -63,7 +57,6 @@ impl<'a> Looks<'a> {
         assert_eq!(now, sight(self.who).await, "{why}");
         self.last = now;
     }
-    /// The same, and what he sees is what it was at some time before.
     async fn hears_it_is_as(&mut self, before: &str, why: &str) {
         self.hears(why).await;
         assert_eq!(self.last, before, "{why}");
@@ -84,7 +77,6 @@ async fn what_somebody_does_to_what_he_holds_is_told_where_he_looks() {
     let one = claim(&app, &cid, NORTH).await;
     let mut looks = Looks::new(&ben, "claim").await;
     let nothing = looks.last.clone();
-    // Given, and moved to another place.
     app.grant(&b, "chief", Some(("office", NORTH))).await;
     looks.hears("a grant").await;
     let north = looks.last.clone();
@@ -94,7 +86,6 @@ async fn what_somebody_does_to_what_he_holds_is_told_where_he_looks() {
     boss.delete(&format!("/api/grants/{grant}")).await.ok();
     looks.hears("the first place taken back").await;
     assert_ne!(looks.last, north);
-    // What is in his role.
     let south = looks.last.clone();
     let put = async |it: Value| boss.put("/api/roles/chief", it).await.ok();
     put(in_role(&CHIEF[..1], false)).await;
@@ -105,12 +96,10 @@ async fn what_somebody_does_to_what_he_holds_is_told_where_he_looks() {
     looks.hears_it_is_as(&nothing, "the role out of use").await;
     put(in_role(&CHIEF, false)).await;
     looks.hears_it_is_as(&south, "the role in use again").await;
-    // Held back, all of it.
     let pause = begins(&boss, json!({"account_id": b, "why": "looked into"})).await;
     looks.hears_it_is_as(&nothing, "a pause").await;
     boss.delete(&format!("/api/pauses/{pause}")).await.ok();
     looks.hears_it_is_as(&south, "the pause over").await;
-    // Shared with him by itself; of a second one the permission is one he has by the first.
     let two = claim(&app, &cid, NORTH).await;
     let share = |which: &str| json!({"account_id": b, "kind": "claim", "record_id": which, "permissions": ["claims.look"]});
     boss.post("/api/shares", share(&one)).await.ok();
@@ -123,7 +112,6 @@ async fn what_somebody_does_to_what_he_holds_is_told_where_he_looks() {
     looks
         .hears_it_is_as(&shared, "the second not shared any more")
         .await;
-    // Shut out: there is nobody to tell more than that.
     boss.post(&format!("/api/accounts/{b}/disable"), json!({}))
         .await
         .ok();
@@ -172,8 +160,6 @@ async fn whoever_stands_in_hears_of_what_becomes_of_the_other() {
     looks.hears_it_is_as(&nothing, "he stands in no more").await;
 }
 
-/// Somebody with a page open and nothing to see, and one he can stand in for. What follows begins in three seconds and ends three
-/// later: nobody does anything at that moment, what is open says it by itself.
 struct Waits {
     app: TestApp,
     ann: Client,
@@ -189,9 +175,7 @@ impl Waits {
         app.grant(&a, "chief", Some(("office", NORTH))).await;
         Self { app, ann, ben }
     }
-    /// The clock of a test stands: it is turned before the page looks again by itself.
-    async fn then(&self) {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+    fn then(&self) {
         self.app.later(THREE);
     }
     fn begins_and_ends(&self) -> Value {
@@ -210,14 +194,14 @@ async fn a_grant_and_a_stand_in_begin_and_end_by_the_clock() {
     grant["scope"] = json!("everything");
     now.app.admin().await.post("/api/grants", grant).await.ok();
     assert_eq!(sight(&now.ben).await, nothing);
-    now.then().await;
+    now.then();
     looks.hears("a grant begins").await;
-    now.then().await;
+    now.then();
     looks.hears_it_is_as(&nothing, "the grant ends").await;
     stands_in(&now.ann, &now.ben, &["chief"], now.begins_and_ends()).await;
-    now.then().await;
+    now.then();
     looks.hears("he begins to stand in").await;
-    now.then().await;
+    now.then();
     looks
         .hears_it_is_as(&nothing, "he stood in long enough")
         .await;
@@ -237,7 +221,7 @@ async fn a_share_and_a_pause_end_by_the_clock() {
     let share = json!({"account_id": b, "kind": "claim", "record_id": one, "permissions": ["claims.look"], "until": until});
     boss.post("/api/shares", share).await.ok();
     looks.hears("a share").await;
-    now.then().await;
+    now.then();
     looks.hears_it_is_as(&nothing, "the share is over").await;
     now.app.grant(&b, "chief", None).await;
     looks.hears("a grant").await;
@@ -249,11 +233,10 @@ async fn a_share_and_a_pause_end_by_the_clock() {
     )
     .await;
     looks.hears_it_is_as(&nothing, "a pause").await;
-    now.then().await;
+    now.then();
     looks.hears_it_is_as(&chief, "the pause is over").await;
 }
 
-/// He sees what is in a place and all within it: a place moved in or out of there changes that, one moved elsewhere does not.
 #[tokio::test]
 async fn a_place_moved_is_told_to_whom_it_is_moved_from_or_to() {
     let app = TestApp::start(readings::app(), &[]).await;
@@ -286,7 +269,6 @@ async fn a_place_moved_is_told_to_whom_it_is_moved_from_or_to() {
     looks.hears("a new place within hers").await;
 }
 
-/// The mark says that something is another, of him; whoever has it learns nothing else by it.
 #[tokio::test]
 async fn it_says_nothing_of_others_nor_what_it_was() {
     let app = TestApp::start(app(), &[("APP_OWN_KEYS", "on")]).await;
@@ -298,13 +280,11 @@ async fn it_says_nothing_of_others_nor_what_it_was() {
         cid.account().await,
         dan.account().await,
     );
-    // Two who may do the same do not have the same, and it is of one length whatever he holds.
     app.grant(&c, "auditor", Some(("office", NORTH))).await;
     app.grant(&d, "auditor", Some(("office", NORTH))).await;
     let (cids, dans, admins) = (sight(&cid).await, sight(&dan).await, sight(&boss).await);
     assert_ne!(cids, dans);
     assert_eq!((cids.len(), dans.len(), admins.len()), (16, 16, 16));
-    // What others get, do and lose is nothing to him; nor is what he has already, given once more.
     role(&boss, "looker", &["claims.look"]).await;
     app.grant(&c, "looker", Some(("office", NORTH))).await;
     app.grant(&a, "chief", Some(("office", SOUTH))).await;
@@ -316,13 +296,11 @@ async fn it_says_nothing_of_others_nor_what_it_was() {
     boss.put("/api/roles/chief", less).await.ok();
     assert_eq!(sight(&cid).await, cids);
     assert_ne!(sight(&dan).await, dans);
-    // Whoever stands in is told of the roles he was given and of no others.
     let bens = async || sight(&ben).await;
     stands_in(&ann, &ben, &["chief"], json!({"until": day(&app, 1)})).await;
     let as_ann = bens().await;
     app.grant(&a, "auditor", None).await;
     assert_eq!(bens().await, as_ann);
-    // A key for some things says nothing of the others.
     let key = json!({"name": "mine", "until": day(&app, 30), "permissions": ["claims.look"]});
     let key = cid.post("/api/me/keys", key).await.ok();
     let key = app.anyone().with_key(key["secret"].as_str().unwrap());
@@ -336,7 +314,6 @@ async fn it_says_nothing_of_others_nor_what_it_was() {
     app.grant(&c, "filer", None).await;
     assert_ne!(sight(&cid).await, before);
     assert_eq!(sight(&key).await, looks_everywhere);
-    // Before he has shown the second factor that is wanted it is another than after.
     let account: Id<roka::core::Account> = c.parse().unwrap();
     let of = |missing| {
         let caller = Caller {
@@ -347,7 +324,6 @@ async fn it_says_nothing_of_others_nor_what_it_was() {
         caller.sight(app.context())
     };
     assert_ne!(of(true), of(false));
-    // Nobody who is not signed in has one.
     let nobody = app.anyone();
     nobody
         .get("/api/changes?kinds=claim")
@@ -355,7 +331,6 @@ async fn it_says_nothing_of_others_nor_what_it_was() {
         .refused(401, "not_signed_in");
 }
 
-/// With and without where he had read to, live or not; for no trip more than who is there takes, and what he asked for.
 #[tokio::test]
 async fn it_costs_no_trip_and_comes_with_every_answer() {
     let app = TestApp::start(app(), &[]).await;
@@ -367,11 +342,9 @@ async fn it_costs_no_trip_and_comes_with_every_answer() {
         let said = ann.get(at).await.ok();
         (app.trips() - before, said)
     };
-    // One for who he is and what he holds, and one for his account.
     let (trips, me) = costs("/api/me").await;
     assert_eq!(trips, 2, "{me}");
     let (from_now, first) = costs("/api/changes?kinds=claim").await;
-    // From long ago: where nothing was done since, there is nothing to look for.
     let long_ago = "/api/changes?kinds=claim&after=3:00000000-0000-0000-0000-000000000000";
     let (from_then, next) = costs(long_ago).await;
     assert_eq!((from_now, from_then), (2, 3));

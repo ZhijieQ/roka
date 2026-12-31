@@ -18,10 +18,8 @@ use crate::{Action, Caller, Context, Reader, Result, Tx};
 
 /// Fewer bytes than this are not worth a pack.
 pub const LARGE: i64 = 16 << 20;
-/// Every pack is read whole once in so many days.
 const DAYS: i64 = 90;
 const ENDS: &[u8; 8] = b"rokapack";
-/// The last of a pack: how long the table before it is, and what it is.
 const TAIL: u64 = 16;
 /// Called so, whatever else is in the same place.
 pub const PACK: &str = "pack-";
@@ -68,7 +66,6 @@ pub struct Line {
     pub length: u64,
     /// SHA-256, in hexadecimal.
     pub sum: String,
-    /// Before it was pressed.
     size: usize,
     shapes: Json,
 }
@@ -98,7 +95,6 @@ fn together(blocks: Vec<(i64, i32, Body)>) -> anyhow::Result<(Vec<u8>, Vec<Line>
     Ok((all, lines))
 }
 
-/// Where the table of a pack of this size begins, and how long it is.
 fn table_at(size: u64, tail: &[u8]) -> anyhow::Result<(u64, u64)> {
     let length = tail
         .strip_suffix(ENDS.as_slice())
@@ -145,8 +141,6 @@ impl From<Lacks> for crate::Error {
 }
 
 impl Reader {
-    /// The bytes of a block that lies in a pack: as the database says it is there, or as it was written there later, where the database was
-    /// put back to an earlier day.
     pub(super) async fn lies_outside(&self, row: &Row) -> Result<Body> {
         let id: i64 = row.try_get("id")?;
         let (name, packed): (String, i32) = (row.try_get("pack")?, row.try_get("packed")?);
@@ -201,7 +195,6 @@ pub struct PacksWent {
 
 const ROUND: &str = "roka.packs";
 
-/// Of what a round was to do, that which did not come to anything: for the place, for one pack, or for the database.
 enum Not {
     Place(anyhow::Error),
     Pack(anyhow::Error),
@@ -321,7 +314,6 @@ impl Round<'_> {
             let Some(name) = next else { break };
             match self.write(&name).await {
                 Ok(()) => went.written += 1,
-                // One that cannot be written keeps back no other.
                 Err(Not::Pack(error)) => {
                     tracing::error!(
                         error = format!("{error:#}"),
@@ -336,7 +328,6 @@ impl Round<'_> {
         Ok(())
     }
 
-    /// Writes one, new or over the one that is there: all its blocks are here until it was read back whole, and it is in a backup.
     async fn write(&self, name: &str) -> std::result::Result<(), Not> {
         self.back(name).await?;
         let sql = "SELECT id, edition, body, sum, size, shapes FROM roka_cold.block WHERE pack = $1 ORDER BY id";
@@ -379,7 +370,6 @@ impl Round<'_> {
         self.does::<bool>(sql, &with).await.map(drop)
     }
 
-    /// Has the blocks of a pack that lie only there lie here too.
     async fn back(&self, name: &str) -> std::result::Result<(), Not> {
         let sql = "SELECT b.id, b.edition, p.size FROM roka_cold.block b JOIN roka_cold.pack p ON p.name = b.pack WHERE b.pack = $1 AND b.body IS NULL";
         let rows = self.rows(sql, &[&name]).await?;
@@ -444,8 +434,6 @@ impl Round<'_> {
         Ok(())
     }
 
-    /// Takes away those of which it is written down that nothing in them is needed: once no backup has them any more and some time has gone by, for
-    /// a dump that nobody told of may need them; at once where something in them is of somebody who left.
     async fn takes_away(&self) -> std::result::Result<(), Not> {
         let sql = "SELECT roka.cold_packs_unwanted($1) IS NULL";
         self.does::<bool>(sql, &[&self.cx.now()]).await?;
@@ -480,7 +468,6 @@ impl Round<'_> {
         Ok(())
     }
 
-    /// Once a day: whether each is there and as large as it was; and of some, that all of it is what it was.
     async fn looks(
         &self,
         goes_on: &impl Fn() -> bool,
@@ -498,7 +485,6 @@ impl Round<'_> {
         for (nth, row) in all.iter().enumerate() {
             let (name, size): (String, i64) = (row.try_get(0)?, row.try_get(1)?);
             let (sum, wrong): (Vec<u8>, bool) = (row.try_get(2)?, row.try_get(3)?);
-            // A listing may be of a moment ago: what is not in it is asked for by itself.
             let is_there = match there.get(&name) {
                 Some(there) => Some(*there),
                 None => match self.outside.size(&name).await {
@@ -530,7 +516,6 @@ impl Round<'_> {
         Ok(())
     }
 
-    /// Reads one whole. Where the database was put back to an earlier day it may have been written later than is said here, and is as good.
     async fn proves(
         &self,
         name: &str,
@@ -548,7 +533,6 @@ impl Round<'_> {
             false => self.says(name, None, Some("damaged"), went).await,
         }
     }
-    /// Whether every block that lies only in this pack is in these bytes, as it was or as it became later.
     async fn has_all(&self, name: &str, bytes: &[u8]) -> std::result::Result<bool, Not> {
         let Ok(lines) = whole_pack(bytes) else {
             return Ok(false);

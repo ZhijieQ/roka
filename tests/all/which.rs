@@ -1,5 +1,3 @@
-//! Records said by what is known of them, one and many: opened, counted, kept as they are, locked, made and saved, in as many
-//! trips for a hundred as for one.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -156,7 +154,6 @@ fn listing() -> Listing<Goods> {
         .search_also(|said| said.strip_prefix("number ").map(str::to_owned))
 }
 
-/// Two halls, and who keeps the goods of the first alone.
 struct Halls {
     app: TestApp,
     one: Id<Hall>,
@@ -208,7 +205,6 @@ impl Halls {
             .transaction(&self.keeper, &action, work)
             .await
     }
-    /// So many in a hall, made as they would be: `a0`, `a1` …, with as much of each as its number.
     async fn goods(&self, hall: Id<Hall>, code: &str, many: i32) -> Vec<Goods> {
         self.does(|tx| {
             let code = code.to_owned();
@@ -230,7 +226,33 @@ impl Halls {
     }
 }
 
-/// Made in whichever hall, also where the keeper keeps none.
+#[tokio::test]
+async fn one_that_was_read_is_read_no_second_time_by_who_only_looks() {
+    let halls = Halls::open().await;
+    let his = halls.goods(halls.one, "a", 2).await;
+    let db = halls.reader().await;
+    let first = db.find(his[1].id).await.unwrap();
+    let again = async { db.find(his[1].id).await.unwrap().amount };
+    assert_eq!(halls.trips(again).await, 0);
+    let past = async { db.unchecked("a test").find(his[1].id).await.unwrap() };
+    assert_eq!(halls.trips(past).await, 1);
+    let change = |tx: Tx| {
+        let id = his[1].id;
+        async move {
+            let before = tx.find(id).await?.amount;
+            let mut one = tx.unchecked("a test").lock(id).await?;
+            one.amount += 5;
+            tx.save(&mut one).await?;
+            Ok((before, tx.find(id).await?.amount))
+        }
+    };
+    let (before, then) = halls.does(change).await.unwrap();
+    assert_eq!((before, then), (first.amount, first.amount + 5));
+    assert_eq!(db.find(his[1].id).await.unwrap().amount, first.amount);
+    db.look_anew().unwrap();
+    assert_eq!(db.find(his[1].id).await.unwrap().amount, then);
+}
+
 async fn stocked(tx: &Tx, all: &[Goods]) -> Result<()> {
     let why = "a test has goods in every hall";
     tx.unchecked(why).insert_all(all).await
@@ -285,7 +307,6 @@ async fn what_is_said_of_records_finds_and_counts_those_he_sees() {
         refused(db.find::<Goods>(theirs[0].id).await),
         (404, "not_found".to_owned())
     );
-    // Two are not one, unless it is said which of them.
     let some = || Goods::amount.at_least(3);
     assert_eq!(refused(db.find::<Goods>(some()).await).0, 500);
     let last = db.find::<Goods>(some().sort_down(Goods::amount)).await;
@@ -308,7 +329,6 @@ async fn what_is_said_of_records_finds_and_counts_those_he_sees() {
     let whole = db.unchecked("a test looks at all there are");
     assert_eq!(whole.count::<Goods>(anyone()).await.unwrap(), 8);
     assert!(whole.exists::<Goods>(Goods::code.is("b1")).await.unwrap());
-    // Seen whole only there; and what one does not see whole is nothing to look by.
     assert_eq!(db.find(mine[0].id).await.unwrap().cost, None);
     assert_eq!(whole.find(mine[0].id).await.unwrap().cost, Some(7));
     assert_eq!(refused(db.count::<Goods>(Goods::cost.is(7)).await).0, 500);
@@ -403,7 +423,6 @@ async fn many_are_changed_in_as_many_trips_as_one() {
         trips.push(halls.trips(async { work.await.unwrap() }).await);
     }
     assert_eq!(trips[0], trips[1], "{trips:?}");
-    // Each is in the audit by itself.
     let lines = "SELECT count(DISTINCT record_id) FROM roka.audit WHERE kind = 'goods' AND op = 'update' AND changes ? 'amount'";
     assert_eq!(halls.app.sql::<i64>(lines, &[]).await, [100]);
 }
@@ -424,27 +443,22 @@ async fn all_that_were_named_are_locked_or_none() {
             }
         })
     };
-    // One he does not see.
     let all = [ids(&mine), ids(&theirs)].concat();
     assert_eq!(
         refused(lock(all, selling).await),
         (404, "not_found".to_owned())
     );
-    // One he sees and may not.
     assert_eq!(refused(lock(ids(&mine), buying).await).0, 403);
     assert_eq!(lock(ids(&mine[..1]), selling).await.unwrap(), 1);
-    // One that is not open any more.
     assert_eq!(
         refused(lock(ids(&mine), selling).await),
         (422, "not_open".to_owned())
     );
     let sold = "SELECT count(*) FROM through.goods WHERE state = 'sold'";
     assert_eq!(halls.app.sql::<i64>(sold, &[]).await, [1]);
-    // Named twice it is one.
     let twice = vec![mine[1].id, mine[1].id];
     assert_eq!(lock(twice, selling).await.unwrap(), 1);
 
-    // By a rule: the first in an order, though locked in that of their ids.
     let most = halls
         .does(|tx| async move {
             let which = Goods::state.is_one_of([State::Open, State::Sold]);
@@ -462,7 +476,6 @@ async fn all_that_were_named_are_locked_or_none() {
     assert_eq!(codes(&most), "a2 a1");
 }
 
-/// Whoever works on the same few at the same time waits, and nobody is thrown out.
 #[tokio::test]
 async fn two_who_change_the_same_ones_wait_for_each_other() {
     let halls = Halls::open().await;
@@ -497,7 +510,6 @@ async fn one_that_is_not_there_is_made_and_one_that_is_is_locked() {
         halls.does(move |tx| {
             let codes = codes.clone();
             async move {
-                // Who may lock one that is there may not make one for that.
                 if hall != halls.other {
                     tx.require(KEEP, HALL.at(hall))?;
                 }
@@ -525,7 +537,6 @@ async fn one_that_is_not_there_is_made_and_one_that_is_is_locked() {
     assert_eq!(halls.app.sql::<String>(sums, &[]).await, ["x88 y88"]);
     let made = "SELECT count(*) FROM roka.audit WHERE kind = 'goods' AND op = 'insert' AND record_id IN (SELECT id FROM through.goods WHERE code <> 'b0')";
     assert_eq!(halls.app.sql::<i64>(made, &[]).await, [2]);
-    // There already where he does not see it; and two that are one are a mistake.
     assert_eq!(refused(count(halls.other, vec!["b0"]).await).0, 404);
     assert_eq!(refused(count(halls.one, vec!["z", "z"]).await).0, 500);
     halls
@@ -571,7 +582,6 @@ async fn one_that_is_held_stays_as_it_is_until_that_is_over() {
             let waits = tokio::time::timeout(Duration::from_millis(200), changes()).await;
             assert!(waits.is_err(), "changed while it was held");
             assert_eq!(tx.find(one).await?.state, held.state);
-            // Others may hold it too.
             assert_eq!(
                 tx.unchecked("a test")
                     .hold_all::<Goods>(anyone())
@@ -636,7 +646,6 @@ async fn parts_of_many_are_read_with_those_he_sees_and_records_found_by_them() {
     );
 }
 
-/// Two moves that are each right alone would make a circle together: the second sees the first.
 #[tokio::test]
 async fn places_moved_at_once_never_come_to_lie_within_themselves() {
     let halls = Halls::open().await;
@@ -646,7 +655,6 @@ async fn places_moved_at_once_never_come_to_lie_within_themselves() {
             let mut hall: Hall = tx.lock(at, anyone()).await?;
             let may = tx.may_lie_within(HALL.at(at), to).await?;
             if may {
-                // The other has asked meanwhile, and waits.
                 until::stand_waiting(app, 1).await;
                 hall.within_id = Some(to);
                 tx.save(&mut hall).await?;
@@ -702,7 +710,6 @@ async fn a_list_is_narrowed_to_what_is_empty_and_to_what_is_not() {
                 all[4].state = State::Gone;
                 let ids: Vec<_> = all.iter().map(|one| one.id).collect();
                 stocked(&tx, &all).await?;
-                // a0 has none; a3 has two of the same, and is there once.
                 let made = [
                     (1, "oak"),
                     (2, "elm"),
@@ -769,7 +776,6 @@ async fn a_list_is_narrowed_to_what_is_empty_and_to_what_is_not() {
     }
 }
 
-/// Asked for by their ids, of which one that he may not see is as one that is not there.
 #[tokio::test]
 async fn every_list_gives_those_of_some_ids() {
     let halls = Halls::open().await;
@@ -811,7 +817,6 @@ fn listed<T: Resource + Schema>(listing: Listing<T>) -> App {
         )
 }
 
-/// The index there is on the day it is due holds some of them only: whoever puts them all in that order reads the whole table.
 #[tokio::test]
 async fn a_list_in_an_order_or_searched_by_what_no_index_has_does_not_start() {
     none_begins_with_a_database([
@@ -827,7 +832,42 @@ async fn a_list_in_an_order_or_searched_by_what_no_index_has_does_not_start() {
     .await;
 }
 
-/// Of few rows just counted the database would rather read another index with the same words in it: the one that is there is found.
+async fn by_himself(db: Reader, query: ListQuery) -> Result<Json<Page<Goods>>> {
+    Ok(Json(
+        db.list(&Listing::new().sort(Goods::due_at), &query).await?,
+    ))
+}
+fn lists_by_himself(route: Route) -> App {
+    App::new("which", "0.1.0")
+        .migrations(migrations!("through"))
+        .module(
+            Module::new("goods")
+                .resource::<Hall>()
+                .resource::<Goods>()
+                .place(HALL)
+                .role(KEEPER)
+                .routes([route]),
+        )
+}
+
+#[tokio::test]
+async fn a_list_in_a_handler_of_ones_own_is_looked_after_too() {
+    let route = || get("/api/goods", SIGNED_IN, by_himself);
+    let app = TestApp::start(lists_by_himself(route()), &[]).await;
+    let answer = app.admin().await.get("/api/goods").await;
+    assert_eq!(answer.status, 500);
+    assert!(
+        answer.body.to_string().contains("looks_through"),
+        "{}",
+        answer.body
+    );
+    none_begins_with_a_database([(
+        lists_by_himself(route().looks_through(&Listing::<Goods>::new().sort(Goods::due_at))),
+        "no index begins with: through.goods.due_at (GET /api/goods)",
+    )])
+    .await;
+}
+
 #[tokio::test]
 async fn a_list_searched_by_an_index_that_is_there_starts_however_few_rows_there_are() {
     let of = || listed(Listing::new().search(Goods::code));
@@ -847,7 +887,6 @@ const fn date(year: i16, month: i8, day: i8) -> Date {
     Date::constant(year, month, day)
 }
 
-/// One name asks for one thing: which of the two were meant nobody could say.
 #[test]
 #[should_panic(expected = "the list of goods is narrowed by two fields called goods_id")]
 fn a_list_is_not_narrowed_by_two_fields_of_one_name() {
@@ -855,8 +894,6 @@ fn a_list_is_not_narrowed_by_two_fields_of_one_name() {
     drop(lots.filter_part(Lot::goods_id));
 }
 
-/// What an operation asks of other rows than the record's own is asked once the record is locked: of two who come at once, the second
-/// finds what the first left there, also where the first changed nothing of the record itself.
 #[tokio::test]
 async fn what_hangs_on_the_parts_is_asked_when_the_record_is_locked() {
     let halls = Arc::new(Halls::open().await);
@@ -903,7 +940,6 @@ async fn what_hangs_on_the_parts_is_asked_when_the_record_is_locked() {
             (422, "sold_already".to_owned()),
             "by its id: {by_id}"
         );
-        // The same where it is made or, being there, locked.
         let hall = halls.one;
         let again = halls
             .does(|tx| async move {
@@ -916,7 +952,6 @@ async fn what_hangs_on_the_parts_is_asked_when_the_record_is_locked() {
     }
 }
 
-/// Whoever fetches what changed while others change it misses nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn changes_fetched_while_others_write_are_all_there() {
     let halls = Arc::new(Halls::open().await);
@@ -978,7 +1013,6 @@ async fn changes_fetched_while_others_write_are_all_there() {
     assert_eq!(missed, 0, "of 1200");
 }
 
-/// One query of one's own over several kinds, each with what he may see of it: they are counted and put in order together.
 #[tokio::test]
 async fn a_query_of_ones_own_goes_over_several_kinds() {
     let halls = Halls::open().await;
@@ -1002,7 +1036,6 @@ async fn a_query_of_ones_own_goes_over_several_kinds() {
         [("goods", "a0", 3), ("goods", "a1", 3), ("hall", "one", 3)]
     );
     assert!(!said.iter().any(|(_, name, _)| *name == strange[0].code));
-    // A kind it names without saying what may be seen of it, one that is none, and none at all.
     for (sql, why) in [
         (
             "SELECT 'x' AS kind, h.name, 1::bigint AS nth FROM through.hall h, through.goods g WHERE {visible:hall h}",
@@ -1039,16 +1072,14 @@ async fn the_version_is_what_it_is_until_it_is_saved_and_changed() {
         all.extend(halls.app.sql::<i64>(lines, &[&id]).await);
         all
     };
-    // Saved as it was, nothing is another; changed and not saved it is a mistake.
     let does = async |changes: bool, saves: bool| {
         halls
             .does(|tx| async move {
                 let mut it = tx.lock::<Goods>(id, may(KEEP)).await?;
                 it.amount += i32::from(changes);
-                it.version = 40; // it is not the code's to count
+                it.version = 40;
                 if saves {
                     tx.save(&mut it).await?;
-                    // Again, and nothing more is written.
                     tx.save(&mut it).await?;
                 }
                 Ok(it.version)
@@ -1107,11 +1138,9 @@ async fn one_is_found_by_its_key_however_that_is_written() {
     assert_eq!((again.len(), again[1].id), (3, first[0].id));
     let all = make(&["0.70", "2.00", "1.500", "9"]).await.unwrap();
     assert_eq!([all[0].id, all[1].id], [again[2].id, again[0].id]);
-    // The same twice among those to be made.
     assert_eq!(refused(make(&["5", "5.0"]).await).0, 500);
 }
 
-/// `EXCLUDE USING gist`: two that may not be at the same time.
 #[tokio::test]
 async fn what_may_not_be_beside_another_is_there_already() {
     let halls = Halls::open().await;
@@ -1177,7 +1206,6 @@ async fn a_part_with_a_key_is_changed_and_what_points_at_it_stays() {
     assert_eq!((nths("removed"), nths("added")), (vec![1, 3], vec![1, 4]));
 }
 
-/// From a few on they go as arrays: each still has just what was written of it, and its own line.
 #[tokio::test]
 async fn many_saved_together_are_each_what_they_were_made() {
     let halls = Halls::open().await;
@@ -1211,7 +1239,6 @@ async fn many_saved_together_are_each_what_they_were_made() {
     assert_eq!(told, ["code version, price version 20"]);
 }
 
-/// The field is told where one alone makes it unique; two that are unique together are no field.
 #[tokio::test]
 async fn what_is_there_already_is_told_by_a_field_there_is() {
     let halls = Halls::open().await;
@@ -1256,7 +1283,6 @@ impl Resource for Contact {
     }
 }
 
-/// By every word, whichever field it stands in; one that is empty takes nothing from the others.
 #[tokio::test]
 async fn several_fields_are_searched_though_one_is_empty() {
     let contacts = Listing::new().search(Contact::name).search(Contact::town);
@@ -1283,7 +1309,6 @@ async fn several_fields_are_searched_though_one_is_empty() {
     }
 }
 
-/// What stands in a field he does not see is in the group of those without one, as it is where he narrows the list by it.
 #[tokio::test]
 async fn a_group_tells_nothing_of_a_field_that_is_not_seen() {
     let app = TestApp::start(system(), &[]).await;

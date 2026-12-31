@@ -1,5 +1,3 @@
-//! How many orders a second the shop takes, and how many lists it gives, over real HTTP on this machine. Run by hand, built for
-//! release, alone on the machine: `cargo nextest run --release -p roka-tests --run-ignored only --no-capture -E "test(load::)"`.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -15,7 +13,6 @@ use std::{
 
 use roka_testing::{TestApp, Value, json};
 
-/// Requests under way at once: about as many as there are connections to the database, and a few more.
 const AT_ONCE: usize = 16;
 const FOR: Duration = Duration::from_secs(20);
 
@@ -44,7 +41,6 @@ impl Measured {
     }
 }
 
-/// So many at once for so long, each again as soon as it is answered.
 async fn closed_loop<F, Fut>(each: Vec<F>) -> Measured
 where
     F: Fn(usize) -> Fut + Send + Sync + 'static,

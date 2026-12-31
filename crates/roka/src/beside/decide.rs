@@ -28,9 +28,7 @@ pub(super) struct Asked {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
     Begin,
-    /// One that has had nothing to do.
     CloseSpare,
-    /// Whatever it does: what it has in hand is finished.
     Close,
     Nothing,
 }

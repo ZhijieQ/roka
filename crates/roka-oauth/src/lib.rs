@@ -2,7 +2,6 @@
 //! him by the tools he gave it, and another system he signs in to (OpenID Connect), which is told who he is and can do nothing here.
 //! What they hold is a row of the sessions ([`roka_accounts::let_in_system`], [`roka_accounts::let_in_assistant`]): what ends his
 //! sessions ends these.
-//!
 //! The protocol is written here: of the standards it is the smallest part that is safe (code with PKCE, exact addresses, tokens that
 //! are looked up), on the accounts, sessions, second factors and audit that are here anyway.
 
@@ -77,7 +76,6 @@ const SIGN_OUT: &[&str] = &[
     "post_logout_redirect_uri",
     "state",
 ];
-/// What is wrong with what a program asks for.
 const ASKING: [&str; 5] = [
     "asked_too_long_ago",
     "challenge_method_unknown",

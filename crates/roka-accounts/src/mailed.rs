@@ -1,7 +1,3 @@
-//! Signing in by a link that goes to one's address: for whoever comes now and then and keeps no password in mind. It is good once
-//! and for a short while. It shows that he reads the mail of the address, as a link to set a password does, and no more: who has a
-//! second factor shows that too, and what asks that it is he asks him for more.
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -19,7 +15,6 @@ use crate::{
     signing_in::{ACCOUNT_LOCK, Second, second},
 };
 
-/// So many wrong codes of a second factor a link takes.
 const MOST_WRONG: i16 = 5;
 
 impl Accounts {
@@ -31,7 +26,6 @@ impl Accounts {
     }
 }
 
-/// Sends a letter with a link to sign in by, if the address is one of an account; the answer is the same where it is not.
 pub(crate) async fn begin(tx: Tx, Json(input): Json<Address>) -> Result<()> {
     tx.shared::<Accounts>()?.by_mail()?;
     links::to_whose_it_is(&tx, &input, Purpose::SignIn, What::SignIn).await
@@ -56,7 +50,6 @@ struct Open {
     address: String,
 }
 
-/// Lets in whoever has the link; who has a second factor shows it too, and the link stays good until he does or was wrong too often.
 pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<SignedIn> {
     let (cx, caller) = (visit.context(), visit.caller());
     let accounts: Arc<Accounts> = cx.shared()?;
@@ -79,7 +72,6 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Sign
         refused(VOID).await;
         return Err(refuse(VOID));
     };
-    // The account may be shut since, or have another address.
     let Some(admitted) = admit(&tx, open.account, By::Address(open.address)).await? else {
         drop(tx);
         refused(VOID).await;
@@ -111,7 +103,6 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Sign
         himself: both,
     };
     sessions::begin(&mut last, &opening, admitted, now, showed);
-    // This one, and what else he asked for to sign in by.
     last.change(
         "links",
         None,
@@ -123,8 +114,6 @@ pub(crate) async fn login(visit: Visit, Json(input): Json<Login>) -> Result<Sign
     Ok(opening.done())
 }
 
-/// The link, if it still opens. Of two who come with it at once the second finds none: it is not waited for, since whoever sets a
-/// password by another link holds this one and waits for those who sign in.
 async fn look(tx: &Db, secret: &[u8], now: Timestamp) -> Result<Option<Open>> {
     let mut ask = Batch::default();
     ask.read(

@@ -1,14 +1,10 @@
-//! What a transaction did to each record, for the audit: one line a record, however many times it was written.
-
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Map, Value as Json};
 use uuid::Uuid;
 
 use crate::ByRight;
 
-/// What the rows that belong to a record are under in what changed of it: `parts.<table>`, `{"removed": […], "added": […]}`.
-/// Everything else there is a field, `[before, after]`.
 pub(crate) const PARTS: &str = "parts.";
 
 #[derive(Clone)]
@@ -23,9 +19,10 @@ pub(crate) struct Touched {
     pub unchecked: Option<&'static str>,
     /// By whose right it was locked, where the operation asked for one: that of somebody he stands in for, or his own.
     pub by_right: Option<ByRight>,
+    /// The fields that were taken out of all that was written of it before ([`crate::Tx::erase_history`]).
+    pub erased: Option<Vec<String>>,
 }
 
-/// In the order they were first touched.
 #[derive(Clone, Default)]
 pub(crate) struct AllTouched {
     all: Vec<Touched>,
@@ -37,8 +34,6 @@ impl AllTouched {
         self.all.is_empty()
     }
 
-    /// What was done to it before in this transaction and this now are one: from how it was at first to how it is now. Not where
-    /// the personal data is of one before and of another now: a line of the audit is about one.
     pub(super) fn push(&mut self, one: Touched) {
         let at = (one.kind, one.id);
         let of = |it: &Touched| it.personal.as_ref().map(|(of, _)| *of);
@@ -65,10 +60,20 @@ impl AllTouched {
 }
 
 impl Touched {
+    pub(super) fn without(&mut self, erased: &BTreeSet<String>) {
+        if let Some(changes) = &mut self.changes {
+            changes.retain(|field, _| !erased.contains(field));
+        }
+        self.personal = self.personal.take().and_then(|(of, mut fields)| {
+            fields.retain(|field| !erased.contains(field));
+            (!fields.is_empty()).then_some((of, fields))
+        });
+        self.erased = Some(erased.iter().cloned().collect());
+    }
+
     fn then(&mut self, now: Self) {
         self.unchecked = now.unchecked.or(self.unchecked);
         self.by_right = now.by_right.or(self.by_right.take());
-        // Only spoken of now: it says nothing more.
         if now.op.is_none() {
             return;
         }
@@ -99,7 +104,6 @@ impl Touched {
             self.changes = Some(all);
             return;
         }
-        // Gone: what it was is what it was before any of this.
         self.changes = now.changes.map(|gone| {
             let first = |(field, change)| {
                 let change = match was.get(&field) {
@@ -115,14 +119,12 @@ impl Touched {
     }
 }
 
-/// A field that changed twice: from what it was first to what it is now.
 fn from_first(before: &Json, change: Json) -> Option<Json> {
     let first = before.get(0)?.clone();
     let last = change.get(1)?.clone();
     Some(Json::Array(vec![first, last]))
 }
 
-/// Rows that changed twice: one put in and taken away again was never there for anybody.
 fn rows(before: Json, change: Json) -> Option<Json> {
     let of = |mut it: Json, name: &str| match it.get_mut(name).map(Json::take) {
         Some(Json::Array(rows)) => rows,
@@ -165,6 +167,7 @@ mod tests {
             op: Some(op),
             unchecked: None,
             by_right: None,
+            erased: None,
         }
     }
     fn all(each: Vec<Touched>) -> Vec<(Option<&'static str>, Json)> {

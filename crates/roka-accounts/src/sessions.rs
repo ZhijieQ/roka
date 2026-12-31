@@ -9,12 +9,8 @@ use uuid::Uuid;
 
 use crate::{Accounts, signing_in::ACCOUNT_LOCK};
 
-/// How old `seen_at` may get before it is written again: most requests only read.
 const GLANCE: SignedDuration = SignedDuration::from_mins(1);
-/// So long after a session was renewed its former number is good for looking: what the pages asked just before, and one whose answer
-/// with the new number got lost.
 pub(crate) const FORMER: SignedDuration = SignedDuration::from_secs(30);
-/// How a key begins: whoever looks for secrets that were let out finds it.
 const KEY: &str = "rk_";
 
 /// What is kept of a secret that was given out: who reads the table cannot use it.
@@ -132,7 +128,6 @@ impl Accounts {
             key: key.then_some(id),
             program,
             only: row.try_get(5)?,
-            // It stands before what is real, of which a guest reaches nothing; one he set up himself is asked for all the same.
             wants_second: !key && !guest && self.settings.second_factor && row.try_get(6)?,
             language: row.try_get(7)?,
             tools: row.try_get(8)?,
@@ -169,7 +164,6 @@ impl Accounts {
     }
 }
 
-/// The cookie of a session; none takes it away.
 pub(crate) fn cookie(secret: Option<&str>) -> String {
     let rest = "Path=/; HttpOnly; Secure; SameSite=Lax";
     match secret {
@@ -178,12 +172,9 @@ pub(crate) fn cookie(secret: Option<&str>) -> String {
     }
 }
 
-/// Where a session begins: in a browser, which keeps it in a cookie, or on a device, which is given it to show in `Authorization`.
 pub(crate) struct Opening {
     secret: String,
-    /// The device, as he calls it (`Ann's telephone`); none: a browser.
     device: Option<String>,
-    /// What it began in, as it said.
     agent: String,
 }
 
@@ -196,7 +187,6 @@ impl Opening {
         }
     }
 
-    /// What goes back to the one who signed in, once it is committed.
     pub(crate) fn done(self) -> SignedIn {
         SignedIn {
             bearer: self.device.is_some(),
@@ -209,14 +199,12 @@ impl Opening {
     }
 }
 
-/// What goes back to one who signed in, or showed anew that it is he: a cookie to a browser (204), the token to a device (200).
 pub(crate) struct SignedIn {
     secret: String,
     bearer: bool,
 }
 
 impl SignedIn {
-    /// What he came with, under its new number.
     pub(crate) fn renewed(caller: &roka_core::Caller, secret: String) -> Self {
         Self {
             secret,
@@ -245,13 +233,9 @@ pub(crate) struct Token {
     token: String,
 }
 
-/// What somebody came in by.
 pub(crate) enum By {
-    /// The password this hash was made of.
     Password(String),
-    /// A code sent to this number.
     Number(String),
-    /// A link sent to this address.
     Address(String),
     #[cfg(feature = "passkeys")]
     Passkey(Uuid),
@@ -259,22 +243,17 @@ pub(crate) enum By {
         issuer: String,
         subject: String,
     },
-    /// The account was made for him in this transaction.
     New,
-    /// What he said yes to in this session, which is still there.
     Session(Vec<u8>),
 }
 
-/// Somebody who may come in: only [`admit`] and [`admitted`] say so, and no session begins without it.
 pub(crate) struct Admitted {
     account: Id<Account>,
 }
 
-/// Held together with who else is signing in, and alone by who changes how he does ([`crate::signing_in::alone`]).
 const TOGETHER: &str = "SELECT pg_advisory_xact_lock_shared($1, hashtext($2::uuid::text))";
 
 impl By {
-    /// Whether the account is open and this still one of his ways in; nobody comes in as one who is made up.
     fn still(self, account: Id<Account>) -> (&'static str, Vec<Param>) {
         let account: Param = Box::new(account);
         match self {
@@ -311,9 +290,6 @@ impl By {
     }
 }
 
-/// Waits for whoever is changing how he signs in or shuts him out, keeps them waiting until the transaction is over, and only then
-/// looks whether what he came by still lets him in. Whoever changes it afterwards finds the session, and ends it. Nothing of the
-/// account is to be held yet: who changes it holds this first, too.
 pub(crate) async fn admit(tx: &Db, account: Id<Account>, by: By) -> Result<Option<Admitted>> {
     let mut ask = Batch::default();
     let lock: Vec<Param> = vec![Box::new(ACCOUNT_LOCK), Box::new(account)];
@@ -325,7 +301,6 @@ pub(crate) async fn admit(tx: &Db, account: Id<Account>, by: By) -> Result<Optio
     Ok(still.then_some(Admitted { account }))
 }
 
-/// The same in a transaction of a route.
 pub(crate) async fn admitted(tx: &Tx, account: Id<Account>, by: By) -> Result<Option<Admitted>> {
     tx.execute(TOGETHER, &[&ACCOUNT_LOCK, &account]).await?;
     let (sql, with) = by.still(account);
@@ -334,7 +309,6 @@ pub(crate) async fn admitted(tx: &Tx, account: Id<Account>, by: By) -> Result<Op
     Ok(still.then_some(Admitted { account }))
 }
 
-/// What he showed as he came.
 #[derive(Clone, Copy)]
 pub(crate) struct Showed {
     /// A second factor too, or somebody else vouched for him.
@@ -343,7 +317,6 @@ pub(crate) struct Showed {
     pub himself: bool,
 }
 
-/// Begins a session, with the commit of what else is done.
 pub(crate) fn begin(
     into: &mut Batch,
     opening: &Opening,
@@ -374,7 +347,6 @@ pub(crate) fn begin(
     );
 }
 
-/// He showed anew that it is he: the session goes on under a new number, and counts as shown now; `second`: by a second factor.
 pub(crate) fn renew(
     into: &mut Batch,
     session: &[u8],
@@ -391,16 +363,12 @@ pub(crate) fn renew(
     );
 }
 
-/// So long what somebody showed anew is good for one thing that asks for it alone.
 const FOR_THIS: SignedDuration = SignedDuration::from_mins(2);
 
-/// He showed for this that it is he, and for nothing else: whoever comes to the same session at once waits, and finds it used.
 pub(crate) async fn shown_for_this(tx: &Tx) -> Result<()> {
-    // Asked again within one transaction it is the same thing.
     if tx.caller().is_system() || tx.is_confirmed_for_this() {
         return Ok(());
     }
-    // Who came by a key, or looks as another, has shown nothing.
     tx.confirmed()?;
     let sql = "WITH used AS (UPDATE roka_accounts.session SET shown_anew_at = NULL WHERE digest = $1 AND shown_anew_at > $2 RETURNING old.shown_anew_at) SELECT (SELECT shown_anew_at FROM used)";
     let since = tx.now() - FOR_THIS;
@@ -409,13 +377,10 @@ pub(crate) async fn shown_for_this(tx: &Tx) -> Result<()> {
     Ok(())
 }
 
-/// Has whatever is open in a session of this account judged anew at once, in every instance: said by all that ends a session, shuts an
-/// account, or has a session look as another.
 pub(crate) fn judged_anew(tx: &Tx, account: Id<Account>) {
     tx.changed(rights_of(account));
 }
 
-/// Ends the sessions of a person, but for the one given: those of his browsers and his devices, and the keys he gave out himself.
 pub(crate) fn end(tx: &Tx, account: Id<Account>, but: Option<Vec<u8>>) {
     let with: Vec<Param> = vec![Box::new(account), Box::new(but)];
     tx.with_commit(|last| last.change(
@@ -433,8 +398,6 @@ struct Whose {
     account_id: Id<Account>,
 }
 
-/// Those of the systems he signed in to from a session that is ended: they end with it, but for those he let stay on, which are of no
-/// session then.
 const ENDS_WITH_IT: [&str; 2] = [
     "DELETE FROM roka_accounts.session WHERE parent_id = $1 AND refresh IS NULL",
     "UPDATE roka_accounts.session SET parent_id = NULL WHERE parent_id = $1",
@@ -446,7 +409,6 @@ pub async fn end_session(tx: &Tx, id: Uuid) -> Result<bool> {
     Ok(ended(tx, sql, &[&id]).await?.is_some())
 }
 
-/// The same of one of his own that is not a key: a browser, a device, an assistant, a system.
 pub(crate) async fn end_his(tx: &Tx, id: Uuid, account: Id<Account>) -> Result<bool> {
     let sql = "DELETE FROM roka_accounts.session WHERE id = $1 AND account_id = $2 AND kind NOT IN ('program', 'own') RETURNING id, account_id";
     Ok(ended(tx, sql, &[&id, &account]).await?.is_some())
@@ -463,7 +425,6 @@ async fn ended(tx: &Tx, sql: &str, with: &[&(dyn ToSql + Sync)]) -> Result<Optio
     Ok(ended)
 }
 
-/// Nobody looks as him any more, nor sits in his seat: his account is shut, and whoever did is himself again at once.
 pub(crate) fn unseen(into: &mut Batch, account: Id<Account>) {
     into.change(
         "sessions",
@@ -479,7 +440,6 @@ pub(crate) fn unseen(into: &mut Batch, account: Id<Account>) {
     );
 }
 
-/// He is signed out: his browser forgets the cookie.
 pub(crate) struct SignedOut;
 
 impl Output for SignedOut {
@@ -492,7 +452,6 @@ impl Output for SignedOut {
     }
 }
 
-/// Who is not signed in is signed out already.
 pub(crate) async fn logout(visit: Visit) -> Result<SignedOut> {
     sign_out(&visit).await?;
     Ok(SignedOut)

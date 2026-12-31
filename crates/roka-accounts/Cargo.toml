@@ -11,9 +11,7 @@ workspace = true
 
 [features]
 default = ["passkeys", "oidc"]
-# Passkeys by WebAuthn: as a second factor, to show anew that it is he, and to sign in without a password.
 passkeys = ["dep:aws-lc-rs", "dep:base64", "dep:thiserror"]
-# Logins elsewhere that keep to OpenID Connect: the one of a company, or Google's.
 oidc = ["dep:roka-oidc"]
 
 [dependencies]

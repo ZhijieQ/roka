@@ -1,6 +1,3 @@
-//! Several addresses asked for one answer: a handler that takes [`InParts`] asks each of them for whoever asks it, through the same door
-//! and by the same checks as if he had asked it himself, and knows him once for all of them.
-
 use std::sync::{Arc, PoisonError, atomic::Ordering};
 
 use axum::http::Method;
@@ -176,8 +173,6 @@ impl InParts {
         serde_json::from_slice(&said).unwrap_or_default()
     }
 
-    /// What this part knows of being sent live, where the whole is: by itself, for what one keeps from one time to the next is not
-    /// another's.
     fn goes_live(&self, at: &Endpoint) -> Result<Option<Arc<SentLive>>> {
         if self.0.0.action.live.is_none() {
             return Ok(None);
@@ -188,7 +183,6 @@ impl InParts {
         Ok(Some(Arc::default()))
     }
 
-    /// The same as a part of this request: it takes no longer, and has its place.
     fn inner(&self, visit: &Visit, live: Option<Arc<SentLive>>) -> Visit {
         let Inner {
             cx, caller, action, ..
@@ -211,7 +205,6 @@ impl InParts {
         Ok(answered.reply.body)
     }
 
-    /// The whole is good no longer than a part of it.
     fn holds(&self, part: Option<&SentLive>) {
         let (Some(part), Some(whole)) = (part, &self.0.0.action.live) else {
             return;

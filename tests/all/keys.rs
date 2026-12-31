@@ -41,7 +41,6 @@ fn what_was_sealed_before_and_after_a_change_opens() {
         only.open(&NUMBER, ANN, &old),
         Err(Shut::Key(NUMBER, "1".to_owned()))
     );
-    // Called the same, but another key.
     let other = keys(&["1:3333333333333333333333333333333333333333333333333333333333333333"]);
     assert_eq!(other.open(&NUMBER, ANN, &old), Err(Shut::Spoilt(NUMBER)));
 }
@@ -106,7 +105,6 @@ fn a_mark_finds_the_same_however_it_is_written() {
             "11010x1234"
         )
     );
-    // Found by the old key until it is marked anew.
     assert_ne!(mark, both.mark(&NUMBER, "11010x1234"));
     assert_eq!(
         both.marks(&NUMBER, "11010x1234"),
@@ -159,7 +157,6 @@ fn what_is_wrong_with_the_keys_is_told_without_them() {
     assert_eq!(format!("{:?}", keys(&[TWO, ONE])), r#"["2", "1"]"#);
 }
 
-/// Sealed in lumps of one size and opened in lumps of another.
 fn through(by: &Keys, what: &str, plain: &[u8], lump: usize) -> Vec<u8> {
     let mut sealing = by.sealing(what).unwrap();
     let lumps = plain.chunks(lump);

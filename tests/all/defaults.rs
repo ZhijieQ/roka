@@ -1,4 +1,3 @@
-//! A sort of notice that goes out by mail by default (`App::notices_by_default`): to whoever never chose, until he chooses.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -9,7 +8,6 @@ use roka_testing::{TestApp, json};
 
 use crate::none_begins;
 
-/// Tells the caller that something of his went out.
 async fn tell(tx: Tx) -> Result<()> {
     tx.notify(
         tx.account()?,
@@ -17,7 +15,6 @@ async fn tell(tx: Tx) -> Result<()> {
     )
 }
 
-/// Tells of a sort no module sends.
 async fn tell_unknown(tx: Tx) -> Result<()> {
     tx.notify(tx.account()?, Notice::new("parcel_lost", "Lost"))
 }
@@ -41,8 +38,6 @@ async fn a_default_for_a_sort_no_module_sends_does_not_start() {
     .await;
 }
 
-/// A sort the system keeps quiet at night: whoever set no quiet hours of his own gets it in the morning, in the zone of the system;
-/// whoever set his own goes by them.
 #[tokio::test]
 async fn a_sort_kept_quiet_at_night_goes_out_in_the_morning_unless_he_set_his_own() {
     let app = App::new("defaults", "0.1.0")
@@ -61,11 +56,9 @@ async fn a_sort_kept_quiet_at_night_goes_out_in_the_morning_unless_he_set_his_ow
         ],
     )
     .await;
-    // 23:00 in Lisbon (UTC in winter)
     app.later(SignedDuration::from_hours(14));
     let zoe = app.sign_up("zoe@example.com").await;
     let max = app.sign_up("max@example.com").await;
-    // Max keeps no quiet hours at night, but from 12:00 to 13:00.
     max.put(
         "/api/me/notices/quiet",
         json!({"starts": "12:00", "ends": "13:00", "zone": "Europe/Lisbon"}),
@@ -81,11 +74,9 @@ async fn a_sort_kept_quiet_at_night_goes_out_in_the_morning_unless_he_set_his_ow
     let to = |mails: &[roka_testing::Sent]| mails.iter().map(|m| m.to.clone()).collect::<Vec<_>>();
     assert_eq!(to(&app.mails()), ["max@example.com"]);
     assert_eq!(zoe.get("/api/me/notices").await.ok()["unread"], 3);
-    // Tom wants none by mail any more, before the night is over.
     tom.put("/api/me/notices/choices", json!({"chosen": []}))
         .await
         .ok();
-    // 07:00 the next morning: all that came in the night is one message
     app.later(SignedDuration::from_hours(8));
     app.work().await;
     let morning = app.mails();
@@ -115,7 +106,6 @@ async fn a_notice_goes_by_mail_by_default_until_he_chooses_otherwise() {
     zoe.post("/api/tell", json!({})).await.ok();
     app.work().await;
     let mails = app.mails();
-    // From a letter the page opens by its whole address; in the inbox it is a place in the system.
     let letters: Vec<_> = mails
         .iter()
         .map(|m| (m.to.as_str(), m.text.as_str()))
@@ -129,13 +119,11 @@ async fn a_notice_goes_by_mail_by_default_until_he_chooses_otherwise() {
         choices["chosen"],
         json!([{"kind": "parcel_sent", "channel": "mail"}, {"kind": "roka.watch", "channel": "mail"}])
     );
-    // Whether a way out reaches him is said: to who has no address no letter goes.
     let mail = |reaches: bool| json!([{"name": "mail", "reaches": reaches}]);
     assert_eq!(choices["channels"], mail(true));
     let (robot, _) = app.program("robot").await;
     let his = robot.get("/api/me/notices/choices").await.ok();
     assert_eq!(his["channels"], mail(false));
-    // He chooses nothing beside the inbox: no more letters.
     zoe.put("/api/me/notices/choices", json!({"chosen": []}))
         .await
         .ok();

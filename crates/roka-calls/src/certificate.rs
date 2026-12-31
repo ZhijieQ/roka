@@ -1,5 +1,3 @@
-//! How long the certificate is good that a site shows to whoever comes.
-
 use std::time::Duration;
 
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
@@ -38,7 +36,6 @@ const VERSION: u8 = 0xa0;
 const UTC_TIME: u8 = 0x17;
 const TIME: u8 = 0x18;
 
-/// `SEQUENCE { SEQUENCE { version?, serial, algorithm, issuer, SEQUENCE { from, until }, … }, … }`
 fn good(certificate: &[u8]) -> Option<Good> {
     let (all, _) = der(SEQUENCE, certificate)?;
     let (signed, _) = der(SEQUENCE, all)?;
@@ -52,7 +49,6 @@ fn good(certificate: &[u8]) -> Option<Good> {
     Some(Good { from, until })
 }
 
-/// `270104090000Z`, where the years from 50 on are of the last century, or `20270104090000Z`.
 fn moment(from: &[u8]) -> Option<(Timestamp, &[u8])> {
     let (said, behind) = der(UTC_TIME, from).or_else(|| der(TIME, from))?;
     let said = std::str::from_utf8(said).ok()?;

@@ -1,7 +1,3 @@
-//! A large file comes in parts: each is a request of its own, and what broke off goes on where it was, today or in some days, here
-//! or at another machine. Which parts are there is asked of where files are kept, and nowhere written down. Where browsers reach the
-//! bucket they put the parts there themselves; either way what was put together is looked at before it is anybody's.
-
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::Context as _;
@@ -26,17 +22,11 @@ use crate::{
     virus::{AsKept, HeldAs, comes_of, has_virus},
 };
 
-/// What is not whole so long after it was begun goes.
 pub(crate) const KEPT: SignedDuration = SignedDuration::from_hours(4 * 24);
-/// How many one may have at once.
 const MOST_UNSENT: usize = 20;
-/// How long the address to put a part to oneself is good.
 const DIRECT_FOR: Duration = Duration::from_mins(15);
-/// Whoever puts parts together and looks at what came of it says so again and again, for some gigabytes take their time; nobody has
-/// said so for so long, he is not at it any more.
 const GIVEN_UP: SignedDuration = SignedDuration::from_mins(2);
 const SAID_EVERY: Duration = Duration::from_secs(30);
-/// Whoever says that all is sent waits for so long to hear what became of it; then he asks again.
 const WAITED_FOR: Duration = Duration::from_secs(5);
 
 const SIZE: u64 = PART as u64;
@@ -89,10 +79,8 @@ struct Unfinished {
     joining: bool,
 }
 
-/// His own that are not whole: `$1` who, `$2` since when one that says nothing more is not at it.
 const HIS: &str = "SELECT id, name, said, mark, upload, sent_at, coalesce(looked_at >= $2, false) AS joining FROM roka_files.file WHERE sent_by = $1 AND said IS NOT NULL AND NOT goes";
 
-/// Which parts one of so many bytes has.
 #[derive(Clone, Copy)]
 struct Cut(u64);
 
@@ -106,7 +94,6 @@ impl Cut {
         }
         Some(SIZE.min(self.0 - SIZE * (u64::from(number) - 1)))
     }
-    /// Those that are there as they have to be, by number.
     fn right(self, there: Vec<There>) -> BTreeMap<u16, There> {
         let right = there.into_iter();
         right
@@ -127,7 +114,6 @@ impl Unfinished {
     }
 }
 
-/// His, as it is now; what is being put together takes nothing more.
 async fn open(cx: &Context, account: Id<Account>, id: Id<File>) -> Result<Unfinished> {
     let one = {
         let db = cx.write.get().await?;
@@ -143,13 +129,11 @@ async fn open(cx: &Context, account: Id<Account>, id: Id<File>) -> Result<Unfini
     Ok(one)
 }
 
-/// How far one is.
 enum Stands {
     Coming {
         upload: Option<String>,
         there: Vec<There>,
     },
-    /// They were put together, and whoever did so came no further.
     Joined,
 }
 
@@ -171,8 +155,6 @@ async fn stands(
     })
 }
 
-/// The bucket knows of no parts (it let go of them, or it is another by now): it is told that some come. Of two who say so at once
-/// one is heard, and both go on with that.
 async fn anew(
     cx: &Context,
     files: &Files,
@@ -226,7 +208,6 @@ async fn shown(cx: &Context, files: &Files, one: Unfinished) -> Result<Shown> {
     })
 }
 
-/// Begins one, or goes on with the one he began before.
 pub(crate) async fn begin(visit: Visit, Json(asked): Json<Begin>) -> Result<Json<Shown>> {
     let cx = visit.context();
     let files: Arc<Files> = cx.shared()?;
@@ -259,7 +240,6 @@ pub(crate) async fn begin(visit: Visit, Json(asked): Json<Begin>) -> Result<Json
                     return Err(Refusal::new(429, "too_many_unsent").into());
                 }
                 no_more_loose(&tx, &files, account, size).await?;
-                // For a while both are there: the parts, and what they are put together to.
                 if room.is_some_and(|room| room / 2 < size) {
                     tracing::error!(size, room, "there is no room for a file that is to come");
                     let no = Refusal::new(503, "file_not_kept");
@@ -280,7 +260,6 @@ pub(crate) async fn begin(visit: Visit, Json(asked): Json<Begin>) -> Result<Json
     shown(cx, &files, one).await.map(Json)
 }
 
-/// His that are not whole, the first begun first.
 pub(crate) async fn unfinished(visit: Visit) -> Result<Json<Vec<Shown>>> {
     let cx = visit.context();
     let files: Arc<Files> = cx.shared()?;
@@ -306,7 +285,6 @@ pub(crate) struct At {
     number: i32,
 }
 
-/// Keeps one part. The first says what the file is, where its beginning tells.
 pub(crate) async fn part(
     visit: Visit,
     Path(At { id, number }): Path<At>,
@@ -319,7 +297,6 @@ pub(crate) async fn part(
     let (number, size) = one.part(number)?;
     let at = id.to_string();
     let not_kept = |error: anyhow::Error| stopped(error.into());
-    // Whoever puts them together takes the room for parts away first: where he came in between, it is not made anew.
     if by_place(files.place.ready(&at).await).map_err(not_kept)?
         && let Err(no) = open(cx, account, id).await
     {
@@ -369,7 +346,6 @@ pub(crate) struct PartAddress {
     url: String,
 }
 
-/// Addresses of the bucket to put parts to, past the program.
 pub(crate) async fn addresses(
     visit: Visit,
     Path(id): Path<Id<File>>,
@@ -401,7 +377,6 @@ pub(crate) async fn addresses(
     Ok(Json(all.ok_or_else(Refusal::not_found)?))
 }
 
-/// One as he finds it when he says that all of it is sent.
 #[derive(Record)]
 struct Found {
     id: Id<File>,
@@ -417,8 +392,6 @@ struct Found {
     held_by: Option<String>,
 }
 
-/// The parts are put together, and what came of it is looked at as what is sent in one go is. What may not be kept goes. Said twice,
-/// one is at it: the other hears that somebody is, or what came of it.
 pub(crate) async fn sent(visit: Visit, Path(id): Path<Id<File>>) -> Result<Json<File>> {
     let cx = visit.context();
     let files: Arc<Files> = cx.shared()?;
@@ -441,7 +414,6 @@ pub(crate) async fn sent(visit: Visit, Path(id): Path<Id<File>>) -> Result<Json<
             gone_at: None,
         };
         let held = match kept.is {
-            // Said again, as he was told to: it was found meanwhile.
             Some(HeldAs::Virus) => return Err(has_virus(kept.what.unwrap_or_default())),
             Some(_) => files.held(&visit.reader().await?, kept).await?,
             None => None,
@@ -467,7 +439,6 @@ pub(crate) async fn sent(visit: Visit, Path(id): Path<Id<File>>) -> Result<Json<
     }
 }
 
-/// Goes on though whoever asked has gone.
 async fn looks_at(
     visit: Visit,
     files: Arc<Files>,
@@ -491,9 +462,7 @@ async fn looks_at(
         Err(error) => stopped(error),
     };
     let left = match error.refusal() {
-        // He let go of it meanwhile: its row knows nothing of what was put together since.
         Some(no) if no.status == 404 => bytes_go(&files, id.uuid()).await,
-        // He may ask again what became of it.
         Some(no) if no.code == "file_has_virus" => at_once(cx, &files, id).await,
         Some(no) if !no.passes => remove(cx, &files, id.uuid()).await,
         _ => again(cx, id).await,
@@ -509,7 +478,6 @@ async fn bytes_go(files: &Files, id: Uuid) -> anyhow::Result<()> {
     files.place.remove(&id.to_string()).await
 }
 
-/// Whoever says again that it is there may look at it at once.
 async fn again(cx: &Context, id: Id<File>) -> anyhow::Result<()> {
     let db = cx.write.get().await?;
     let sql = "UPDATE roka_files.file SET looked_at = NULL WHERE id = $1 AND size IS NULL";

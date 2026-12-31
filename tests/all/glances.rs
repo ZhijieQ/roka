@@ -1,5 +1,3 @@
-//! What is seen at a glance (`GET /api/glances`): each for who asks, as he may see it; one that fails, is slow or is not for him
-//! leaves the others, and the connections of everybody else; and live, only what has changed is worked out again.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -23,7 +21,6 @@ use crate::views::{DESK, LOOK, NORTH, Remark, SOUTH, Ticket, listing, open, some
 
 const COUNT: Permission = Permission::new("tickets.count", "See what the desks have to do");
 
-/// How often each of two was worked out.
 #[derive(Default)]
 struct Times {
     tickets: AtomicUsize,
@@ -57,11 +54,9 @@ fn usual() -> [Glance; 6] {
                 .await?;
             Ok(desks)
         }),
-        // Its permission is held in places, and it never says over which it asks.
         Glance::new("tickets.forgot", LOOK, async |db: Reader| {
             db.unchecked("nobody is to get it").count(open()).await
         }),
-        // Somebody's own, which is not there for anybody else.
         Glance::new("tickets.none", SIGNED_IN, async |db: Reader| {
             let nobodys: Id<Ticket> = uuid::Uuid::nil().into();
             db.find(nobodys).await.map(|ticket| ticket.title)
@@ -83,10 +78,8 @@ fn counting(times: &Arc<Times>) -> [Glance; 2] {
     ]
 }
 
-/// One that waits in the database for longer than anybody waits for it, one whose SQL is wrong, and one that panics.
 fn bad() -> [Glance; 4] {
     [
-        // It says nowhere what it read: it would stay as it is for whoever keeps it open.
         Glance::new("bad.untold", SIGNED_IN, async |db: Reader| {
             db.scalar::<i64>("SELECT count(*) FROM through.ticket", &[])
                 .await
@@ -122,7 +115,6 @@ async fn each_is_for_who_asks_as_he_may_see_it() {
         hers["tickets.waiting"],
         json!({"value": {"total": 2, "total_is_capped": false}, "code": null})
     );
-    // What she may not see says that, and nothing of what there is; and it is not taken for one that failed, nor for one there is none of.
     assert_eq!(hers["tickets.late"], no("not_allowed"));
     assert_eq!(hers["tickets.desks"], no("not_allowed"));
     assert_eq!(hers["tickets.none"], no("not_allowed"));
@@ -139,9 +131,7 @@ async fn each_is_for_who_asks_as_he_may_see_it() {
         (&json!("b"), &json!("e"))
     );
     assert_eq!((next["more"].clone(), titles.len()), (json!(true), 2));
-    // What is hidden of a row is hidden here too.
     assert!(!next.to_string().contains("\"cost\":7"), "{next}");
-    // The list one goes on to has as many.
     let list = cid.get("/api/tickets?view=waiting").await.ok();
     assert_eq!(list["total"], his["tickets.waiting"]["value"]["total"]);
     assert_eq!(
@@ -170,7 +160,6 @@ async fn each_is_for_who_asks_as_he_may_see_it() {
         .refused(401, "not_signed_in");
 }
 
-/// Each asks the database once, and nothing is asked for one that is not for him.
 #[tokio::test]
 async fn as_many_trips_as_there_are_glances() {
     let app = TestApp::start(holding(&Arc::default(), []), &[]).await;
@@ -207,13 +196,11 @@ async fn one_that_fails_or_is_slow_leaves_the_others() {
     assert_eq!(his["bad.untold"]["code"], "failed");
     assert_eq!(his["tickets.waiting"]["value"]["total"], 3);
     assert_eq!(his["tickets.late"]["value"]["total"], 2);
-    // Many have the slow one open: it has not the connections of all others, nor the places of the other glances.
     let mut slow = tokio::task::JoinSet::new();
     for _ in 0..30 {
         let cid = cid.copied();
         slow.spawn(async move { seen(&cid, "bad.slow").await["bad.slow"]["code"].clone() });
     }
-    // The owner of the database sees the locks of all, but not what another role is asking.
     let going = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 4711 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     until::holds("a slow one that is asked", async || {
         app.sql::<i64>(going, &[]).await != [0]
@@ -234,14 +221,12 @@ async fn one_that_fails_or_is_slow_leaves_the_others() {
         assert_eq!(code.unwrap(), "took_too_long");
         ended = slow.join_next().await;
     }
-    // What nobody waits for any more is not gone on with in the database either.
     until::holds("the end of what nobody waits for", async || {
         app.sql::<i64>(going, &[]).await == [0]
     })
     .await;
 }
 
-/// Of what is open only that is worked out again which hangs on what has changed.
 #[tokio::test]
 async fn what_is_open_does_again_only_what_has_changed() {
     let times = Arc::new(Times::default());
@@ -270,7 +255,6 @@ async fn what_is_open_does_again_only_what_has_changed() {
         let next = open.next(soon).await.unwrap()["glances"].clone();
         assert_eq!(next["counted.tickets"]["value"], 4 + n);
         assert_eq!(next["tickets.waiting"]["value"]["total"], 3 + n);
-        // The whole is sent, with what stayed as it was.
         assert_eq!(next["counted.remarks"], first["counted.remarks"]);
         assert_eq!(next["bad.wrong"], first["bad.wrong"]);
         assert_eq!(done(), (1 + usize::try_from(n).unwrap(), 1));
@@ -282,7 +266,6 @@ async fn what_is_open_does_again_only_what_has_changed() {
     assert_eq!(next["counted.remarks"]["value"], 1);
     assert_eq!(done(), (3, 2));
 
-    // A right that is taken away while he looks: all is another, and nothing he had by it stays.
     let boss = app.admin().await;
     let at = format!("/api/grants?account={}", cid.account().await);
     let held = boss.get(&at).await.ok();
@@ -293,10 +276,8 @@ async fn what_is_open_does_again_only_what_has_changed() {
         next["tickets.late"],
         json!({"value": null, "code": "not_allowed"})
     );
-    // His own, without what is of the desk alone.
     assert_eq!(next["tickets.waiting"]["value"]["total"], 4);
     assert_eq!(done(), (4, 3));
-    // And one that is given, in the place it is given for.
     let mut hers = ann
         .live("/api/glances?names=tickets.waiting,tickets.late")
         .await;
@@ -308,7 +289,6 @@ async fn what_is_open_does_again_only_what_has_changed() {
     assert_eq!(next["tickets.late"]["value"]["total"], 1);
 }
 
-/// One that is another by the clock alone is worked out again then, and the others are not.
 #[tokio::test]
 async fn one_that_holds_until_a_moment_is_another_from_then_on() {
     let times = Arc::new(Times::default());
@@ -341,7 +321,6 @@ async fn one_that_holds_until_a_moment_is_another_from_then_on() {
     assert_eq!(times.remarks.load(Ordering::Relaxed), 1);
 }
 
-/// One session can look as another from one moment to the next: nothing the one was answered is given to the other.
 #[tokio::test]
 async fn what_is_open_keeps_nothing_for_another() {
     let app = TestApp::start(holding(&Arc::default(), []), &[]).await;
@@ -365,7 +344,6 @@ async fn what_is_open_keeps_nothing_for_another() {
     assert_eq!(next["tickets.waiting"]["value"]["total"], 2);
 }
 
-/// Whoever writes a page has each by its name with what is in it.
 #[tokio::test]
 async fn the_client_knows_each_by_its_name() {
     let app = holding(&Arc::default(), []);

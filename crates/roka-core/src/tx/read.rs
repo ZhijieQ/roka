@@ -1,17 +1,16 @@
-//! Opening, finding and counting what the caller may see of a kind of record.
+use std::any::type_name;
 
 use anyhow::anyhow;
 use serde_json::Value as Json;
-use tokio_postgres::types::FromSql;
+use tokio_postgres::{Row, types::FromSql};
 use uuid::Uuid;
 
 use super::{Asking, Ruled, its_own};
 use crate::{
-    Caller, Params, Reader, Record, Refusal, Resource, Result, Rule, Topic, Which, field::select,
-    rule::Here, which::Sight,
+    Caller, Kind, Params, Reader, Record, Refusal, Resource, Result, Rule, Topic, Which,
+    field::select, rule::Here, which::Sight,
 };
 
-/// What is said where one is not there to him: of those named by their ids which they are goes with it.
 pub(super) fn not_there<T: Resource>(named: Option<Vec<Uuid>>) -> Refusal {
     match named {
         Some(ids) => Refusal::unseen(T::NAME, ids),
@@ -50,9 +49,25 @@ impl Reader {
         which: Which<T>,
         sight: Sight,
     ) -> Result<Option<T>> {
-        let mut found = self.find_them(which.only_one(), sight).await?;
-        only_one(&found)?;
-        Ok(found.pop())
+        let whole = sight == Sight::Whole;
+        let Some(id) = which.one().filter(|_| self.stands_still()) else {
+            let mut found = self.find_them(which.only_one(), sight).await?;
+            only_one(&found)?;
+            return Ok(found.pop());
+        };
+        if let Some(row) = self.known_record(type_name::<T>(), whole, id) {
+            self.meant(&which, sight, &mut Params::default())?;
+            return Ok(Some(T::read(&row)?));
+        }
+        let Some(row) = self.rows_that(&which, sight).await?.pop() else {
+            return Ok(None);
+        };
+        Ok(Some(T::read(&self.knows_record(
+            type_name::<T>(),
+            whole,
+            id,
+            row,
+        ))?))
     }
 
     pub(super) async fn find_them<T: Resource>(
@@ -60,8 +75,12 @@ impl Reader {
         which: Which<T>,
         sight: Sight,
     ) -> Result<Vec<T>> {
+        let rows = self.rows_that(&which, sight).await?;
+        Ok(rows.iter().map(T::read).collect::<Result<_, _>>()?)
+    }
+    async fn rows_that<T: Resource>(&self, which: &Which<T>, sight: Sight) -> Result<Vec<Row>> {
         let mut params = Params::default();
-        let meant = self.meant(&which, sight, &mut params)?;
+        let meant = self.meant(which, sight, &mut params)?;
         let columns = select::<T>(self, &mut params, false, sight == Sight::Whole);
         let sql = format!(
             "SELECT {columns} FROM {} WHERE {meant}{}",
@@ -70,10 +89,10 @@ impl Reader {
         );
         let with: Vec<_> = params.refs().collect();
         let mut rows = self.rows_due(&[T::NAME], which.ids(), &sql, &with).await?;
-        if rows.is_empty() && self.undo_those(&which).await? {
+        if rows.is_empty() && self.undo_those(which).await? {
             rows = self.rows_of(&sql, &with).await?;
         }
-        Ok(rows.iter().map(T::read).collect::<Result<_, _>>()?)
+        Ok(rows)
     }
 
     pub(super) async fn count_them<T: Resource>(
@@ -101,7 +120,6 @@ impl Reader {
         let sql = format!("SELECT EXISTS (SELECT FROM {} WHERE {meant})", T::TABLE);
         self.value_of(&which, &sql, &params).await
     }
-    /// The one value a statement gives of these.
     async fn value_of<T: Resource, V: for<'a> FromSql<'a>>(
         &self,
         which: &Which<T>,
@@ -133,13 +151,24 @@ impl Reader {
         rules: &[(&str, &Ruled)],
         with: Asking<'_>,
     ) -> Result<Vec<R>> {
+        let mut params = Params::behind(with.len());
+        let (said, kinds) = self.filled(sql, rules, &mut params)?;
+        let all: Vec<_> = with.iter().copied().chain(params.refs()).collect();
+        self.all_filled(&said, &kinds, &all).await
+    }
+
+    pub(crate) fn filled(
+        &self,
+        sql: &str,
+        rules: &[(&str, &Ruled)],
+        params: &mut Params,
+    ) -> Result<(String, Vec<Kind>)> {
         const VISIBLE: &str = "{visible:";
         const RULE: &str = "{rule:";
         let first = |rest: &str| {
             let each = [VISIBLE, RULE].into_iter();
             each.filter_map(|mark| Some((rest.find(mark)?, mark))).min()
         };
-        let mut params = Params::behind(with.len());
         let (mut said, mut rest, mut kinds) = (String::new(), sql, Vec::new());
         while let Some((at, mark)) = first(rest) {
             let (before, after) = (&rest[..at], &rest[at + mark.len()..]);
@@ -162,7 +191,7 @@ impl Reader {
                 "" => format!("{}.", kind.table),
                 alias => format!("{alias}."),
             };
-            let visible = (kind.visible)(self, &prefix, &mut params);
+            let visible = (kind.visible)(self, &prefix, params);
             said.extend([before, "(", &visible, ")"]);
             kinds.push(kind);
             rest = after;
@@ -173,12 +202,19 @@ impl Reader {
         let tables: Vec<_> = kinds.iter().map(|kind| kind.table).collect();
         self.over_none(sql, &tables)?;
         said.push_str(rest);
-        let all: Vec<_> = with.iter().copied().chain(params.refs()).collect();
+        Ok((said, kinds))
+    }
+    pub(crate) async fn all_filled<R: Record>(
+        &self,
+        said: &str,
+        kinds: &[Kind],
+        all: Asking<'_>,
+    ) -> Result<Vec<R>> {
         let names: Vec<_> = kinds.iter().map(|kind| kind.name).collect();
         for name in &names {
-            self.watch(Topic::new(*name));
+            self.hears(Topic::new(*name));
         }
-        let rows = self.rows_due(&names, None, &said, &all).await?;
+        let rows = self.rows_due(&names, None, said, all).await?;
         Ok(rows.iter().map(R::read).collect::<Result<_, _>>()?)
     }
 
@@ -224,7 +260,6 @@ impl Reader {
     #[doc(hidden)]
     pub async fn would_have_seen<T: Resource>(&self, mut were: Vec<Json>) -> Result<Vec<Uuid>> {
         self.known::<T>()?;
-        // A field of several columns (an amount and its currency) is not one of the row: it is left out, as if it were empty.
         let is_one = |name: &str| T::fields().iter().any(|(f, n)| *f == name && *n == 1);
         for was in &mut were {
             if let Json::Object(fields) = was {
@@ -274,7 +309,6 @@ impl Reader {
         if callers.is_empty() {
             return Ok(Vec::new());
         }
-        // A rule says itself again for each, with what he holds: a statement of so many stays far below the parameters one may have.
         const AT_ONCE: usize = 64;
         self.undo(T::TABLE, &[id.into()]).await?;
         let prefix = its_own::<T>();
@@ -311,7 +345,6 @@ impl Reader {
         Ok(out)
     }
 
-    /// A [`Resource`] is opened through it: it has to be known, or a statement of one's own over its table would pass.
     pub(crate) fn known<T: Resource>(&self) -> Result<()> {
         if self.context().kinds.get(T::NAME).is_some() {
             return Ok(());
@@ -319,13 +352,12 @@ impl Reader {
         Err(anyhow!(
             "{} is no resource of any module: Module::resource::<{}>()",
             T::NAME,
-            std::any::type_name::<T>()
+            type_name::<T>()
         )
         .into())
     }
 }
 
-/// What was asked for as one is one.
 pub(super) fn only_one<T: Resource>(found: &[T]) -> Result<()> {
     if found.len() > 1 {
         return Err(anyhow!(

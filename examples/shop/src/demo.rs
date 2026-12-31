@@ -1,5 +1,3 @@
-//! What the shop has come to in a month, to look at: `APP_SYSTEM=develop cargo run -p shop -- seed demo`.
-
 use roka::{Seeding, prelude::*};
 
 pub async fn demo(seed: Seeding) -> Result<()> {

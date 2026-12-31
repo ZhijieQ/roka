@@ -1,8 +1,3 @@
-//! What has to be filled in for something that is done: asked before it is done, and asked again where it is. What it looks like follows
-//! from what is sent for it; what hangs on the record it is done to, or on who does it (what there is to choose from, how much at
-//! most), is said once, by [`Asks::form`], for the page that asks and for the check of what came. So a page offers nothing that is
-//! refused, and nobody sends what no page would have offered him.
-
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
@@ -30,13 +25,9 @@ use crate::{
     label::Called, nobody,
 };
 
-/// So many are given to choose from; the rest is found by some letters of what it is called.
 const MOST_CHOICES: usize = 200;
-/// Whoever sends a thousand things wrong needs no thousand answers.
 const MOST_FAULTS: usize = 50;
-/// What stands before a field in the address, to look for what there is to choose from there: `like.product_id=tea`.
 const LIKE: &str = "like.";
-/// What stands before a field in the address, to say what stands in it so far: `given.store_id=…`.
 const GIVEN: &str = "given.";
 
 /// What is sent for something, with what is asked of whoever fills it in: `Route::asks::<Refund>()`. Where it is done, [`Tx::lock_for`]
@@ -50,7 +41,6 @@ pub trait Asks: Fields + Sized + Send + Sync + 'static {
     }
     /// Says of its fields what does not follow from what they are. `of` is the record as the caller sees it where the form is asked,
     /// and all of it where it is done: a bound worked out of a field he does not see is kept, and not told.
-    ///
     /// What is refused here (`check(open, "closed_today")?`) cannot be done now, and the page is told why.
     fn form(
         form: &mut Form<Self>,
@@ -129,14 +119,12 @@ impl Measured for Quantity {
 /// What is asked of whoever fills in a `T`: said by [`Asks::form`], field by field (`form.most(Refund::amount, order.total)`).
 pub struct Form<T> {
     asked: Asked,
-    /// What stands in it so far.
     given: Map<String, Json>,
     looked_at: BTreeSet<&'static str>,
     wrong: Option<String>,
     of: PhantomData<fn() -> T>,
 }
 
-/// What is said of each field, by its name.
 type Asked = BTreeMap<&'static str, Asking>;
 
 #[derive(Default)]
@@ -174,11 +162,8 @@ impl Bound {
     }
 }
 
-/// The records of a kind that can be chosen.
 trait Chosen: Send + Sync {
-    /// `(id, label)`, in the order of what they are called.
     fn choices(&self, db: &Reader, like: Option<&str>, params: &mut Params) -> Result<String>;
-    /// Those of these that can be: `(id)`.
     fn among(&self, db: &Reader, these: Vec<Uuid>, params: &mut Params) -> Result<String>;
 }
 
@@ -210,7 +195,6 @@ impl<O: Resource> Chosen for Rule<O> {
     }
 }
 impl<O: Resource> Rule<O> {
-    /// That he sees one, and that it can be chosen.
     fn chosen(&self, db: &Reader, params: &mut Params) -> String {
         let sees = crate::label::sees::<O>(db, "chosen", params);
         format!("{sees} AND {}", db.rule_at(self, "chosen.", params))
@@ -350,7 +334,6 @@ impl<T> Form<T> {
 }
 
 impl<T: Asks> Form<T> {
-    /// What is said of it, for what stands in it so far.
     async fn said(given: Map<String, Json>, of: &T::Of, db: &Reader) -> Result<Self> {
         let mut form = Self::new(given);
         T::form(&mut form, of, db).await?;
@@ -376,7 +359,6 @@ impl Plan {
         let shape = Shape::new(&schema)?;
         Ok(Self { schema, shape })
     }
-    /// What cannot be asked so, though the form looks at it: no address says what stands there.
     fn not_said(&self, looked_at: &BTreeSet<&'static str>) -> Option<String> {
         let mut all = fields_of(&self.schema);
         let (name, _) =
@@ -385,7 +367,6 @@ impl Plan {
             "it looks at what stands in {name}, which is no plain value: an address cannot say it"
         ))
     }
-    /// What is said to stand usually in a field somebody answers for.
     fn chosen_for_him(&self, said: &Asked) -> Option<String> {
         chosen_for_him(&self.schema, said).map(|name| {
             format!("somebody answers for {name}, and what stands there usually is said for him")
@@ -409,7 +390,6 @@ impl Plan {
         all
     }
 
-    /// Takes the address apart. What stands in a field and cannot be there is as if nothing did: he is still writing.
     fn read(&self, query: &[(String, String)]) -> Result<(Map<String, Json>, Likes)> {
         let Shape::Object { members, .. } = &self.shape else {
             return Err(anyhow!("a form is of a struct").into());
@@ -452,10 +432,8 @@ impl Plan {
         .into())
     }
 }
-/// What is looked for, by the field it is to stand in.
 type Likes = BTreeMap<String, String>;
 
-/// What is in an `Option`, or the schema itself.
 fn inner(schema: &Json) -> &Json {
     if is_nullable(schema) {
         schema.pointer("/anyOf/0").unwrap_or(schema)
@@ -463,17 +441,14 @@ fn inner(schema: &Json) -> &Json {
         schema
     }
 }
-/// What is in a list, of an `Option` of one too; none where it is none.
 fn items(schema: &Json) -> Option<&Json> {
     inner(schema).get("items").map(inner)
 }
-/// What is said of the amount, where it is money: beside it, or in its place already.
 fn amount_of(schema: &Json) -> Option<&Json> {
     let there = || schema.pointer("/properties/amount");
     let money = there()?.is_object() && schema.pointer("/properties/currency").is_some();
     money.then(|| schema.get(AMOUNT).or_else(there)).flatten()
 }
-/// The first field somebody answers for, with a usual value said of it all the same.
 fn chosen_for_him(schema: &Json, said: &Asked) -> Option<String> {
     fields_of(schema).find_map(|(name, schema)| {
         let said = said.get(name.as_str())?;
@@ -491,13 +466,11 @@ fn fields_of(schema: &Json) -> impl Iterator<Item = (&String, &Json)> {
     let all = inner(schema).get("properties").and_then(Json::as_object);
     all.into_iter().flatten()
 }
-/// It can stand in an address: a value, or some of them.
 fn is_plain(schema: &Json) -> bool {
     let one = items(schema).unwrap_or(inner(schema));
     let kind = one.get("type").and_then(Json::as_str);
     kind.is_some_and(|kind| !matches!(kind, "object" | "array"))
 }
-/// The way to each field in it that names a record.
 fn ids_at(schema: &Json, within: &str, into: &mut Vec<String>) {
     for (name, schema) in fields_of(schema) {
         let at = format!("{within}{name}");
@@ -557,7 +530,6 @@ pub struct AskedField {
     pub usual: Option<Json>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Self>,
-    /// Which of the statements asks for what there is to choose from.
     #[serde(skip)]
     asks: Option<usize>,
     #[serde(skip)]
@@ -637,7 +609,6 @@ impl Schema for AskedField {
     }
 }
 
-/// What can be written in a field.
 const TYPES: &[&str] = &[
     "any",
     "boolean",
@@ -654,6 +625,7 @@ const TYPES: &[&str] = &[
     "quantity",
     "rate",
     "row",
+    "serial",
     "text",
     "time",
     "timestamp",
@@ -681,11 +653,11 @@ fn what(schema: &Json) -> &'static str {
         ("string", "decimal", _) => "decimal",
         ("string", "rate", _) => "rate",
         ("string", "email", _) => "email",
+        ("string", "serial", _) => "serial",
         ("string", _, _) => "text",
         _ => "any",
     }
 }
-/// The bound a type has anyway: nobody is told that a number has 32 bits.
 fn of_its_type(bound: &Json) -> bool {
     let ends = [
         i64::from(i16::MIN),
@@ -698,18 +670,15 @@ fn of_its_type(bound: &Json) -> bool {
     bound.as_i64().is_some_and(|bound| ends.contains(&bound))
 }
 
-/// What is still to be asked of the database for a form, all in one trip.
 struct Asker<'a> {
     db: &'a Reader,
     likes: &'a Likes,
     batch: Batch,
     statements: usize,
-    /// The records that stand somewhere usually, each of its type.
     usual: Vec<(String, Uuid)>,
 }
 
 impl Asker<'_> {
-    /// The fields in the order they are written in.
     fn fields(
         &mut self,
         schema: &Json,
@@ -757,7 +726,6 @@ impl Asker<'_> {
             ..AskedField::default()
         };
         if let Some(of) = one.get(OF).and_then(Json::as_str) {
-            // One that is no kind of a module is a plain id to whoever fills it in.
             field.of = self.db.context().kinds.of_type(of).map(|kind| kind.name);
         }
         let end = |said: &Option<Bound>, key: &str, tighter: Ordering| {
@@ -772,7 +740,6 @@ impl Asker<'_> {
         };
         field.least = end(&said.least, "minimum", Ordering::Greater);
         field.most = end(&said.most, "maximum", Ordering::Less);
-        // Of money its amount is bounded where it is written, whatever the currency.
         if let Some(amount) = amount_of(one) {
             for (at, key, tighter) in [
                 (&mut field.least, "minimum", Ordering::Greater),
@@ -834,7 +801,6 @@ impl Asker<'_> {
     }
 }
 
-/// Tells of what cannot be chosen now why.
 fn tell_why_not(fields: &mut [AskedField]) {
     for field in fields {
         for one in field.options.iter_mut().flatten() {
@@ -845,7 +811,6 @@ fn tell_why_not(fields: &mut [AskedField]) {
     }
 }
 
-/// Puts in what there is to choose from, as it came.
 fn put_in(fields: &mut [AskedField], got: &[Vec<Choosable>]) {
     for field in fields {
         if let Some(asks) = field.asks {
@@ -858,7 +823,6 @@ fn put_in(fields: &mut [AskedField], got: &[Vec<Choosable>]) {
     }
 }
 
-/// The records a value names, each with the type it is of.
 fn named_in(schema: &Json, value: &Json, into: &mut Vec<(String, Uuid)>) {
     let schema = inner(schema);
     match value {
@@ -882,7 +846,6 @@ fn named_in(schema: &Json, value: &Json, into: &mut Vec<(String, Uuid)>) {
         Json::Null | Json::Bool(_) | Json::Number(_) => {}
     }
 }
-/// The value without the records he does not see: as if they were not there.
 fn only_seen(schema: &Json, value: &Json, sees: &impl Fn(&str, Uuid) -> bool) -> Option<Json> {
     let schema = inner(schema);
     match value {
@@ -910,7 +873,6 @@ fn only_seen(schema: &Json, value: &Json, sees: &impl Fn(&str, Uuid) -> bool) ->
     }
 }
 
-/// What a refusal says of why it cannot be done now; none where it is another matter (not his, not there, a mistake).
 fn why_not(error: crate::Error) -> Result<WhyNot> {
     match error {
         crate::Error::Refused(no) if matches!(no.status, 409 | 422) => Ok(WhyNot {
@@ -943,7 +905,6 @@ impl Reader {
         let form = form.right()?;
         let (mut others, mut without) = (Vec::new(), Vec::new());
         if let Some(can) = can {
-            // What the operation needs is asked first where it is done, too.
             why = can.why.or(why);
             (others, without) = (can.others, can.without);
         }
@@ -985,7 +946,6 @@ impl Reader {
             let choices = got.into_iter().map(read).collect::<Result<Vec<_>>>()?;
             put_in(&mut fields, &choices);
             let seen = crate::label::read_labels(types, named)?;
-            // Of what is no kind of a module there is no rule: whoever wrote the form knows whom he tells it.
             let sees = |of: &str, id: Uuid| {
                 kinds
                     .of_type(of)
@@ -1015,7 +975,6 @@ impl Reader {
     }
 }
 
-/// Takes out of what stands there usually the records he does not see, in it and in what it has within.
 fn see_usual(field: &mut AskedField, schema: &Json, sees: &impl Fn(&str, Uuid) -> bool) {
     let usual = field.usual.take();
     field.usual = usual.and_then(|usual| only_seen(schema, &usual, sees));
@@ -1027,14 +986,12 @@ fn see_usual(field: &mut AskedField, schema: &Json, sees: &impl Fn(&str, Uuid) -
     }
 }
 
-/// One value that is to be among some records: where it stands, and which one it is.
 struct Named {
     statement: usize,
     at: String,
     id: Option<Uuid>,
 }
 
-/// The check of what came by what the form says of it.
 struct Checker<'a> {
     db: &'a Reader,
     faults: Vec<Fault>,
@@ -1044,7 +1001,6 @@ struct Checker<'a> {
 }
 
 impl Checker<'_> {
-    /// `told`: what the form says where it is worked out of what he sees; a bound that is another there is not told.
     fn look(
         &mut self,
         sent: &[(String, &Map<String, Json>)],
@@ -1137,7 +1093,6 @@ impl Checker<'_> {
             Ordering::Greater
         };
         let fault = match (said.beside)(one, &said.is) {
-            // Another currency, or another unit: it is no such amount.
             None => Fault::new(at, "invalid"),
             Some(is) if is != beyond => return,
             Some(_) => match told {
@@ -1175,7 +1130,6 @@ impl Tx {
         self.fits_with::<T>(input.sent()?, &New, None).await
     }
 
-    /// `his`: the record as he sees it; `whole`: all of it, where that is more.
     async fn fits_with<T: Asks>(
         &self,
         sent: Map<String, Json>,
@@ -1187,7 +1141,6 @@ impl Tx {
         let form = match Form::<T>::said(sent.clone(), whole.unwrap_or(his), self).await {
             Ok(form) => form,
             Err(error) if whole.is_none() => return Err(error),
-            // Worked out of what he may not see: told as far as he does.
             Err(error) => return Err(as_he_sees::<T>(error, sent, his, self).await),
         };
         if whole.is_some() {
@@ -1236,7 +1189,6 @@ impl Tx {
     }
 }
 
-/// The same refusal with what is told where the form is worked out of what he sees; where it is none there, he is not told the values.
 async fn as_he_sees<T: Asks>(
     error: crate::Error,
     sent: Map<String, Json>,

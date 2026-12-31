@@ -1,8 +1,3 @@
-//! Small tables every instance keeps whole in its memory: the settings, the working days, which place is within which. Each has a
-//! mark in the database (`roka.in_memory`), and whoever alters one of them has its mark become another in the same transaction. Every
-//! request reads the marks before it answers anything, in the statement that says who asks, and what is in memory counts only under
-//! the mark that stands there: so what was altered counts from the next request on, in every instance. No word has to arrive for it.
-
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -13,8 +8,8 @@ use roka_database::Batch;
 use uuid::Uuid;
 
 use crate::{
-    BOUNDS_CHANGED, Context, PLACES_CHANGED, Reader, Result, SETTINGS_CHANGED, Topic,
-    WORK_DAYS_CHANGED,
+    BOUNDS_CHANGED, Context, PLACES_CHANGED, RIGHTS_CHANGED, Reader, Result, SETTINGS_CHANGED,
+    Topic, Tx, WORK_DAYS_CHANGED, error::ToldToAll,
 };
 
 /// What is kept in memory is no older than this, also where somebody altered the tables with SQL and said nothing of it.
@@ -27,27 +22,46 @@ pub enum Memory {
     Bounds,
     /// Which place is within which ([`crate::Places`]).
     Places,
+    /// Who holds what ([`crate::Rights`]): its mark the database makes another by itself, whoever alters it.
+    Rights,
+    /// What is in each role: the same of its mark.
+    Roles,
     Settings,
     WorkDays,
 }
 
 impl Memory {
-    /// In the order of [`Marks::COLUMN`].
-    const ALL: [Self; 4] = [Self::Bounds, Self::Places, Self::Settings, Self::WorkDays];
+    const ALL: [Self; 6] = [
+        Self::Bounds,
+        Self::Places,
+        Self::Rights,
+        Self::Roles,
+        Self::Settings,
+        Self::WorkDays,
+    ];
 
-    /// What is told when it is altered: with it the mark becomes another.
     const fn topic(self) -> &'static str {
         match self {
             Self::Bounds => BOUNDS_CHANGED,
             Self::Places => PLACES_CHANGED,
+            Self::Rights | Self::Roles => RIGHTS_CHANGED,
             Self::Settings => SETTINGS_CHANGED,
             Self::WorkDays => WORK_DAYS_CHANGED,
         }
+    }
+    const fn is_marked_by_itself(self) -> bool {
+        matches!(self, Self::Rights | Self::Roles)
+    }
+    pub(crate) fn is_told(self, topics: &BTreeSet<Topic>) -> bool {
+        let told = |topic: &Topic| topic.as_str().split('/').next() == Some(self.topic());
+        topics.iter().any(told)
     }
     const fn column(self) -> &'static str {
         match self {
             Self::Bounds => "bounds",
             Self::Places => "places",
+            Self::Rights => "rights",
+            Self::Roles => "roles",
             Self::Settings => "settings",
             Self::WorkDays => "work_days",
         }
@@ -61,8 +75,9 @@ pub struct Marks([Uuid; Memory::ALL.len()]);
 impl Marks {
     /// All of them as one column, for a statement that asks something else as well.
     pub const COLUMN: &str =
-        "(SELECT ARRAY[bounds, places, settings, work_days] FROM roka.in_memory)";
-    const ALONE: &str = "SELECT ARRAY[bounds, places, settings, work_days] FROM roka.in_memory";
+        "(SELECT ARRAY[bounds, places, rights, roles, settings, work_days] FROM roka.in_memory)";
+    const ALONE: &str =
+        "SELECT ARRAY[bounds, places, rights, roles, settings, work_days] FROM roka.in_memory";
 
     /// Out of the [`Marks::COLUMN`] of a row, which is its `at`th.
     pub fn read(row: &tokio_postgres::Row, at: usize) -> Result<Self> {
@@ -80,33 +95,54 @@ impl Marks {
         )
     }
     pub fn of(&self, what: Memory) -> Uuid {
-        let [bounds, places, settings, work_days] = self.0;
+        let [bounds, places, rights, roles, settings, work_days] = self.0;
         match what {
             Memory::Bounds => bounds,
             Memory::Places => places,
+            Memory::Rights => rights,
+            Memory::Roles => roles,
             Memory::Settings => settings,
             Memory::WorkDays => work_days,
         }
     }
 
-    /// Has those become others that these topics tell of, if there are any: with the commit, for until it all wait who alter the same.
     pub(crate) fn become_others(topics: &BTreeSet<Topic>, last: &mut Batch) -> bool {
-        let altered: Vec<_> = Memory::ALL
-            .iter()
-            .filter(|what| topics.contains(&Topic::from(what.topic())))
+        let altered = Memory::ALL.into_iter().filter(|what| what.is_told(topics));
+        let (by_itself, altered): (Vec<_>, Vec<_>) =
+            altered.partition(|what| what.is_marked_by_itself());
+        if altered.is_empty() {
+            return !by_itself.is_empty();
+        }
+        Self::are_others(altered, last);
+        true
+    }
+    fn are_others(altered: impl IntoIterator<Item = Memory>, last: &mut Batch) {
+        let altered: Vec<_> = altered
+            .into_iter()
             .map(|what| format!("{} = gen_random_uuid()", what.column()))
             .collect();
-        if altered.is_empty() {
-            return false;
-        }
         let sql = format!("UPDATE roka.in_memory SET {}", altered.join(", "));
         last.change("what is kept in memory", Some(1), sql, Vec::new());
-        true
+    }
+}
+
+impl Tx {
+    /// All that is kept in memory was altered, or may have been, in ways that say nothing of it: every mark becomes another.
+    #[doc(hidden)]
+    pub fn altered_all_in_memory(&self) {
+        let seen = self.caller().seen.clone();
+        self.with_commit(|last| {
+            Marks::are_others(Memory::ALL, last);
+            last.after(move || {
+                if let Some(seen) = seen {
+                    seen.are_over();
+                }
+            });
+        });
     }
 }
 
 impl Context {
-    /// As they stand now.
     pub(crate) async fn marks(&self) -> Result<Marks> {
         let db = self.write.get().await?;
         Marks::alone(&roka_database::rows(&db, Marks::ALONE, &[]).await?)
@@ -137,7 +173,11 @@ impl Seen {
 }
 
 /// A table as it is kept, under the mark that stood in the database before it was read.
-pub(crate) struct InMemory<T>(Arc<Mutex<Option<Kept<T>>>>);
+#[doc(hidden)]
+pub struct InMemory<T> {
+    kept: Arc<Mutex<Option<Kept<T>>>>,
+    turn: tokio::sync::Mutex<Option<(Instant, ToldToAll)>>,
+}
 
 struct Kept<T> {
     mark: Uuid,
@@ -147,35 +187,69 @@ struct Kept<T> {
 
 impl<T> Default for InMemory<T> {
     fn default() -> Self {
-        Self(Arc::default())
+        Self {
+            kept: Arc::default(),
+            turn: tokio::sync::Mutex::default(),
+        }
     }
 }
 
 impl<T> InMemory<T> {
-    fn state(&self) -> MutexGuard<'_, Option<Kept<T>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// What is kept, if it was read under this mark.
-    pub fn get(&self, mark: Uuid) -> Option<Arc<T>> {
-        let state = self.state();
+    pub(crate) fn get(&self, mark: Uuid) -> Option<Arc<T>> {
+        let state = locked(&self.kept);
         let kept = state.as_ref()?;
         (kept.mark == mark && kept.since.elapsed() < OLDEST).then(|| kept.it.clone())
     }
 
-    /// Keeps what was read from `since` on, by who had seen this mark before.
-    pub fn keep(&self, mark: Uuid, since: Instant, it: Arc<T>) {
-        *self.state() = Some(Kept { mark, since, it });
+    /// As it is for who has seen this mark in the database: what is kept, or what `read` finds from now on.
+    pub async fn as_marked(
+        &self,
+        mark: Uuid,
+        read: impl AsyncFnOnce() -> Result<T>,
+    ) -> Result<Arc<T>> {
+        if let Some(kept) = self.get(mark) {
+            return Ok(kept);
+        }
+        let came = Instant::now();
+        let mut turn = self.turn.lock().await;
+        if let Some(kept) = self.get(mark) {
+            return Ok(kept);
+        }
+        if let Some((_, why)) = turn.as_ref().filter(|(ended, _)| *ended >= came) {
+            return Err(why.again());
+        }
+        *turn = None;
+        let since = Instant::now();
+        match read().await {
+            Ok(it) => {
+                let it = Arc::new(it);
+                keep(&self.kept, mark, since, it.clone());
+                Ok(it)
+            }
+            Err(error) => {
+                let why = ToldToAll::from(error);
+                let told = why.again();
+                *turn = Some((Instant::now(), why));
+                Err(told)
+            }
+        }
     }
 }
 
+fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
+    it.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn keep<T>(kept: &Mutex<Option<Kept<T>>>, mark: Uuid, since: Instant, it: Arc<T>) {
+    *locked(kept) = Some(Kept { mark, since, it });
+}
+
 impl Reader {
-    /// The marks this goes by: those of the request it is for, else as they stand in the database for it.
     async fn marks(&self) -> Result<Marks> {
         if let Some(marks) = self.own_marks() {
             return Ok(marks);
         }
-        let marks = Marks::alone(&self.rows_of(Marks::ALONE, &[]).await?)?;
+        let marks = Marks::alone(&self.rows_as_they_are(Marks::ALONE, &[]).await?)?;
         self.keep_marks(marks);
         Ok(marks)
     }
@@ -185,8 +259,6 @@ impl Reader {
         Ok(self.marks().await?.of(what))
     }
 
-    /// What is in memory, read anew where it is not as it stands in the database. A transaction that altered it itself sees it as it
-    /// left it, and nobody else does until it is committed.
     pub(crate) async fn in_memory<T: Send + Sync + 'static>(
         &self,
         what: Memory,
@@ -205,7 +277,6 @@ impl Reader {
         self.keep_in(kept, mark, since, it.clone());
         Ok(it)
     }
-    /// Keeps what this has read: in a transaction only once that is committed, for until then it may hold what is undone.
     pub(crate) fn keep_in<T: Send + Sync + 'static>(
         &self,
         kept: &InMemory<T>,
@@ -213,8 +284,8 @@ impl Reader {
         since: Instant,
         it: Arc<T>,
     ) {
-        let kept = InMemory(kept.0.clone());
-        self.once_true(move || kept.keep(mark, since, it));
+        let kept = kept.kept.clone();
+        self.once_true(move || keep(&kept, mark, since, it));
     }
 }
 
@@ -225,12 +296,40 @@ mod tests {
     #[test]
     fn nothing_counts_under_another_mark_nor_for_longer_than_the_longest() {
         let (kept, mark) = (InMemory::default(), Uuid::from_u128(1));
-        kept.keep(mark, Instant::now(), Arc::new(1));
+        keep(&kept.kept, mark, Instant::now(), Arc::new(1));
         assert_eq!(kept.get(mark), Some(Arc::new(1)));
         assert_eq!(kept.get(Uuid::from_u128(2)), None);
         let long_ago = Instant::now().checked_sub(OLDEST).unwrap();
-        kept.keep(mark, long_ago, Arc::new(1));
+        keep(&kept.kept, mark, long_ago, Arc::new(1));
         assert_eq!(kept.get(mark), None);
+    }
+
+    #[tokio::test]
+    async fn who_waited_hears_why_it_was_not_read_and_who_comes_later_has_it_read() {
+        let (kept, mark) = (InMemory::<i32>::default(), Uuid::from_u128(1));
+        let tried = std::cell::Cell::new(0);
+        let begun = Instant::now();
+        let asks = || async {
+            let read = async || {
+                tried.set(tried.get() + 1);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Err(anyhow::anyhow!("the database is away").into())
+            };
+            let no = kept.as_marked(mark, read).await.unwrap_err();
+            (format!("{:#}", no.into_anyhow()), begun.elapsed())
+        };
+        let (one, two, three, four, five) = tokio::join!(asks(), asks(), asks(), asks(), asks());
+        let all = [one, two, three, four, five];
+        eprintln!("told after {:?}", all.each_ref().map(|(_, after)| after));
+        assert!(
+            all.iter()
+                .all(|(why, _)| why.contains("the database is away"))
+        );
+        assert_eq!(tried.get(), 1);
+        assert_eq!(
+            kept.as_marked(mark, async || Ok(7)).await.unwrap(),
+            Arc::new(7)
+        );
     }
 
     #[test]

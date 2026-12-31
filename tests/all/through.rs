@@ -1,12 +1,10 @@
-//! A kind seen through another that points at it (`through`): a consignment is seen by whoever sees one of its parcels, which
-//! lie in depots; the same rule opens one and lists many.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
 )]
 
 use roka::prelude::*;
-use roka_testing::{TestApp, json};
+use roka_testing::{TestApp, Value, json};
 
 use crate::none_begins_with_a_database;
 
@@ -136,7 +134,6 @@ impl Resource for Looping {
     }
 }
 
-/// Whether one may handle it by a rule that cannot be made.
 async fn by_a_broken_rule(db: Reader, Path(id): Path<Id<Consignment>>) -> Result<Json<bool>> {
     Ok(Json(db.lets(&through(Looping::consignment_id), id).await?))
 }
@@ -198,6 +195,17 @@ async fn read(db: Reader, Path(id): Path<Id<Consignment>>) -> Result<Json<Consig
     Ok(Json(db.find(id).await?))
 }
 
+#[derive(Deserialize, Schema)]
+struct Sends {
+    depot_id: Id<Parcel>,
+}
+async fn sends(tx: Tx, Path(id): Path<Id<Parcel>>, Json(to): Json<Sends>) -> Result<Json<Parcel>> {
+    let mut parcel = tx.lock(id, may(HANDLE)).await?;
+    parcel.depot_id = to.depot_id;
+    tx.save(&mut parcel).await?;
+    Ok(Json(parcel))
+}
+
 fn app() -> App {
     App::new("through", "0.1.0")
         .migrations(migrations!("through"))
@@ -214,11 +222,13 @@ fn app() -> App {
                         "/api/consignments",
                         SIGNED_IN,
                         Listing::<Consignment>::new().sort(Consignment::name),
-                    ),
+                    )
+                    .live(),
                     list("/api/closed", SIGNED_IN, Listing::<Closed>::new()),
                     list("/api/shared", SIGNED_IN, Listing::<Shared>::new()),
                     get("/api/consignments/{id}", SIGNED_IN, read),
                     get("/api/consignments/{id}/broken", SIGNED_IN, by_a_broken_rule),
+                    post("/api/parcels/{id}/sends", HANDLE, sends),
                 ]),
         )
 }
@@ -268,7 +278,6 @@ async fn a_consignment_is_seen_by_whoever_sees_one_of_its_parcels() {
     let app = TestApp::start(app(), &[]).await;
     let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     let db = app.owner_connection().await;
-    // One in depot a, one in b, one in both, one without parcels.
     let [only_a, only_b, both, none] = [0, 1, 2, 3].map(|_| uuid::Uuid::new_v4());
     for (id, name) in [(only_a, "a"), (only_b, "b"), (both, "both"), (none, "none")] {
         db.execute(
@@ -308,7 +317,6 @@ async fn a_consignment_is_seen_by_whoever_sees_one_of_its_parcels() {
     ann.get(&format!("/api/consignments/{none}"))
         .await
         .refused(404, "not_found");
-    // Nobody else sees any; who holds it everywhere sees those that have a parcel.
     let bob = app.person("bob").await;
     assert_eq!(bob.get("/api/consignments").await.ok()["data"], json!([]));
     app.grant(&bob.account().await, "handler", None).await;
@@ -320,6 +328,32 @@ async fn a_consignment_is_seen_by_whoever_sees_one_of_its_parcels() {
         3
     );
     assert_eq!(bob.get("/api/closed").await.ok()["data"], json!([]));
+}
+
+#[tokio::test]
+async fn a_list_that_is_open_hears_of_what_is_seen_by_another() {
+    let app = TestApp::start(app(), &[]).await;
+    let [one, parcel, a, b] = [0; 4].map(|_| uuid::Uuid::new_v4());
+    let db = app.owner_connection().await;
+    let sql = "INSERT INTO through.consignment VALUES ($1, 'one')";
+    db.execute(sql, &[&one]).await.unwrap();
+    let sql = "INSERT INTO through.parcel VALUES ($1, $2, $3)";
+    db.execute(sql, &[&parcel, &one, &a]).await.unwrap();
+    let ann = app.person("ann").await;
+    let depot = a.to_string();
+    let his = Some(("depot", depot.as_str()));
+    app.grant(&ann.account().await, "handler", his).await;
+    let mut open = ann.live("/api/consignments").await;
+    let soon = std::time::Duration::from_secs(8);
+    let many = |now: Option<Value>| now.map(|now| now["data"].as_array().unwrap().len());
+    assert_eq!(many(open.next(soon).await), Some(1));
+    let sent = format!("/api/parcels/{parcel}/sends");
+    app.admin()
+        .await
+        .post(&sent, json!({ "depot_id": b }))
+        .await
+        .ok();
+    assert_eq!(many(open.next(soon).await), Some(0));
 }
 
 #[tokio::test]

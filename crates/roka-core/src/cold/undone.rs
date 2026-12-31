@@ -1,6 +1,4 @@
-//! What lies in blocks, as whoever looks finds it: its rows are given with the question, and stand among those of their table. So all
-//! that is asked is asked once, by one rule, and nothing is written for it.
-
+use futures_util::{FutureExt, future::BoxFuture};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     ops::Deref,
@@ -19,14 +17,10 @@ use super::{
 };
 use crate::{Params, Reader, Record, Resource, Result, Rule, memory::InMemory};
 
-/// What was undone is kept for a moment, for who goes on with the same.
 const KEPT_FOR: Duration = Duration::from_mins(1);
 const MOST_KEPT: usize = 32 << 20;
-/// So many blocks are looked through in one request.
 const AT_ONCE: usize = 100;
-/// So many are asked for at once where only some may have who is sought: of a thousand, some ten seem to and do not.
 const FILTERS_AT_ONCE: usize = 1000;
-/// So many are asked for at once where they lie in packs.
 const FROM_OUTSIDE: usize = 8;
 
 /// The blocks that were undone last, and what stays in the tables of what is pressed.
@@ -73,7 +67,6 @@ impl Blocks {
     }
 }
 
-/// What is known of a block beside its bytes.
 pub(super) struct Body {
     pub bytes: Vec<u8>,
     pub sum: Vec<u8>,
@@ -94,7 +87,6 @@ impl Body {
     }
 }
 
-/// A block with what in it does not count any more.
 pub(crate) struct Loaded {
     block: Arc<Block>,
     pub void: HashSet<Uuid>,
@@ -111,25 +103,20 @@ impl Loaded {
     }
 }
 
-/// Rows of a table as JSON behind each other.
 type Rows = (String, String);
 
-/// What was undone for one who looks.
 #[derive(Default)]
 pub(crate) struct Undone {
-    /// Of what it is known whether it lies in a block.
     looked: HashSet<(String, Uuid)>,
     rows: BTreeMap<String, String>,
 }
 
-/// Rows that stand for a table in a statement: beside its own, or alone.
 struct Stands<'a> {
     table: &'a str,
     rows: &'a str,
     alone: bool,
 }
 
-/// The dates of a column that were asked for, from one to another.
 pub(crate) struct Span {
     pub column: &'static str,
     /// What it is to the database.
@@ -138,7 +125,6 @@ pub(crate) struct Span {
 }
 
 impl Span {
-    /// That a block may have any of it.
     pub(crate) fn sql(&self, params: &mut Params) -> String {
         let (column, kind) = (self.column, self.kind);
         let mut any = vec![format!("NOT b.dates ? '{column}'")];
@@ -158,7 +144,6 @@ impl Span {
     }
 }
 
-/// How far a list has come among the blocks, each by its date.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Reached {
     /// The last of them that is through.
@@ -178,13 +163,9 @@ impl From<(Timestamp, i64)> for Touched {
     }
 }
 
-/// What a statement over a kind is about.
 pub(crate) enum Look {
-    /// All that is no block.
     Beside,
-    /// What lies in a block, and nothing else.
     Whole,
-    /// These records, for what is theirs lies in a block.
     Among(Vec<Uuid>),
 }
 
@@ -228,7 +209,6 @@ impl Way {
             Self::OldestFirst | Self::AsWritten => one < other,
         }
     }
-    /// What this one comes right after.
     fn just_before(self, (xid, id): Place) -> Place {
         match self {
             Self::NewestFirst => (xid, Uuid::from_u128(id.as_u128().saturating_add(1))),
@@ -263,18 +243,14 @@ struct Ahead {
     edge: Place,
 }
 
-/// The blocks in which something is sought, in the order in which the first of what is in each may come: read a part at a time, for there
-/// may be very many.
 struct Queue<'a> {
     sought: &'a Sought<'a>,
     far: Option<Place>,
     known: VecDeque<Ahead>,
-    /// The last that was read; none: nothing was yet.
     last: Option<Ahead>,
     is_all: bool,
 }
 
-/// `as_of` goes up with the block and with each of its tables: what was undone before is not taken for what it is now.
 const LOAD: &str = "SELECT b.id, a.as_of, b.names, b.shapes,
     (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.\"table\", s.edition) FROM roka_cold.shape s WHERE s.edition >= (b.shapes->>s.\"table\")::integer
       AND EXISTS (SELECT FROM roka_cold.shape n WHERE n.\"table\" = s.\"table\" AND n.edition > (b.shapes->>s.\"table\")::integer)) AS steps,
@@ -285,8 +261,6 @@ const LOAD: &str = "SELECT b.id, a.as_of, b.names, b.shapes,
   LEFT JOIN unnest($2::bigint[], $3::bigint[]) AS k (id, as_of) ON (k.id, k.as_of) = (b.id, a.as_of) ORDER BY w.nth";
 const WHERE: &str = "SELECT id, block FROM roka.cold_where($1, $2)";
 
-/// The statement with these rows standing for their tables, and what is given with it behind the parameters it has; none where it is
-/// about none of them, or locks or changes what is there.
 fn stand_in(sql: &str, given: usize, all: &[Stands<'_>]) -> Option<(String, Vec<String>)> {
     const LOCKS: [&str; 4] = [
         "FOR UPDATE",
@@ -336,13 +310,10 @@ fn stand_in(sql: &str, given: usize, all: &[Stands<'_>]) -> Option<(String, Vec<
     Some((sql, rows.collect()))
 }
 
-/// Whether a statement reads this table.
 pub(crate) fn speaks_of(sql: &str, table: &str) -> bool {
     renamed(sql, table).is_some()
 }
 
-/// The statement with a table by its name in quotes, as the rows that stand for it are called; none where it does not read it, or only
-/// what of it is not old, or writes to it.
 fn renamed(sql: &str, table: &str) -> Option<String> {
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     let bytes = sql.as_bytes();
@@ -421,7 +392,6 @@ impl Undone {
             its.push_str(&rows);
         }
     }
-    /// A row of a record that was undone, as JSON; none where it was not.
     fn row(&self, table: &str, id: Uuid) -> Option<serde_json::Map<String, serde_json::Value>> {
         let rows = format!("[{}]", self.rows.get(table)?);
         let rows: Vec<serde_json::Map<String, serde_json::Value>> =
@@ -439,60 +409,61 @@ impl Reader {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) async fn blocks(&self, ids: &[i64]) -> Result<Vec<Loaded>> {
-        let kept = &self.context().blocks;
-        let (known, as_of) = kept.known();
-        let rows = self.rows_of(LOAD, &[&ids, &known, &as_of]).await?;
-        let mut undone: Vec<Option<Arc<Block>>> = Vec::with_capacity(rows.len());
-        let mut outside = Vec::new();
-        for row in &rows {
-            let body: Option<Vec<u8>> = row.try_get("body")?;
-            let block = kept.get(row.try_get("id")?, row.try_get("as_of")?);
-            let elsewhere: bool = row.try_get("elsewhere")?;
-            undone.push(match (body, block) {
-                (Some(body), _) => Some(self.undo_one(row, Body::of(row, body)?).await?),
-                (None, Some(block)) => Some(block),
-                (None, None) => {
-                    if elsewhere {
-                        outside.push(row);
+    pub(crate) fn blocks<'a>(&'a self, ids: &'a [i64]) -> BoxFuture<'a, Result<Vec<Loaded>>> {
+        let does = async move {
+            let kept = &self.context().blocks;
+            let (known, as_of) = kept.known();
+            let rows = self.rows_of(LOAD, &[&ids, &known, &as_of]).await?;
+            let mut undone: Vec<Option<Arc<Block>>> = Vec::with_capacity(rows.len());
+            let mut outside = Vec::new();
+            for row in &rows {
+                let body: Option<Vec<u8>> = row.try_get("body")?;
+                let block = kept.get(row.try_get("id")?, row.try_get("as_of")?);
+                let elsewhere: bool = row.try_get("elsewhere")?;
+                undone.push(match (body, block) {
+                    (Some(body), _) => Some(self.undo_one(row, Body::of(row, body)?).await?),
+                    (None, Some(block)) => Some(block),
+                    (None, None) => {
+                        if elsewhere {
+                            outside.push(row);
+                        }
+                        None
                     }
-                    None
-                }
-            });
-        }
-        let mut came = Vec::with_capacity(outside.len());
-        for some in outside.chunks(FROM_OUTSIDE) {
-            let some = some.iter().map(|row| self.lies_outside(row));
-            came.extend(futures_util::future::try_join_all(some).await?);
-        }
-        let mut came = came.into_iter();
-        let mut all = Vec::with_capacity(rows.len());
-        for (row, block) in rows.iter().zip(undone) {
-            let elsewhere: bool = row.try_get("elsewhere")?;
-            let block = match block {
-                Some(block) => block,
-                None if elsewhere => {
-                    let body = came.next().ok_or_else(|| away_or_damaged(true))?;
-                    self.undo_one(row, body).await?
-                }
-                None => {
-                    // It went out of the memory between the two.
-                    let body = "SELECT body FROM roka_cold.block WHERE id = $1";
-                    let id: i64 = row.try_get("id")?;
-                    let body: Vec<u8> = self.scalar_of(body, &[&id]).await?;
-                    self.undo_one(row, Body::of(row, body)?).await?
-                }
-            };
-            let block = self.without_who_left(row, block).await?;
-            let void: Vec<Uuid> = row.try_get("void")?;
-            all.push(Loaded {
-                block,
-                void: void.into_iter().collect(),
-            });
-        }
-        Ok(all)
+                });
+            }
+            let mut came = Vec::with_capacity(outside.len());
+            for some in outside.chunks(FROM_OUTSIDE) {
+                let some = some.iter().map(|row| self.lies_outside(row));
+                came.extend(futures_util::future::try_join_all(some).await?);
+            }
+            let mut came = came.into_iter();
+            let mut all = Vec::with_capacity(rows.len());
+            for (row, block) in rows.iter().zip(undone) {
+                let elsewhere: bool = row.try_get("elsewhere")?;
+                let block = match block {
+                    Some(block) => block,
+                    None if elsewhere => {
+                        let body = came.next().ok_or_else(|| away_or_damaged(true))?;
+                        self.undo_one(row, body).await?
+                    }
+                    None => {
+                        let body = "SELECT body FROM roka_cold.block WHERE id = $1";
+                        let id: i64 = row.try_get("id")?;
+                        let body: Vec<u8> = self.scalar_of(body, &[&id]).await?;
+                        self.undo_one(row, Body::of(row, body)?).await?
+                    }
+                };
+                let block = self.without_who_left(row, block).await?;
+                let void: Vec<Uuid> = row.try_get("void")?;
+                all.push(Loaded {
+                    block,
+                    void: void.into_iter().collect(),
+                });
+            }
+            Ok(all)
+        };
+        does.boxed()
     }
-    /// A block with all that was ever written into it, also of who left since.
     pub(super) async fn as_it_was_written(&self, id: i64) -> Result<Option<Arc<Block>>> {
         let none: [Vec<i64>; 2] = Default::default();
         let rows = self
@@ -529,8 +500,6 @@ impl Reader {
         Ok(block)
     }
 
-    /// Has these records of a table, or what is under them, stand among the others from here on, where they lie in blocks: of those
-    /// that do.
     async fn take_out(&self, table: &str, ids: &[Uuid], lie: Vec<Row>) -> Result<bool> {
         let mut by_block: BTreeMap<i64, HashSet<Uuid>> = BTreeMap::new();
         for row in lie {
@@ -553,7 +522,6 @@ impl Reader {
         }
         Ok(!blocks.is_empty())
     }
-    /// Those of these of which it is not known whether they lie in a block; none of a table of which none does.
     fn to_look_for(&self, table: &str, ids: &[Uuid]) -> Vec<Uuid> {
         if !self.context().kinds.is_pressed(table) {
             return Vec::new();
@@ -562,7 +530,6 @@ impl Reader {
         let new = |id: &&Uuid| !undone.looked.contains(&(table.to_owned(), **id));
         ids.iter().filter(new).copied().collect()
     }
-    /// Has these records, and all that is theirs, stand among the others where they lie in blocks; whether any did.
     pub(crate) async fn undo(&self, table: &str, ids: &[Uuid]) -> Result<bool> {
         let ids = self.to_look_for(table, ids);
         if ids.is_empty() {
@@ -572,7 +539,6 @@ impl Reader {
         self.take_out(table, &ids, lie).await
     }
 
-    /// Has all of these blocks of a table stand among the others.
     pub(crate) async fn undo_blocks(&self, table: &str, ids: &[i64]) -> Result<()> {
         let blocks = self.blocks(ids).await?;
         let mut undone = self.undone();
@@ -584,7 +550,6 @@ impl Reader {
         Ok(())
     }
 
-    /// The rows of a statement about these records of a table, wherever they lie: asked in the same trip.
     pub(crate) async fn rows_about(
         &self,
         table: &str,
@@ -607,7 +572,6 @@ impl Reader {
             false => Ok(rows),
         }
     }
-    /// The same of several statements, made anew where they have to be asked again.
     pub(crate) async fn all_about(
         &self,
         these: &[(&str, &[Uuid])],
@@ -636,8 +600,6 @@ impl Reader {
         }
     }
 
-    /// Has those stand among the others of which this rule holds, where what stays in the table of what is pressed is enough to tell: an
-    /// order by its number. Whether there are any.
     pub(crate) async fn undo_by<T: Resource>(&self, rule: &Rule<T>) -> Result<bool> {
         if self.context().kinds.pressed_whole(T::TABLE).is_none() || !rule.is_of_columns() {
             return Ok(false);
@@ -663,9 +625,7 @@ impl Reader {
         let ids: Vec<Uuid> = ids.collect::<Result<_, _>>()?;
         self.undo(T::TABLE, &ids).await
     }
-    /// The columns that stay in the table of what is pressed; none where nothing was.
     async fn what_stays(&self, table: &str) -> Result<Vec<String>> {
-        // No mark: they are altered by a new edition of the program alone.
         let kept = &self.context().blocks.stay;
         if let Some(all) = kept.get(Uuid::nil())
             && let Some(its) = all.get(table)
@@ -762,12 +722,10 @@ impl Reader {
         Ok(())
     }
 
-    /// What was undone counts no more: where it lies is another now.
     pub(crate) fn sees_anew(&self) {
         *self.undone() = Undone::default();
     }
 
-    /// Fills in what is not said of these records as they were, by what they are, where they lie in blocks.
     pub(crate) async fn fill_in(&self, table: &str, were: &mut [serde_json::Value]) -> Result<()> {
         let id = |was: &serde_json::Value| was.get("id")?.as_str()?.parse::<Uuid>().ok();
         let ids: Vec<Uuid> = were.iter().filter_map(id).collect();
@@ -786,7 +744,6 @@ impl Reader {
         Ok(())
     }
 
-    /// The blocks of a kind that may have what lies in these spans, those with the latest dates first.
     pub(crate) async fn touched_blocks(
         &self,
         kind: &str,
@@ -808,7 +765,6 @@ impl Reader {
         self.all_of(&sql, &params.refs().collect::<Vec<_>>()).await
     }
 
-    /// The rows of a statement that finds in what lies in one block what it else finds in their table.
     pub(crate) async fn rows_in_block(
         &self,
         table: &str,
@@ -828,7 +784,6 @@ impl Reader {
             .await
     }
 
-    /// The rows of a statement for which only these are in a table, and those of others stand among what is there.
     pub(crate) async fn rows_among(
         &self,
         table: &str,
@@ -883,7 +838,6 @@ impl Reader {
             .last()
             .filter(|_| live.len() >= sought.most)
             .map(&place);
-        // Behind all he is given by these lies what is pressed: that is looked for when he goes on.
         if full.is_some_and(|full| way.comes_before(full, nearest.edge)) {
             return Ok((live, None));
         }
@@ -981,7 +935,6 @@ impl<'a> Queue<'a> {
         }
     }
 
-    /// The next of them.
     async fn peek(&mut self, reader: &Reader) -> Result<Option<Ahead>> {
         while self.known.is_empty() && !self.is_all {
             let (part, most) = match self.sought.names {
@@ -1018,17 +971,13 @@ impl Ahead {
     }
 }
 
-/// How much is asked of the blocks ahead.
 #[derive(Clone, Copy)]
 enum Part {
-    /// The first alone, whatever names are in it.
     First,
     Ids,
-    /// With what says which names may be in each.
     Filters,
 }
 
-/// The statement for the blocks in which something is sought no further than this, from behind the last that was read.
 fn blocks_ahead(
     sought: &Sought<'_>,
     far: Option<Place>,
@@ -1104,7 +1053,6 @@ fn blocks_ahead(
     (sql, params)
 }
 
-/// So many blocks are looked through for one part of a list.
 pub(crate) const BLOCKS_AT_ONCE: usize = AT_ONCE;
 
 #[cfg(test)]

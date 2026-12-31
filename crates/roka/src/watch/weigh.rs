@@ -1,18 +1,12 @@
-//! When something is told that is wrong, and when that it is well again.
-
 use jiff::{SignedDuration, Timestamp};
 use roka_core::Record;
 use serde::Serialize;
 use serde_json::Value;
 
-/// The same is told again after so long, for as long as it goes on.
 const AGAIN: SignedDuration = SignedDuration::from_hours(24);
-/// It is over once it was not seen for so long: what comes and goes would be told each time.
 const CALM: SignedDuration = SignedDuration::from_mins(10);
-/// The same for what came back after it was over.
 const CALM_AGAIN: SignedDuration = SignedDuration::from_hours(1);
 
-/// A trouble as it is kept.
 #[derive(Clone, Debug, PartialEq, Record, Serialize)]
 pub(super) struct Kept {
     pub name: String,
@@ -30,7 +24,6 @@ pub(super) struct Kept {
     pub anew: bool,
 }
 
-/// One that is seen now.
 #[derive(Clone, Debug)]
 pub(super) struct Seen {
     pub which: String,
@@ -56,7 +49,6 @@ impl Tell {
     }
 }
 
-/// What is to be written down, what is let go, and what is told.
 #[derive(Debug, Default)]
 pub(super) struct Plan {
     pub kept: Vec<Kept>,
@@ -125,7 +117,6 @@ impl Plan {
         };
         if is_due {
             one.told_at = Some(now);
-            // Of several that say the same, one is enough.
             let same = |tell: &Tell| matches!(tell, Tell::Wrong(it) if it.name == one.name && it.says == one.says && it.simulated == one.simulated);
             if !self.tells.iter().any(same) {
                 self.tells.push(Tell::Wrong(one.clone()));

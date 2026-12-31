@@ -19,20 +19,16 @@ use uuid::Uuid;
 
 use crate::look::LONGER;
 
-/// It is given back for another instance to go on with: this one is to stop, or it is not this one's any more.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("given back")]
 pub(crate) struct GivenBack;
 
-/// Another system did not do what it was asked, and not because it refused: what went wrong is on its side, or on the way there.
 #[derive(Clone, Debug, thiserror::Error)]
 pub(crate) enum Away {
-    /// It is down and was not called: it was not tried, and is put off without a try being used up.
     #[error("{0} is down: not called")]
     Down(String),
     #[error("{0} took too long")]
     Slow(String),
-    /// It gave no answer, or none that is one: what there was of it stands behind this.
     #[error("{0}")]
     Unwell(String),
 }
@@ -125,7 +121,6 @@ impl Job {
                 let work = work(tx.clone());
                 async move {
                     let done = work.await?;
-                    // Put in again while it was done, it may not have seen what that was for. Another's meanwhile, it is not done here.
                     let anew = if tx.execute(DONE, &[&id, &hold]).await? > 0 {
                         None
                     } else if let Some(Due { at }) = tx.maybe(ANEW, &[&id, &hold]).await? {
@@ -149,7 +144,6 @@ impl Job {
 
     /// Calls another system through what watches it (its breaker, how long a call may take): what it refuses is given up at once,
     /// and waits for a person; while it is slow the task is tried again later, and while it is down it is put off, which is no try.
-    ///
     /// What it would do twice ([`Twice::Double`]) is asked once: that it goes out is written down before, so that it is not asked
     /// again when no answer came, nor when this program ended or what came after it went wrong. It stops then
     /// (`<side>_unknown`), unless whoever asked goes on with it: looks what became of it, writes down that it is not known. A
@@ -197,7 +191,6 @@ impl Job {
         .await
     }
 
-    /// Changes the row of this task, where it is still this one's.
     async fn update(
         &self,
         sql: impl Into<std::borrow::Cow<'static, str>>,
@@ -247,7 +240,6 @@ impl Job {
         Ok(())
     }
 
-    /// Until its time is up.
     pub(crate) async fn over(&self) {
         loop {
             let ends = *self.0.ends.lock().unwrap_or_else(PoisonError::into_inner);
@@ -259,19 +251,15 @@ impl Job {
     }
 }
 
-/// Since when one is due that is as new.
 #[derive(Debug, Record)]
 struct Due {
     at: Timestamp,
 }
 
-/// $1 is the task, $2 whose it is.
 const DONE: &str =
     "DELETE FROM roka_tasks.task WHERE id = $1 AND hold = $2 AND NOT stopped AND again IS NULL";
-/// Put in again while it was done: it is as new, and due at what this gives.
 pub(crate) const ANEW: &str = "UPDATE roka_tasks.task SET run = gen_random_uuid(), at = again, again = NULL, until = NULL, hold = NULL, tries = 0, silent = 0, failed = NULL, refusal = NULL, away = NULL, since = NULL, done = NULL, parts = NULL, so_far = NULL, asked = '{}', trace = NULL WHERE id = $1 AND hold = $2 AND NOT stopped AND again IS NOT NULL RETURNING at";
 
-/// Until when something that may take so long is not for another.
 pub(crate) fn until(cx: &Context, within: Duration) -> Timestamp {
     cx.now() + SignedDuration::try_from(within).unwrap_or(LONGER) + LONGER
 }
@@ -343,7 +331,6 @@ mod tests {
             assert!(error.refusal().is_none());
             assert_eq!(away(&error), Some("bank"));
             assert_eq!(not_called(&error), shut, "nobody was asked");
-            // What may have been done and would be done twice is not tried again.
             let passes = if known {
                 roka_calls::Failed::Shut
             } else {

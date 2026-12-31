@@ -1,6 +1,3 @@
-//! What is done with for long is put aside: into a table beside its own, in the same database, where it is found and read as ever and
-//! only looked at. Nothing of it is ever lost: `roka.warm_move` is the one way there and back.
-
 use std::{collections::BTreeMap, sync::Arc};
 
 use jiff::Timestamp;
@@ -30,7 +27,6 @@ pub fn warm_side(table: &str) -> String {
     format!("roka_warm.\"{table}\"")
 }
 
-/// Whether the row at hand is one that was put aside.
 pub(crate) fn is_old(table: &str) -> String {
     format!("{table}.tableoid <> '{table}'::regclass")
 }
@@ -52,7 +48,6 @@ pub struct GoesWarm {
     pub only_added: bool,
     /// Tables whose rows go with it by this column, beside its parts and what goes with it.
     pub with: &'static [(&'static str, &'static str)],
-    /// Others may name it by its id: a deadline, a reminder.
     named: bool,
     may_go: MayGo,
 }
@@ -194,7 +189,6 @@ impl Kinds {
         all
     }
 
-    /// What of this table is put aside by itself; not what goes with another.
     pub(crate) fn warm_of(&self, table: &str) -> Option<&GoesWarm> {
         self.warm().find(|one| one.table == table)
     }
@@ -219,7 +213,6 @@ pub struct PutAway {
     pub after: Option<(Timestamp, Uuid)>,
 }
 
-/// One of a page.
 #[derive(crate::Record)]
 struct One {
     id: Uuid,
@@ -232,7 +225,6 @@ struct Moved {
     held: Json,
 }
 
-/// What another names that has to come back first.
 #[derive(crate::Record)]
 struct Needed {
     needed_kind: String,
@@ -248,7 +240,6 @@ pub struct HasOld {
     pub moment: String,
 }
 
-/// Above every id made up to this moment.
 fn first_id_after(at: Timestamp) -> Uuid {
     let after = u128::try_from(at.as_millisecond() + 1).unwrap_or_default();
     Uuid::from_u128(after << 80)
@@ -259,7 +250,6 @@ fn action(kind: &str) -> Action {
 }
 
 impl GoesWarm {
-    /// What is said of those that may go: how old, what the rule says, and that nothing waits for them.
     fn which(&self, db: &Reader, before: Timestamp, params: &mut Params) -> String {
         let (table, moment) = (self.table, self.moment);
         let first = first_id_after(before);
@@ -334,7 +324,6 @@ impl GoesWarm {
         }
         self.make(cx).await?;
         let mut wrong = None;
-        // Where not all of them can go they are tried in halves: one that cannot is found by itself, and holds up none of the others.
         let mut some: Vec<Vec<Uuid>> = vec![found.into_iter().map(|one| one.id).collect()];
         while let Some(mut ids) = some.pop() {
             match self.go(cx, &caller, page.at, &ids).await {
@@ -467,7 +456,6 @@ impl Reader {
         Ok((row.try_get(0)?, row.try_get(1)?))
     }
 
-    /// Since when one of a kind has been old, and whether the caller may bring it back.
     pub(crate) async fn old<T: Resource>(&self, id: Uuid) -> Result<Option<Old>> {
         let since: Option<Timestamp> = self
             .scalar_of("SELECT roka.warm_since($1, $2)", &[&T::TABLE, &id])
@@ -483,7 +471,6 @@ impl Reader {
 pub const NOTHING_MOVES: &str =
     "SELECT pg_advisory_xact_lock_shared(hashtextextended('roka.old', 0))";
 
-/// How deep what one names names another in its turn.
 const DEEPEST: usize = 20;
 
 impl Tx {
@@ -525,10 +512,7 @@ impl Tx {
             let sql = "SELECT moved, held FROM roka.warm_move($1, $2, false, $3)";
             let done: Moved = self.one(sql, &[&kind, &ids, &self.now()]).await?;
             if done.moved > 0 && self.context().kinds.get(&kind).is_some() {
-                self.changed(Topic::new(kind.clone()));
-                for id in ids {
-                    self.changed(Topic::of(&kind, id));
-                }
+                self.changed_these(&kind, ids);
             }
             back += done.moved;
         }
@@ -551,7 +535,6 @@ impl Tx {
         Ok(())
     }
 
-    /// The records of a kind that something is put under are none that is old, and stay so until this is over.
     pub(crate) async fn not_under_old(&self, table: &'static str, ids: Vec<Uuid>) -> Result<()> {
         if ids.is_empty() || !self.context().kinds.may_be_old(table) {
             return Ok(());

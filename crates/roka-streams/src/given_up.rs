@@ -1,6 +1,3 @@
-//! What cannot be said, and what cannot be taken in: it waits for a person among the tasks (the command `tasks`), so that what
-//! comes after it goes on. Tried again, it is done as a task: out of the order it was in.
-
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -19,7 +16,6 @@ pub fn tasks(queue: &mut Queue) -> std::result::Result<(), String> {
     queue.add::<Hear>()
 }
 
-/// Something the other system refused.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Say {
     topic: String,
@@ -55,7 +51,6 @@ impl Task for Say {
     }
 }
 
-/// Something one that listens could not take in.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Hear {
     topic: String,
@@ -65,7 +60,6 @@ pub(crate) struct Hear {
     body: Bytes,
 }
 
-/// As it came: in words where it is any, so that who looks at it can read it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Bytes {
@@ -75,7 +69,6 @@ enum Bytes {
 
 impl Bytes {
     fn of(bytes: &[u8]) -> Self {
-        // A zero is a letter in words, and none the database keeps.
         let text = std::str::from_utf8(bytes).ok();
         match text.filter(|text| !text.contains('\0')) {
             Some(text) => Self::Text(text.to_owned()),
@@ -113,7 +106,6 @@ impl Task for Hear {
             key: self.key.back()?,
             body: self.body.back()?,
         };
-        // Its mark was kept when it was put aside: it is done once, and here.
         job.finish(|tx| (ear.takes)(tx, vec![one.clone()])).await
     }
 }

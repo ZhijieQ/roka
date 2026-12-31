@@ -5,9 +5,12 @@
 
 extern crate roka_core as roka;
 
+mod holding;
 mod mine;
 mod out;
 mod standing;
+mod together;
+mod watching;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -31,7 +34,6 @@ pub use mine::{Shown, WayTo, ways_to};
 use out::{Gather, Out};
 pub use standing::Reminders;
 
-/// So many people are told by one task.
 const TOGETHER: usize = 200;
 
 /// After how many days what somebody has read is put aside; none: it stays where it is.
@@ -135,7 +137,6 @@ pub struct Channels {
 }
 
 impl Channels {
-    /// A place in the system (`/orders/1`) as it is opened from outside of it, from a letter.
     fn whole(&self, link: Option<&str>) -> Option<String> {
         link.map(|link| {
             if link.starts_with('/') {
@@ -281,7 +282,6 @@ impl Notify for Tx {
 pub fn module() -> Module {
     Module::new("notices")
         .notices(&["roka.notices.address_bounced"])
-        // What he was told goes with him.
         .hears(|tx: Tx, left: Arc<Leaves>| async move {
             if left.how == Departure::Closed {
                 for table in ["choice", "chose", "quiet", "sent", "notice"] {
@@ -322,7 +322,7 @@ pub fn module() -> Module {
             "notices.forget_told",
             forget_told,
         ))
-        .topics(&[standing::STANDING])
+        .topics(&[standing::STANDING, standing::ANY, watching::WOKEN])
         .round(Round::every(
             Duration::from_mins(1),
             standing::REMIND,
@@ -343,7 +343,6 @@ pub fn module() -> Module {
         ])
 }
 
-/// Lets go of what people were reminded of once it went out: it is in no inbox, and nobody asks for it.
 async fn forget_told(due: Due) -> Result<()> {
     let cx = due.context();
     let reminders = cx.shared::<Reminders>()?;

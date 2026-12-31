@@ -1,5 +1,3 @@
-//! What records say of whom they are about: counted, given to him, and emptied when he goes.
-
 use std::collections::BTreeMap;
 
 use anyhow::anyhow;
@@ -12,18 +10,12 @@ use crate::{
     cold::{Heads, His, Naming},
 };
 
-/// The rows of a table that are about somebody: records by their own column ([`Resource::subject`]), parts by that of the record
-/// they belong to.
 struct About {
     table: &'static str,
-    /// The condition, with his account as `$1`.
     his: String,
-    /// Where the rows do not say it themselves: whose the records are they belong to.
     heads: Option<Heads>,
-    /// The field by which he is told which one it is.
     called: &'static str,
     order: String,
-    /// The kind of the record, or of what the parts belong to.
     kind: &'static str,
 }
 
@@ -61,11 +53,9 @@ fn parts<P: Part>() -> Option<About> {
 }
 
 impl Reader {
-    /// How many are about him.
     pub(crate) async fn count_owned<T: Resource>(&self, account: Id<Account>) -> Result<i64> {
         self.count_about(records::<T>(), account).await
     }
-    /// How many parts the records about him have.
     pub(crate) async fn count_owned_parts<P: Part>(&self, account: Id<Account>) -> Result<i64> {
         self.count_about(parts::<P>(), account).await
     }
@@ -87,16 +77,12 @@ impl Reader {
         Ok(all)
     }
 
-    /// What records about him say of him: of each its id and its personal fields (`#[record(personal)]`), nothing else; what
-    /// is sealed says only that it is. The rest of a record is not his data (a store's price on his order), and whoever asks for
-    /// it here need not be let see it.
     pub(crate) async fn export_owned<T: Resource>(
         &self,
         account: Id<Account>,
     ) -> Result<Vec<Json>> {
         self.export_about::<T>(records::<T>(), account).await
     }
-    /// The same of the parts of the records about him: of each the record it belongs to and its personal fields.
     pub(crate) async fn export_owned_parts<P: Part + Serialize>(
         &self,
         account: Id<Account>,
@@ -142,11 +128,9 @@ impl Reader {
 }
 
 impl Tx {
-    /// Empties the personal fields of those that are about him: what a record says of the one who goes.
     pub(crate) async fn forget_owned<T: Resource>(&self, account: Id<Account>) -> Result<u64> {
         self.forget_about::<T>(records::<T>(), account).await
     }
-    /// The same for the parts of the records about him: their personal fields speak of whom the record is about.
     pub(crate) async fn forget_owned_parts<P: Part>(&self, account: Id<Account>) -> Result<u64> {
         self.forget_about::<P>(parts::<P>(), account).await
     }
@@ -167,7 +151,6 @@ impl Tx {
             kind,
             ..
         } = about;
-        // A file such a field names was his record's alone, and goes with what it named.
         let mut goes: Vec<(Uuid, Uuid)> = Vec::new();
         let own = self.context().kinds.owning(R::points());
         let own = own.filter(|p| R::PERSONAL.contains(&p.field));
@@ -190,6 +173,7 @@ impl Tx {
                 kind: kind.to_owned(),
             }),
             still: None,
+            of_record: false,
         };
         let emptied = self.forgets(&his, account).await?;
         let comes = Vec::new();
@@ -198,14 +182,12 @@ impl Tx {
     }
 }
 
-/// What a field of a record names.
 #[derive(crate::Record)]
 struct Named {
     of: Uuid,
     named: Uuid,
 }
 
-/// Each column of the personal fields of a record, and what it becomes when whom they speak of goes.
 fn emptied<R: Record>() -> BTreeMap<String, String> {
     let mut sets = BTreeMap::new();
     let mut columns = R::columns().iter();
@@ -217,7 +199,6 @@ fn emptied<R: Record>() -> BTreeMap<String, String> {
         for _ in 0..*count {
             let Some(column) = columns.next() else { break };
             if let Some(empty) = empty {
-                // A field of several columns that is empty is empty in each of them.
                 let empty = if *count > 1 { "NULL" } else { empty };
                 sets.insert((*column).to_owned(), (*empty).to_owned());
             }

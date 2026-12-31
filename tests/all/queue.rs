@@ -1,4 +1,3 @@
-//! Who has his turn when much is due, what is done once however often it is put in, and what is done again and again.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -22,7 +21,6 @@ use tokio::sync::{Notify, Semaphore, watch};
 
 use crate::until;
 
-/// How it goes in one test: what is done waits to be let go, and is counted.
 struct Seen {
     slow: AtomicU32,
     begun: Semaphore,
@@ -31,7 +29,6 @@ struct Seen {
     stock: AtomicU32,
     fails: AtomicBool,
     rounds: AtomicU32,
-    /// Under which number and which run each of the stock was done.
     runs: std::sync::Mutex<Vec<(i64, uuid::Uuid)>>,
 }
 
@@ -48,7 +45,6 @@ impl Seen {
             runs: std::sync::Mutex::default(),
         })
     }
-    /// One more has begun.
     async fn begun(&self) {
         self.begun.acquire().await.unwrap().forget();
     }
@@ -59,7 +55,6 @@ fn went(job: &Job) -> Result<Arc<Seen>> {
     Ok(job.shared::<Went>()?.0.clone())
 }
 
-/// Lasts until it is let go.
 #[derive(Serialize, Deserialize)]
 struct Slow {}
 impl Task for Slow {
@@ -82,7 +77,6 @@ impl Task for Quick {
     }
 }
 
-/// Reckons the stock of a thing anew.
 #[derive(Serialize, Deserialize)]
 struct Stock {
     of: String,
@@ -115,7 +109,6 @@ impl Task for Stock {
     }
 }
 
-/// Puts in a quick one with its end: `held` after it was seen to have begun, `fails` not at all.
 #[derive(Serialize, Deserialize)]
 struct Last {
     how: String,
@@ -148,7 +141,6 @@ impl Task for Last {
             Ok(())
         })
         .await?;
-        // It stands as done, whatever becomes of the program that did it.
         Err(std::io::Error::other("it ended here").into())
     }
 }
@@ -214,14 +206,11 @@ async fn put_in(app: &TestApp, which: &str, n: u32) {
     ann.post("/api/puts-in", many).await.ok();
 }
 
-/// Within five seconds, or the test is over.
 async fn soon(what: &str, waited: impl Future<Output = ()>) {
     let waited = tokio::time::timeout(Duration::from_secs(5), waited).await;
     assert!(waited.is_ok(), "{what}");
 }
 
-/// A kind of which there is much, and that is slow, leaves places for the others; and what is put in while nothing is due is
-/// done at once, not when it is looked again.
 #[tokio::test]
 async fn one_kind_does_not_keep_the_others_waiting() {
     let seen = Seen::new();
@@ -252,7 +241,6 @@ async fn one_kind_does_not_keep_the_others_waiting() {
     runs.abort();
 }
 
-/// So much was done that is not cleared away yet, for a report that was begun before still sees it.
 struct Done {
     owner: roka_testing::DatabaseClient,
     _report: roka_testing::DatabaseClient,
@@ -283,7 +271,6 @@ impl Done {
             done.asks(counted).await == 100_000
         })
         .await;
-        // The first look of all goes through it, and so does the next, which may go on from there once whoever wrote on this server is done.
         app.work().await;
         let over = "SELECT (next_xid <= pg_snapshot_xmin(pg_current_snapshot()))::int::bigint FROM roka_tasks.look";
         until::holds("whoever wrote then is done", async || {
@@ -305,7 +292,6 @@ impl Done {
         self.owner.query_one(sql, &[]).await.unwrap().get(0)
     }
 
-    /// How often the program went through all of it since, which ends its connections.
     async fn gone_through(&self, app: &TestApp) -> i64 {
         app.context().write.close();
         let left = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name <> '' AND pid <> pg_backend_pid() AND state <> 'idle in transaction'";
@@ -317,33 +303,29 @@ impl Done {
     }
 }
 
-/// Who looks for the next does not go through what was done each time.
 #[tokio::test]
-async fn what_was_done_is_not_gone_through_for_the_next() {
+async fn what_was_done_is_not_gone_through_each_time() {
     let seen = Seen::new();
     let app = start(&seen).await;
     let done = Done::much(&app).await;
-    let (stop, stops) = watch::channel(false);
-    let (queue, cx) = (app.program.queue.clone(), app.context().clone());
-    let (_given, places) = watch::channel(Places::of([(Lane::Io, 4)]));
-    let runs = tokio::spawn(async move { queue.run(&cx, &places, &stops).await });
+    let runs = |app: &TestApp| {
+        let (stop, stops) = watch::channel(false);
+        let (queue, cx) = (app.program.queue.clone(), app.context().clone());
+        let run = async move {
+            let (_given, places) = watch::channel(Places::of([(Lane::Io, 4)]));
+            queue.run(&cx, &places, &stops).await;
+        };
+        (stop, tokio::spawn(run))
+    };
+    let (stop, run) = runs(&app);
     for _ in 0..100 {
         app.later(SignedDuration::from_secs(1));
         put_in(&app, "quick", 1).await;
         soon("the quick one", seen.quick.notified()).await;
     }
     stop.send_replace(true);
-    runs.await.unwrap();
-    let times = done.gone_through(&app).await;
-    assert!(times < 10, "it was all gone through {times} times for 100");
-}
+    run.await.unwrap();
 
-/// Nor does a program that begins, nor whoever finds what another left; and he misses nothing of it.
-#[tokio::test]
-async fn what_was_done_is_not_gone_through_by_a_program_that_begins() {
-    let seen = Seen::new();
-    let app = start(&seen).await;
-    let done = Done::much(&app).await;
     for _ in 0..20 {
         let left = "INSERT INTO roka_tasks.task (name, input, cause, at, until) VALUES ('queue.quick', '{}', 'test', $1, $2)";
         let until = app.now() + SignedDuration::from_mins(2);
@@ -352,23 +334,12 @@ async fn what_was_done_is_not_gone_through_by_a_program_that_begins() {
             .await
             .unwrap();
         app.later(SignedDuration::from_mins(3));
-        let (stop, stops) = watch::channel(false);
-        let (queue, cx) = (app.program.queue.clone(), app.context().clone());
-        let (_given, places) = watch::channel(Places::of([(Lane::Io, 4)]));
-        let runs = tokio::spawn(async move { queue.run(&cx, &places, &stops).await });
+        let (stop, run) = runs(&app);
         soon("what another left", seen.quick.notified()).await;
         stop.send_replace(true);
-        runs.await.unwrap();
+        run.await.unwrap();
     }
-    let times = done.gone_through(&app).await;
-    assert!(times < 10, "it was all gone through {times} times for 20");
-}
 
-/// Nor does who counts what waits; and he counts what was put in since.
-#[tokio::test]
-async fn what_was_done_is_not_gone_through_to_count_what_waits() {
-    let app = start(&Seen::new()).await;
-    let done = Done::much(&app).await;
     let late = async || {
         let all = app.program.unattended().await.unwrap();
         let of = all.into_iter().find(|one| one.what == "io");
@@ -381,10 +352,9 @@ async fn what_was_done_is_not_gone_through_to_count_what_waits() {
         assert_eq!(late().await, 3);
     }
     let times = done.gone_through(&app).await;
-    assert!(times < 10, "it was all gone through {times} times for 50");
+    assert!(times < 10, "it was all gone through {times} times for 170");
 }
 
-/// A program that ended took up something, and there is none that takes it up again: that is said.
 #[tokio::test]
 async fn what_a_program_left_and_nobody_takes_up_is_late() {
     let seen = Seen::new();
@@ -405,8 +375,6 @@ async fn what_a_program_left_and_nobody_takes_up_is_late() {
     assert_eq!(late().await, Some(1));
 }
 
-/// A transaction puts in one and has another be due earlier, and is committed only long after: whoever looks for tasks has gone past
-/// both by then, and nobody tells him.
 #[tokio::test]
 async fn what_is_committed_late_is_done() {
     const STOCK: &str = "INSERT INTO roka_tasks.task (name, key, input, cause, at) VALUES ('queue.stock', $1, jsonb_build_object('of', $1::text), 'test', $2)";
@@ -431,8 +399,6 @@ async fn what_is_committed_late_is_done() {
     assert_eq!(stocks(&app).await, [""; 0]);
 }
 
-/// The clock of the machine was a day ahead and is set right while a task is done: from its next step on it is its program's by the right
-/// clock, and left there, it is taken up again by that.
 #[tokio::test]
 async fn what_is_left_after_the_clock_was_turned_back_is_done() {
     let seen = Seen::new();
@@ -456,8 +422,6 @@ async fn what_is_left_after_the_clock_was_turned_back_is_done() {
     assert_eq!(stocks(&app).await, [""; 0]);
 }
 
-/// A dump was brought back into another server, whose transactions have lower numbers than those written down in it: a look goes on
-/// from the last one there too, and does not begin anew each time.
 #[tokio::test]
 async fn a_look_goes_on_in_a_database_brought_back_elsewhere() {
     let app = start(&Seen::new()).await;
@@ -478,8 +442,6 @@ async fn a_look_goes_on_in_a_database_brought_back_elsewhere() {
     .await;
 }
 
-/// The database ended itself before a taking was on its disk, and the program that has it goes on: it says nothing any more of what
-/// another took up since.
 #[tokio::test]
 async fn a_taking_the_database_forgot_is_nobodys() {
     let seen = Seen::new();
@@ -504,8 +466,6 @@ async fn a_taking_the_database_forgot_is_nobodys() {
     assert_eq!(stocks(&app).await, [""; 0]);
 }
 
-/// A database of the version before is brought up to date while its program is at work, at nine o'clock: whatever it had is done once,
-/// when it is due, and what that program still ends is not done again.
 #[tokio::test]
 async fn what_a_version_before_put_in_goes_on() {
     const STOOD: &str = "INSERT INTO roka_tasks.task (name, key, input, cause, at, doing, tries, silent, again, failed, since, stopped)
@@ -522,7 +482,6 @@ async fn what_a_version_before_put_in_goes_on() {
         ('given up', '2027-01-04T08:30:00Z', false, 9, NULL, 'never', true)
       ) AS stood(of, at, doing, tries, again, failed, stopped);
       INSERT INTO roka.round (name, due, at, until, tries, silent) VALUES ('queue.round', '2027-01-04T09:00:00Z', '2027-01-04T09:00:00Z', '2027-01-04T09:10:00Z', 1, 1)";
-    /// What the program before says of what it did.
     const ENDS: &str = "DELETE FROM roka_tasks.task WHERE key = $1 AND tries = 1 AND NOT stopped AND again IS NULL";
     let seen = Seen::new();
     let before = ("tasks", "20261228131410_until.sql");
@@ -592,7 +551,6 @@ async fn one_with_a_key_waits_once() {
     assert_eq!(stocks(&app).await, ["a 0 f", "b 0 f"]);
     assert_eq!(app.work().await, 2);
     assert_eq!(stocks(&app).await, [""; 0]);
-    // It failed: put in again, it keeps to when it is tried again. Given up, it begins anew.
     seen.fails.store(true, SeqCst);
     put_in(&app, "a", 1).await;
     assert_eq!(app.work().await, 1);
@@ -608,7 +566,6 @@ async fn one_with_a_key_waits_once() {
     assert_eq!(stocks(&app).await, [""; 0]);
 }
 
-/// What was changed after it looked is not lost: put in while it is done, it is done once more.
 #[tokio::test]
 async fn one_put_in_while_it_is_done_is_done_once_more() {
     let seen = Seen::new();
@@ -622,7 +579,6 @@ async fn one_put_in_while_it_is_done_is_done_once_more() {
         put_in(&app, "held", 2).await;
         seen.go.notify_one();
         if fails {
-            // The first of these two goes well, the second fails and is not given up at once.
             soon("once more", seen.begun()).await;
             seen.fails.store(true, SeqCst);
             seen.go.notify_one();
@@ -638,7 +594,6 @@ async fn one_put_in_while_it_is_done_is_done_once_more() {
     }
 }
 
-/// Crossed off with what it changed: that is there once, though the program ends right after, and not at all where it failed.
 #[tokio::test]
 async fn the_last_of_a_task_is_done_with_crossing_it_off() {
     let seen = Seen::new();
@@ -668,13 +623,11 @@ async fn the_last_of_a_task_is_done_with_crossing_it_off() {
     put_in(&app, "last fails", 1).await;
     assert_eq!(app.work().await, 1);
     assert_eq!(there().await, ["queue.last fails 1"]);
-    // What is kept of a try that came to nothing stands in the audit as failed.
     let sql =
         "SELECT outcome FROM roka.audit WHERE action = 'queue.last' AND detail->>'why' = 'a test'";
     assert_eq!(app.sql::<String>(sql, &[]).await, ["failed"]);
 }
 
-/// How a round stands: how long until it is due, in minutes, and since when it does not go well.
 async fn stands(app: &TestApp) -> (i64, Option<String>) {
     let due: Vec<i64> = app
         .sql(
@@ -710,7 +663,6 @@ async fn a_round_that_fails_is_tried_again_and_seen_until_it_goes_well() {
         app.later(SignedDuration::from_mins(wait));
     }
     assert!(bad().await);
-    // The next wait would be eight hours; its own next time is before that.
     app.rounds().await;
     assert_eq!(stands(&app).await.0, 180);
     let rows: Vec<i64> = app.sql("SELECT count(*) FROM roka_tasks.task", &[]).await;
@@ -722,7 +674,6 @@ async fn a_round_that_fails_is_tried_again_and_seen_until_it_goes_well() {
     assert!(!bad().await);
 }
 
-/// Two instances look at the same time: one does it. And one that is gone in the middle leaves it to the other, later.
 #[tokio::test]
 async fn a_round_is_done_by_one_instance() {
     let seen = Seen::new();
@@ -741,7 +692,6 @@ async fn a_round_is_done_by_one_instance() {
     assert_eq!(seen.rounds.load(SeqCst), 2);
 }
 
-/// What a system has done by the clock may last: what Roka does so goes on beside it.
 #[tokio::test]
 async fn the_rounds_of_a_system_do_not_keep_rokas_waiting() {
     let begun = Arc::new(Semaphore::new(0));
@@ -799,7 +749,6 @@ async fn one_that_hands_over_ends_what_it_has_in_hand_and_takes_up_nothing_more(
     assert_eq!(left.await, ["queue.quick"]);
 }
 
-/// Looking again and again leaves nothing behind where there is nothing to do.
 #[tokio::test]
 async fn what_changes_nothing_is_not_in_the_audit() {
     let app = start(&Seen::new()).await;
@@ -819,14 +768,11 @@ async fn what_changes_nothing_is_not_in_the_audit() {
     assert_eq!(lines().await, before);
 }
 
-/// What another system knows a piece of work by is the same at every try, and another once it is begun anew for something else: else the
-/// other side would take the second for the first, and not do it.
 #[tokio::test]
 async fn a_run_is_the_same_at_every_try_and_another_when_it_is_begun_anew() {
     let seen = Seen::new();
     let app = start(&seen).await;
     let runs = || std::mem::take(&mut *seen.runs.lock().unwrap());
-    // Put in again while it was done.
     put_in(&app, "held", 1).await;
     let (queue, cx) = (app.program.queue.clone(), app.context().clone());
     let works = tokio::spawn(async move { queue.work(&cx).await });
@@ -840,7 +786,6 @@ async fn a_run_is_the_same_at_every_try_and_another_when_it_is_begun_anew() {
     assert_eq!(done.len(), 2);
     assert_eq!(done[0].0, done[1].0, "it is one line of the queue");
     assert_ne!(done[0].1, done[1].1, "and done for two things");
-    // It fails, is given up, and a person has it tried again: that is the same still. Put in again once given up, it is another.
     seen.fails.store(true, SeqCst);
     put_in(&app, "a", 1).await;
     app.work().await;
@@ -879,7 +824,6 @@ async fn puts_in_these(tx: Tx, Json(them): Json<Them>) -> Result<()> {
     Ok(())
 }
 
-/// Two who put in the same ones, the one the other way round, do not stand in each other's way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_same_put_in_the_other_way_round_blocks_nobody() {
     let app = TestApp::start(

@@ -1,6 +1,3 @@
-//! The fields of what is sent, each by a name the code knows: what a form says of one is said of a field there is, and of a value it can
-//! hold.
-
 use std::marker::PhantomData;
 
 use serde::Serialize;

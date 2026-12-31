@@ -1,6 +1,3 @@
-//! One file that comes in parts, each by itself and in any order, and is put together once all are there. A bucket keeps them as its
-//! own upload in parts; in a folder each is a file of its own beside those that are whole.
-
 use std::{
     fs as now,
     io::ErrorKind,
@@ -26,10 +23,8 @@ use crate::{
 
 type Result<T> = anyhow::Result<T>;
 
-/// More parts than this no store takes.
 pub(crate) const MOST: u64 = 10_000;
 
-/// A part that is kept.
 #[derive(Clone, Debug)]
 pub(crate) struct There {
     pub number: u16,
@@ -37,12 +32,10 @@ pub(crate) struct There {
     tag: String,
 }
 
-/// The bucket lets go of parts some day, and does not know those of another.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("files: the parts are not there any more")]
 pub(crate) struct NoSuchUpload;
 
-/// What comes now is too late: the parts are being put together.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("files: the parts are being put together")]
 pub(crate) struct Joining;
@@ -55,7 +48,6 @@ fn joining(folder: &Path, name: &str) -> PathBuf {
 }
 
 impl Place {
-    /// What the bucket calls the parts that are to come; none of a folder.
     pub(crate) async fn begin(&self, name: &str) -> Result<Option<String>> {
         match self {
             Self::Folder(_) => Ok(None),
@@ -63,7 +55,6 @@ impl Place {
         }
     }
 
-    /// Makes room for parts in a folder; whether it is one.
     pub(crate) async fn ready(&self, name: &str) -> Result<bool> {
         let Self::Folder(folder) = self else {
             return Ok(false);
@@ -80,14 +71,12 @@ impl Place {
         Ok(true)
     }
 
-    /// Takes the room away again, where nothing is in it.
     pub(crate) async fn not_ready(&self, name: &str) {
         if let Self::Folder(folder) = self {
             let _ = fs::remove_dir(parts_of(folder, name)).await;
         }
     }
 
-    /// Keeps one part, in the place of the one there was; once it is said to be kept it is on the disk.
     pub(crate) async fn put_part(
         &self,
         name: &str,
@@ -117,7 +106,6 @@ impl Place {
         }
     }
 
-    /// The parts that are kept; none: nothing is known of any.
     pub(crate) async fn parts(
         &self,
         name: &str,
@@ -155,7 +143,6 @@ impl Place {
         }
     }
 
-    /// Puts all of these together, which are its parts one after the other: whole under its name, or not at all. For one at a time.
     pub(crate) async fn join(
         &self,
         name: &str,
@@ -176,7 +163,6 @@ impl Place {
         }
     }
 
-    /// Takes away what came of it.
     pub(crate) async fn let_parts_go(&self, name: &str, upload: Option<&str>) -> Result<()> {
         match self {
             Self::Folder(folder) => {
@@ -195,7 +181,6 @@ impl Place {
         }
     }
 
-    /// The address a browser puts a part to itself, good for so long; none where all goes through the program.
     pub(crate) fn part_by_browser(
         &self,
         name: &str,
@@ -211,7 +196,6 @@ impl Place {
     }
 }
 
-/// What a join that broke off left is a part again, but for those that came anew since.
 fn back(parts: &Path, joining: &Path) -> Result<()> {
     let there = match now::read_dir(joining) {
         Err(no) if no.kind() == ErrorKind::NotFound => return Ok(()),
@@ -231,7 +215,6 @@ fn back(parts: &Path, joining: &Path) -> Result<()> {
 fn join(folder: &Path, name: &str, parts: &[There]) -> Result<()> {
     let (here, aside) = (parts_of(folder, name), joining(folder, name));
     back(&here, &aside)?;
-    // From here on no part comes in between: where it would go is not there.
     now::rename(&here, &aside).context("files: join")?;
     let done = together(folder, name, &aside, parts);
     let left = if done.is_ok() {
@@ -275,7 +258,6 @@ impl Store {
         Ok(begun.upload_id().to_owned())
     }
 
-    /// The mark the store gives the part.
     pub(crate) async fn put_part(
         &self,
         name: &str,
@@ -346,7 +328,6 @@ mod tests {
         assert!(place.parts("one", None).await.unwrap().is_none());
         put(&place, 1, b"first ").await.unwrap();
         put(&place, 2, b"old").await.unwrap();
-        // As where the program ended in the middle: a part that comes meanwhile is too late, until there is room for it again.
         let (here, aside) = (
             parts_of(folder.path(), "one"),
             joining(folder.path(), "one"),

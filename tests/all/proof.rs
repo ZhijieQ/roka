@@ -1,4 +1,3 @@
-//! What of the audit was chosen to be proved: whatever is altered past the program is seen, and named.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -47,14 +46,14 @@ impl ProofPlace for Place {
     }
 }
 
-async fn proves(shop: &Shop, what: &[&str]) {
+pub(crate) async fn proves(shop: &Shop, what: &[&str]) {
     let chosen = json!({"what": what});
     let admin = shop.app.admin().await;
     admin.put("/api/audit/proof", chosen).await.ok();
     shop.app.later(MINUTE * 2);
 }
 
-async fn wrong(shop: &Shop) -> Vec<(Wrong, Option<String>)> {
+pub(crate) async fn wrong(shop: &Shop) -> Vec<(Wrong, Option<String>)> {
     let agrees = proof::check_all(shop.app.context(), None).await.unwrap();
     let stands = shop.app.admin().await.get("/api/audit/proof").await.ok();
     let all = stands["faults"].as_array().unwrap();
@@ -66,7 +65,7 @@ async fn wrong(shop: &Shop) -> Vec<(Wrong, Option<String>)> {
     all.collect()
 }
 
-async fn past(shop: &Shop, sql: &str) {
+pub(crate) async fn past(shop: &Shop, sql: &str) {
     let sql = format!(
         "BEGIN; SELECT set_config('roka.removing', 'yes', true), set_config('roka.old', 'moves', true); {sql}; COMMIT"
     );
@@ -168,7 +167,7 @@ async fn it_agrees_once_somebody_is_gone_and_after_it_was_off_and_wherever_it_li
     app.work().await;
     let whence = "SELECT count(*) FROM roka.audit WHERE mark IS NOT NULL AND salt_whence IS NULL";
     assert!(shop.n(whence).await > 0);
-    let own = "SELECT count(*) FROM roka.audit WHERE length(prints) = 64 AND salt_changes IS NULL";
+    let own = "SELECT count(*) FROM roka.audit WHERE length(prints) = 96 AND salt_changes IS NULL";
     assert!(shop.n(own).await > 0);
     app.later(MINUTE);
     assert_eq!(wrong(&shop).await, []);

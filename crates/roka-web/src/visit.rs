@@ -22,14 +22,12 @@ pub(crate) struct Inner {
     pub action: Action,
     /// The request it is of, as long as that is worked on.
     pub coming: Weak<Coming>,
-    /// What the answer hangs on, for who wants it live.
     watched: Mutex<BTreeSet<Topic>>,
     /// Where it is sent live: what is known from the time before.
     pub between: Option<Arc<Between>>,
 }
 
 impl Visit {
-    /// `coming`: the request it is of, which takes only so long; none where it is asked from within.
     pub(crate) fn new(
         coming: Option<&Arc<Coming>>,
         cx: Context,
@@ -38,7 +36,6 @@ impl Visit {
     ) -> Self {
         Self::made(coming, None, cx, caller, action)
     }
-    /// The same for an answer that is sent live.
     pub(crate) fn live(
         (coming, between): (&Arc<Coming>, &Arc<Between>),
         cx: Context,
@@ -64,7 +61,6 @@ impl Visit {
             between,
         }))
     }
-    /// The answer hangs on these too.
     pub(crate) fn watch(&self, topics: impl IntoIterator<Item = Topic>) {
         let watched = self.0.watched.lock();
         let mut watched = watched.unwrap_or_else(PoisonError::into_inner);
@@ -106,7 +102,6 @@ impl Visit {
     pub(crate) fn server(&self) -> Option<Arc<crate::Server>> {
         self.0.cx.shared::<crate::Served>().ok()?.server()
     }
-    /// Outside of production: a mistake of the program is not passed over.
     pub(crate) fn is_strict(&self) -> bool {
         self.server().is_none_or(|server| server.strict)
     }
@@ -174,7 +169,6 @@ impl Visit {
         ends.come().await;
     }
 
-    /// Refuses where none of its readers and transactions was asked over what the route's permission is held.
     pub(crate) fn check_weighed(&self) -> Result<()> {
         let Inner { caller, action, .. } = &*self.0;
         action
@@ -184,7 +178,6 @@ impl Visit {
     }
 }
 
-/// Only behind [`crate::Module::axum`], which puts it there.
 impl<S: Send + Sync> FromRequestParts<S> for Visit {
     type Rejection = crate::Problem;
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {

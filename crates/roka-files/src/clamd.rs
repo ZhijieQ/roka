@@ -1,6 +1,3 @@
-//! Asks a ClamAV that whoever runs the system installed whether there is a virus in what is sent to it, by the protocol of its daemon
-//! (`INSTREAM`). The bytes go through as they come: no more than a piece of a file is in memory.
-
 use std::{net::IpAddr, path::PathBuf, time::Duration};
 
 use anyhow::{Context as _, anyhow, bail, ensure};
@@ -16,16 +13,13 @@ use tokio::{
 
 const PORT: u16 = 3310;
 const REACHED: Duration = Duration::from_secs(5);
-/// It takes nothing more for so long, or does not answer a question that is none.
 const STUCK: Duration = Duration::from_secs(60);
-/// It has all of a file, and says nothing for so long.
 const SILENT: Duration = Duration::from_mins(10);
 /// The most it ever looks at in one file, whatever it is set to.
 pub const MOST: u64 = (2 << 30) - 3;
 const LONGEST_ANSWER: u64 = 4096;
-/// Archives in archives, deeper than it can be set to look.
 const NESTED: &[u8] = include_bytes!("nested.gz");
-/// The file every scanner is tried with. Written the other way round: a scanner on this machine would take the program for it.
+// https://www.eicar.org/download-anti-malware-testfile/, backwards: a scanner would take the program for it
 const TRIED_WITH: &str = r"*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\4[PA@%P!O5X";
 
 /// What every scanner takes for a virus, and is none.
@@ -139,7 +133,6 @@ impl Clamd {
                 "{ip} is an address of the open internet: what is sent to ClamAV is not encrypted, and it lets in whoever comes"
             );
         }
-        // The address of a site has a port of its own that is left out.
         let port = if rest.ends_with(":80") {
             80
         } else {
@@ -229,7 +222,6 @@ impl Clamd {
     {
         let there = self.reached().await.map_err(No::Away)?;
         let (mut from, mut to) = tokio::io::split(there);
-        // It may answer before it has all, and closes then: what it says is read while the rest still goes.
         let mut says = std::pin::pin!(answer(&mut from));
         let mut early = None;
         let mut broke = None;
@@ -326,7 +318,7 @@ fn read_answer(said: &str) -> anyhow::Result<Said> {
     })
 }
 
-/// `ClamAV 1.4.7/27500/Sat Dec 26 10:24:33 2026`; without signatures of its own only the first of the three.
+// ClamAV 1.4.7 says `ClamAV 1.4.7/27500/Sat Dec 26 10:24:33 2026`, and without signatures of its own only the first of the three
 fn read_version(said: &str) -> Version {
     let mut parts = said.splitn(3, '/');
     let program = parts.next().filter(|one| one.starts_with("ClamAV"));

@@ -1,5 +1,3 @@
-//! The routes by which the people who run a system fill in its calendar of working days.
-
 use jiff::civil::Date;
 use roka_core::{
     Permission, Reader, Record, Result, Schema, Stretch, Topic, Tx, WORK_DAYS_CHANGED, WORK_HOURS,
@@ -18,7 +16,6 @@ pub const MANAGE_WORK_DAYS: Permission = Permission::new(
 )
 .in_any_place();
 
-/// The longest stretch one asks for at once.
 const LONGEST: i32 = 366;
 
 pub(crate) fn module() -> Module {
@@ -131,7 +128,6 @@ struct Fill {
 }
 
 impl Fill {
-    /// The hours of a day off are none, and a stretch that ends where it begins is one only from midnight to midnight.
     fn check(&self) -> Result<()> {
         let long = |one: &Stretch| one.from != one.to || one.from == jiff::civil::Time::midnight();
         let fits =
@@ -140,7 +136,6 @@ impl Fill {
     }
 }
 
-/// Counts from the next question on, in every instance.
 fn told(tx: &Tx) {
     tx.changed(Topic::new(WORK_DAYS_CHANGED));
 }
@@ -174,14 +169,12 @@ async fn fill(
     Ok(())
 }
 
-/// What is filled in for a day.
 #[derive(Record)]
 struct Taken {
     working: bool,
     hours: Option<serde_json::Value>,
 }
 
-/// Into the audit, what it was and what it is.
 fn note(tx: &Tx, day: Date, at: &At, before: Option<Taken>, now: Option<Taken>) {
     let working = [&before, &now].map(|one| one.as_ref().map(|one| one.working));
     let hours = [before, now].map(|one| one.and_then(|one| one.hours));
@@ -194,7 +187,6 @@ fn note(tx: &Tx, day: Date, at: &At, before: Option<Taken>, now: Option<Taken>) 
 
 async fn take_back(tx: Tx, Path(day): Path<Date>, Query(at): Query<At>) -> Result<()> {
     at.require(&tx, MANAGE_WORK_DAYS)?;
-    // `one`: none filled in there is 404.
     let before: Taken = tx
         .one(
             "DELETE FROM roka.work_day WHERE day = $1 AND place_kind IS NOT DISTINCT FROM $2 AND place_id IS NOT DISTINCT FROM $3 RETURNING working, hours",

@@ -190,11 +190,15 @@ impl Serves {
 }
 
 async fn started(beside: Beside, more: &[(&str, &str)]) -> (Serves, Heard) {
+    let (app, heard) = stands_with(beside, more).await;
+    (Serves::begin(app).await, heard)
+}
+
+async fn stands_with(beside: Beside, more: &[(&str, &str)]) -> (TestApp, Heard) {
     let heard = Heard::default();
     let place = place();
     let set = [&SET[..], &[("APP_STAND_IN", &place)], more].concat();
-    let app = TestApp::start(system(&heard, beside), &set).await;
-    (Serves::begin(app).await, heard)
+    (TestApp::start(system(&heard, beside), &set).await, heard)
 }
 
 trait IsNo {
@@ -209,6 +213,23 @@ impl IsNo for Answer {
 async fn ask(by: &Client, path: &str, input: i64) {
     let what = json!({"path": path, "input": input});
     by.post("/api/asks", what).await.ok();
+}
+
+struct Holds(tempfile::TempDir);
+
+impl Holds {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+    fn told(&self) -> std::path::PathBuf {
+        self.0.path().join("go-on")
+    }
+    async fn asked(&self, by: &Client) {
+        ask(by, &format!("/until{}", self.told().display()), 0).await;
+    }
+    fn go_on(&self) {
+        std::fs::write(self.told(), "").unwrap();
+    }
 }
 
 async fn seen(by: &Client) -> Value {
@@ -262,13 +283,23 @@ async fn one_is_there_while_there_is_work_and_hears_only_what_it_is_told_of() {
 async fn more_come_when_work_piles_up_and_go_with_the_program() {
     let (it, heard) = started(STAND_IN.between(0, 2), &[]).await;
     let admin = it.app.admin().await;
+    let many = Holds::new();
     for _ in 0..8 {
-        ask(admin, "/job", 700).await;
+        many.asked(admin).await;
     }
+    holds("two are at it", async || at_it(admin).await == 2).await;
+    many.go_on();
     holds("all are done", async || heard.all().len() == 8).await;
     assert_eq!(heard.processes().len(), 2, "no more than the most");
-    ask(admin, "/job", 500).await;
+    let last = Holds::new();
+    last.asked(admin).await;
     holds("one is at it", async || at_it(admin).await == 1).await;
+    it.stop.send_replace(true);
+    holds("it stops", async || {
+        here(admin, "one").await["state"] == "stopping"
+    })
+    .await;
+    last.go_on();
     it.end().await;
     assert_eq!(heard.all().len(), 9, "what was in hand is finished");
     assert!(heard.processes().into_iter().all(|one| !lives(one)));
@@ -324,13 +355,20 @@ async fn a_person_opens_and_closes_it_and_what_is_not_begun_waits() {
     let (it, heard) = started(STAND_IN, &[]).await;
     let admin = it.app.admin().await;
     let why = json!({"why": "a new model comes"});
-    ask(admin, "/job", 800).await;
+    let held = Holds::new();
+    held.asked(admin).await;
     holds("it is at it", async || at_it(admin).await == 1).await;
     admin
         .post("/api/programs/stand-in/off", why.clone())
         .await
         .ok();
     ask(admin, "/job", 0).await;
+    holds("it takes nothing more", async || {
+        let is = stands(admin).await;
+        is["ready"] == 0 && is["in_hand"] == 1
+    })
+    .await;
+    held.go_on();
     holds("it is closed", async || {
         let is = stands(admin).await;
         is["ready"] == 0 && is["in_hand"] == 0
@@ -529,7 +567,8 @@ async fn whoever_takes_over_opens_its_own_once_there_is_room_and_nothing_is_done
     let admin = old.app.admin().await;
     holds("it is open", async || stands(admin).await["ready"] == 1).await;
     let most = MostOpen::from_now();
-    ask(admin, "/job", 1500).await;
+    let held = Holds::new();
+    held.asked(admin).await;
     holds("the old one is at it", async || at_it(admin).await == 1).await;
     let new = old.next(&heard, ALWAYS).await;
     old.hand_over.send_replace(true);
@@ -544,6 +583,7 @@ async fn whoever_takes_over_opens_its_own_once_there_is_room_and_nothing_is_done
     new.app.program.run_round("watch.look").await.unwrap();
     let told = by.get("/api/watch").await.ok().to_string();
     assert!(!told.contains("roka.watch.programs."), "{told}");
+    held.go_on();
     old.going.await.unwrap().unwrap();
     holds("both are done", async || heard.all().len() == 2).await;
     assert_eq!(heard.processes().len(), 2);
@@ -595,10 +635,13 @@ async fn where_there_is_room_for_two_the_new_one_opens_before_the_old_one_closes
 
 #[tokio::test]
 async fn what_a_program_has_in_hand_when_the_time_is_over_is_handed_back_untried() {
-    let (old, heard) = started(ALWAYS, &[]).await;
+    let (mut app, heard) = stands_with(ALWAYS, &[]).await;
+    app.program.settings.last = Duration::from_secs(1);
+    let old = Serves::begin(app).await;
     let admin = old.app.admin().await;
     holds("it is open", async || stands(admin).await["ready"] == 1).await;
-    ask(admin, "/job", 50_000).await;
+    let held = Holds::new();
+    held.asked(admin).await;
     holds("it is at it", async || at_it(admin).await == 1).await;
     let app = old.app.clone();
     old.end().await;

@@ -1,7 +1,3 @@
-//! Who did which step of a record, and when: for who asks ([`crate::Operation::signed`]), and for two that one person does not both do
-//! ([`Resource::apart`]). It is kept beside the record, for as long as there is one: the audit is not asked, for what it knows goes after
-//! so many days, and nobody would have done anything then.
-
 use std::collections::{BTreeMap, HashMap};
 
 use jiff::Timestamp;
@@ -20,7 +16,6 @@ pub const MADE: &str = "made";
 /// With what whoever did the one is refused who comes to do the other (403).
 pub const SAME: &str = "done_by_the_same";
 
-/// The steps whoever did does not do this one, by what the kind says.
 pub(crate) fn others<T: Resource>(step: &str) -> Vec<&'static str> {
     let both = |(a, b): &(&'static str, &'static str)| [(*a, *b), (*b, *a)];
     let all = T::apart().iter().flat_map(both);
@@ -29,24 +24,18 @@ pub(crate) fn others<T: Resource>(step: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// That neither he nor the one he does it for did any of these.
 pub(crate) fn not_by_him<T: Resource>(steps: Vec<&'static str>) -> Rule<T> {
     let did = NotHe::Steps(T::NAME, steps.clone());
     let says = move |asked: &mut crate::Asked<'_>| {
-        // Of all who may, those who did are left out by `did`.
-        let me = asked.caller.account;
-        let Some(me) = me.filter(|_| asked.somebody.is_none()) else {
+        let Some(whose) = asked.he_and_whom() else {
             return YES.to_owned();
         };
-        let whose: Vec<Id<Account>> = std::iter::once(me).chain(asked.as_whom()).collect();
         let (kind, these) = (asked.params.add(T::NAME), asked.params.add(steps.clone()));
-        let whose = asked.params.add(whose);
         format!(
             "NOT EXISTS (SELECT FROM roka.step s WHERE s.kind = {kind} AND s.record_id = {}id AND s.step = ANY ({these}) AND s.account_id = ANY ({whose}))",
             asked.prefix
         )
     };
-    // It is by the record that it is looked up, by the key of that table.
     Rule::new(Vec::new(), says).looks_at([]).not_letting(did)
 }
 
@@ -74,13 +63,11 @@ impl Schema for Did {
     }
 }
 
-/// The operations of a kind of which it is told who did them.
 fn signed<T: Resource>(operations: &[Operation<T>]) -> Vec<&'static str> {
     let signed = operations.iter().filter(|one| one.signed);
     signed.map(|one| one.name).collect()
 }
 
-/// SQL of the steps done of the record that stands there, as JSON, in the order in which they were; none where the kind tells of none.
 pub(crate) fn done_of<T: Resource>(
     operations: &[Operation<T>],
     prefix: &str,
@@ -91,8 +78,6 @@ pub(crate) fn done_of<T: Resource>(
         return None;
     }
     let (kind, signed) = (params.add(T::NAME), params.add(signed));
-    // Who stood in for another has a row of his own, for what he is kept from: what was done is told by that of the other. Of what has no time
-    // is only known that it was done.
     Some(format!(
         "(SELECT coalesce(jsonb_agg(d ORDER BY d.at), '[]') FROM (SELECT DISTINCT ON (s.step) s.step AS name, s.account_id, s.acting_id, s.at FROM roka.step s WHERE s.kind = {kind} AND s.record_id = {prefix}id AND s.step = ANY ({signed}) AND s.at IS NOT NULL AND s.acting_id IS DISTINCT FROM s.account_id ORDER BY s.step, s.at DESC) d)"
     ))
@@ -129,7 +114,6 @@ impl Reader {
     }
 }
 
-/// What is wrong with the steps a kind keeps apart, or lets come to nothing.
 pub(crate) fn wrong<T: Resource>(operations: &[Operation<T>]) -> Option<String> {
     let is_one = |step: &str| step == MADE || operations.iter().any(|one| one.name == step);
     let is_kept = |step: &str| {
@@ -156,21 +140,17 @@ pub(crate) fn wrong<T: Resource>(operations: &[Operation<T>]) -> Option<String> 
     })
 }
 
-/// The steps done here, by the table, the record and the name, each with whether it is written already.
 pub(super) type Steps = BTreeMap<(&'static str, Uuid), Done>;
 
 #[derive(Clone)]
 pub(crate) struct Done {
     pub(super) kind: &'static str,
     pub(super) steps: BTreeMap<&'static str, bool>,
-    /// What was done before and came to nothing here, before any of those steps.
     undone: BTreeMap<&'static str, bool>,
-    /// To save it does something, though nothing in the record itself is another.
     pub(super) counts: bool,
 }
 
 impl Tx {
-    /// He made it.
     pub(super) fn has_made<T: Resource>(&self, ids: &[Uuid]) {
         if others::<T>(MADE).is_empty() || self.caller().account.is_none() {
             return;
@@ -180,8 +160,6 @@ impl Tx {
         }
     }
 
-    /// He locked it to do this: a step that is done once this transaction has changed something; one that is signed, or undoes others, once
-    /// the record is saved. One kept apart from it that was done before is known to the database; one done here, only here.
     pub(super) fn does_step<T: Resource>(&self, id: Uuid, operation: &Operation<T>) -> Result<()> {
         let (step, others) = (operation.name, others::<T>(operation.name));
         if !operation.undoes.is_empty() {
@@ -210,7 +188,6 @@ impl Tx {
         Ok(())
     }
 
-    /// Whether something is done by saving it as it was: who did it is what there is to keep.
     pub(super) fn counts<T: Resource>(&self, id: Uuid) -> bool {
         let changes = self.changes();
         let done = changes.steps.get(&(T::TABLE, id));
@@ -228,8 +205,6 @@ impl Tx {
         with(done)
     }
 
-    /// Has what was done of these records written with what is sent, so that whatever is read here afterwards goes by it. None: of all.
-    /// Each by his account, and by that of whom he did it for.
     pub(super) fn write_steps(&self, of: Option<(&'static str, &[Uuid])>, batch: &mut Batch) {
         let (mut undone, mut written) = (Rows::default(), Rows::default());
         let (mut accounts, mut acting) = (vec![], vec![]);
@@ -291,7 +266,6 @@ impl Tx {
     }
 }
 
-/// Which steps of which records, column by column.
 #[derive(Default)]
 struct Rows {
     kinds: Vec<&'static str>,

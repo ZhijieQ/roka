@@ -113,7 +113,7 @@ A rule becomes SQL, the same for one, a list, a count and an export.
 | --- | --- |
 | `owned()` | it is his (`owner()`) |
 | `may(VIEW)` | he has the permission over this one: all, his own, its place, or shared with him |
-| `may_anywhere(VIEW)` | he has it in some place |
+| `may_anywhere(VIEW)` | he has it in some place; not what was shared with him, which is that one record |
 | `.is(v)`, `.is_one_of([…])` | equal; an empty field equals nothing |
 | `at_least`, `more_than`, `at_most`, `less_than` | compared; only of types that have an order |
 | `.is_within(from..to)` | with its beginning, without its end; a day is `day_in(day, &zone)` or `db.day(day)` |
@@ -141,7 +141,9 @@ Rule::new(vec![], move |asked| {
 })
 ```
 
-One that hangs on a permission asks `asked.reach(REFUND)` for it, and not the caller: he may be standing in for another, whose right is being asked.
+One that hangs on who asks says it by `asked.me()`, `asked.places(REFUND, STORE)` and `asked.everywhere(REFUND)`: he may be standing in for another, whose right is being
+asked, and one statement may ask it for many. `asked.caller()` and `asked.reach(REFUND)` give the same answer to him, but each has to ask for himself: whoever has his
+[reminders](notices.md#reminders) open looks again at all of that sort whenever something of it changes.
 One that looks something up in another table says by what, `.looks_up("shop.deputy", "by_id")`: `check` then asks for the index.
 Write it as `{}account_id = ANY (ARRAY(SELECT for_id FROM shop.deputy WHERE …))`: a subquery behind `in` beside
 an `or` has the database go through all there are.

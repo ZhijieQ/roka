@@ -11,11 +11,8 @@ use crate::settings::Part;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct With {
-    /// Those named that are there now.
     here: BTreeSet<String>,
-    /// What somebody altered of those named: it counts over what they begin with.
     altered: BTreeMap<String, String>,
-    /// What nobody would do any more, though one of them begins with it: somebody took it away.
     taken: Vec<&'static str>,
 }
 

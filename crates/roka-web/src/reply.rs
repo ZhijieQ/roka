@@ -18,7 +18,6 @@ use uuid::Uuid;
 
 use crate::Problem;
 
-/// So many that went into the bin are named in one answer.
 const AT_MOST_SAID: usize = 50;
 
 /// An answer, ready to be sent: what an [`Output`] makes of itself.
@@ -27,20 +26,14 @@ pub struct Reply {
     pub(crate) status: u16,
     pub(crate) body: Bytes,
     pub(crate) cookie: Option<String>,
-    /// What is in it is shown this once: it is not kept for the same request.
     pub(crate) secret: bool,
     pub(crate) replayed: bool,
-    /// What went into the bin with it, for who wants to take it back at once: `order/0197…`, one after another.
     in_bin: Option<String>,
-    /// Instead of a body: a file, sent as it is made. Only of what is asked for (GET), which is kept for nobody.
     pub(crate) file: Option<File>,
-    /// Records it names, whose labels are still to be asked for ([`Reply::labelled`]): until then nothing stands there.
     refs: Vec<Named>,
-    /// Why something cannot be done, as a form says it: looked at as what it is refused with.
     pub(crate) whys: Vec<WhyNot>,
 }
 
-/// It is sent once: whoever sends it takes it out.
 #[derive(Clone)]
 pub(crate) struct File(Arc<Mutex<Option<Exported>>>);
 impl std::fmt::Debug for File {
@@ -64,7 +57,6 @@ impl File {
             ),
         ];
         let told = |one: Result<Bytes>| {
-            // He sees that it broke off, for the end is missing; why is in the log.
             one.map_err(|error| {
                 tracing::error!(%error, "a file broke off while it was made");
                 std::io::Error::other("it broke off")
@@ -106,7 +98,6 @@ impl Reply {
             ..Self::default()
         }
     }
-    /// Many at once are looked for in the bin itself. `himself`: he sits in the seat of another, and this was not done as that one.
     pub(crate) fn says_in_bin(&mut self, these: &[(&'static str, Uuid)], himself: bool) {
         let so = if himself { ";himself" } else { "" };
         if (1..=AT_MOST_SAID).contains(&these.len()) {
@@ -117,7 +108,6 @@ impl Reply {
             self.in_bin = Some(all.join(", "));
         }
     }
-    /// With what the records are called that it names.
     pub(crate) async fn labelled(mut self, by: &Reader) -> Result<Self> {
         if !self.refs.is_empty() {
             let written = Written {
@@ -128,7 +118,6 @@ impl Reply {
         }
         Ok(self)
     }
-    /// It names records whose labels are to be asked for.
     pub(crate) fn names_any(&self) -> bool {
         !self.refs.is_empty()
     }
@@ -173,7 +162,6 @@ impl IntoResponse for Reply {
     }
 }
 
-/// How it is kept for when the same request comes again.
 #[derive(Serialize, Deserialize)]
 struct Kept {
     status: u16,
@@ -218,7 +206,6 @@ impl<'de> Deserialize<'de> for Reply {
 }
 
 impl Reply {
-    /// The same again. What was shown once is not shown twice, and it is said so.
     pub(crate) fn again(self) -> Self {
         if !self.secret {
             return Self {
@@ -296,7 +283,6 @@ impl<T: Serialize + Schema + Send + 'static> Output for Page<T> {
     }
 }
 
-/// A list, or the file of all of it, as it was asked for.
 pub(crate) enum Listed<T> {
     Page(Page<T>),
     WithCan(Page<InList<T>>),

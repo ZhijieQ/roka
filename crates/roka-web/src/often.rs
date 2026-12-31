@@ -1,23 +1,17 @@
-//! How often one caller may ask for a route, over all instances ([`crate::Route::at_most`]): for what costs much, or sends something
-//! to somebody. It is counted in the database, so only where a route says so; what keeps a flood out is counted by each instance.
-
 use std::time::Duration;
 
 use jiff::SignedDuration;
 use roka_core::{Caller, Context, Refusal, Result, Way};
 use roka_database::{Batch, Got};
 
-/// So many in any stretch of time so long.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Often {
     pub most: i32,
     pub within: SignedDuration,
 }
 
-/// As many moments are kept of each caller.
 pub(crate) const MOST: i32 = 1000;
 
-/// Whom it is counted for: his account however he came, each key by itself, and who is not signed in by his network.
 fn who(caller: &Caller) -> Option<String> {
     if caller.way == Way::System {
         return None;

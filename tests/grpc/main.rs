@@ -1,6 +1,3 @@
-//! The shop called by what others wrote: their tools read its `.proto`, and what they make of it is sent by their client. A call does
-//! what the address does, for the same people, and is refused as it is. The other way round too: a partner that speaks gRPC is asked
-//! as any other.
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -18,7 +15,6 @@ use roka::{
     partners::{Asked, No, Partner, Twice},
     prelude::*,
 };
-use roka_hack as _;
 use roka_testing::{TestApp, Value, json};
 use tokio::{net::TcpListener, sync::watch};
 use tonic::{Code, Request as Call, Status, metadata::MetadataMap, transport::Channel};
@@ -31,12 +27,11 @@ mod swift;
 #[path = "../all/until.rs"]
 mod until;
 
-use open_shop::{open_store, order, shop};
+use open_shop::{begun_store, order, shop};
 
 const PROTO: &str = include_str!("../../examples/shop/shop.proto");
 const SOON: Duration = Duration::from_secs(10);
 
-/// What the file says, as others read it.
 static SAID: LazyLock<DescriptorPool> = LazyLock::new(|| {
     let files = protox::compile(["shop.proto"], ["../examples/shop"]).unwrap();
     DescriptorPool::from_file_descriptor_set(files).unwrap()
@@ -78,8 +73,8 @@ async fn served(app: &TestApp) -> Served {
     let at = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stops) = watch::channel(false);
     let comes = roka::web::Comes {
-        direct: false,
         http2: app.program.by_http2(),
+        ..Default::default()
     };
     let router = app.program.router().unwrap();
     tokio::spawn(roka::web::serve(listener, router, stops, SOON, comes));
@@ -107,7 +102,6 @@ impl Served {
             .unary(call, at.parse().unwrap(), bytes::AsTheyAre)
             .await
     }
-    /// Calls a method, `OrdersService/PostOrders`: the message and the answer as others show them in JSON.
     async fn call(
         &self,
         called: &str,
@@ -121,7 +115,6 @@ impl Served {
             .into_parts();
         Ok((read(called, &answer), headers))
     }
-    /// The same, where all that counts is what it answers.
     async fn asks(&self, key: &str, called: &str, message: Value) -> Result<Value, Status> {
         let key = format!("Bearer {key}");
         let headers = [("authorization", key.as_str())];
@@ -131,7 +124,6 @@ impl Served {
     }
 }
 
-/// A program with a key of its own: the key, and its account.
 async fn key(app: &TestApp, name: &str) -> (String, String) {
     let admin = app.admin().await;
     let new = json!({"kind": "program", "username": name});
@@ -151,7 +143,6 @@ fn with(message: Vec<u8>, headers: &[(&'static str, &str)]) -> Call<Vec<u8>> {
     call
 }
 
-/// The status of a refusal, and the code of the address with it.
 #[track_caller]
 fn refused<T: std::fmt::Debug>(answer: Result<T, Status>) -> (Code, String, Status) {
     let status = answer.unwrap_err();
@@ -160,7 +151,6 @@ fn refused<T: std::fmt::Debug>(answer: Result<T, Status>) -> (Code, String, Stat
     (status.code(), reason, status)
 }
 
-/// The first field that is wrong, and why.
 fn wrong(status: &Status) -> (String, String) {
     let all = status.get_details_bad_request().unwrap().field_violations;
     let first = all.into_iter().next().unwrap();
@@ -173,8 +163,7 @@ fn one(id: &str) -> Value {
 
 #[tokio::test]
 async fn a_call_does_what_the_address_does() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, _, store, product) = begun_store(20).await;
     let (ann, account) = key(&app, "ann").await;
     let on = served(&app).await;
     let bearer = format!("Bearer {ann}");
@@ -199,7 +188,6 @@ async fn a_call_does_what_the_address_does() {
     let mut got = got.unwrap();
     let who = app.anyone().with_key(&ann);
     let told = who.get(&format!("/api/orders/{id}")).await.ok();
-    // What there is none of is an empty list here, and is not said there.
     for one in got["order"]["can"].as_array_mut().unwrap() {
         for none in ["others", "without"] {
             assert_eq!(one.as_object_mut().unwrap().remove(none), Some(json!([])));
@@ -237,7 +225,6 @@ async fn a_call_does_what_the_address_does() {
         .call(CANCEL, one(id), &ways(("idempotency-key", "two")))
         .await;
     assert_eq!(done.unwrap().0["status"], "cancelled");
-    // By HTTP/1.1 and in JSON it goes on at the same port.
     let http = reqwest::get(format!("{}/api/stores", on.at)).await.unwrap();
     assert_eq!(
         http.json::<Value>().await.unwrap()["data"][0]["name"],
@@ -247,8 +234,7 @@ async fn a_call_does_what_the_address_does() {
 
 #[tokio::test]
 async fn what_is_not_said_is_not_taken_for_nothing_and_a_version_seen_is_held_to() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, _, store, product) = begun_store(20).await;
     let (boss, account) = key(&app, "boss").await;
     app.grant(&account, "store_manager", Some(("store", &store)))
         .await;
@@ -292,8 +278,7 @@ async fn what_is_not_said_is_not_taken_for_nothing_and_a_version_seen_is_held_to
 
 #[tokio::test]
 async fn what_the_address_refuses_the_call_refuses_with_all_that_is_told() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 200).await;
+    let (app, _, store, product) = begun_store(200).await;
     let (ann, _) = key(&app, "ann").await;
     let (bob, _) = key(&app, "bob").await;
     let on = served(&app).await;
@@ -348,7 +333,6 @@ async fn what_the_address_refuses_the_call_refuses_with_all_that_is_told() {
     assert_eq!(info.metadata["most"], "50");
 }
 
-/// As a client of another day has it: with a field more.
 #[derive(Clone, PartialEq, Message)]
 struct Newer {
     #[prost(string, optional, tag = "1")]
@@ -378,8 +362,7 @@ async fn what_nobody_knows_is_refused_and_not_left_out() {
 
 #[tokio::test]
 async fn nobody_works_for_a_caller_who_waits_no_longer() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, _, store, product) = begun_store(20).await;
     let (ann, _) = key(&app, "ann").await;
     let who = app.anyone().with_key(&ann);
     let placed = who.post("/api/orders", order(&store, &product, 1)).await;
@@ -403,7 +386,6 @@ async fn nobody_works_for_a_caller_who_waits_no_longer() {
     let answer = answer.unwrap();
     assert!(begun.elapsed() < Duration::from_secs(3));
     assert_eq!(answer.headers()["grpc-status"], "4");
-    // The lock is held still, and yet nobody stands before it: the database gave up as well.
     let waits = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
     until::holds("that nothing waits in the database", async || {
         db.query_one(waits, &[]).await.unwrap().get::<_, i64>(0) == 0
@@ -417,8 +399,7 @@ async fn nobody_works_for_a_caller_who_waits_no_longer() {
 #[tokio::test]
 async fn what_changes_is_told_again_until_it_is_not_his_to_see() {
     const LIVE: &str = "OrdersService/PostOrdersFormLive";
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, manager, store, product) = begun_store(20).await;
     let (ann, account) = key(&app, "ann").await;
     let on = served(&app).await;
     let asked = written(LIVE, json!({"given_store_id": store}));
@@ -554,7 +535,6 @@ async fn where_the_system_does_not_say_so_nobody_is_called() {
     let app = TestApp::start(readings::app(), &[]).await;
     let on = served(&app).await;
     let none = on.call("StoresService/ListStore", json!({}), &[]).await;
-    // Nobody there speaks it: that is no answer of the system, but a connection that came to nothing.
     let code = none.unwrap_err().code();
     assert!(matches!(code, Code::Unknown | Code::Unavailable), "{code}");
 }
@@ -569,7 +549,6 @@ async fn a_number_that_was_given_is_kept_and_what_is_gone_leaves_its_own_to_nobo
     let now = written(PROTO);
     assert_eq!((now.proto.as_str(), now.broken.len()), (PROTO, 0));
 
-    // As it was before: a field more, one that is of another kind now, and one that was not there.
     let body = |text: &str| {
         let at = text.find("message WantedLine {").unwrap();
         let end = text[at..].find('}').unwrap();
@@ -619,7 +598,6 @@ const SHOP: Partner = Partner::new("shop", SHOP_URL)
     .key(SHOP_KEY)
     .within(Duration::from_secs(5));
 
-/// What a system has of a partner's `.proto`: the messages it asks with and reads.
 #[derive(Clone, PartialEq, Message)]
 struct Id {
     #[prost(string, optional, tag = "1")]
@@ -711,8 +689,7 @@ async fn made_up(
 
 #[tokio::test]
 async fn a_partner_is_asked_in_grpc_as_by_http() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, _, store, product) = begun_store(20).await;
     let (ann, _) = key(&app, "ann").await;
     let who = app.anyone().with_key(&ann);
     let placed = who.post("/api/orders", order(&store, &product, 1)).await;
@@ -732,7 +709,6 @@ async fn a_partner_is_asked_in_grpc_as_by_http() {
     let none = format!("/api/there/{}", uuid::Uuid::nil());
     let said = anyone.get(&none).await.ok();
     assert_eq!(said, json!({"status": null, "can": []}));
-    // What it is refused, and nothing is done about, comes back as a refusal of ours.
     let cancel = format!("/api/orders/{id}/cancel");
     who.post(&cancel, json!({})).await.ok();
     let again = format!("/api/cancelled/{id}");

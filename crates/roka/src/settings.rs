@@ -1,6 +1,3 @@
-//! The settings of a deployment: read once from the environment when the program starts, and from a file `.env` beside it in
-//! development. All that is wrong is told at once.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -50,7 +47,6 @@ impl EnvSetting {
             secret: false,
         }
     }
-    /// One of a part the program may be built without: with it, it has to be set.
     #[must_use]
     const fn needed(self, built: bool) -> Self {
         Self {
@@ -74,11 +70,9 @@ impl EnvSetting {
     }
 }
 
-/// In the name of a setting that there is one of for each who vouches: his name, in capitals.
 const NAME: &str = "<NAME>";
 
 impl EnvSetting {
-    /// What it is really called: once, or once for each of these who vouch.
     fn names(&self, logins: &[String]) -> Vec<String> {
         if !self.name.contains(NAME) {
             return vec![self.name.to_owned()];
@@ -156,6 +150,8 @@ pub struct Settings {
     pub mail: Option<(String, String)>,
     pub most_requests: usize,
     pub busy_wait: Duration,
+    /// An answer that is sent live is not sent again sooner; no setting of a deployment.
+    pub live_apart: Duration,
     pub rate: (u32, u32),
     pub address_header: Option<String>,
     /// Sites of other addresses whose pages may call this one, with the token of a device: `https://app.example.com`.
@@ -163,6 +159,8 @@ pub struct Settings {
     pub otlp: Option<String>,
     pub otlp_headers: Vec<(String, String)>,
     pub drain: Duration,
+    /// How long what is under way may take beyond that to finish, as the program stops.
+    pub last: Duration,
     pub pages: Option<PathBuf>,
     pub other_pages: Option<PathBuf>,
     #[cfg(feature = "files")]
@@ -211,7 +209,6 @@ pub struct Settings {
     pub told: BTreeMap<String, String>,
 }
 
-/// Each of Roka's own, with what it is. One without which nothing starts anywhere is required; the others say when they are needed.
 pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_ENVIRONMENT", "development or production. Needed."),
     EnvSetting::new("APP_SYSTEM", "develop, a system for trying: all in it is made up, it can be filled by a seed and emptied again, and who may sits in the seats of those who are made up. Or main, the real one, which has none of that. The database remembers which it is of, and is taken by no other. main.").optional(),
@@ -277,7 +274,6 @@ pub(crate) const ALL: &[EnvSetting] = &[
     EnvSetting::new("APP_CLOCK", "Only in development: the clock stands at this moment, such as 2026-12-16T10:00:00Z.").optional(),
 ];
 
-/// The settings of what a program may be built without, the feature of roka that gives it, and whether this one has it.
 const PARTS: &[(&str, &str, bool)] = &[
     ("APP_ADMIN_LISTEN", "profiling", cfg!(feature = "profiling")),
     ("APP_BESIDE_MEMORY", "programs", cfg!(feature = "programs")),
@@ -299,7 +295,6 @@ const PARTS: &[(&str, &str, bool)] = &[
     ),
 ];
 
-/// A value as it may be shown: of a login (`name:password@…`), with or without a scheme before it, all up to the `@` is left out.
 fn without_login(value: &str) -> String {
     match value.rsplit_once('@') {
         Some((login, rest)) if login.contains(':') => {
@@ -311,7 +306,6 @@ fn without_login(value: &str) -> String {
     }
 }
 
-/// Reads settings and gathers all that is wrong with them.
 struct Reader<'a> {
     get: &'a dyn Fn(&str) -> Option<String>,
     wrong: Vec<String>,
@@ -337,7 +331,6 @@ impl Reader<'_> {
             usual
         })
     }
-    /// What is set is not `what` it has to be. With an `@` in it, it may hold a password, and is not shown.
     fn not(&mut self, name: &str, said: &str, what: &str) {
         self.wrong.push(if said.contains('@') {
             format!("{name} is not {what}")
@@ -345,7 +338,6 @@ impl Reader<'_> {
             format!("{name} is {said:?}, not {what}")
         });
     }
-    /// An address that begins with one of `schemes` and has no login in it: those are shown, and sent to others.
     fn address(&mut self, name: &str, schemes: &[&str], like: &str) -> Option<String> {
         let said = self.maybe(name)?;
         let host = schemes.iter().find_map(|s| said.strip_prefix(s));
@@ -365,7 +357,6 @@ fn number(least: u32) -> impl Fn(&str) -> Option<u32> {
 }
 #[cfg(any(feature = "files", feature = "programs"))]
 const LIKE_A_SIZE: &str = "a size such as 200MB or 4GB";
-/// As those who look at files see it: a GB has 1024 MB.
 #[cfg(any(feature = "files", feature = "programs"))]
 pub(crate) fn size(said: &str) -> Option<usize> {
     let units = [("MB", 20), ("GB", 30)];
@@ -388,7 +379,6 @@ impl Settings {
     pub fn unset(own: &[EnvSetting]) -> Result<Self, String> {
         let get = |name: &str| match name {
             "APP_ENVIRONMENT" => Some("development".to_owned()),
-            // It has all there is.
             "APP_SYSTEM" => Some("develop".to_owned()),
             "APP_KEYS" => Some(format!("unset:{}", "00".repeat(32))),
             "APP_DATABASE_URL" => Some("postgres://unset@unset.example/unset".to_owned()),
@@ -440,7 +430,6 @@ impl Settings {
             &["https://", "http://"]
         };
         let public_url = match r.address("APP_PUBLIC_URL", open, "https://shop.example.com") {
-            // What is put behind it begins with a slash.
             Some(url) => url.trim_end_matches('/').to_owned(),
             None if production => r.must("APP_PUBLIC_URL"),
             None => "http://localhost:8080".to_owned(),
@@ -680,6 +669,8 @@ impl Settings {
                 "a time from 0s to 10s such as 100ms",
                 time(Duration::from_secs(10)),
             ),
+            last: Duration::from_secs(20),
+            live_apart: roka_web::APART,
             rate: (
                 r.or("APP_RATE", 20, "a number from 1 up", number(1)),
                 r.or("APP_BURST", 100, "a number from 1 up", number(1)),
@@ -794,7 +785,6 @@ impl Settings {
 
     /// Those of the environment, and in development those of `.env` beneath them. A name that begins as Roka's and is none of them
     /// is a slip of who wrote it: it would do nothing.
-    ///
     /// Each may stand in a file instead, which `<NAME>_FILE` says: so whoever runs containers hands secrets in.
     pub fn from_env(own: &[EnvSetting]) -> Result<Self, String> {
         let file = dot_env();
@@ -832,7 +822,6 @@ impl Settings {
         }
     }
 
-    /// What one is by itself, whatever is wrong with the others.
     #[cfg(feature = "files")]
     pub(crate) fn one(name: &str) -> Result<Option<String>, String> {
         let mut given = Given::over(dot_env());
@@ -846,7 +835,6 @@ impl Settings {
         }
     }
 
-    /// Where the program of this environment listens, for whoever asks it from beside it.
     pub(crate) fn listens() -> String {
         let said = Given::over(dot_env()).take("APP_LISTEN");
         said.filter(|at| !at.is_empty())
@@ -881,23 +869,18 @@ impl Env for roka_tasks::Job {
     }
 }
 
-/// Where it listens where nothing is said.
 const LISTEN: &str = ":8080";
-/// Behind the name of a setting: the file it stands in.
 const IN_FILE: &str = "_FILE";
 
-/// What is set, by name, and what is wrong with how it is given.
 struct Given {
     all: BTreeMap<String, String>,
     wrong: Vec<String>,
 }
 
 impl Given {
-    /// What the environment says, over what these are.
     fn over(mut all: BTreeMap<String, String>) -> Self {
         let mut wrong = Vec::new();
         for (name, value) in std::env::vars_os() {
-            // One whose name is no text is not ours.
             let Ok(name) = name.into_string() else {
                 continue;
             };
@@ -912,7 +895,6 @@ impl Given {
         Self { all, wrong }
     }
 
-    /// What one is, read from its file where it stands in one.
     fn take(&mut self, name: &str) -> Option<String> {
         let file = self.all.get(&format!("{name}{IN_FILE}"));
         if let Some(file) = file.filter(|at| !at.is_empty()).cloned() {
@@ -938,7 +920,6 @@ impl Given {
     }
 }
 
-/// `google,firm`: each a name, and none twice.
 fn names(said: &str) -> Option<Vec<String>> {
     let names: Vec<String> = said.split(',').map(|one| one.trim().to_owned()).collect();
     let fits =
@@ -946,7 +927,6 @@ fn names(said: &str) -> Option<Vec<String>> {
     names.iter().enumerate().all(fits).then_some(names)
 }
 
-/// The settings of one who vouches.
 fn login(r: &mut Reader, name: &str) -> Login {
     let of = |what: &str| format!("APP_OIDC_{}_{what}", name.to_uppercase());
     let issuer = r.address(
@@ -986,7 +966,6 @@ fn login(r: &mut Reader, name: &str) -> Login {
     }
 }
 
-/// Where what the program spends its time and memory on is given.
 fn admin_listen(r: &mut Reader) -> Option<std::net::SocketAddr> {
     #[cfg(feature = "profiling")]
     return r.or(
@@ -1002,7 +981,6 @@ fn admin_listen(r: &mut Reader) -> Option<std::net::SocketAddr> {
     }
 }
 
-/// `NAME=value` a line, of `.env` in the folder it runs in; `#` begins what is said of it.
 fn dot_env() -> BTreeMap<String, String> {
     let Ok(all) = std::fs::read_to_string(".env") else {
         return BTreeMap::new();
@@ -1091,7 +1069,6 @@ fn host() -> String {
 mod tests {
     use super::*;
 
-    /// Whatever is read is among those `env` lists and `from_env` takes: one that is read and not listed would be refused.
     #[test]
     fn every_setting_read_is_listed() {
         let asked = std::sync::Mutex::new(BTreeSet::new());
@@ -1115,7 +1092,6 @@ mod tests {
 
     const KEYS: &str = "dev:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-    /// Built with profiling, an address is taken and one said wrongly is told as such.
     #[cfg(feature = "profiling")]
     #[test]
     fn an_admin_address_with_profiling_is_read() {
@@ -1126,7 +1102,6 @@ mod tests {
         assert!(wrong.contains("APP_ADMIN_LISTEN is \"soon\""), "{wrong}");
     }
 
-    /// Whatever holds a password, rightly or wrongly written, neither an error nor what is told of the settings shows it.
     #[test]
     fn no_password_is_shown() {
         const PASSWORD: &str = "hunter2";
@@ -1181,7 +1156,6 @@ mod tests {
         )
     }
 
-    /// Several vouch, each with settings of its own; what one lacks is told by its name.
     #[cfg(feature = "oidc")]
     #[test]
     fn each_who_vouches_has_settings_of_its_own() {
@@ -1246,7 +1220,6 @@ mod tests {
         }
     }
 
-    /// Each of these would have it start and then not do what it was meant to.
     #[test]
     fn what_would_do_nothing_or_the_wrong_thing_is_told() {
         for (name, value) in [
@@ -1276,7 +1249,6 @@ mod tests {
         assert_eq!(slash.public_url, "https://shop.example.com");
     }
 
-    /// Whoever runs containers hands secrets in as files.
     #[test]
     fn a_setting_may_stand_in_a_file() {
         let folder = tempfile::tempdir().unwrap();
@@ -1302,7 +1274,6 @@ mod tests {
         assert!(told.contains("APP_LISTEN and APP_LISTEN_FILE"), "{told}");
     }
 
-    /// A program that keeps files does not start until it is told where: nobody is to learn of it by sending one.
     #[cfg(feature = "files")]
     #[test]
     fn where_files_are_kept_has_to_be_said() {

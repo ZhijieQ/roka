@@ -1,5 +1,3 @@
-//! The sources of a system, as its modules said them together.
-
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
@@ -10,23 +8,18 @@ use serde_json::Value;
 
 use super::{Inbound, Judge, Says, Take, Told, said_at, taken};
 
-/// What is not from a source is in the audit once in so long, with how often it was: anybody can send something.
 const SAID_EVERY: SignedDuration = SignedDuration::from_mins(1);
 
-/// What does the messages of one type, or all of a source.
 pub(super) struct Taker {
-    /// None: whatever type it is.
     r#type: Option<&'static str>,
     pub(super) take: Take,
     about: Option<&'static str>,
     pub(super) stopped: Option<Told>,
 }
 
-/// A source as the modules said it together.
 pub(super) struct Source {
     pub(super) name: &'static str,
     pub(super) judge: Arc<dyn Judge>,
-    /// The field that says the type, where its messages go by that.
     field: Option<&'static str>,
     takers: Vec<Taker>,
     pub(super) keeps: Vec<&'static str>,
@@ -35,7 +28,6 @@ pub(super) struct Source {
 }
 
 impl Source {
-    /// What does this one; none where nobody takes its type.
     pub(super) fn taker(&self, body: &[u8]) -> Option<&Taker> {
         let Some(field) = self.field else {
             return self.takers.first();
@@ -44,14 +36,12 @@ impl Source {
         let r#type = body.get(field)?.as_str()?;
         self.takers.iter().find(|t| t.r#type == Some(r#type))
     }
-    /// What it is about.
     pub(super) fn said_of(&self, body: &[u8]) -> Option<String> {
         let at = self.taker(body)?.about?;
         said_at(&serde_json::from_slice(body).ok()?, at)
     }
 }
 
-/// How often something came to a source that was not from it, since that was written down last.
 struct NotFrom {
     said: Timestamp,
     since: u64,
@@ -155,7 +145,6 @@ impl Sources {
         self.all.iter().find(|s| s.name == name)
     }
 
-    /// One more came that was not from there: how often it was since that was written down last, where it is to be written down.
     pub(super) fn not_from(&self, source: &'static str, now: Timestamp) -> Option<u64> {
         let mut all = self.not_from.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(known) = all.get_mut(source) else {

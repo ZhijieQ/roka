@@ -1,6 +1,3 @@
-//! A block written anew: nothing in one is changed, but it is read, put right, and put in the place of the former in one transaction. So
-//! goes what is personal of somebody who left, what older keys sealed, and how a table looked before.
-
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::Context as _;
@@ -16,10 +13,8 @@ use super::{
 };
 use crate::{Account, Action, Caller, Context, Id, Moves, Reader, Result, Tx};
 
-/// So many blocks are asked whether somebody is named in them at once.
 const AT_ONCE: i64 = 1000;
 
-/// What of a table is somebody's, and what becomes of it when he goes: `$1` is his account.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct His {
     pub table: String,
@@ -31,6 +26,8 @@ pub(crate) struct His {
     pub names: Option<Naming>,
     /// What of him is yet to go from the table itself, by others than who says this.
     pub still: Option<String>,
+    /// It is not somebody who goes, but a record of which something is taken out: `$1` is its id.
+    pub of_record: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,7 +36,6 @@ pub(crate) struct Heads {
     pub is: String,
 }
 
-/// Fields that name what was only its record's, and goes with what they name.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Naming {
     pub fields: Vec<String>,
@@ -48,7 +44,6 @@ pub(crate) struct Naming {
     pub kind: String,
 }
 
-/// The same as it is kept until it is done to every block.
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Forget {
     id: i64,
@@ -81,14 +76,12 @@ impl His {
 }
 
 impl Forget {
-    /// Whether a block may have anything of him.
     fn may_be_in(&self, names: &[u8], block: &Block) -> bool {
         Names::may_have(names, self.account) || self.heads.is_some() && block.is_of_others()
     }
 }
 
 impl Reader {
-    /// The block without what is somebody's who left, where that is not yet written.
     pub(super) async fn without_who_left(
         &self,
         row: &Row,
@@ -135,7 +128,6 @@ impl Reader {
         Ok(())
     }
 
-    /// The blocks behind this one that may have something of somebody.
     async fn blocks_with(
         &self,
         kind: &str,
@@ -179,7 +171,6 @@ impl Reader {
         Ok(all)
     }
 
-    /// The rows of a statement over a table, `$1` being somebody's account, as they lie in blocks and not in the table.
     pub(crate) async fn his_in_blocks(
         &self,
         table: &str,
@@ -205,7 +196,6 @@ impl Reader {
     }
 }
 
-/// The rows of one table of a block, and beside them those of its other tables.
 fn among(block: &Block, table: &str, nth: usize) -> Vec<(String, String)> {
     let mut rows = vec![(table.to_owned(), block.rows_at(table, nth))];
     rows.extend(block.all().into_iter().filter(|(its, _)| its != table));
@@ -213,19 +203,16 @@ fn among(block: &Block, table: &str, nth: usize) -> Vec<(String, String)> {
 }
 
 impl Tx {
-    /// Takes somebody out of a table: what is there at once, on both sides, and what is pressed from here on for whoever reads it, until
-    /// it is written so.
     pub(crate) async fn forgets(&self, his: &His, account: Id<Account>) -> Result<u64> {
         self.nothing_moves().await?;
         let says = "SELECT set_config('roka.old', $1, true)";
         self.rows_of(says, &[&"forgets"]).await?;
         let gone = self.execute_of(&his.sql(), &[&account]).await?;
         self.rows_of(says, &[&""]).await?;
-        self.forgets_in_blocks(his, account).await?;
+        self.forgets_in_blocks(his, account.uuid()).await?;
         self.forgets_in_bin(his, account).await?;
         Ok(gone)
     }
-    /// The same of what was deleted, at once. What he is in and nobody knows how to read any more goes whole.
     async fn forgets_in_bin(&self, his: &His, account: Id<Account>) -> Result<()> {
         let one = Forget {
             id: 0,
@@ -250,8 +237,9 @@ impl Tx {
         }
         Ok(())
     }
-    pub(crate) async fn forgets_in_blocks(&self, his: &His, account: Id<Account>) -> Result<()> {
+    pub(crate) async fn forgets_in_blocks(&self, his: &His, account: Uuid) -> Result<()> {
         let what = json!({
+            "what": if his.of_record { "record" } else { "account" },
             "account": account, "table": his.table, "his": his.is, "sets": his.sets,
             "heads": his.heads, "still": his.still, "names": his.names, "at": self.now(),
         });
@@ -295,13 +283,11 @@ impl Tx {
                 sets,
                 ..His::default()
             };
-            self.forgets_in_blocks(&his, account).await?;
+            self.forgets_in_blocks(&his, account.uuid()).await?;
         }
         Ok(())
     }
 
-    /// Writes a block as it is read now: without who left, as its tables are, sealed by the first key, and without what does not count
-    /// any more. What could not be opened is said.
     async fn written_anew(&self, id: i64) -> Result<(bool, Resealed)> {
         self.has_the_turn(true).await?;
         self.let_go(id).await?;
@@ -319,7 +305,6 @@ impl Tx {
             let mut block = loaded.only(&loaded.counts());
             let resealed = block.seal_anew(&cx.keys)?;
             let pressed = block.press()?;
-            // As it will be read.
             let back = Block::undo(&pressed.body, &pressed.sum, pressed.size)?;
             anyhow::ensure!(
                 back.all() == block.all(),
@@ -389,7 +374,6 @@ pub async fn forget_in_blocks(cx: &Context, goes_on: impl Fn() -> bool) -> Resul
 }
 
 impl Forget {
-    /// Whether he is out of all there are.
     async fn leaves_all(
         &self,
         cx: &Context,
@@ -411,7 +395,6 @@ impl Forget {
         Ok(true)
     }
 
-    /// The blocks that may still have something of him; none while something of him in the table itself may yet be pressed.
     async fn blocks(&self, cx: &Context) -> Result<Option<Vec<i64>>> {
         let work = |tx: Tx| async move {
             tx.has_the_turn(true).await?;
@@ -430,7 +413,6 @@ impl Forget {
             .await
     }
 
-    /// Writes one without him.
     async fn leaves(&self, cx: &Context, id: i64) -> Result<bool> {
         let work = |tx: Tx| async move {
             tx.has_the_turn(true).await?;
@@ -452,7 +434,6 @@ impl Tx {
         Ok(())
     }
 
-    /// What the fields that go of those who left named was their record's alone, and goes too: before the block is without them.
     pub(super) async fn let_go(&self, id: i64) -> Result<()> {
         let sql = "SELECT to_jsonb(f), b.names FROM roka_cold.block b JOIN roka_cold.forget f ON f.kind = b.kind AND f.done < b.id WHERE b.id = $1 AND f.names IS NOT NULL ORDER BY f.id";
         let rows = self.rows_as_they_are(sql, &[&id]).await?;
@@ -584,7 +565,7 @@ pub async fn seal_deleted(cx: &Context, but: &[Uuid]) -> Result<Option<(Uuid, Re
 
 /// How many who left are still to be taken out of blocks, and how many blocks there are of the kinds that may have something of them.
 pub async fn still_forgetting(db: &Reader) -> Result<(i64, i64)> {
-    let sql = "SELECT count(DISTINCT f.account), (SELECT count(*) FROM roka_cold.block b WHERE EXISTS (SELECT FROM roka_cold.forget o WHERE o.kind = b.kind AND o.done < b.id)) FROM roka_cold.forget f";
+    let sql = "SELECT count(DISTINCT f.account) FILTER (WHERE f.what = 'account'), (SELECT count(*) FROM roka_cold.block b WHERE EXISTS (SELECT FROM roka_cold.forget o WHERE o.kind = b.kind AND o.done < b.id)) FROM roka_cold.forget f";
     let rows = db.rows_as_they_are(sql, &[]).await?;
     let row = rows.first().context("a count that is none")?;
     Ok((row.try_get(0)?, row.try_get(1)?))

@@ -1,7 +1,3 @@
-//! What is to happen to a record once a time is over: a request nobody answered goes to somebody else, an order nobody paid is
-//! cancelled. The time can stand still, go on and begin anew. Whoever comes to change the record after it is over finds it done:
-//! what is due of a record is done before anybody else has it, in the order in which it was due.
-
 use std::{
     collections::{BTreeMap, HashMap},
     marker::PhantomData,
@@ -74,7 +70,6 @@ pub enum Remains {
     StillDays(u32, Time),
 }
 
-/// Counted in what, as it is kept.
 const TIME: &str = "time";
 const WORKING_TIME: &str = "working_time";
 const WORKING_DAYS: &str = "working_days";
@@ -88,11 +83,9 @@ struct Row {
     place_id: Option<Uuid>,
     at: Option<Timestamp>,
     remains: Option<i64>,
-    /// Until which time of the day, of one counted in working days that stood still: else that of `since`.
     clock: Option<Time>,
 }
 
-/// What is left of one while it stands still.
 struct Left {
     remains: i64,
     clock: Option<Time>,
@@ -135,7 +128,6 @@ impl Row {
         Ok(Some(place.at(id)))
     }
 
-    /// The moment it is over, by the calendar as it is now.
     async fn ends(&self, db: &Reader) -> Result<Timestamp> {
         let long = SignedDuration::from_millis(self.amount);
         match self.counts.as_str() {
@@ -156,7 +148,6 @@ impl Row {
         }
     }
 
-    /// How much of it is left at a moment before its end `at`.
     async fn left(&self, db: &Reader, now: Timestamp, at: Timestamp) -> Result<Left> {
         let long = |long: SignedDuration| -> Result<Left> {
             Ok(Left {
@@ -171,7 +162,6 @@ impl Row {
         if self.counts == WORKING_TIME {
             return long(calendar.worked_between(now, at));
         }
-        // Not as working time: of one that ends in the evening none would be left once work is over.
         Ok(Left {
             remains: calendar.days_between(now, at).into(),
             clock: Some(calendar.there(at).time()),
@@ -316,7 +306,6 @@ impl<D: Deadline> Timed<'_, D> {
         self.tx.maybe(sql, &[&self.id, &D::NAME]).await
     }
 
-    /// Two who change the same record at once would else each set it by what the record was before the other.
     fn is_mine(&self) -> Result<()> {
         if self.tx.has_locked(self.id) {
             return Ok(());
@@ -325,7 +314,6 @@ impl<D: Deadline> Timed<'_, D> {
         Err(anyhow!("{name} of the {kind} {id}, which this transaction has not locked").into())
     }
 
-    /// The task that sees to it is there for this moment, and for none it had before. One under way finds what is there now.
     async fn wakes_at(&self, at: Option<Timestamp>) -> Result<()> {
         let of = Reach::<D>::new(self.id.uuid());
         let sql = "DELETE FROM roka_tasks.task WHERE name = $1 AND key = $2 AND until IS NULL";
@@ -373,7 +361,6 @@ impl ReadDeadlines for Reader {
     }
 }
 
-/// The task that has what a deadline says done, when nobody came for the record before.
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "")]
 struct Reach<D> {
@@ -410,13 +397,11 @@ impl<D: Deadline> Task for Reach<D> {
     async fn run(self, job: Job) -> Result<()> {
         let cx = job.context();
         let all = job.shared::<Deadlines>()?;
-        // What was due of the record before it is done before it.
         for due in due_of(&job.read().await?, D::Of::NAME, &[self.record], D::NAME).await? {
             if due.name == D::NAME && due.record_id == self.record {
                 return all.reach(cx, &due).await;
             }
             if let Err(error) = all.reach(cx, &due).await {
-                // That one is tried again by itself, and once it is given up it stands before nobody.
                 tracing::warn!(%error, name = due.name, "a deadline waits for one before it");
                 let soon = cx.now() + SignedDuration::from_secs(10);
                 let of = &self;
@@ -425,7 +410,6 @@ impl<D: Deadline> Task for Reach<D> {
                     .await;
             }
         }
-        // Not due yet by the clock of this instance, or by what became of it since: looked at again then.
         let of = &self;
         job.finish(|tx| async move {
             let sql = "SELECT (SELECT at FROM roka_tasks.deadline WHERE record_id = $1 AND name = $2 AND at > $3)";
@@ -445,7 +429,6 @@ impl<D: Deadline> Task for Reach<D> {
     }
 }
 
-/// One that is due.
 #[derive(Record)]
 struct Due {
     record_id: Uuid,
@@ -453,8 +436,6 @@ struct Due {
     cause: String,
 }
 
-/// All that is due of the records of which one is over one of these, in its order; of what was given up only `own`. What this
-/// program does not know stands before nobody ([`Deadlines::of_no_program`]).
 async fn due_of(db: &Reader, kind: &str, ids: &[Uuid], own: &str) -> Result<Vec<Due>> {
     let all = db.shared::<Deadlines>()?;
     let sql = format!(
@@ -514,9 +495,7 @@ impl Deadlines {
         each.collect()
     }
 
-    /// Which rows are over records of a kind, the ids of which are `$1`.
     fn over(&self, kind: &str) -> &'static str {
-        // Only where one says it is over others of the kind: that index is another.
         if self.all.values().any(|known| known.over.contains(&kind)) {
             "record_id = ANY ($1) OR (over <> '{}' AND over && $1)"
         } else {
@@ -526,21 +505,17 @@ impl Deadlines {
 
     async fn reach(&self, cx: &Context, due: &Due) -> Result<()> {
         let Some(known) = self.all.get(due.name.as_str()) else {
-            // Only those it has are looked for.
             return Err(anyhow!("this program has no deadline {}", due.name).into());
         };
         (known.reach)(cx.clone(), due.record_id, due.cause.clone()).await
     }
 }
 
-/// The others it was started over.
 #[derive(Record)]
 struct Over {
     over: Vec<Uuid>,
 }
 
-/// While it is made: what it changes beside its record it says it is over, or whoever has that before the task comes sees it as it no
-/// longer is. What it makes nobody had before.
 fn says_all<D: Deadline>(tx: &Tx, id: Uuid, over: &[Uuid]) -> Result<()> {
     if !tx.context().strict {
         return Ok(());
@@ -560,7 +535,6 @@ fn says_all<D: Deadline>(tx: &Tx, id: Uuid, over: &[Uuid]) -> Result<()> {
     Ok(())
 }
 
-/// Does what a deadline says, once: the row goes in the same transaction.
 async fn reach<D: Deadline>(cx: Context, id: Uuid, cause: String) -> Result<()> {
     let action = Action {
         owed: true,
@@ -576,14 +550,12 @@ async fn reach<D: Deadline>(cx: Context, id: Uuid, cause: String) -> Result<()> 
             return Ok(());
         }
         let it = match tx.lock(Id::<D::Of>::new(id), anyone()).await {
-            // Gone since it was looked, and what was due of it with it.
             Err(error) if error.refusal().is_some_and(|no| no.status == 404) && !is_due().await? => {
                 return Ok(());
             }
             locked => locked?,
         };
         let sql = "DELETE FROM roka_tasks.deadline WHERE record_id = $1 AND name = $2 AND at <= $3 RETURNING over";
-        // Another did it, or set it anew, while this waited for the record.
         tx.handed_on(&it);
         let over: Option<Over> = tx.maybe(sql, &[&id, &D::NAME, &tx.now()]).await?;
         let Some(Over { over }) = over else {
@@ -595,7 +567,6 @@ async fn reach<D: Deadline>(cx: Context, id: Uuid, cause: String) -> Result<()> 
     .await
 }
 
-/// So many are done before what was looked for is looked for again: the tasks do the rest meanwhile.
 const AT_ONCE: usize = 100;
 
 /// What the rest of Roka is told of them ([`roka_core::Owing`]).

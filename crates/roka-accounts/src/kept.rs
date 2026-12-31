@@ -1,6 +1,3 @@
-//! What the pages remember for somebody wherever he sits: how it all looks, which way he has a list drawn. What is in it only the
-//! pages know; here it is kept and given back.
-
 use std::collections::BTreeMap;
 
 use roka_core::{Account, Caller, Fault, Id, Reader, Record, Refusal, Result, Schema, Tx, check};
@@ -8,13 +5,11 @@ use roka_web::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// How long a name may be, how large one of them, how many there are and how large all together, in bytes.
 const NAME: usize = 100;
 const ONE: usize = 16 << 10;
 const MANY: i64 = 200;
 const ALL: i64 = 256 << 10;
 
-/// He himself, whomever he looks as.
 fn himself(caller: &Caller) -> Result<Id<Account>> {
     let account = caller.acting.or(caller.account);
     account.ok_or_else(|| Refusal::not_signed_in().into())

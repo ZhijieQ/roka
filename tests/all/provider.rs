@@ -1,5 +1,3 @@
-//! Other systems sign people in by their account here: who gets in, what they are told, and that each thing given is good for as little
-//! as it can be.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -22,7 +20,7 @@ use roka::{
 use roka_testing::{Answer, Body, Client, Method, PASSWORD, Receiver, TestApp};
 use uuid::Uuid;
 
-/// RFC 7636's example.
+// RFC 7636, appendix B
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const BACK: &str = "https://books.example/back";
@@ -116,7 +114,6 @@ fn plain(text: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
-/// What stands behind the `?` of an address.
 fn said(to: &str) -> HashMap<String, String> {
     let (_, query) = to.split_once('?').unwrap_or_else(|| panic!("{to}"));
     let pairs = query.split('&').filter_map(|one| one.split_once('='));
@@ -152,7 +149,6 @@ impl Books {
         query(&all)
     }
 
-    /// Where his browser is sent on to.
     async fn sends(&self, who: &Client, more: &[(&str, &str)]) -> String {
         let to = format!("/api/oauth/sign-in?{}", self.asks(more));
         location(&who.get(&to).await)
@@ -320,7 +316,6 @@ async fn he_signs_in_there_and_it_is_told_what_it_may_know() {
     let whole =
         json!({"sub": id, "name": "Bob Smith", "email": "bob@example.com", "email_verified": true});
     assert_eq!(same, whole);
-    // Ticked, it is told them too, from the next question on.
     let more = json!({"tells_groups": true, "tells_roles": true});
     app.admin()
         .await
@@ -333,13 +328,11 @@ async fn he_signs_in_there_and_it_is_told_what_it_may_know() {
         (&more["groups"], &more["group_ids"]),
         (&json!(["Sales", "The firm"]), &json!([sales, firm]))
     );
-    // What was not asked for is not told.
     let bare = books
         .signs_in(&app, &bob, &[("scope", "openid books.write")])
         .await;
     assert_eq!(bare["scope"], "openid");
     assert_eq!(who_is(&app, &bare).await.ok(), json!({"sub": id}));
-    // An address nobody has shown to be his is not.
     let ann = app.admin().await.post(
         "/api/accounts",
         json!({"kind": "person", "username": "ann"}),
@@ -456,7 +449,6 @@ async fn who_is_not_signed_in_comes_to_our_page_with_all_that_was_asked() {
     assert_eq!((&*page["client_id"], &*page["nonce"]), (&*books.id, "n1"));
     let quiet = books.sends(&anyone, &[("prompt", "none")]).await;
     assert_eq!(said(&quiet)["error"], "login_required");
-    // By a form it is the same.
     let all = [
         ("client_id", &*books.id),
         ("state", "a&b"),
@@ -477,7 +469,6 @@ async fn who_is_not_signed_in_comes_to_our_page_with_all_that_was_asked() {
         to.starts_with("/api/oauth/sign-in?") && said(&to)["state"] == "a&b",
         "{to}"
     );
-    // Signed in, the page goes on by what it was opened with.
     let bob = app.sign_up("bob@example.com").await;
     let query = sent.split_once('?').unwrap().1;
     let asked = bob.get(&format!("/api/oauth/authorize?{query}")).await.ok();
@@ -504,7 +495,6 @@ async fn a_code_is_good_once_for_a_minute_and_for_who_asked_for_it() {
     let code = mine.code(&bob, &[]).await;
     let tokens = mine.takes(&app, &code).await.ok();
     who_is(&app, &tokens).await.ok();
-    // Shown again, what it gave is over too.
     no(&mine.takes(&app, &code).await, 400, "invalid_grant");
     assert_eq!(who_is(&app, &tokens).await.status, 401);
 
@@ -514,7 +504,6 @@ async fn a_code_is_good_once_for_a_minute_and_for_who_asked_for_it() {
     let wrong = "x".repeat(43);
     let said = mine.token(&app, &taking(&code, &wrong, BACK)).await;
     no(&said, 400, "invalid_grant");
-    // That try was the one there is.
     no(&mine.takes(&app, &code).await, 400, "invalid_grant");
     for (verifier, to) in [
         ("", BACK),
@@ -528,7 +517,6 @@ async fn a_code_is_good_once_for_a_minute_and_for_who_asked_for_it() {
     let code = mine.code(&bob, &[]).await;
     app.later(SignedDuration::from_secs(61));
     no(&mine.takes(&app, &code).await, 400, "invalid_grant");
-    // Nor is it where he signed out in the meantime.
     let code = mine.code(&bob, &[]).await;
     bob.post("/api/auth/logout", json!({})).await.ok();
     no(&mine.takes(&app, &code).await, 400, "invalid_grant");
@@ -582,7 +570,6 @@ async fn a_system_shows_its_secret_and_two_are_good_while_it_is_changed() {
     );
     let none = [&taking(&code, VERIFIER, BACK)[..], &[("client_secret", "")]].concat();
     no(&books.token(&app, &none).await, 400, "invalid_client");
-    // Who could not show who it is has not used the code up.
     let good = form(
         &basic(&books.id, &first),
         at,
@@ -629,7 +616,6 @@ async fn a_system_shows_its_secret_and_two_are_good_while_it_is_changed() {
         .unwrap()
         .to_owned();
     assert_eq!((try_it(&third).await, try_it(&last).await), (401, 200));
-    // Nowhere is one shown again.
     let all = admin.get("/api/oauth/systems").await.ok().to_string();
     assert!(!all.contains(&last), "{all}");
     let kept: Vec<String> = app
@@ -637,7 +623,6 @@ async fn a_system_shows_its_secret_and_two_are_good_while_it_is_changed() {
         .await;
     assert!(!kept.concat().contains(&last));
 
-    // One that can keep none has none.
     let new = json!({"public": true, "system": input(&json!({"redirect_uris": [BACK, "com.books.app:/back"]}))});
     let made = admin.post("/api/oauth/systems", new).await.ok();
     assert_eq!(made["secret"], json!(null));
@@ -689,12 +674,10 @@ async fn what_is_renewed_by_is_good_once_and_never_for_more() {
     assert_eq!(is.get("nonce"), None);
     let third = books.renews(&app, &second).await.ok();
     assert_eq!(third["scope"], "openid profile email offline_access");
-    // Shown again by whoever has it: all of it ends, for him who has the newest too.
     no(&books.renews(&app, &first).await, 400, "invalid_grant");
     assert_eq!(who_is(&app, &third).await.status, 401);
     no(&books.renews(&app, &third).await, 400, "invalid_grant");
 
-    // Unused for thirty days it is over; used, ninety days after he signed in.
     let unused = books.signs_in(&app, &bob, &stays).await;
     app.later(SignedDuration::from_hours(24 * 31));
     no(&books.renews(&app, &unused).await, 400, "invalid_grant");
@@ -757,7 +740,6 @@ async fn only_who_may_gets_in_and_who_may_no_more_is_out() {
     ] {
         lets(more.clone()).await;
         let tokens = books.signs_in(&app, &bob, &stays).await;
-        // Taken from the list, he is out at that moment, and it is told.
         lets(json!({})).await;
         assert_eq!(who_is(&app, &tokens).await.status, 401, "{more}");
         no(&books.renews(&app, &tokens).await, 400, "invalid_grant");
@@ -765,7 +747,6 @@ async fn only_who_may_gets_in_and_who_may_no_more_is_out() {
             .await;
         assert_eq!(outside.take().len(), 1);
     }
-    // By a role: it counts as he has it, and is looked at each time.
     lets(json!({"roles": ["administrator"]})).await;
     app.grant(&id, "administrator", None).await;
     let tokens = books.signs_in(&app, &bob, &stays).await;
@@ -803,7 +784,6 @@ async fn whoever_is_shut_out_here_is_out_there_and_it_is_told() {
     let stays = [("scope", "openid offline_access")];
     let here = books.signs_in(&app, &bob, &[]).await;
     let on = books.signs_in(&app, &bob, &stays).await;
-    // Signed out here: what was for this browser is over, what may stay on goes on, and both are told of.
     bob.post("/api/auth/logout", json!({})).await.ok();
     assert_eq!(who_is(&app, &here).await.status, 401);
     let on = books.renews(&app, &on).await.ok();
@@ -835,7 +815,6 @@ async fn whoever_is_shut_out_here_is_out_there_and_it_is_told() {
     those.sort();
     assert_eq!(sessions, those);
 
-    // Shut out, nothing is left, and what the other side did not take is told again.
     outside.answers(503);
     let admin = app.admin().await;
     admin
@@ -870,7 +849,6 @@ async fn he_is_asked_the_first_time_and_takes_it_back() {
     );
     assert_eq!(asked["tells"], json!(["number", "name", "email"]));
     bob.post("/api/oauth/authorize", json!(page)).await.ok();
-    // From then on he is not, but where it wants to know more, or asks for it.
     books.code(&bob, &[]).await;
     books.code(&bob, &[("prompt", "none")]).await;
     let more = [("scope", "openid profile email offline_access")];
@@ -889,7 +867,6 @@ async fn he_is_asked_the_first_time_and_takes_it_back() {
         .await
         .ok();
     assert!(books.sends(&bob, &[]).await.contains("/let-in?"));
-    // Nor is it told before he said yes, by what it has already.
     let known = who_is(&app, &had).await.ok();
     assert_eq!(
         (known.get("roles"), &known["email"]),
@@ -999,7 +976,6 @@ async fn what_it_is_given_does_nothing_here() {
             .await
             .refused(401, "not_signed_in");
     }
-    // Nor does his cookie do anything where tokens are given and people told of.
     assert_eq!(bob.get("/api/oauth/userinfo").await.status, 401);
     let twice = [("access_token", tokens["access_token"].as_str().unwrap())];
     let at = "/api/oauth/userinfo";
@@ -1008,7 +984,6 @@ async fn what_it_is_given_does_nothing_here() {
     no(&form(&both, at, &twice).await, 400, "invalid_request");
     let in_the_address = app.anyone().get(&format!("{at}?{}", query(&twice))).await;
     assert_eq!(in_the_address.status, 401);
-    // A program signs in nowhere, whoever's it is.
     let (program, _) = app.program("robot").await;
     let sent = books.sends(&program, &[("prompt", "none")]).await;
     assert_eq!(said(&sent)["error"], "login_required");
@@ -1055,7 +1030,6 @@ async fn signed_out_there_he_is_signed_out_here_where_it_was_this_browser() {
         let all = [&[("state", "s2"), ("post_logout_redirect_uri", bye)], more].concat();
         format!("/api/oauth/sign-out?{}", query(&all))
     };
-    // Without what shows that it was from here, he is asked; so is he where it is somebody else's.
     let sent = location(&bob.get(&leaves(&[("client_id", &books.id)])).await);
     assert!(
         sent.starts_with("https://example.test/let-out?client_id="),
@@ -1073,12 +1047,10 @@ async fn signed_out_there_he_is_signed_out_here_where_it_was_this_browser() {
     let sent = location(&bob.get(&leaves(&[("id_token_hint", &forged)])).await);
     assert!(sent.starts_with("https://example.test/let-out?"), "{sent}");
     bob.get("/api/me").await.ok();
-    // Hours later it is still known what it was for.
     app.later(SignedDuration::from_hours(5));
     let gone = bob.get(&leaves(&[("id_token_hint", hint)])).await;
     assert_eq!(location(&gone), format!("{bye}?state=s2"));
     bob.get("/api/me").await.refused(401, "not_signed_in");
-    // Somewhere the system did not say nobody is sent.
     let wrong = [
         ("id_token_hint", hint),
         ("post_logout_redirect_uri", "https://evil.example/"),
@@ -1088,7 +1060,6 @@ async fn signed_out_there_he_is_signed_out_here_where_it_was_this_browser() {
             .await,
     );
     assert_eq!(sent, "https://example.test/let-out?done=1");
-    // Asked, he says yes.
     let yes = json!({"client_id": books.id, "post_logout_redirect_uri": bye, "state": "s2"});
     let left = ann.post("/api/oauth/sign-out/yes", yes).await.ok();
     assert_eq!(left["redirect"], format!("{bye}?state=s2"));
@@ -1120,7 +1091,6 @@ async fn another_key_signs_after_a_time_and_whoever_kept_the_list_knows_it() {
         app.later(SignedDuration::from_hours(12));
         app.round_until("provider.keys", || true).await;
         let now = signs().await;
-        // Whoever fetched the list half a day ago knows it.
         assert!(seen.contains(&now), "{now}");
         seen = list().await.into_iter().collect();
         if signed.last() != Some(&now) {
@@ -1132,7 +1102,6 @@ async fn another_key_signs_after_a_time_and_whoever_kept_the_list_knows_it() {
     assert_eq!(list().await, [&*signed[1]]);
     let kept = "SELECT count(*) FROM roka_oauth.key WHERE secret IS NOT NULL";
     assert_eq!(app.sql::<i64>(kept, &[]).await, [1]);
-    // Where one got out, nothing it signed is known from now on.
     let cx = app.context();
     let work = |tx| async move { roka::provider::renew_signing(&tx).await };
     cx.transaction(&Caller::system("test"), &Action::new("test"), work)
@@ -1143,7 +1112,6 @@ async fn another_key_signs_after_a_time_and_whoever_kept_the_list_knows_it() {
     assert_eq!(list().await, [now]);
 }
 
-/// The one of ours that signs people in elsewhere takes what we give as it takes what others give.
 #[tokio::test]
 async fn our_own_client_signs_in_by_it() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

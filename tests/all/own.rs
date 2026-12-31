@@ -1,5 +1,3 @@
-//! A type of the system's own as a field: kept as another that a column has, narrowed and ordered by as that is, and never read as what
-//! it may not be.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -8,7 +6,6 @@
 use roka::prelude::*;
 use roka_testing::{TestApp, json};
 
-/// A share of a whole.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Single)]
 #[serde(try_from = "Decimal", into = "Decimal")]
 #[single(as = Decimal, ordered)]
@@ -90,7 +87,7 @@ async fn a_type_of_ones_own_is_kept_in_a_column() {
         ann.post("/api/bins", json!({"size": size})).await.ok();
     }
     let too_much = ann.post("/api/bins", json!({"size": "1.5"})).await;
-    assert!((400..500).contains(&too_much.status), "{}", too_much.body);
+    too_much.refused(422, "input_invalid");
     assert_eq!(ann.get("/api/large").await.ok(), json!(["0.75", "0.5"]));
     let sizes = async |asked: &str| {
         let all = ann.get(&format!("/api/bins?{asked}")).await.ok();
@@ -101,7 +98,6 @@ async fn a_type_of_ones_own_is_kept_in_a_column() {
     assert_eq!(sizes("sort=size").await, ["0.25", "0.5", "0.75"]);
     assert_eq!(sizes("size=0.3..0.6").await, ["0.5"]);
     assert_eq!(sizes("size=0.25").await, ["0.25"]);
-    // What came into the table by another way, and is no share, is not given out as one.
     app.sql::<i32>(
         "UPDATE through.bin SET size = 7 WHERE size = 0.5 RETURNING 1",
         &[],

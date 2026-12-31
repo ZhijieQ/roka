@@ -1,4 +1,3 @@
--- Both may be empty, and a list searches both.
 CREATE TABLE through.contact (
   id   uuid PRIMARY KEY,
   name text,

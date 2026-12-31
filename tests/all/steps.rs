@@ -1,5 +1,3 @@
-//! An operation at its own address ([`operation`]), and what is told of it: who did which step and when, what can be done with each of a
-//! list, and which files are put to a record by which.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -79,7 +77,6 @@ async fn change(_: &Tx, loan: &mut Loan, said: LoanInput) -> Result<()> {
     loan.amount = said.amount;
     Ok(())
 }
-/// That he approved it is all there is to it: nothing of the loan itself becomes another.
 async fn approve(_: &Tx, _: &mut Loan) -> Result<()> {
     Ok(())
 }
@@ -121,7 +118,6 @@ async fn make(tx: Tx) -> Result<Created<Loan>> {
     tx.insert(&loan).await?;
     Ok(Created(loan))
 }
-/// The same as code reads it.
 async fn done(db: Reader, Path(id): Path<Id<Loan>>) -> Result<Json<Value>> {
     let mut done = db.done(&[id]).await?;
     Ok(Json(serde_json::to_value(done.remove(&id))?))
@@ -188,7 +184,6 @@ async fn who_did_a_step_and_when_is_told_until_it_comes_to_nothing() {
     assert!(first.get("acting_id").is_none(), "{first}");
     assert_eq!(ann.get(&format!("{at}/done")).await.ok(), json!([first]));
 
-    // Whoever stands in for another did it by the right of that one; the last time counts.
     let cat = app.person("cat").await;
     let cat_id = cat.account().await;
     let until = json!({"until": day(&app, 1)});
@@ -198,7 +193,6 @@ async fn who_did_a_step_and_when_is_told_until_it_comes_to_nothing() {
     let by = json!({"name": "approve", "account_id": bob_id, "acting_id": cat_id, "at": app.now()});
     assert_eq!(again["done"], json!([by]));
 
-    // Ann changed it, so she does not approve it; sent back, what was done before is as if it had not been.
     let approve = format!("{at}/approve");
     let no = ann.post(&approve, json!({})).await;
     no.refused(403, "done_by_the_same");
@@ -284,19 +278,16 @@ async fn of_a_step_done_before_the_time_was_kept_nobody_is_told_a_wrong_one() {
     let app = TestApp::start(loans(), &[]).await;
     let ((ann, ann_id), (bob, _)) = (banker(&app, "ann").await, banker(&app, "bob").await);
     let at = made(&bob).await;
-    // As it was kept then: who, and nothing of when.
     let before = "WITH said AS MATERIALIZED (SELECT roka.step_was_done('loan', $1, 'approve', $2)) SELECT count(*)::text FROM said";
     let id: Uuid = at.rsplit('/').next().unwrap().parse().unwrap();
     let her: Uuid = ann_id.parse().unwrap();
     app.sql::<String>(before, &[&id, &her]).await;
     assert_eq!(ann.get(&at).await.ok()["done"], json!([]));
-    // It holds her back from the other step all the same.
     let no = ann.put(&at, json!({"amount": 5})).await;
     no.refused(403, "done_by_the_same");
     bob.put(&at, json!({"amount": 5})).await.ok();
 }
 
-/// What was done before two steps were kept apart is taken from the audit by a migration, and goes along when a step gets another name.
 #[tokio::test]
 async fn who_did_a_step_is_taken_from_the_audit() {
     let app = TestApp::start(loans(), &[]).await;
@@ -335,7 +326,6 @@ async fn an_operation_at_its_address_is_done_once_and_whole_or_not_at_all() {
     let ((ann, _), (bob, bob_id)) = (banker(&app, "ann").await, banker(&app, "bob").await);
     let at = made(&ann).await;
     ann.put(&at, json!({"amount": 5})).await.ok();
-    // Two at one moment: whoever comes second finds it done.
     let close = format!("{at}/close");
     let (one, other) = tokio::join!(
         bob.post(&close, json!({"fails": false})),
@@ -344,7 +334,6 @@ async fn an_operation_at_its_address_is_done_once_and_whole_or_not_at_all() {
     let mut both = [one.status, other.status];
     both.sort_unstable();
     assert_eq!(both, [200, 422]);
-    // The same request sent again gets the same answer.
     let again = made(&ann).await;
     let close = format!("{again}/close");
     let no = bob.post(&close, json!({"fails": true})).await;
@@ -366,7 +355,6 @@ async fn an_operation_at_its_address_is_done_once_and_whole_or_not_at_all() {
     let n = "SELECT count(*) FROM roka.audit WHERE action = 'loans.loan.close' AND outcome = 'done' AND record_id = $1";
     let id: Uuid = again.rsplit('/').next().unwrap().parse().unwrap();
     assert_eq!(app.sql::<i64>(n, &[&id]).await, [1]);
-    // Who may not is not let in at the door; who may elsewhere is not told that it is there.
     let cat = app.person("cat").await;
     cat.post(&close, json!({"fails": false}))
         .await

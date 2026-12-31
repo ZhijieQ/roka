@@ -1,8 +1,3 @@
-//! When work is done: the days of the week that are worked and the hours of a day (settings, [`WORK_WEEK`] and [`WORK_HOURS`]), but
-//! for the days that were filled in (a day off, a day of rest that is worked, a day with hours of its own). Each place may have its
-//! own week, hours, days and clock; what it has none of it takes from the nearest it is within, and from what counts for all. No
-//! country's holidays are in it, and nothing is fetched from anywhere: the people who run the system fill them in.
-
 use std::{collections::BTreeMap, sync::Arc};
 
 use jiff::{
@@ -99,7 +94,6 @@ pub struct FilledDay {
     pub hours: Option<Vec<Stretch>>,
 }
 
-/// The days filled in for each place, and for all.
 type Filled = BTreeMap<Option<(String, Uuid)>, BTreeMap<Date, FilledDay>>;
 
 /// By which clock the places of a kind go: SQL that gives the name of its zone for the place `$1`, or nothing where it has none.
@@ -153,7 +147,6 @@ pub struct Calendar {
     pub filled: BTreeMap<Date, FilledDay>,
 }
 
-/// Further than this nobody looks for a working day: a calendar with none in ten years is filled in wrong.
 const FURTHEST: i32 = 3660;
 
 impl Calendar {
@@ -258,7 +251,6 @@ impl Calendar {
         if !long.is_positive() {
             return Some(to);
         }
-        // Mostly within days; what is looked for further back is looked for from there.
         let mut days = 8;
         loop {
             let from = to.checked_sub(SignedDuration::from_hours(24 * i64::from(days)));
@@ -284,7 +276,6 @@ impl Calendar {
             .map(|(begins, ends)| ends.duration_since(begins))
             .sum()
     }
-    /// The stretches that are worked from one moment to a later one.
     fn worked(
         &self,
         from: Timestamp,
@@ -301,13 +292,10 @@ impl Calendar {
         first.is_some_and(|(begins, _)| begins == at)
     }
 
-    /// The stretches that are worked from this moment on, in their order, none within another, for ten years; the first is cut off
-    /// at `from`. None at the end of time.
     fn stretches(
         &self,
         from: Timestamp,
     ) -> Option<impl Iterator<Item = (Timestamp, Timestamp)> + '_> {
-        // What began the day before may still go on (a night).
         let mut day = self.there(from).date().yesterday().ok()?;
         let days = std::iter::from_fn(move || {
             let this = day;
@@ -327,7 +315,6 @@ impl Calendar {
         }))
     }
 
-    /// The stretches of one day, in their order.
     fn of_day(&self, day: Date) -> Vec<(Timestamp, Timestamp)> {
         if !self.works(day) {
             return Vec::new();
@@ -343,7 +330,6 @@ impl Calendar {
                     day
                 };
                 let begins = self.moment(day.to_datetime(one.from));
-                // One the clocks have twice is worked both times.
                 let ends = self
                     .zone
                     .to_ambiguous_zoned_datetime(last.to_datetime(one.to));
@@ -358,7 +344,6 @@ impl Calendar {
         all
     }
 
-    /// The hours of a day of the week that was filled in with none of its own.
     fn usual(&self, day: Weekday) -> Vec<Stretch> {
         let named = |one: &&WorkHours| one.days.iter().flatten().any(|d| d.is(day));
         let stretch = |one: &WorkHours| Stretch {
@@ -373,14 +358,12 @@ impl Calendar {
         any.map(stretch).collect()
     }
 
-    /// The moment of a day and time there. One the clocks skip is as much later as they do; one they have twice, the first of them.
     fn moment(&self, at: DateTime) -> Timestamp {
         at.to_zoned_datetime(self.zone.clone())
             .map_or(Timestamp::MAX, |zoned| zoned.timestamp())
     }
 }
 
-/// What it says of a calendar in which nothing is found.
 fn filled_in_wrong(what: impl std::fmt::Display) -> crate::Error {
     anyhow::anyhow!("no {what} within ten years: the calendar is filled in wrong").into()
 }
@@ -396,8 +379,14 @@ impl Reader {
         if let Some(at) = at {
             let mut near = vec![at.id];
             near.extend(self.trees().await?.above(at));
-            zone = self.clock_of(at.place.name, &near).await?;
-            // The nearest last: it counts before what is further.
+            zone = match self.known_zone(at.place.name, &near) {
+                Some(known) => known,
+                None => {
+                    let read = self.clock_of(at.place.name, &near).await?;
+                    self.knows_zone(at.place.name, &near, read.clone());
+                    read
+                }
+            };
             for id in near.into_iter().rev() {
                 let here = days.get(&Some((at.place.name.to_owned(), id)));
                 filled.extend(here.into_iter().flatten().map(|(d, one)| (*d, one.clone())));
@@ -411,7 +400,6 @@ impl Reader {
         })
     }
 
-    /// The zone of the first of these places that has one.
     async fn clock_of(&self, kind: &str, near: &[Uuid]) -> Result<Option<TimeZone>> {
         let clocks: Arc<Clocks> = self.context().shared()?;
         let Some(sql) = clocks.0.get(kind) else {
@@ -422,7 +410,6 @@ impl Reader {
             sql.replace("$1", "near.id")
         );
         for row in self.rows_of(&sql, &[&near]).await? {
-            // One that is known no more (a list of zones taken back) is none.
             if let Some(name) = row.try_get::<_, Option<String>>(0)?
                 && let Ok(zone) = TimeZone::get(&name)
             {
@@ -489,7 +476,6 @@ mod tests {
         }
     }
 
-    /// The day of December 2026 that is `n` working days after another of it.
     fn on(calendar: &Calendar, from: i8, n: u32) -> Option<i8> {
         calendar.after(date(2026, 12, from), n).map(|d| d.day())
     }
@@ -497,12 +483,10 @@ mod tests {
     #[test]
     fn the_week_counts_where_nothing_is_filled_in() {
         let mut calendar = usual();
-        // Monday, Friday, Saturday
         assert_eq!(on(&calendar, 21, 2), Some(23));
         assert_eq!(on(&calendar, 25, 2), Some(29));
         assert_eq!(on(&calendar, 26, 2), Some(29));
         assert_eq!(on(&calendar, 21, 0), Some(21));
-        // Where Friday and Saturday are the days of rest.
         use WeekDay::{Monday, Sunday, Thursday, Tuesday, Wednesday};
         calendar.week = vec![Sunday, Monday, Tuesday, Wednesday, Thursday];
         assert_eq!(on(&calendar, 24, 1), Some(27));
@@ -514,22 +498,18 @@ mod tests {
         let back = |calendar: &Calendar, to: i8, n: u32| {
             calendar.before(date(2026, 12, to), n).map(|d| d.day())
         };
-        // Monday, Saturday, and none at all.
         assert_eq!(back(&calendar, 21, 2), Some(17));
         assert_eq!(back(&calendar, 26, 1), Some(25));
         assert_eq!(back(&calendar, 21, 0), Some(21));
         calendar.filled.insert(date(2026, 12, 18), all_day(false));
         assert_eq!(back(&calendar, 21, 2), Some(16));
-        // Two working days before it ends, at the same time of the day.
         let ends: Timestamp = "2026-12-21T15:30:00Z".parse().unwrap();
         let reminded = calendar.days_before(ends, 2).unwrap();
         assert_eq!(reminded.to_string(), "2026-12-16T15:30:00Z");
-        // Two hours of work before ten on Monday: the Thursday before, for Friday is off.
         let ten: Timestamp = "2026-12-21T10:00:00Z".parse().unwrap();
         let begins = calendar.hours_before(ten, SignedDuration::from_hours(2));
         assert_eq!(begins.unwrap().to_string(), "2026-12-17T17:00:00Z");
         assert_eq!(calendar.hours_before(ten, SignedDuration::ZERO), Some(ten));
-        // Longer than the days one looks at first.
         let long = SignedDuration::from_hours(9 * 100);
         let begins = calendar.hours_before(ten, long).unwrap();
         assert_eq!(calendar.worked_between(begins, ten), long);
@@ -560,13 +540,11 @@ mod tests {
         }
         assert_eq!(calendar.after(date(2026, 12, 31), 1), None);
     }
-    /// So many hours of work after a moment, and back again: what was worked between the two is as much.
     fn hours_on(calendar: &Calendar, from: &str, hours: i64) -> String {
         let from: Timestamp = from.parse().unwrap();
         let long = SignedDuration::from_hours(hours);
         let to = calendar.hours_after(from, long).unwrap();
         assert_eq!(calendar.worked_between(from, to), long, "{from} to {to}");
-        // Back again it is the same, but for what was not worked at its beginning.
         let back = calendar.hours_before(to, long).unwrap();
         assert!(back >= from, "{to} back to {back}");
         assert_eq!(calendar.worked_between(from, back), SignedDuration::ZERO);
@@ -577,16 +555,13 @@ mod tests {
     #[test]
     fn hours_are_counted_only_while_work_is_done() {
         let mut calendar = usual();
-        // An hour before the end of a Friday: two hours into Monday.
         let friday = "2026-12-18T17:00:00Z";
         assert_eq!(hours_on(&calendar, friday, 3), "2026-12-21T11:00:00Z");
-        // What ends with the day ends there, and what begins at night begins with the next.
         assert_eq!(hours_on(&calendar, friday, 1), "2026-12-18T18:00:00Z");
         assert_eq!(
             hours_on(&calendar, "2026-12-18T23:00:00Z", 1),
             "2026-12-21T10:00:00Z"
         );
-        // A pause at noon, half a Monday, and a Saturday that is worked.
         let two = |from, to, days: Option<Vec<WeekDay>>| {
             let Stretch { from, to } = stretch(from, to);
             WorkHours { from, to, days }
@@ -604,7 +579,6 @@ mod tests {
         assert_eq!(hours_on(&calendar, friday, 5), "2026-12-22T10:00:00Z");
         calendar.filled.insert(date(2026, 12, 19), all_day(true));
         assert_eq!(hours_on(&calendar, friday, 5), "2026-12-19T14:00:00Z");
-        // A Friday that has hours of its own has none of the others.
         calendar
             .hours
             .push(two(10, 11, Some(vec![WeekDay::Friday])));
@@ -625,17 +599,14 @@ mod tests {
                 days: None,
             })
             .to_vec();
-        // From Monday ten at night to Tuesday ten in the morning, though both have five to six.
         assert_eq!(
             hours_on(&calendar, "2026-12-21T22:00:00Z", 12),
             "2026-12-22T10:00:00Z"
         );
-        // Friday's night goes on into Saturday, which is not worked itself.
         assert_eq!(
             hours_on(&calendar, "2026-12-26T01:00:00Z", 6),
             "2026-12-28T06:00:00Z"
         );
-        // From midnight to midnight is all of the day.
         calendar.hours.truncate(1);
         (calendar.hours[0].from, calendar.hours[0].to) = (Time::midnight(), Time::midnight());
         assert_eq!(
@@ -648,7 +619,6 @@ mod tests {
     fn hours_go_by_the_clock_of_the_place_also_where_it_is_changed() {
         let mut calendar = usual();
         calendar.zone = TimeZone::get("Asia/Tokyo").unwrap();
-        // Six in the evening there.
         assert_eq!(
             hours_on(&calendar, "2026-12-21T09:00:00Z", 1),
             "2026-12-22T01:00:00Z"
@@ -657,12 +627,10 @@ mod tests {
         calendar.week.push(WeekDay::Sunday);
         calendar.hours[0].from = Time::midnight();
         calendar.hours[0].to = Time::midnight();
-        // The day the clocks go on has 23 hours, whatever they show.
         assert_eq!(
             hours_on(&calendar, "2027-03-27T23:00:00Z", 24),
             "2027-03-28T23:00:00Z"
         );
-        // Two working days on, at the same time by the clock there.
         let friday: Timestamp = "2027-03-26T09:00:00Z".parse().unwrap();
         let on = calendar.days_after(friday, 2).unwrap();
         assert_eq!(on.to_string(), "2027-03-29T08:00:00Z");

@@ -1,5 +1,3 @@
-//! Another system in the memory of a test: it keeps what is said to it and tells it to whoever listens, each once.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -25,11 +23,8 @@ struct Inner {
 #[derive(Default)]
 struct State {
     said: BTreeMap<String, Vec<Message>>,
-    /// Topics that are not there.
     missing: BTreeSet<String>,
-    /// Keys whose messages are refused.
     refused: BTreeSet<String>,
-    /// How far each group has taken in each topic.
     taken: BTreeMap<(&'static str, &'static str), usize>,
 }
 

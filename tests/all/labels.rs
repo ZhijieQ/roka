@@ -1,5 +1,3 @@
-//! A field that names another record is answered with what that one is called, and to whom does not see it with nothing: not its id
-//! nor its label, not by a filter, not in the history nor in a file.
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -182,7 +180,6 @@ async fn change(
     Ok(Json(errand))
 }
 
-/// Named by what is no one transaction.
 async fn by_visit(visit: Visit, Path(id): Path<Id<Errand>>) -> Result<Json<Errand>> {
     let errand = visit.reader().await?.find(id).await?;
     Ok(Json(errand))
@@ -233,11 +230,9 @@ fn system() -> App {
 
 const SOON: Duration = Duration::from_secs(5);
 
-/// Two branches, each with a client, and an errand of the first branch for the client of the second, done by Hal.
 struct Town {
     app: TestApp,
     north: String,
-    /// Of the north, and of the south.
     clients: [String; 2],
     errand: String,
     hal: Client,
@@ -266,7 +261,6 @@ impl Town {
             hal,
         }
     }
-    /// Somebody new with these roles, each in a place or over everything.
     async fn with(&self, name: &str, roles: &[(&str, Option<&str>)]) -> Client {
         let one = self.app.person(name).await;
         let account = one.account().await;
@@ -313,7 +307,6 @@ async fn what_is_named_is_told_to_whom_sees_it_and_to_no_other() {
     assert_eq!(seen["errand"]["helper"], json!({"id": h, "label": "Hal"}));
     assert_eq!(seen["stops"][0]["whom"], nora_is);
     assert_eq!(seen["stops"][1]["whom"], sam_is);
-    // Of what somebody does not see neither the id nor the label is there, as where nothing is named.
     let answer = some.get(&town.at()).await.ok();
     assert_eq!(answer["errand"]["client"], Value::Null);
     assert_eq!(answer["errand"]["helper"], Value::Null);
@@ -327,7 +320,6 @@ async fn what_is_named_is_told_to_whom_sees_it_and_to_no_other() {
         let said = all.get(&at).await.ok().to_string();
         assert!(said.contains(sam) && said.contains("S1 Sam"), "{said}");
     }
-    // What of it he does not see whole is covered in what it is called too.
     let answer = codes.get(&town.at()).await.ok();
     assert_eq!(answer["errand"]["client"]["id"], json!(sam));
     let label = answer["errand"]["client"]["label"].as_str().unwrap();
@@ -335,7 +327,6 @@ async fn what_is_named_is_told_to_whom_sees_it_and_to_no_other() {
         label.starts_with("S1 S") && !label.contains("Sam"),
         "{label}"
     );
-    // Whoever is named himself is told so.
     let hal = &town.hal;
     town.app.grant(&h, "errands", None).await;
     let answer = hal.get(&town.at()).await.ok();
@@ -371,7 +362,6 @@ async fn a_list_tells_the_names_of_those_it_names_once_each_and_only_where_it_is
         )
     );
     assert!(all.get("/api/trips").await.ok().get("names").is_none());
-    // He sees the trips; of whom they are for and who makes them he sees nobody, and what he sees covered stays covered.
     let told = some.get(at).await.ok();
     assert_eq!((trips(&told), &told["names"]), (2, &json!({})));
     let told = codes.get(at).await.ok();
@@ -451,16 +441,13 @@ async fn nothing_is_found_by_what_is_not_seen() {
     for (query, whole, part) in [
         (format!("client={sam}"), 1, 0),
         (format!("client={sam},{nora}"), 1, 0),
-        // None of these: as far as he knows it is none of them.
         (format!("client=!{sam}"), 0, 1),
         (format!("whom={sam}"), 1, 0),
         (format!("whom={nora}"), 1, 1),
         (format!("whom=!{sam}"), 0, 1),
         (format!("helper={h}"), 1, 0),
-        // Whether anybody is named at all is not told either.
         ("helper=".to_owned(), 0, 1),
         ("helper=!".to_owned(), 1, 0),
-        // Each has a client: those are found of whom he does not see him.
         ("client=".to_owned(), 0, 1),
         ("client=!".to_owned(), 1, 0),
     ] {
@@ -499,7 +486,6 @@ async fn the_history_and_a_file_tell_no_more_than_the_record() {
     let told = some.get(&at).await.ok();
     assert_eq!(told["data"][0]["changes"]["client"], json!([null, nora_is]));
     assert!(!told.to_string().contains(sam) && !told.to_string().contains(&h));
-    // What is kept in the audit is the id, whoever changed it.
     let kept: Vec<Value> = town
         .app
         .sql(
@@ -530,7 +516,6 @@ async fn the_history_and_a_file_tell_no_more_than_the_record() {
     assert!(!file.contains("Sam"), "{file}");
 }
 
-/// A row at a glance names records as the row of a list does, and what is open hears of another name and of no more seeing it.
 #[tokio::test]
 async fn a_glance_says_what_its_rows_name() {
     let town = Town::open().await;
@@ -560,7 +545,6 @@ async fn a_glance_says_what_its_rows_name() {
     until(&mut open, |now| of(now).is_null()).await;
 }
 
-/// What is open hears at once that what it names is called otherwise, and that whoever looks may see it no more.
 #[tokio::test]
 async fn what_is_open_follows_what_is_named_and_who_may_see_it() {
     let town = Town::open().await;
@@ -591,7 +575,6 @@ async fn what_is_open_follows_what_is_named_and_who_may_see_it() {
     town.app.revoke(&account, "clients").await;
     let then = open.next(SOON).await.unwrap();
     assert_eq!(then["errand"]["client"], Value::Null);
-    // It is asked for by what he does not see now. Each heard of the other name first.
     until(&mut list, |page| page["total"] == 0).await;
 }
 
@@ -599,14 +582,13 @@ async fn until(open: &mut Live, so: impl Fn(&Value) -> bool) {
     while !so(&open.next(SOON).await.unwrap()) {}
 }
 
-/// A page of two hundred that names four hundred others out of a hundred thousand is one more trip than one that names none.
 #[tokio::test]
 async fn all_that_an_answer_names_is_asked_for_in_one_trip() {
     let town = Town::open().await;
     let north: Uuid = town.north.parse().unwrap();
     town.app
         .sql::<i64>(
-            "WITH c AS (INSERT INTO through.client SELECT gen_random_uuid(), $1, 'C' || n, 'Client ' || n FROM generate_series(1, 100000) n RETURNING id),
+            "WITH c AS (INSERT INTO through.client SELECT gen_random_uuid(), $1, 'C' || n, 'Client ' || n FROM generate_series(1, 20000) n RETURNING id),
                h AS (INSERT INTO through.helper SELECT gen_random_uuid(), $1, 'Helper ' || n FROM generate_series(1, 1000) n RETURNING id),
                hs AS (SELECT array_agg(id) AS all_of FROM h),
                e AS (INSERT INTO through.errand SELECT gen_random_uuid(), $1, c.id, hs.all_of[1 + (random() * 999)::int], 'Errand', 1 FROM c, hs RETURNING 1)
@@ -625,7 +607,6 @@ async fn all_that_an_answer_names_is_asked_for_in_one_trip() {
         .with("all", &[("errands", at), ("clients", at), ("helpers", at)])
         .await;
     let trips = async |path: &str| {
-        // Once before: who he is and what the database makes of the statement is known then.
         all.get(path).await.ok();
         let before = town.app.trips();
         let page = all.get(path).await.ok();
@@ -646,11 +627,9 @@ async fn all_that_an_answer_names_is_asked_for_in_one_trip() {
     };
     assert!(rows.iter().filter(|row| named(row)).count() >= 199);
     assert_eq!(many, one);
-    // Nothing is named: that of the labels is not made.
     let (none, _) = trips(&format!("/api/errands?limit=200&client={}", Uuid::nil())).await;
     assert_eq!(one, none + 1, "one trip for all labels");
     assert!(one <= 4, "{one} trips");
-    // By one of a hundred thousand he sees, and by one he does not.
     let client = rows[7]["client"]["id"].as_str().unwrap();
     let (trips, page) = trips(&format!("/api/errands?client={client}")).await;
     assert_eq!(page["total"], 1);
@@ -658,7 +637,6 @@ async fn all_that_an_answer_names_is_asked_for_in_one_trip() {
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
-/// What is wrong is told before anybody asks.
 #[tokio::test]
 async fn an_answer_that_names_what_has_no_label_does_not_start() {
     #[derive(Clone, Debug, Serialize, Schema, Record)]

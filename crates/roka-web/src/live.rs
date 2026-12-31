@@ -1,7 +1,3 @@
-//! An answer sent again whenever it has become another. What it hangs on is what it opened, listed or said with `watch`; when that
-//! changes, the handler is asked again as if somebody had asked it, with who he is and what he may see as it is then. So nothing
-//! is ever sent that a new request would not get.
-
 use std::{
     any::Any,
     collections::BTreeSet,
@@ -20,8 +16,8 @@ use axum::{
 use bytes::Bytes;
 use jiff::Timestamp;
 use roka_core::{
-    Account, BOUNDS_CHANGED, BoundedBy, Caller, CallersOf, Error, Id, Origin, PLACES_CHANGED,
-    RIGHTS_CHANGED, Refusal, Result, Said, SentLive, Topic, rights_of,
+    Account, BOUNDS_CHANGED, BoundedBy, Caller, CallersOf, Clock, Error, Id, Origin,
+    PLACES_CHANGED, RIGHTS_CHANGED, Refusal, Result, Said, SentLive, Topic, rights_of,
 };
 use tokio::{
     sync::{broadcast, mpsc},
@@ -30,11 +26,9 @@ use tokio::{
 
 use crate::{Incoming, Problem, Server, Visit, around::print, coming::Coming, endpoint::Endpoint};
 
-/// Not sent again sooner than this: each time is a question to the database.
-const APART: Duration = Duration::from_secs(1);
-/// Something is sent at least so often, for no proxy to take the connection for dead.
+/// Not sent again sooner than this ([`crate::Settings::live_apart`]): each time is a question to the database.
+pub const APART: Duration = Duration::from_secs(1);
 const BEATS: Duration = Duration::from_secs(15);
-/// Asked again after so long though nothing was said, for what is told can be lost.
 const ANYWAY: Duration = Duration::from_mins(5);
 
 pub(crate) fn wants(headers: &HeaderMap) -> bool {
@@ -42,19 +36,16 @@ pub(crate) fn wants(headers: &HeaderMap) -> bool {
     accept.is_some_and(|accept| accept.contains("text/event-stream"))
 }
 
-/// What a handler is told that answers live, and keeps from one time to the next: one whose answer is put together of several does
-/// again only those that have changed ([`crate::Glance`]). Most do not ask, and answer anew.
 #[derive(Default)]
 pub(crate) struct Between(Mutex<Known>);
 
 #[derive(Default)]
 struct Known {
-    /// What was said since of all the answer hangs on; none where anything may be another.
     changed: Option<Vec<Said>>,
     kept: Option<Box<dyn Any + Send>>,
-    /// Whose that is: the account, and who looks as it. One session may look as another from one moment to the next.
     whose: (Option<Id<Account>>, Option<Id<Account>>),
     again: Option<Duration>,
+    until: Option<Timestamp>,
 }
 
 impl Between {
@@ -63,9 +54,8 @@ impl Between {
     }
     fn begins(&self, changed: Option<Vec<Said>>) {
         let mut known = self.known();
-        (known.changed, known.again) = (changed, None);
+        (known.changed, known.again, known.until) = (changed, None, None);
     }
-    /// It is this one who asks now: nothing is kept for him of what another was answered.
     fn asked_by(&self, caller: &Caller) {
         let mut known = self.known();
         let whose = (caller.account, caller.acting);
@@ -73,35 +63,32 @@ impl Between {
             (known.whose, known.kept) = (whose, None);
         }
     }
-    /// What it kept the last time, with what was said since; none where all is to be done anew. What he may do is the same as then.
     pub(crate) fn before<K: Any>(&self) -> Option<(K, Vec<Said>)> {
         let mut known = self.known();
         let (kept, changed) = (known.kept.take()?, known.changed.take()?);
         Some((*kept.downcast().ok()?, changed))
     }
-    /// Keeps this for the next time, which comes after so long at the latest where that is said.
-    pub(crate) fn keeps(&self, kept: impl Any + Send, again: Option<Duration>) {
+    pub(crate) fn keeps(
+        &self,
+        kept: impl Any + Send,
+        again: Option<Duration>,
+        until: Option<Timestamp>,
+    ) {
         let mut known = self.known();
         known.kept = Some(Box::new(kept));
-        known.again = again;
+        (known.again, known.until) = (again, until);
     }
 }
 
-/// An answer, and what is to be known for the next.
 struct Asked {
     answer: Bytes,
-    /// What it hangs on; an error where the code does not say all of it, which asking again makes no better.
     watched: Result<BTreeSet<Topic>>,
-    /// Those of them that say that what he may do is another.
     rights: BTreeSet<Topic>,
-    /// When next that becomes another by the clock, or what he came with is over; of what he may do only where it is asked whole, and
-    /// it holds for those after it.
     until: Option<Timestamp>,
-    /// It is to be asked again after so long, though nothing is said.
+    holds: Option<Timestamp>,
     again: Option<Duration>,
 }
 
-/// What asks, again and again.
 struct Asks {
     endpoint: Arc<Endpoint>,
     server: Arc<Server>,
@@ -112,8 +99,6 @@ struct Asks {
 }
 
 impl Asks {
-    /// `whole`: he may be let do other things than the last time, and until when that is so is asked too. `first`: nothing was answered
-    /// yet, so a no is one to what he asked; later it is that something was taken from him.
     async fn ask(&self, coming: &Arc<Coming>, whole: bool, first: bool) -> Result<Asked> {
         let Self {
             endpoint,
@@ -123,7 +108,6 @@ impl Asks {
             between,
             ..
         } = self;
-        // From before he is judged on: what begins or ends while he is, is not missed.
         let since = server.cx.now();
         let caller = endpoint
             .let_in(server, &incoming.headers, origin.clone(), false)
@@ -153,7 +137,6 @@ impl Asks {
         if server.cx.shared::<BoundedBy>().is_ok() {
             rights.insert(Topic::new(BOUNDS_CHANGED));
         }
-        // He is himself again as soon as he may not sit there any more.
         rights.extend(himself.map(rights_of));
         if account.is_some() && by_places {
             rights.insert(Topic::new(PLACES_CHANGED));
@@ -168,23 +151,21 @@ impl Asks {
         if let Ok(watched) = &mut watched {
             watched.extend(rights.iter().cloned());
         }
+        let known = between.known();
         Ok(Asked {
             answer: answered.reply.body,
             watched,
             rights,
             until,
-            again: [
-                between.known().again,
-                not_all.then_some(APART),
-                holds.map(|at| until_then(at, server.cx.now())),
-            ]
-            .into_iter()
-            .flatten()
-            .min(),
+            holds: holds.into_iter().chain(known.until).min(),
+            again: known
+                .again
+                .into_iter()
+                .chain(not_all.then_some(server.live_apart))
+                .min(),
         })
     }
 
-    /// `changed`: what was said since the last answer, of what that hangs on; none where anything may be another.
     async fn again(&self, changed: Option<Vec<Said>>, first: bool) -> Result<Asked> {
         let whole = changed.is_none();
         self.between.begins(changed);
@@ -194,8 +175,7 @@ impl Asks {
             .until
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
-        // As any other who looks: where too much is asked of the program it waits.
-        let coming = Coming::within(&self.server.gate, &self.server.kept).await;
+        let coming = Coming::within(&self.server.anew, &self.server.kept).await;
         let coming = coming.ok_or_else(|| Refusal::new(503, "busy"))?;
         self.ask(&coming, whole, first).await
     }
@@ -260,7 +240,6 @@ pub(crate) fn stream(
         live: Arc::default(),
     };
     let (out, given) = mpsc::channel(1);
-    // Heard from before the first answer on: what changes meanwhile is not missed.
     let heard = asks.server.cx.events.listen();
     let (on_line, has) = (line.is_some(), line.and_then(|line| line.0));
     tokio::spawn(async move {
@@ -293,18 +272,17 @@ pub(crate) fn stream(
         .into_response())
 }
 
-/// How long it is until then: to the moment itself, not a hair before it.
-pub(crate) fn until_then(at: Timestamp, now: Timestamp) -> Duration {
-    let left = Duration::try_from(at.duration_since(now)).unwrap_or_default();
-    left + Duration::from_millis(5)
+async fn comes(clock: &Clock, at: Option<Timestamp>) {
+    match at {
+        Some(at) => clock.comes(at).await,
+        None => std::future::pending().await,
+    }
 }
 
-/// The last that is sent: why nothing more is.
 fn end(error: Error, strict: bool) -> Given {
     Given::End(Problem(error).said(strict))
 }
 
-/// Until he goes, the program stops, or he may not see it any more: that he is told.
 async fn pass_on(
     asks: &Asks,
     mut heard: broadcast::Receiver<Said>,
@@ -312,17 +290,23 @@ async fn pass_on(
     mut last: Option<String>,
 ) {
     let mut stops = asks.server.ends();
-    let strict = asks.server.cx.strict;
-    // Of what was sent only the print is kept: there may be thousands of these.
+    let (strict, clock) = (asks.server.cx.strict, &asks.server.cx.clock);
+    let apart = asks.server.live_apart;
     let (mut first, mut watched, mut rights) = (true, BTreeSet::new(), BTreeSet::new());
-    // What was said since the last answer, and when all of it is asked anew whatever was said.
-    let (mut changed, mut anyway) = (None, Instant::now());
+    let (mut changed, mut anyway, mut over) = (None, Instant::now(), None);
     loop {
         let whole = changed.is_none();
-        let (mut next, mut came) = (None, true);
-        match asks.again(changed.take(), first).await {
+        let (mut next, mut holds, mut came) = (None, None, true);
+        let asked = tokio::select! {
+            biased;
+            () = stops.come() => return,
+            () = out.closed() => return,
+            asked = asks.again(changed.take(), first) => asked,
+        };
+        match asked {
             Ok(asked) => {
                 let Asked { answer, until, .. } = asked;
+                holds = asked.holds;
                 (watched, rights) = match asked.watched {
                     Ok(watched) => (watched, asked.rights),
                     Err(error) => {
@@ -332,11 +316,9 @@ async fn pass_on(
                     }
                 };
                 if whole {
-                    anyway = Instant::now() + ANYWAY;
+                    (anyway, over) = (Instant::now() + ANYWAY, None);
                 }
-                if let Some(until) = until {
-                    anyway = anyway.min(Instant::now() + until_then(until, asks.server.cx.now()));
-                }
+                over = over.into_iter().chain(until).min();
                 next = asked.again.map(|after| Instant::now() + after);
                 let print = print(&answer);
                 first = false;
@@ -352,9 +334,8 @@ async fn pass_on(
                     }
                 }
             }
-            // It passes: he keeps what he has, and it is asked again soon. Where he has nothing yet he is told that it broke.
             Err(error) if error.refusal().map_or(!first, |no| no.status == 503) => {
-                (anyway, came) = (Instant::now() + APART * 5, false);
+                (anyway, came) = (Instant::now() + apart * 5, false);
             }
             Err(error) => {
                 let _ = out.send(end(error, strict)).await;
@@ -362,7 +343,7 @@ async fn pass_on(
             }
         }
         tokio::select! {
-            () = tokio::time::sleep(APART) => {}
+            () = tokio::time::sleep(apart) => {}
             () = out.closed() => return,
             () = stops.come() => return,
         }
@@ -370,16 +351,18 @@ async fn pass_on(
         tokio::select! {
             said = said_of(&mut heard, &watched) => changed = said,
             () = tokio::time::sleep_until(wakes) => changed = Some(Vec::new()),
+            () = comes(clock, holds) => changed = Some(Vec::new()),
+            () = comes(clock, over) => changed = None,
             () = out.closed() => return,
             () = stops.come() => return,
         }
-        // What was answered before is no more to go by where he may do another thing, it has stood for long, or the last came to nothing.
-        let holds = |said: &Vec<Said>| !said.iter().any(|one| one.is_about(&rights));
-        changed = changed.filter(|said| came && holds(said) && Instant::now() < anyway);
+        let stands = |said: &Vec<Said>| !said.iter().any(|one| one.is_about(&rights));
+        let is_over = over.is_some_and(|over| over <= clock.now());
+        changed =
+            changed.filter(|said| came && stands(said) && !is_over && Instant::now() < anyway);
     }
 }
 
-/// Waits until something is said of these, and gives all that was; none where anything may be another.
 async fn said_of(
     heard: &mut broadcast::Receiver<Said>,
     watched: &BTreeSet<Topic>,

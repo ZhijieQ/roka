@@ -26,5 +26,4 @@ uuid = { workspace = true, features = ["v4"], optional = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "test-util"] }
 
 [features]
-# A Redis or Valkey beside the instances.
 redis = ["dep:redis", "dep:rustls", "dep:uuid"]

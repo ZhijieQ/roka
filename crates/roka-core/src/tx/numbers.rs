@@ -1,17 +1,13 @@
-//! Numbers of a record, as people read them: with gaps from a sequence, or without any. Without gaps, at once and without waiting
-//! for anybody cannot be had together: whoever comes while a number may still come to nothing gets the next, which leaves a gap where
-//! it does, or waits. So there are three, and each goes without one of these.
-
 use anyhow::anyhow;
 use roka_database::Batch;
 use uuid::Uuid;
 
 use crate::{Id, Resource, Result, Tx};
 
-/// The next number of a numbering ($1) in a segment ($2). Its row is locked until the transaction ends.
 const NEXT: &str = "INSERT INTO roka.numbering (name, segment, last) VALUES ($1, $2, 1) ON CONFLICT (name, segment) DO UPDATE SET last = roka.numbering.last + 1 RETURNING last";
 
-/// A gapless number to be written into a column of a record this transaction made.
+const NEXT_RUNNING: &str = "INSERT INTO roka.running (name, segment, last) VALUES ($1, $2, 1) ON CONFLICT (name, segment) DO UPDATE SET last = roka.running.last + 1 RETURNING last";
+
 pub(super) struct Numbered {
     pub(super) table: &'static str,
     pub(super) id: Uuid,
@@ -21,13 +17,10 @@ pub(super) struct Numbered {
 }
 
 impl Numbered {
-    /// What they are counted by: of the same, each stays behind the one asked for before it.
     pub(super) fn order(&self) -> (&'static str, &str) {
         (self.numbering, &self.segment)
     }
 
-    /// Its statement with the commit: the number is taken and written in one, and a record that is not there exactly once fails
-    /// it there, before the commit, so no number is used for nothing.
     pub(super) fn into_batch(self, last: &mut Batch) {
         let sql = format!(
             "WITH n AS ({NEXT}), written AS (UPDATE {} SET {} = n.last FROM n WHERE id = $3 RETURNING 1) SELECT 1 / (count(*) = 1)::int FROM written",
@@ -53,6 +46,30 @@ impl Tx {
     pub async fn sequence_number(&self, sequence: &'static str) -> Result<i64> {
         self.scalar_of("SELECT nextval($1::text::regclass)", &[&sequence])
             .await
+    }
+
+    /// The next number of `numbering` in `segment` (a company and a month, `format!("{company}/2026-12")`), where numbers may skip: had at
+    /// once, however many take one, and whoever holds one keeps nobody waiting. A segment begins at 1 when it is first asked for, with
+    /// nothing to be made for it before. No number is given twice in a segment. A number whose transaction is not kept is gone: there are
+    /// gaps; and who has the lower number may commit after who has the higher. A system that counted a segment itself before goes on from its
+    /// own last number: `SELECT roka.running_start('orders.number', '2026-12', …)` in a migration.
+    pub async fn running_number(
+        &self,
+        numbering: &'static str,
+        segment: impl Into<String>,
+    ) -> Result<i64> {
+        let segment = segment.into();
+        if self.changes().numbers_by_itself {
+            return self.scalar_of(NEXT_RUNNING, &[&numbering, &segment]).await;
+        }
+        self.context().running.next(numbering, segment).await
+    }
+
+    /// From now on running numbers are taken in this transaction, not past it: it wrote itself where they are counted, and past it they
+    /// would wait for its own end.
+    #[doc(hidden)]
+    pub fn numbers_by_itself(&self) {
+        self.changes().numbers_by_itself = true;
     }
 
     /// A number without gaps, had at once: the next of `numbering` in `segment`, the same that [`gapless_number`](Self::gapless_number)

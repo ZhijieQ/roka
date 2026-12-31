@@ -1,5 +1,3 @@
-//! Who may send at once: so many of one person, so many altogether; and where there is no room left, who sends too slowly gives his.
-
 use std::{
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -11,13 +9,9 @@ use std::{
 use roka_core::{Account, Id, Refusal};
 use tokio::{sync::Notify, time::Instant};
 
-/// So many are taken in at once: a part of each is in memory.
 const MOST: usize = 32;
-/// And so many of one person.
 const MOST_OF_ONE: usize = 4;
-/// How long one waits for room to send.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(2);
-/// Nobody is told to be too slow before he has been at it for so long.
 const BEGINS: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
@@ -34,14 +28,12 @@ struct One {
 }
 
 impl One {
-    /// Bytes a second, of who has been at it for long enough.
     fn pace(&self) -> Option<u64> {
         let long = self.since.elapsed();
         (long >= BEGINS).then(|| self.sent.load(Ordering::Relaxed) / long.as_secs())
     }
 }
 
-/// One who sends; when it is let go of there is room for another.
 pub(crate) struct Sending {
     files: Arc<crate::Files>,
     one: Arc<One>,
@@ -72,7 +64,6 @@ impl Room {
         self.all.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Lets him in; or why not.
     fn enter(&self, who: Id<Account>) -> Result<Arc<One>, (u16, &'static str)> {
         let mut all = self.all();
         if all.iter().filter(|one| one.who == who).count() >= MOST_OF_ONE {
@@ -96,7 +87,6 @@ impl Room {
     }
 }
 
-/// Waits a little for room to send.
 pub(crate) async fn enter(
     files: &Arc<crate::Files>,
     who: Id<Account>,
@@ -137,7 +127,6 @@ mod tests {
             one.came(1000 * (n + 1));
             all.push(one);
         }
-        // Nobody is slow yet: he waits, and is told to come again.
         let no = enter(&files, who()).await.err().unwrap();
         let no = no.refusal().unwrap();
         assert_eq!((no.status, no.after), (503, Some(PATIENCE)));

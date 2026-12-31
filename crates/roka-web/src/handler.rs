@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, future::Future, sync::Arc};
 
 use futures_util::future::BoxFuture;
-use roka_core::{Once, Reader, Result, Topic, Tx};
+use roka_core::{Once, Reader, Result, Said, Topic, Tx};
 
 use crate::{Argument, Described, Incoming, Output, Reply, Visit};
 
@@ -14,7 +14,6 @@ use crate::{Argument, Described, Incoming, Output, Reply, Visit};
 )]
 pub trait Handler<S, A>: Send + Sync + 'static {
     type Answer: Output;
-    /// Works out what it takes, and gives what calls it.
     fn ready(self, described: &mut Described) -> Result<Ready<S>, String>;
 }
 
@@ -132,7 +131,6 @@ impl Look for Report {
     }
 }
 
-/// What is no one transaction looks up in one of its own what the records are called that its answer names, where it names any.
 async fn named(visit: &Visit, reply: Reply) -> Result<Reply> {
     if !reply.names_any() {
         return Ok(reply);
@@ -154,10 +152,18 @@ impl InParts {
         parts.retain(|part| !changed.iter().any(|said| said.is_about(hangs_on(part))));
         parts
     }
+    /// What was kept for him the last time ([`InParts::keeps`]), and what was said since: for parts that are not each done anew whole.
+    pub fn kept<P: Send + 'static>(&self) -> Option<(Vec<P>, Vec<Said>)> {
+        self.0.0.between.as_ref()?.before()
+    }
+    /// The answer is sent live.
+    pub fn is_live(&self) -> bool {
+        self.0.0.between.is_some()
+    }
     /// Keeps the parts for the next time.
     pub fn keeps<P: Send + 'static>(&self, parts: Vec<P>) {
         if let Some(between) = &self.0.0.between {
-            between.keeps(parts, None);
+            between.keeps(parts, None, None);
         }
     }
     /// The answer hangs on these.
@@ -228,7 +234,6 @@ impl Act for Tx {
             let work = |tx: Self| {
                 let here = tx.clone();
                 let work = ready(tx, &incoming);
-                // Before it is committed: what is kept for the same request again is the whole answer.
                 async move {
                     let mut reply = work?.await?.labelled(&here).await?;
                     let who = here.caller();

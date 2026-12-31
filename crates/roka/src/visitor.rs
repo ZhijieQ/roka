@@ -98,10 +98,10 @@ impl Visitor {
     pub fn cookie(&self, name: &str) -> Option<String> {
         self.jar().get(name).cloned()
     }
-    pub(crate) fn keep(&self, name: &str, value: String) {
+    /// Has it keep one.
+    pub fn keep(&self, name: &str, value: String) {
         self.jar().insert(name.to_owned(), value);
     }
-    /// Keeps what an answer has it keep.
     fn keep_all(&self, headers: &HeaderMap) {
         let all = headers.get_all(header::SET_COOKIE).iter();
         for set in all.filter_map(|v| v.to_str().ok()) {

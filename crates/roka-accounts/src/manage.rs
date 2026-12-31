@@ -1,17 +1,16 @@
-//! What somebody does with his own account, and what those do who may manage all.
-
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use roka_core::{
     Account, Action, ByZone, Caller, CallersOf, Choice, Context, Cut, Id, PartAsked, Reader,
-    Record, Refusal, Result, ResultExt, RowsOf, Schema, Tx, Verified, Zone, check,
+    Record, Refusal, Result, ResultExt, RowsOf, Schema, Tx, Verified, Zone, check, told_how,
 };
 use roka_guard::{Place, Purpose as For};
 use roka_tasks::Enqueue;
 use roka_web::{Created, Json, Path, Query, Visit};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio_postgres::types::ToSql;
 
 use crate::{
     Accounts, Departure, Leaves, MANAGE_ACCOUNTS, Returns, beside,
@@ -66,7 +65,6 @@ pub(crate) struct AccountSeen {
 
 const SEEN: &str = "SELECT a.id, a.kind, a.state, (SELECT value FROM roka_accounts.login WHERE account_id = a.id AND kind = 'username') AS username, e.value AS email, e.verified_at IS NOT NULL AS email_verified, (SELECT value FROM roka_accounts.number WHERE account_id = a.id) AS number, EXISTS (SELECT FROM roka_accounts.number WHERE account_id = a.id AND since IS NOT NULL) AS number_verified, a.password IS NOT NULL AS has_password, (EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) OR EXISTS (SELECT FROM roka_accounts.passkey WHERE account_id = a.id)) AS has_second_factor, EXISTS (SELECT FROM roka_accounts.factor WHERE account_id = a.id AND since IS NOT NULL) AS has_code, EXISTS (SELECT FROM roka_accounts.identity WHERE account_id = a.id) AS has_login_elsewhere, a.language, e.bounced_at IS NOT NULL AS email_bounced, NULL::boolean AS waits, a.made_up, a.created_at FROM roka_accounts.account a LEFT JOIN roka_accounts.login e ON e.account_id = a.id AND e.kind = 'email'";
 
-/// His own account, as he sees it.
 #[derive(Serialize)]
 pub(crate) struct Me {
     #[serde(flatten)]
@@ -120,15 +118,10 @@ pub(crate) struct InZone {
     time_zone: String,
 }
 
-/// The zone letters and notices tell him moments in, where the system knows of no place he belongs to.
 pub(crate) async fn in_zone(tx: Tx, Json(input): Json<InZone>) -> Result<()> {
     check(TimeZone::get(&input.time_zone).is_ok(), "zone_unknown")?;
-    tx.execute(
-        "UPDATE roka_accounts.account SET time_zone = $2 WHERE id = $1",
-        &[&tx.account()?, &input.time_zone],
-    )
-    .await?;
-    Ok(())
+    let sql = "UPDATE roka_accounts.account SET time_zone = $2 WHERE id = $1 AND time_zone IS DISTINCT FROM $2";
+    is_told_so(&tx, sql, &input.time_zone).await
 }
 
 /// The zone the browser of an account last said it is in.
@@ -142,7 +135,6 @@ pub(crate) struct Language {
     language: Option<String>,
 }
 
-/// The language the program speaks to him in: letters, notices.
 pub(crate) async fn choose_language(tx: Tx, Json(input): Json<Language>) -> Result<()> {
     let words: Arc<roka_words::Words> = tx.shared()?;
     if let Some(language) = &input.language {
@@ -151,11 +143,15 @@ pub(crate) async fn choose_language(tx: Tx, Json(input): Json<Language>) -> Resu
             "language_unknown",
         )?;
     }
-    tx.execute(
-        "UPDATE roka_accounts.account SET language = $2 WHERE id = $1",
-        &[&tx.account()?, &input.language],
-    )
-    .await?;
+    let sql = "UPDATE roka_accounts.account SET language = $2 WHERE id = $1 AND language IS DISTINCT FROM $2";
+    is_told_so(&tx, sql, &input.language).await
+}
+
+async fn is_told_so(tx: &Tx, sql: &str, how: &(dyn ToSql + Sync)) -> Result<()> {
+    let account = tx.account()?;
+    if tx.execute(sql, &[&account, how]).await? > 0 {
+        tx.changed(told_how(account));
+    }
     Ok(())
 }
 
@@ -164,7 +160,6 @@ pub(crate) struct NewPassword {
     password: String,
 }
 
-/// His other sessions are over, and he is told by mail.
 pub(crate) async fn change_password(visit: Visit, Json(input): Json<NewPassword>) -> Result<()> {
     let account = visit.caller().account()?;
     password::fit(&input.password, &names_of(&visit, account).await?)?;
@@ -179,14 +174,11 @@ pub(crate) async fn change_password(visit: Visit, Json(input): Json<NewPassword>
         .await
 }
 
-/// Closes his own account for good: nobody signs in by it any more, and how he did is forgotten. What the system knows of him
-/// besides it takes away itself ([`Leaves`]).
 pub(crate) async fn close(tx: Tx) -> Result<()> {
     let account = himself(&tx).await?;
     closing(&tx, account).await
 }
 
-/// Closes an account for good: what the system knows of him goes, by whoever hears [`Leaves`] and after the commit.
 pub(crate) async fn closing(tx: &Tx, account: Id<Account>) -> Result<()> {
     alone(tx, account).await?;
     check(
@@ -199,7 +191,6 @@ pub(crate) async fn closing(tx: &Tx, account: Id<Account>) -> Result<()> {
         how: Departure::Closed,
     })
     .await?;
-    // For good: whoever asks what he could do on some day after it is told nothing.
     shut_from_now(tx, account).await?;
     tx.execute(
         "UPDATE roka_accounts.account SET state = 'closed', password = NULL WHERE id = $1",
@@ -220,7 +211,6 @@ pub(crate) async fn closing(tx: &Tx, account: Id<Account>) -> Result<()> {
         )
         .await?;
     }
-    // Where his letters went goes with the links, and the links with him.
     for sql in [
         "DELETE FROM roka_accounts.login WHERE account_id = $1",
         "DELETE FROM roka_accounts.session WHERE account_id = $1",
@@ -232,13 +222,11 @@ pub(crate) async fn closing(tx: &Tx, account: Id<Account>) -> Result<()> {
     forget_every_way(tx, account).await?;
     forget(tx, account, &OF_THE_NUMBER).await?;
     sessions::end(tx, account, None);
-    // Where he came from and with what is no more in the audit, this too; what he did stays, by his number.
     tx.enqueue(Forget { account })?;
     tx.about("account", account);
     Ok(())
 }
 
-/// Usernames of closed accounts, marked.
 const RETIRED: Place = Place {
     purpose: For::Field,
     table: "roka_accounts.retired",
@@ -264,7 +252,6 @@ pub(crate) struct WhichAccounts {
     around: Option<String>,
 }
 
-/// The newest first.
 pub(crate) async fn accounts(
     db: Reader,
     Query(which): Query<WhichAccounts>,
@@ -294,7 +281,6 @@ pub(crate) async fn accounts(
     Ok(Json(part))
 }
 
-/// One of them, as the list shows it.
 pub(crate) async fn account(
     db: Reader,
     Path(account): Path<Id<Account>>,
@@ -308,8 +294,6 @@ pub(crate) async fn account(
     Ok(Json(account))
 }
 
-/// Marks those who have to wait before they may try again: by the account, or by one of their logins, which is among the tries by its
-/// mark alone.
 async fn who_waits(db: &Reader, all: &mut [AccountSeen]) -> Result<()> {
     let keys = &db.context().keys;
     let marks_of = |a: &AccountSeen| -> Vec<Vec<u8>> {
@@ -373,7 +357,6 @@ pub(crate) struct Added {
     link: Option<String>,
 }
 
-/// A username as it is kept, if it can be somebody's: one of an account that was closed is nobody's any more.
 pub(crate) async fn username_of(tx: &Tx, username: &str) -> Result<String> {
     let username = normal(username);
     check(
@@ -392,11 +375,9 @@ pub(crate) async fn username_of(tx: &Tx, username: &str) -> Result<String> {
     Ok(username)
 }
 
-/// Puts an account there, without a password.
 async fn insert(tx: &Tx, new: &NewAccount, verified: bool) -> Result<Id<Account>> {
     let account = tx.new_id::<Account>();
     let email = new.email.as_deref().map(normal);
-    // Either will do, so it is said at both.
     check(new.username.is_some() || email.is_some(), "login_missing")
         .at_field("username")
         .at_field("email")?;
@@ -441,8 +422,6 @@ pub(crate) async fn add(tx: Tx, Json(input): Json<NewAccount>) -> Result<Created
     Ok(Created(Added { account, link }))
 }
 
-/// Adds an account. That of a person has no password: he sets his by the link that goes to his address, or that is given back; in a
-/// system for trying he may be handed one, as a guest is, who has a username and that password and nothing else he signs in by.
 pub(crate) async fn adding(tx: &Tx, new: &NewAccount) -> Result<(Id<Account>, Option<String>)> {
     let guest = new.kind == Kind::Guest;
     check(!guest || new.username.is_some(), "login_missing").at_field("username")?;
@@ -470,7 +449,6 @@ pub(crate) async fn adding(tx: &Tx, new: &NewAccount) -> Result<(Id<Account>, Op
     Ok((account, link))
 }
 
-/// The password somebody is handed by whoever looks after his account. He is not made to choose another, and may at any time.
 async fn hand_password(tx: &Tx, account: Id<Account>, password: String) -> Result<()> {
     let beside::Logins {
         username, email, ..
@@ -487,8 +465,6 @@ pub(crate) struct GivenPassword {
     password: String,
 }
 
-/// Another password for a guest who does not know his any more, handed to him by whoever manages accounts, for no letter reaches him;
-/// in a system for trying for a person too. Whoever is in by the one before is out.
 pub(crate) async fn give_password(
     tx: Tx,
     Path(account): Path<Id<Account>>,
@@ -502,14 +478,12 @@ pub(crate) async fn give_password(
     let person = seen.kind == Kind::Person && tx.context().system.is_develop();
     check(person || seen.kind == Kind::Guest, "not_a_guest")?;
     check(seen.state == State::Active && !seen.made_up, "account_shut")?;
-    // Whoever knows it holds what the account holds: not more than who gives it.
     not_above(&tx, account).await?;
     hand_password(&tx, account, input.password).await?;
     tx.about("account", account);
     Ok(())
 }
 
-/// Lets somebody set his password by a link: it goes to his address, with what he signs in by, or, where he has none, is given back.
 pub(crate) async fn welcome(
     tx: &Tx,
     account: Id<Account>,
@@ -555,7 +529,6 @@ pub(crate) struct GiveLink {
     in_hand: Option<bool>,
 }
 
-/// For who cannot get in any more, once it is sure that it is he: he sets a new password, and his second factor is gone.
 pub(crate) async fn give_link(
     tx: Tx,
     Path(account): Path<Id<Account>>,
@@ -569,10 +542,8 @@ pub(crate) async fn give_link(
         seen.state == State::Active && seen.kind == Kind::Person && !seen.made_up,
         "account_shut",
     )?;
-    // Whoever gets in by the link holds what the account holds: not more than who gives it.
     not_above(&tx, account).await?;
     tx.about("account", account);
-    // Whoever reads his mail may have asked for a link before.
     void_now(&tx, account).await?;
     let in_hand = input.in_hand == Some(true);
     if in_hand {
@@ -588,14 +559,12 @@ pub(crate) async fn give_link(
     Ok(Json(GivenLink { link }))
 }
 
-/// Written down before its state is another: one that is shut already stays shut since when it was.
 async fn shut_from_now(tx: &Tx, account: Id<Account>) -> Result<()> {
     let sql = "INSERT INTO roka_accounts.shut (account_id, begun_at) SELECT id, $2 FROM roka_accounts.account WHERE id = $1 AND state = 'active' ON CONFLICT (account_id, begun_at) DO UPDATE SET ended_at = NULL";
     tx.execute(sql, &[&account, &tx.now()]).await?;
     Ok(())
 }
 
-/// Shuts somebody out at once, whatever he holds in his hands: whoever hears [`Leaves`] is asked first.
 pub(crate) async fn shutting(tx: &Tx, account: Id<Account>) -> Result<()> {
     alone(tx, account).await?;
     tx.tell(Leaves {
@@ -615,7 +584,6 @@ pub(crate) async fn shutting(tx: &Tx, account: Id<Account>) -> Result<()> {
         .await?;
     tx.about("account", account);
     if changed == 0 {
-        // Shut already, or closed: either way nobody comes in by it.
         let there: bool = tx
             .scalar(
                 "SELECT EXISTS (SELECT FROM roka_accounts.account WHERE id = $1)",
@@ -629,7 +597,6 @@ pub(crate) async fn shutting(tx: &Tx, account: Id<Account>) -> Result<()> {
     Ok(())
 }
 
-/// Who manages accounts does nothing to one that holds more than he does.
 pub(crate) async fn not_above(tx: &Tx, account: Id<Account>) -> Result<()> {
     let callers = tx.shared::<CallersOf>()?;
     callers
@@ -637,7 +604,6 @@ pub(crate) async fn not_above(tx: &Tx, account: Id<Account>) -> Result<()> {
         .await
 }
 
-/// Shuts somebody out at once, whatever he holds in his hands.
 pub(crate) async fn disable(tx: Tx, Path(account): Path<Id<Account>>) -> Result<Json<AccountSeen>> {
     tx.require_everywhere(MANAGE_ACCOUNTS)?;
     not_above(&tx, account).await?;
@@ -645,7 +611,6 @@ pub(crate) async fn disable(tx: Tx, Path(account): Path<Id<Account>>) -> Result<
     standing(&tx, account).await
 }
 
-/// Lets somebody in again who was shut out.
 pub(crate) async fn enable(tx: Tx, Path(account): Path<Id<Account>>) -> Result<Json<AccountSeen>> {
     letting_in(&tx, account).await?;
     standing(&tx, account).await
@@ -666,7 +631,6 @@ pub(crate) async fn letting_in(tx: &Tx, account: Id<Account>) -> Result<()> {
     Ok(())
 }
 
-/// How an account stands now; one that is closed, or none, is not there.
 pub(crate) async fn standing(tx: &Tx, account: Id<Account>) -> Result<Json<AccountSeen>> {
     let sql = format!("{SEEN} WHERE a.id = $1 AND a.state <> 'closed'");
     let mut one = [tx.one(&sql, &[&account]).await?];
@@ -742,8 +706,6 @@ pub async fn account_at(
     Ok(found.map(|w| (w.id, w.language)))
 }
 
-/// How often mail has to come back for good before none goes to the address any more, and within what time: once may be the other
-/// side's mistake.
 const BOUNCES: i32 = 2;
 const WITHIN: SignedDuration = SignedDuration::from_hours(90 * 24);
 
@@ -757,7 +719,6 @@ pub async fn bounced(tx: &Tx, address: &str) -> Result<Option<Id<Account>>> {
     .await
 }
 
-/// Who manages accounts says the address takes mail again: the other side mended what made it come back.
 pub(crate) async fn email_takes(tx: Tx, Path(account): Path<Id<Account>>) -> Result<()> {
     tx.require_everywhere(MANAGE_ACCOUNTS)?;
     let n = tx
@@ -771,8 +732,6 @@ pub(crate) async fn email_takes(tx: Tx, Path(account): Path<Id<Account>>) -> Res
     Ok(())
 }
 
-/// Takes out of the audit where somebody who closed his account came from: once that is committed, so that it is gone from the line
-/// that says he did.
 #[derive(serde::Serialize, Deserialize)]
 pub(crate) struct Forget {
     account: Id<Account>,
@@ -783,7 +742,6 @@ impl roka_tasks::Task for Forget {
 
     async fn run(self, job: roka_tasks::Job) -> Result<()> {
         let account = self.account;
-        // Some at once, each its own transaction: one who did much is not forgotten in one statement.
         let mut after: uuid::Uuid = job.so_far()?.unwrap_or_default();
         for step in 1.. {
             let next: Option<uuid::Uuid> = job
@@ -804,8 +762,6 @@ impl roka_tasks::Task for Forget {
     }
 }
 
-/// Lets one try again who waits after many wrong passwords, or his number after many codes: anybody who types his login can make
-/// him wait, and an administrator who knows it was not he ends the wait.
 pub(crate) async fn unlock(tx: Tx, Path(account): Path<Id<Account>>) -> Result<()> {
     tx.require_everywhere(MANAGE_ACCOUNTS)?;
     let there = beside::standing(&tx, account).await?;

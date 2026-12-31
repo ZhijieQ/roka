@@ -1,7 +1,3 @@
-//! A program sends somebody here to let it in: that of an assistant, to be given tools, or a system he signs in to. His browser opens
-//! `sign-in`; where there is nothing to ask him he goes straight back with a code. Else he comes to the page `/let-in` of the system
-//! this is in, where he signs in first if he has not, and which asks here what to show him and says his yes or no.
-
 use std::{collections::HashMap, sync::Arc};
 
 use axum::{
@@ -23,14 +19,10 @@ use crate::{
     who::{OPENID, SCOPES, agreed, keep, may_he, tells},
 };
 
-/// How long a code is good.
 const CODE: SignedDuration = SignedDuration::from_mins(1);
-/// All a program asks for in one go, in bytes: it goes with him wherever he signs in.
 const LONGEST: usize = 2000;
-/// So long the page of ours is good that has him show anew that it is he.
 const ANEW: SignedDuration = SignedDuration::from_hours(1);
 const SIGNED: &str = "oauth.asked_at";
-/// Where the system has the page that asks him.
 const PAGE: &str = "/let-in";
 
 pub(crate) fn base(cx: &Context) -> Result<String> {
@@ -38,7 +30,6 @@ pub(crate) fn base(cx: &Context) -> Result<String> {
     Ok(accounts.settings().public_url.clone())
 }
 
-/// Sends the browser on, and tells nobody where it was.
 pub(crate) fn on_to(address: &str) -> Response {
     let Ok(to) = HeaderValue::from_str(address) else {
         return Problem(anyhow::anyhow!("no address to send anybody to").into()).into_response();
@@ -125,7 +116,6 @@ impl Asking {
         Ok(out.finish())
     }
 
-    /// What is signed: all of it but that.
     fn unsigned(&self) -> Result<String> {
         let mut plain = self.clone();
         plain.signed = None;
@@ -141,7 +131,6 @@ impl Asking {
         Ok(self)
     }
 
-    /// Whether he has to show anew that it is he: the system wants that, and he has not since he was sent here.
     fn anew(&self, cx: &Context, signed_in_at: Timestamp) -> Result<bool> {
         if !self.wants("login") && self.max_age.is_none() {
             return Ok(false);
@@ -161,8 +150,6 @@ impl Asking {
     }
 }
 
-/// The program, where it is one we know and he is sent back to where it said; what is wrong with that is told him, and he is not sent
-/// there.
 async fn client_of(db: &Reader, asking: &Asking) -> Result<ClientRow> {
     check(
         asking.code_challenge_method == "S256",
@@ -182,11 +169,9 @@ async fn known(db: &Reader, client: Id<Client>, redirect_uri: &str) -> Result<Cl
     Ok(client)
 }
 
-/// How he stands to the system he is sent from.
 struct Stands {
     may: bool,
     anew: bool,
-    /// The page has something to ask him.
     asks: bool,
     tells: Vec<String>,
     signed_in_at: Timestamp,
@@ -220,17 +205,14 @@ async fn stands(db: &Reader, client: &ClientRow, asking: &Asking) -> Result<Stan
     })
 }
 
-/// What is wrong with what was asked for, as the standard names it; the program is told.
 struct Wrong(&'static str, &'static str);
 
 enum Read {
     Asks(Box<(Asking, ClientRow)>),
-    /// He is told on our page.
     Here(&'static str),
     Back(String, Option<String>, Wrong),
 }
 
-/// Reads what a browser came with. Nobody is sent to an address before it is known to be the program's.
 async fn read(visit: &Visit, query: &str) -> Result<Read> {
     if query.len() > LONGEST {
         return Ok(Read::Here("asked_too_much"));
@@ -349,7 +331,6 @@ async fn read(visit: &Visit, query: &str) -> Result<Read> {
     ))))
 }
 
-/// Back to the program with why not.
 fn back_with(cx: &Context, redirect_uri: &str, state: Option<&str>, no: &Wrong) -> Result<String> {
     let issuer = base(cx)?;
     let mut more = vec![("error", no.0), ("error_description", no.1)];
@@ -358,7 +339,6 @@ fn back_with(cx: &Context, redirect_uri: &str, state: Option<&str>, no: &Wrong) 
     with(redirect_uri, &more)
 }
 
-/// Where another system, or an assistant, has his browser come.
 pub(crate) async fn sign_in(visit: Visit, RawQuery(query): RawQuery) -> Response {
     match signing_in(&visit, query.as_deref().unwrap_or_default()).await {
         Ok(to) => on_to(&to),
@@ -366,7 +346,6 @@ pub(crate) async fn sign_in(visit: Visit, RawQuery(query): RawQuery) -> Response
     }
 }
 
-/// The same said by a form: the browser is had to look, as it does with what it knows of him.
 pub(crate) async fn sign_in_by_form(body: axum::body::Bytes) -> Response {
     let query = String::from_utf8_lossy(&body);
     let query: String = form_urlencoded::Serializer::new(String::new())
@@ -436,7 +415,6 @@ async fn signing_in(visit: &Visit, query: &str) -> Result<String> {
         .await
 }
 
-/// He is there himself, in a browser or on a device, with all that is wanted of him.
 fn is_in(caller: &Caller) -> bool {
     let looks = caller.acting.is_some() && !caller.is_seated();
     caller.account.is_some()
@@ -458,7 +436,6 @@ async fn kept_out(visit: &Visit, client: &ClientRow) {
     visit.context().record(visit.caller(), event).await;
 }
 
-/// A code for the program, good once; what is answered is where it goes.
 async fn give_code(
     tx: &Tx,
     client: &ClientRow,
@@ -544,7 +521,6 @@ fn tools(db: &Reader) -> Result<Vec<ToolSeen>> {
     Ok(all.collect())
 }
 
-/// What a program asks for, for the page that asks the person.
 pub(crate) async fn asked(db: Reader, Query(asking): Query<Asking>) -> Result<Json<Asked>> {
     db.account()?;
     let client = client_of(&db, &asking).await?;
@@ -614,7 +590,6 @@ pub(crate) struct Back {
     pub redirect: String,
 }
 
-/// He says yes: the program gets a code at the address it gave. An assistant is given these tools, and he shows first that it is he.
 pub(crate) async fn yes(visit: Visit, Json(input): Json<Yes>) -> Result<Json<Back>> {
     let (asking, given) = input.parts();
     let (client, stands) = {
@@ -654,7 +629,6 @@ pub(crate) async fn yes(visit: Visit, Json(input): Json<Yes>) -> Result<Json<Bac
     Ok(Json(Back { redirect }))
 }
 
-/// He says no, or may not: the program is told so.
 pub(crate) async fn no(visit: Visit, Json(asking): Json<Asking>) -> Result<Json<Back>> {
     client_of(&visit.reader().await?, &asking).await?;
     let redirect = back_with(
@@ -666,7 +640,6 @@ pub(crate) async fn no(visit: Visit, Json(asking): Json<Asking>) -> Result<Json<
     Ok(Json(Back { redirect }))
 }
 
-/// Lets go of codes nobody took.
 pub(crate) async fn forget_codes(due: Due) -> Result<()> {
     let cx = due.context();
     clear_out(cx, "roka_oauth.code", "until < $1", &[&cx.now()]).await?;

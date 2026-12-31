@@ -1,5 +1,3 @@
-//! What happens to a record once a time is over: the time stands still, goes on and begins anew; what is due is done before anybody
-//! else has the record, once, whatever ends in the middle of it.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -62,7 +60,6 @@ fn taking() -> Operation<Offer> {
     Operation::new("take", anyone()).when(Offer::state.is(State::Open), "offer_closed")
 }
 
-/// Whether what makes an offer lapse stops in the middle, for a test that ends it there.
 #[derive(Default)]
 struct Hangs(AtomicBool);
 
@@ -95,7 +92,6 @@ impl Deadline for Lapse {
     }
 }
 
-/// Every hour again while it is open.
 struct Nudge;
 impl Deadline for Nudge {
     type Of = Offer;
@@ -157,7 +153,6 @@ async fn room(tx: Tx) -> Result<Created<Room>> {
     Ok(Created(it))
 }
 
-/// Somebody has the room: how often it was released before that.
 async fn enter(tx: Tx, Path(id): Path<Id<Room>>) -> Result<Json<i64>> {
     let it: Room = tx.lock(id, anyone()).await?;
     tx.unchanged(&it)?;
@@ -215,7 +210,6 @@ async fn withdraw(tx: Tx, Path(id): Path<Id<Offer>>) -> Result<()> {
     tx.delete(&it).await
 }
 
-/// What goes wrong with it is put right.
 async fn mend(tx: Tx, Path(id): Path<Id<Offer>>) -> Result<()> {
     let mut it: Offer = tx.lock(id, anyone()).await?;
     it.goes_wrong = None;
@@ -278,12 +272,10 @@ fn minutes(n: i64) -> SignedDuration {
     SignedDuration::from_mins(n)
 }
 
-/// A room, and an offer of it that lapses as `long` says: their addresses.
 async fn made(who: &Client, long: Value) -> (String, String) {
     made_wrong(who, long, Value::Null).await
 }
 
-/// The same, where that goes wrong.
 async fn made_wrong(who: &Client, long: Value, goes_wrong: Value) -> (String, String) {
     let room = who.post("/api/rooms", Value::Null).await.ok()["id"].clone();
     let new = json!({"room_id": room, "lapses": long, "goes_wrong": goes_wrong});
@@ -295,7 +287,6 @@ async fn made_wrong(who: &Client, long: Value, goes_wrong: Value) -> (String, St
     )
 }
 
-/// What a transaction finds, by each way there is to find it; whether it holds them too.
 async fn found(app: &TestApp, id: Id<Offer>, holds: bool) -> Result<[i64; 6]> {
     let (nobody, looks) = (Caller::system("a test"), Action::new("offers.look"));
     let is = |state| Offer::state.is(state);
@@ -329,7 +320,6 @@ fn id_in(address: &str) -> Id<Offer> {
     Id::new(address.rsplit('/').next().unwrap().parse().unwrap())
 }
 
-/// Nobody works and nobody came for it: what is looked for by a rule, and what is opened by its id, is as it is with that done.
 #[tokio::test]
 async fn what_is_looked_for_in_a_transaction_has_done_what_was_due_of_it() {
     let app = TestApp::start(app(), &[]).await;
@@ -341,11 +331,9 @@ async fn what_is_looked_for_in_a_transaction_has_done_what_was_due_of_it() {
     assert_eq!(found(&app, id, true).await.unwrap(), [2, 2, 2, 1, 2, 1]);
     let trips = app.trips() - before;
     app.later(minutes(60));
-    // Who only looks changes nothing: it stands there until somebody does.
     assert_eq!(ann.get(&lapses).await.ok()["state"], "open");
     assert_eq!(found(&app, id, true).await.unwrap(), [1, 1, 1, 1, 1, 0]);
     assert_eq!(ann.get(&lapses).await.ok()["state"], "lapsed");
-    // It costs no trip where nothing is due: as many as where no deadline ever was of them.
     let before = app.trips();
     found(&app, id, true).await.unwrap();
     assert_eq!(app.trips() - before, trips);
@@ -361,7 +349,6 @@ async fn what_is_looked_for_in_a_transaction_has_done_what_was_due_of_it() {
     assert_eq!(app.trips() - before, trips);
 }
 
-/// What one of them comes to keeps nobody from looking: it is found as it is, and the others with theirs done.
 #[tokio::test]
 async fn one_that_goes_wrong_is_looked_for_as_it_is() {
     let app = TestApp::start(app(), &[]).await;
@@ -371,7 +358,6 @@ async fn one_that_goes_wrong_is_looked_for_as_it_is() {
     app.later(minutes(60));
     let id = id_in(&wrong);
     assert_eq!(found(&app, id, false).await.unwrap(), [1, 1, 1, 1, 1, 1]);
-    // To have it for himself he waits until it is done, as whoever names it does.
     assert!(found(&app, id, true).await.is_err());
 }
 
@@ -388,7 +374,6 @@ async fn it_stands_still_goes_on_and_begins_anew() {
     let state = async || ann.get(&offer).await.ok();
     app.later(minutes(20));
     time("pause").await;
-    // Standing still already, it stays as it is; and it does not get shorter.
     app.later(minutes(200));
     time("pause").await;
     app.work().await;
@@ -401,7 +386,6 @@ async fn it_stands_still_goes_on_and_begins_anew() {
     app.later(minutes(39));
     app.work().await;
     assert_eq!(state().await["state"], "open");
-    // Anew, what it was before is void.
     let anew = format!("{offer}/again");
     ann.post(&anew, json!({"minutes": 30})).await.ok();
     app.later(minutes(29));
@@ -410,14 +394,12 @@ async fn it_stands_still_goes_on_and_begins_anew() {
     app.later(minutes(1));
     app.work().await;
     assert_eq!(state().await["state"], "lapsed");
-    // It was done by the system, and stands so in the history.
     let id = offer.rsplit('/').next().unwrap();
     let who = "SELECT cause FROM roka.audit WHERE action = 'offers.lapse' AND record_id::text = $1 AND op = 'update'";
     assert_eq!(
         app.sql::<String>(who, &[&id]).await,
         ["offers.lapse after offers.post_offers_id_again"]
     );
-    // Taken away it is over for nobody, and nothing is there to go on.
     let (_, offer) = made(ann, json!({"minutes": 5})).await;
     let time = format!("{offer}/time");
     ann.post(&time, json!({"does": "stop"})).await.ok();
@@ -429,21 +411,18 @@ async fn it_stands_still_goes_on_and_begins_anew() {
         (&there["state"], &there["until"]),
         (&json!("open"), &Value::Null)
     );
-    // Only whoever has the record locked sets it.
     let unlocked = ann.post(&time, json!({"does": "unlocked"})).await;
     assert_eq!(unlocked.status, 500);
 }
 
 #[tokio::test]
 async fn working_time_stands_still_and_goes_on_as_working_time() {
-    // Monday 2027-01-04, nine o'clock.
     let app = TestApp::start(app(), &[]).await;
     let ann = app.admin().await;
     let (_, offer) = made(ann, json!({"working_hours": 12})).await;
     let until = async || ann.get(&offer).await.ok()["until"].clone();
     assert_eq!(until().await, "2027-01-05T12:00:00Z");
     let time = format!("{offer}/time");
-    // Five in the afternoon: four of the twelve remain. It goes on on Tuesday at seven in the evening.
     app.later(SignedDuration::from_hours(8));
     ann.post(&time, json!({"does": "pause"})).await.ok();
     assert_eq!(ann.get(&offer).await.ok()["minutes_left"], 240);
@@ -455,14 +434,12 @@ async fn working_time_stands_still_and_goes_on_as_working_time() {
     let until = async || ann.get(&offer).await.ok()["until"].clone();
     ann.post(&time, json!({"does": "resume"})).await.ok();
     assert_eq!(until().await, "2027-01-06T13:00:00Z");
-    // Wednesday turns out to be off. What is under way stays as it was, until it is reckoned anew.
     ann.put("/api/work-days/2027-01-06", json!({"working": false}))
         .await
         .ok();
     assert_eq!(until().await, "2027-01-06T13:00:00Z");
     ann.post(&time, json!({"does": "reckon"})).await.ok();
     assert_eq!(until().await, "2027-01-07T13:00:00Z");
-    // Two working days on, at the same time of the day; a moment that is said is that moment.
     let anew = format!("{offer}/again");
     ann.post(&anew, json!({"working_days": 2})).await.ok();
     assert_eq!(until().await, "2027-01-08T19:00:00Z");
@@ -472,10 +449,8 @@ async fn working_time_stands_still_and_goes_on_as_working_time() {
     assert_eq!(until().await, "2027-02-01T00:00:00Z");
 }
 
-/// One in working days is stopped in the evening, after work, and goes on some days later: what is left are days, and never nothing.
 #[tokio::test]
 async fn working_days_stand_still_as_days() {
-    // Monday 2027-01-04, nine o'clock; it begins at eight in the evening.
     let app = TestApp::start(app(), &[]).await;
     app.admin().await;
     app.later(SignedDuration::from_hours(11));
@@ -487,17 +462,11 @@ async fn working_days_stand_still_as_days() {
     let ann = signs_in().await;
     let (_, offer) = made(&ann, json!({"working_days": 2})).await;
     let time = format!("{offer}/time");
-    // When it stopped, when it went on, what was left and when it is over then.
     for (stops, left, goes_on, until) in [
-        // At once: as if nothing had been.
         (0, "2 until 20:00:00", 0, "2027-01-06T20:00:00Z"),
-        // Tuesday at ten in the evening to Friday at the same time: a day of work, so Monday.
         (26, "1 until 20:00:00", 72, "2027-01-11T20:00:00Z"),
-        // On Monday, two hours before; on Tuesday before that time, it is over that day.
         (68, "0 until 20:00:00", 24, "2027-01-12T20:00:00Z"),
-        // An hour before, till a Saturday: the next day of work.
         (1, "0 until 20:00:00", 24 * 4, "2027-01-18T20:00:00Z"),
-        // An hour before, till the next day and an hour past that time: the day after.
         (48, "0 until 20:00:00", 26, "2027-01-20T20:00:00Z"),
     ] {
         app.later(SignedDuration::from_hours(stops));
@@ -519,7 +488,6 @@ async fn working_days_stand_still_as_days() {
     }
 }
 
-/// A later program has it no more, and it is over: nobody is kept from the record, and whoever runs it is told.
 #[tokio::test]
 async fn one_that_the_program_has_no_more_keeps_nobody_out() {
     let first = TestApp::start(app(), &[]).await;
@@ -553,7 +521,6 @@ async fn one_that_the_program_has_no_more_keeps_nobody_out() {
     second.later(minutes(31));
     let mend = format!("{offer}/mend");
     ann.post(&mend, json!({})).await.ok();
-    // What it has it does still.
     second.later(minutes(30));
     ann.post(&mend, json!({})).await.ok();
     assert_eq!(ann.get(&offer).await.ok()["state"], "lapsed");
@@ -563,7 +530,6 @@ async fn one_that_the_program_has_no_more_keeps_nobody_out() {
 async fn all_that_is_due_is_done_before_anybody_has_the_record() {
     let app = TestApp::start(app(), &[]).await;
     let ann = app.admin().await;
-    // Nobody works: whoever comes has it done.
     let (_, offer) = made(ann, json!({"minutes": 60, "nudge": 60})).await;
     app.later(minutes(60));
     let take = format!("{offer}/take");
@@ -575,19 +541,16 @@ async fn all_that_is_due_is_done_before_anybody_has_the_record() {
         (&there["state"], &there["nudged"]),
         (&json!("lapsed"), &json!(1))
     );
-    // One minute before it, he has it, and it never lapses.
     let (_, offer) = made(ann, json!({"minutes": 60})).await;
     app.later(minutes(59));
     ann.post(&format!("{offer}/take"), json!({})).await.ok();
     app.later(minutes(60));
     app.work().await;
     assert_eq!(ann.get(&offer).await.ok()["state"], "taken");
-    // What it changes besides, nobody has before it either.
     let (enter, offer) = made(ann, json!({"minutes": 60})).await;
     app.later(minutes(60));
     assert_eq!(ann.post(&enter, json!({})).await.ok(), 1);
     assert_eq!(ann.get(&offer).await.ok()["state"], "lapsed");
-    // The task that comes for it later finds nothing to do.
     app.work().await;
     assert_eq!(ann.post(&enter, json!({})).await.ok(), 1);
 }
@@ -647,7 +610,6 @@ async fn a_program_that_ends_in_the_middle_has_done_nothing_and_another_does_it_
     assert!(doing.await.unwrap_err().is_cancelled());
     hangs.0.store(false, Ordering::Release);
     assert_eq!(ann.get(&offer).await.ok()["state"], "open");
-    // Whoever comes does not wait until the task is another's.
     assert_eq!(ann.post(&enter, json!({})).await.ok(), 1);
     assert_eq!(ann.get(&offer).await.ok()["state"], "lapsed");
     app.later(minutes(30));
@@ -669,7 +631,6 @@ async fn one_that_goes_wrong_keeps_others_out_until_it_is_given_up() {
         app.later(minutes(20));
         app.work().await;
     }
-    // Given up it waits for a person, who can put right what is wrong with the record; done again, it goes well.
     ann.post(&mend, json!({})).await.ok();
     assert_eq!(ann.get(&offer).await.ok()["state"], "open");
     let stopped = ann.get("/api/tasks/stopped").await.ok();
@@ -680,7 +641,6 @@ async fn one_that_goes_wrong_keeps_others_out_until_it_is_given_up() {
     app.work().await;
     assert_eq!(ann.get(&offer).await.ok()["state"], "lapsed");
 
-    // What is refused is given up at once.
     let (_, offer) = made_wrong(ann, json!({"minutes": 60}), json!("not_today")).await;
     app.later(minutes(60));
     app.work().await;
@@ -688,7 +648,6 @@ async fn one_that_goes_wrong_keeps_others_out_until_it_is_given_up() {
     assert_eq!(ann.get(&offer).await.ok()["state"], "open");
 }
 
-/// One that has another name in a newer program, and one it has no more: a migration says so.
 #[tokio::test]
 async fn it_goes_along_with_its_name_or_is_dropped_by_a_migration() {
     let app = TestApp::start(app(), &[]).await;
@@ -725,7 +684,6 @@ async fn it_is_reached_whatever_became_of_who_set_it() {
     let time = format!("{offer}/time");
     ann.post(&time, json!({"does": "pause"})).await.ok();
     ann.post(&time, json!({"does": "resume"})).await.ok();
-    // What he held is taken back: he sets it no more, and what he set stays.
     let grants = admin.get(&format!("/api/grants?account={id}")).await.ok();
     let grant = grants["data"][0]["id"].as_str().unwrap();
     admin.delete(&format!("/api/grants/{grant}")).await.ok();
@@ -735,7 +693,6 @@ async fn it_is_reached_whatever_became_of_who_set_it() {
     app.later(minutes(60));
     app.work().await;
     assert_eq!(admin.get(&offer).await.ok()["state"], "lapsed");
-    // A record that is gone takes what was to happen to it along.
     let (_, offer) = made(admin, json!({"minutes": 60})).await;
     admin.delete(&offer).await.ok();
     app.later(minutes(60));

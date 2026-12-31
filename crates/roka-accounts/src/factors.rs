@@ -1,5 +1,3 @@
-//! Setting up a second factor, and doing without it again.
-
 use roka_core::{Account, Id, Refusal, Result, Schema, Tx, refuse};
 use roka_web::Json;
 use serde::{Deserialize, Serialize};
@@ -23,7 +21,6 @@ pub(crate) struct Begun {
     url: String,
 }
 
-/// Makes a secret for his telephone. It counts only once he has shown a code of it; one he has stays good until then.
 pub(crate) async fn begin(tx: Tx) -> Result<Json<Begun>> {
     let accounts = tx.shared::<Accounts>()?;
     let account = may_add(&tx).await?;
@@ -57,7 +54,6 @@ pub(crate) struct RecoveryCodes {
     recovery_codes: Vec<String>,
 }
 
-/// He has shown that his telephone has it: from now on it is asked of him. His other sessions are over, and he is told by mail.
 pub(crate) async fn verify(tx: Tx, Json(input): Json<Verify>) -> Result<Json<RecoveryCodes>> {
     let (account, now) = (may_add(&tx).await?, tx.now());
     let pending: Option<Vec<u8>> = tx
@@ -104,7 +100,6 @@ pub(crate) async fn verify(tx: Tx, Json(input): Json<Verify>) -> Result<Json<Rec
     )
     .await?;
     only_this_session(&tx)?;
-    // He has shown it in this session.
     if let Some(session) = tx.caller().session.clone() {
         tx.execute(
             "UPDATE roka_accounts.session SET second = true WHERE digest = $1",
@@ -120,8 +115,6 @@ fn not_begun() -> Refusal {
     Refusal::conflict("factor_not_begun")
 }
 
-/// He does without from now on; where a second factor is wanted, only while he has a passkey. His other sessions are over,
-/// and he is told by mail.
 pub(crate) async fn remove(tx: Tx) -> Result<()> {
     let accounts: std::sync::Arc<crate::Accounts> = tx.shared()?;
     let me = himself(&tx).await?;
@@ -141,14 +134,12 @@ pub(crate) async fn remove(tx: Tx) -> Result<()> {
     only_this_session(&tx)
 }
 
-/// What there is of the code of a telephone, and of passkeys: with both gone, an account has no second factor.
 const OF_THE_TELEPHONE: [&str; 2] = [
     "DELETE FROM roka_accounts.factor WHERE account_id = $1",
     "DELETE FROM roka_accounts.recovery_code WHERE account_id = $1",
 ];
 const OF_PASSKEYS: [&str; 1] = ["DELETE FROM roka_accounts.passkey WHERE account_id = $1"];
 
-/// Every way he comes in by beside his password is gone.
 pub(crate) async fn forget_every_way(tx: &Tx, account: Id<Account>) -> Result<()> {
     for what in [
         &OF_THE_TELEPHONE[..],
@@ -168,8 +159,6 @@ pub(crate) async fn forget(tx: &Tx, account: Id<Account>, what: &[&str]) -> Resu
     Ok(())
 }
 
-/// Whether he may set up a second factor here. Whoever came by a password alone where a second factor is wanted sets up the first
-/// there is; one that is there already he shows instead, or whoever has the password would only have to add one of his own.
 pub(crate) async fn may_add(tx: &Tx) -> Result<Id<Account>> {
     let me = himself(tx).await?;
     if tx.caller().second_factor_missing && has_one(tx, me, true).await? {
@@ -178,19 +167,16 @@ pub(crate) async fn may_add(tx: &Tx) -> Result<Id<Account>> {
     Ok(me)
 }
 
-/// How he shows that it is he is another now.
 pub(crate) fn only_this_session(tx: &Tx) -> Result<()> {
     let (account, session) = (tx.account()?, tx.caller().session.clone());
     sessions::end(tx, account, session);
     Ok(())
 }
 
-/// Where a second factor is wanted, he keeps one: a passkey, or (`code`) the code of his telephone.
 pub(crate) async fn one_left(tx: &Tx, me: Id<Account>, code: bool) -> Result<()> {
     roka_core::check(has_one(tx, me, code).await?, "last_second_factor")
 }
 
-/// Whether he has a passkey, or (`code`) the code of his telephone.
 async fn has_one(tx: &Tx, me: Id<Account>, code: bool) -> Result<bool> {
     let accounts: std::sync::Arc<crate::Accounts> = tx.shared()?;
     tx.scalar(

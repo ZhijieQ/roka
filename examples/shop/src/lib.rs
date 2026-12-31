@@ -1,4 +1,5 @@
-//! Stores put up products, customers sign up and order them. Each store is run by a manager, who takes on clerks.
+// https://doc.rust-lang.org/reference/attributes/limits.html: 128 where nothing is said, and what Roka takes of it shows here first
+#![recursion_limit = "72"]
 
 mod customers;
 mod demo;
@@ -12,18 +13,15 @@ use roka::{
     prelude::*,
 };
 
-/// What a store shows of itself: its first products, for whoever comes by.
 const STORE_FRONT: Known = Known {
     id: "store_front",
     question: include_str!("store_front.graphql"),
 };
 
-/// The whole system, for `main` and for the tests.
 pub fn app() -> App {
     system().grpc(Grpc::new(include_str!("../shop.proto")))
 }
 
-/// The same without gRPC: for a test that puts routes of its own beside, of which the `.proto` says nothing.
 pub fn system() -> App {
     App::new("shop", env!("CARGO_PKG_VERSION"))
         .migrations(migrations!("migrations"))

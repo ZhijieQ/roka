@@ -1,6 +1,3 @@
-//! What is older still is pressed: some hundred records with all that is theirs in one block, in the same database. It is found, seen
-//! and read as ever, by the same rules; `roka.cold_press` is the one way in and `roka.cold_back` the one way out.
-
 mod anew;
 mod block;
 pub mod pack;
@@ -25,13 +22,9 @@ pub(crate) use shape::lost;
 pub(crate) use undone::{BLOCKS_AT_ONCE, Look, Reached, Span, Touched, Undone, speaks_of};
 pub use undone::{Blocks, Place, Sought, Way};
 
-/// So many records, or rows that are no record's, are in a block.
 const TOGETHER: usize = 500;
-/// A block is no larger before it is pressed, unless one record alone is.
 const LARGEST: usize = 1 << 20;
-/// Rows that are no record's are pressed so many at once, sorted by what they are found by: those of one lie in a block or two.
 const ROWS_AT_ONCE: i32 = 50_000;
-/// Who waits longer than this is pressed with fewer.
 const LONGEST: SignedDuration = SignedDuration::from_hours(24 * 31);
 
 /// Of what kind what was put aside is pressed, and when.
@@ -40,9 +33,7 @@ pub struct GoesCold {
     pub kind: &'static str,
     /// Counted from the same moment as until it is put aside; none: never.
     pub days: &'static Setting<Option<i64>>,
-    /// The date by which its records are mostly looked for: those near each other lie together.
     usual: Option<&'static str>,
-    /// What rows that are no record's are found by.
     by: Option<&'static str>,
 }
 
@@ -91,7 +82,6 @@ impl Kinds {
     pub fn cold(&self) -> impl Iterator<Item = &GoesCold> {
         self.cold.iter()
     }
-    /// Writes down of each link whether its rows are pressed.
     pub(crate) fn with_cold(&self, links: &mut [WarmLink]) {
         for link in links {
             let Some(cold) = self.cold.iter().find(|one| one.kind == link.kind) else {
@@ -104,7 +94,6 @@ impl Kinds {
             }
         }
     }
-    /// Records of this table may lie in blocks, or what is theirs.
     pub(crate) fn is_pressed(&self, table: &str) -> bool {
         self.cold
             .iter()
@@ -120,7 +109,6 @@ impl Kinds {
             .iter()
             .any(|link| link.kind == kind && link.cold)
     }
-    /// The kind whose own rows of this table are pressed, not only what is theirs.
     pub(crate) fn pressed_whole(&self, table: &str) -> Option<&GoesCold> {
         let whole = self.pressed.iter().any(|one| one.table == table);
         let mut all = self.cold.iter().filter(|_| whole);
@@ -196,7 +184,6 @@ pub struct ToPress {
     chunks: Vec<Vec<Uuid>>,
 }
 
-/// Why nothing came of a block.
 #[derive(Debug, thiserror::Error)]
 enum Not {
     #[error("it would be too large")]
@@ -205,7 +192,6 @@ enum Not {
     Unlike,
 }
 
-/// What a block is written from.
 struct Made {
     block: Block,
     pressed: block::Pressed,
@@ -364,7 +350,6 @@ impl ToPress {
         let found_by: Vec<Uuid> = by
             .map(|by| made.block.heads(by).collect())
             .unwrap_or_default();
-        // Behind the rows: while they are read nobody changes their tables.
         let tables: Vec<&str> = self.links.iter().map(|link| link.table.as_str()).collect();
         let shapes = "SELECT jsonb_object_agg(e.\"table\", e.edition) FROM (SELECT s.\"table\", max(s.edition) AS edition FROM roka_cold.shape s WHERE s.\"table\" = ANY ($1) GROUP BY 1) e";
         let shapes: serde_json::Value = tx.scalar_of(shapes, &[&tables]).await?;
@@ -394,7 +379,6 @@ impl ToPress {
     }
 }
 
-/// The links of a kind as the database goes by them, also of one the program puts aside no more.
 const LINKS: &str = "SELECT coalesce(jsonb_agg(to_jsonb(l) - 'live' ORDER BY nth), '[]') FROM roka.warm_link l WHERE kind = $1 AND cold";
 
 impl Tx {
@@ -403,7 +387,6 @@ impl Tx {
         Ok(serde_json::from_value(links)?)
     }
 
-    /// Takes these out of the blocks they lie in, to the warm side.
     pub(crate) async fn out_of_blocks(&self, kind: &str, ids: &[Uuid]) -> Result<()> {
         let links = self.links_of(kind).await?;
         let sql = "SELECT \"table\" FROM roka.warm_link WHERE kind = $1 AND nth = 0";
@@ -456,7 +439,6 @@ impl Tx {
         Ok(Some((kind, back)))
     }
 
-    /// Has these of a block, or all that counts in it, lie beside it again.
     async fn empty(
         &self,
         id: i64,
@@ -473,7 +455,6 @@ impl Tx {
         for void in block.void.iter() {
             its.remove(void);
         }
-        // Of one in which nothing counts any more the block goes, where all of it is wanted.
         if its.is_empty() && wanted.is_some() {
             return Ok(0);
         }

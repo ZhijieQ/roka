@@ -1,9 +1,8 @@
-//! By which clock moments are told to somebody: that of the place he belongs to, where the system says one; else the one his browser
-//! has; else the deployment's. Pages, notices and letters go by the same, so that they do not contradict each other.
+use std::collections::BTreeSet;
 
 use jiff::tz::TimeZone;
 
-use crate::{Account, Choice, Id, Reader, Result};
+use crate::{Account, Choice, Id, Reader, Result, Topic};
 
 /// What somebody's zone is known by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
@@ -32,6 +31,13 @@ pub struct Zones {
     pub browser: &'static str,
 }
 
+pub(crate) const TOLD_HOW: &str = "roka.told_how";
+/// What is told where he is told things otherwise than before: by another clock, or in another language.
+#[doc(hidden)]
+pub fn told_how(account: Id<Account>) -> Topic {
+    Topic::of(TOLD_HOW, account.uuid())
+}
+
 impl Reader {
     /// The zone an account is told moments in; of nobody, the deployment's.
     #[doc(hidden)]
@@ -47,7 +53,6 @@ impl Reader {
             return Ok(Vec::new());
         }
         let zones = self.shared::<Zones>()?;
-        // What is written for one account asks each of these.
         let of = |sql: &str| format!("({})::text", sql.replace("$1", "told_to.id"));
         let place = zones.place.map_or_else(|| "NULL::text".to_owned(), of);
         let sql = format!(
@@ -60,7 +65,6 @@ impl Reader {
                 (ByZone::Place, row.try_get(0)?),
                 (ByZone::Browser, row.try_get(1)?),
             ];
-            // One that is known no more (a list of zones taken back) is none.
             let known = known
                 .into_iter()
                 .find_map(|(by, name): (_, Option<String>)| {
@@ -79,8 +83,21 @@ impl Reader {
         }
     }
 
+    /// The kinds of which one that has changed may be why the place somebody belongs to has another zone. What his browser says is told
+    /// when it is ([`told_how`]).
+    #[doc(hidden)]
+    pub fn zones_hang_on(&self) -> Result<BTreeSet<&'static str>> {
+        let zones = self.shared::<Zones>()?;
+        let of = |sql| self.context().kinds.tables_in(sql);
+        let tables = zones.place.into_iter().flat_map(of);
+        Ok(tables.filter_map(|table| self.kind_told(&table)).collect())
+    }
+
     /// The zone of whoever asks: what he calls today, and the days he looks for, are by it.
     pub async fn zone_here(&self) -> Result<Zone> {
+        if let (true, Some(account)) = (self.is_live(), self.caller().account) {
+            self.hears(told_how(account));
+        }
         self.zone_of(self.caller().account).await
     }
 }

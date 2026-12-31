@@ -1,6 +1,3 @@
-//! What people send in one go. It is kept as it came and then looked at, as what comes in parts is ([`crate::unfinished`]): until its
-//! row says how large it is, it is nobody's to have.
-
 use std::{
     ops::RangeInclusive,
     sync::{
@@ -28,7 +25,6 @@ use crate::{
     virus::{self, comes_of, quiet},
 };
 
-/// Why the bytes of one do not come to their end.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 enum Stopped {
     #[error("files: more than one may send")]
@@ -39,7 +35,6 @@ enum Stopped {
     GaveWay,
 }
 
-/// The place files are kept in did not take it, or did not give it back.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("files: not kept")]
 struct NotKept;
@@ -48,7 +43,6 @@ pub(crate) fn by_place<T>(done: anyhow::Result<T>) -> anyhow::Result<T> {
     done.map_err(|why| why.context(NotKept))
 }
 
-/// What stopped is the sender's; all else is ours.
 pub(crate) fn stopped(error: Error) -> Error {
     let Error::Failed(why) = &error else {
         return error;
@@ -72,7 +66,6 @@ pub(crate) fn stopped(error: Error) -> Error {
     }
 }
 
-/// What a sender sends, as it comes: so many bytes at least and at most. Counted too: once all came, how many.
 pub(crate) fn arriving(
     body: Body,
     sending: Sending,
@@ -112,7 +105,6 @@ pub(crate) fn arriving(
     (sent.boxed(), came)
 }
 
-/// As much of the beginning as says what a file is.
 pub(crate) async fn head_of(
     sent: &mut BoxStream<'static, anyhow::Result<Bytes>>,
 ) -> Result<BytesMut> {
@@ -125,20 +117,16 @@ pub(crate) async fn head_of(
     Ok(head)
 }
 
-/// Keeps what was sent, as it comes: what it is, is read from its bytes, not from its name; more than the most one may send
-/// is not taken.
 pub(crate) async fn upload(visit: Visit, upload: Upload) -> Result<Created<File>> {
     let cx = visit.context();
     let files: Arc<Files> = cx.shared()?;
     let account = visit.caller().account()?;
     let sending = room::enter(&files, account).await?;
-    // How much came, once all has: the row says it.
     let (mut sent, size) = arriving(upload.body, sending, 0..=files.in_one() as u64);
     let head = head_of(&mut sent).await?;
     let told = files.by_head(&head)?;
     let id = Id::<File>::new(roka_values::made(cx.now()));
     let (name, kind) = (clean(&upload.name), told.unwrap_or("application/zip"));
-    // Written down before it is there: whatever becomes of it from here on, what nobody has a use for is found and goes.
     visit
         .transaction_as("files.send", |tx| {
             let (name, files) = (name.clone(), files.clone());
@@ -184,7 +172,6 @@ pub(crate) async fn upload(visit: Visit, upload: Upload) -> Result<Created<File>
     match kept.await {
         Ok(kept) => Ok(Created(kept.file)),
         Err(error) => {
-            // Nobody waits for the round that would find it.
             if let Err(error) = remove(cx, &files, id.uuid()).await {
                 tracing::warn!(%error, file = %id, "what did not come whole is left for later");
             }
@@ -193,20 +180,15 @@ pub(crate) async fn upload(visit: Visit, upload: Upload) -> Result<Created<File>
     }
 }
 
-/// A file as it is kept in the end.
 pub(crate) struct Whole {
     pub file: File,
-    /// Since when it is there, and nothing has it.
     at: Timestamp,
-    /// The type of the small one of a picture.
     small: Option<&'static str>,
 }
 
-/// Says of the row of one that it is whole.
 const WHOLE: &str = "UPDATE roka_files.file SET name = $2, type = $3, size = $4, width = $5, height = $6, small = $7, sent_at = $8, said = NULL, mark = NULL, upload = NULL WHERE id = $1 AND size IS NULL AND NOT goes";
 
 impl Whole {
-    /// Says so of its row, and has it checked for viruses where that is done. Whether what comes of that is worth waiting for.
     pub(crate) async fn is_whole(&self, tx: &Tx, scans: bool) -> Result<bool> {
         if tx.execute(WHOLE, &self.with()).await? == 0 {
             return Err(Refusal::not_found().into());
@@ -232,8 +214,6 @@ impl Whole {
     }
 }
 
-/// Looks at what is kept there as it came: what it is, and a picture is made anew, without what it says of where it was taken. It
-/// is read whole only when its turn comes: what waits for it takes no memory.
 pub(crate) async fn looked_at(
     files: &Files,
     (id, at_time): (Id<File>, Timestamp),
@@ -300,8 +280,6 @@ pub(crate) async fn looked_at(
     })
 }
 
-/// What one has here that no record has yet, with so many bytes more, is no more than one may have: whoever sends on and on fills the
-/// disk for all. What is not whole counts as large as he said it will be.
 pub(crate) async fn no_more_loose(
     tx: &Tx,
     files: &Files,
@@ -322,7 +300,6 @@ pub(crate) async fn no_more_loose(
     Ok(())
 }
 
-/// Takes away what he sent himself and no record has: he chose another, or none.
 pub(crate) async fn let_go(visit: Visit, Path(id): Path<Id<File>>) -> Result<()> {
     let cx = visit.context();
     let files: Arc<Files> = cx.shared()?;

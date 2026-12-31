@@ -1,7 +1,3 @@
-//! The keys of programs: sessions of a program, which an administrator gives out; an account of a program signs in by nothing else.
-//! And those a person gives out himself for a script of his own: it does what he may, or a part of it, and nothing that asks that it is
-//! he. Setting a password, or being shut out, ends them with his sessions.
-
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
@@ -59,7 +55,6 @@ pub struct Ending {
     pub until: Timestamp,
 }
 
-/// So long ago last used, a key is not missed.
 const UNUSED: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 /// The keys of programs that end by then and are used, but for those whose program goes by a later one already.
@@ -112,8 +107,6 @@ pub(crate) async fn add_key(
     if kind != Kind::Program {
         return Err(refuse("not_a_program"));
     }
-    // Whoever has the key holds what the program holds, or a part of it: not more than who gives it. A part is judged by the whole,
-    // for what is in it is looked up each time it comes, and may be more tomorrow.
     callers.may_make_pass(&tx, account, MANAGE_ACCOUNTS).await?;
     insert(&tx, "program", account, &input).await
 }
@@ -127,7 +120,6 @@ struct There {
     permissions: Option<Vec<String>>,
 }
 
-/// The keys of programs that let somebody in now, for whoever asks in whose hands they are.
 pub(crate) async fn given(tx: Tx, asked: Arc<Passes>) -> Result<()> {
     let sql = "SELECT id, account_id, coalesce(name, '') AS name, coalesce(vouched_by, created_by) AS by, permissions FROM roka_accounts.session WHERE kind = 'program' AND until > $1 AND ($2::uuid IS NULL OR account_id = $2) ORDER BY id";
     let all: Vec<There> = tx.all(sql, &[&tx.now(), &asked.of]).await?;
@@ -142,7 +134,6 @@ pub(crate) async fn given(tx: Tx, asked: Arc<Passes>) -> Result<()> {
     Ok(())
 }
 
-/// Somebody else stands for these now.
 pub(crate) async fn vouched(tx: Tx, it: Arc<Vouched>) -> Result<()> {
     let sql =
         "UPDATE roka_accounts.session SET vouched_by = $2 WHERE id = ANY ($1) AND kind = 'program'";
@@ -150,7 +141,6 @@ pub(crate) async fn vouched(tx: Tx, it: Arc<Vouched>) -> Result<()> {
     Ok(())
 }
 
-/// What is asked for is known, and ends in time.
 fn fits(tx: &Tx, input: &NewKey, longest: SignedDuration) -> Result<()> {
     let callers = tx.shared::<CallersOf>()?;
     let unknown: Vec<Fault> = (0..)
@@ -193,9 +183,7 @@ async fn insert(
     Ok(Created(GivenKey { secret, key }))
 }
 
-/// How long one of his own lasts at most.
 const HIS_LONGEST: SignedDuration = SignedDuration::from_hours(366 * 24);
-/// So many somebody has at once.
 const MOST_OF_HIS: i64 = 20;
 
 fn given_out(db: &Reader) -> Result<()> {
@@ -205,7 +193,6 @@ fn given_out(db: &Reader) -> Result<()> {
     Err(Refusal::new(403, "own_keys_off").into())
 }
 
-/// The keys he gave out himself.
 pub(crate) async fn mine(db: Reader) -> Result<Json<Vec<Key>>> {
     let sql = format!(
         "SELECT {COLUMNS} FROM roka_accounts.session WHERE account_id = $1 AND kind = 'own' ORDER BY id"
@@ -213,8 +200,6 @@ pub(crate) async fn mine(db: Reader) -> Result<Json<Vec<Key>>> {
     db.all(&sql, &[&db.account()?]).await.map(Json)
 }
 
-/// A key for a script of his own. It never does more than he may at that moment, and he is told of it by mail: whoever sat at his
-/// desk could have made it.
 pub(crate) async fn add_mine(tx: Tx, Json(input): Json<NewKey>) -> Result<Created<GivenKey>> {
     given_out(&tx)?;
     fits(&tx, &input, HIS_LONGEST)?;
@@ -285,7 +270,6 @@ pub(crate) struct Signed {
     this: bool,
 }
 
-/// Where he is signed in: each browser and device.
 pub(crate) async fn sessions_of_mine(db: Reader) -> Result<Json<Vec<Signed>>> {
     let this = db.caller().session.clone();
     db.all(
@@ -296,14 +280,12 @@ pub(crate) async fn sessions_of_mine(db: Reader) -> Result<Json<Vec<Signed>>> {
     .map(Json)
 }
 
-/// Signs him out of all of them but the one this is asked from: he does not know which was lost, or who is in.
 pub(crate) async fn end_others(tx: Tx) -> Result<()> {
     crate::factors::only_this_session(&tx)?;
     tx.about("account", tx.account()?);
     Ok(())
 }
 
-/// Signs him out of one of them: a device that was lost, a browser left open somewhere.
 pub(crate) async fn end_mine(tx: Tx, Path(id): Path<Id<Signed>>) -> Result<()> {
     let me = tx.account()?;
     if sessions::end_his(&tx, id.uuid(), me).await? {

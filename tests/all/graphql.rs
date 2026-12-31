@@ -1,4 +1,3 @@
-//! What the addresses of the shop answer, asked in one question: the same as they say one by one, to the same people.
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -8,7 +7,7 @@
 use roka::graphql::{Graphql, Known, Limits, Whole};
 use roka_testing::{Client, TestApp, Value, json};
 
-use crate::shop::{open_store, order, shop};
+use crate::shop::{begun_store, order, shop};
 
 async fn asks(who: &Client, question: &str) -> Value {
     who.post("/api/graphql", json!({"query": question}))
@@ -16,7 +15,6 @@ async fn asks(who: &Client, question: &str) -> Value {
         .ok()
 }
 
-/// What is wrong with a question that is not asked at all.
 async fn asks_in_vain(who: &Client, question: Value) -> Value {
     let answer = who.post("/api/graphql", question).await;
     assert_eq!(answer.status, 400);
@@ -27,8 +25,7 @@ async fn asks_in_vain(who: &Client, question: Value) -> Value {
 
 #[tokio::test]
 async fn one_question_goes_from_record_to_record() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, manager, store, product) = begun_store(20).await;
     let ann = app.sign_up("ann@example.com").await;
     for quantity in [1, 2] {
         ann.post("/api/orders", order(&store, &product, quantity))
@@ -74,8 +71,7 @@ async fn one_question_goes_from_record_to_record() {
 
 #[tokio::test]
 async fn it_asks_as_often_of_many_records_as_of_one() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, manager, store, product) = begun_store(20).await;
     let question = "{ orders { data { store { name } lines { product { record { name } } } } } }";
     let trips = async || {
         asks(&manager, question).await;
@@ -97,8 +93,7 @@ async fn it_asks_as_often_of_many_records_as_of_one() {
 
 #[tokio::test]
 async fn everybody_is_told_what_the_addresses_tell_him() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, manager, store, product) = begun_store(20).await;
     let (ann, bob) = (
         app.sign_up("ann@example.com").await,
         app.sign_up("bob@example.com").await,
@@ -121,7 +116,6 @@ async fn everybody_is_told_what_the_addresses_tell_him() {
         his["data"]["stores"],
         of_store(json!({"total": 0, "data": []}))
     );
-    // Whoever is not signed in is told what is public, and beside it what is not.
     let anyone = asks(&app.anyone(), question).await;
     assert_eq!(anyone["data"]["orders"], Value::Null);
     assert_eq!(anyone["data"]["stores"], of_store(Value::Null));
@@ -133,7 +127,6 @@ async fn everybody_is_told_what_the_addresses_tell_him() {
             refused(json!(["stores", "data", 0, "orders"]))
         ])
     );
-    // What the product cost is hidden from whom does not edit it.
     let cost = "{ products { data { cost { amount } } } }";
     for who in [&manager, &ann] {
         let one_by_one = who.get("/api/products").await.ok();
@@ -182,8 +175,7 @@ async fn a_question_that_is_too_large_or_wrong_is_not_asked() {
 
 #[tokio::test]
 async fn known_questions_are_asked_by_their_name() {
-    let app = shop().await;
-    let (_, store, _) = open_store(&app, "manager@example.com", 20).await;
+    let (app, _, store, _) = begun_store(20).await;
     let front = json!({"id": "store_front", "variables": {"store": store}});
     let said = app.anyone().post("/api/graphql", front.clone()).await.ok();
     let names = &said["data"]["stores"]["data"][0];
@@ -241,7 +233,6 @@ async fn what_a_page_begins_with_is_asked_at_once_by_a_name_and_answered_as_each
     }
     assert_eq!(told.get("errors"), None);
 
-    // Who has not signed in is told what is public, and of the other what its address would say.
     let told = app.anyone().get("/api/graphql?id=begins").await.ok();
     assert!(told["data"]["/api/system"].is_object());
     assert_eq!(told["data"]["/api/me"], Value::Null);
@@ -335,8 +326,7 @@ async fn where_the_system_does_not_say_so_there_is_none() {
 
 #[tokio::test]
 async fn a_question_in_an_address_is_answered_anew_as_it_changes() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (_app, manager, store, product) = begun_store(20).await;
     let question = "/api/graphql?query={stores{data{orders{total}}}products{data{stock}}}";
     let mut heard = manager.live(question).await;
     let within = std::time::Duration::from_secs(10);

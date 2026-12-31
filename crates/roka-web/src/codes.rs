@@ -1,11 +1,8 @@
-//! What a route may be refused with: those that any may answer, and its own ([`crate::Route::refuses`]).
-
 use roka_core::{__private::LABEL_OF, Code, Error, Kind, Kinds, Tells};
 use serde_json::Value;
 
 use crate::endpoint::Endpoint;
 
-/// What any route may answer: who comes in, whether what he sent can be read, and whether the system can do it now.
 pub(crate) const GENERAL: &[&str] = &[
     "already_exists",
     "body_too_large",
@@ -60,9 +57,6 @@ fn general(code: &str) -> Option<Code> {
 }
 
 impl Endpoint {
-    /// Told which kinds of records there are: what it does to one of them may be refused with what that operation needs, and the ids
-    /// it takes and gives are said to be of a kind. Of what it does to a record that is not at its address [`crate::Route::does`] says it.
-    /// The program does not start with what cannot be said of it: an answer that names records nothing is known to be called by.
     pub(crate) fn hears_of(&mut self, kinds: &Kinds) -> Result<(), String> {
         let does = self.does(kinds);
         if let Some(form) = &self.form {
@@ -94,7 +88,6 @@ impl Endpoint {
             .try_for_each(|schema| of_kinds(schema, kinds))
     }
 
-    /// Which operation of which kind it is, by its address: `/api/orders/{id}/cancel`, or a PUT or DELETE of `/api/orders/{id}`.
     fn does(&self, kinds: &Kinds) -> Option<(Kind, String)> {
         let mut parts = self.path.rsplit('/');
         let last = parts.next()?;
@@ -108,7 +101,6 @@ impl Endpoint {
         Some((self.kind_at(kinds, &name)?, operation.to_owned()))
     }
 
-    /// The kind of record this part of the address is the id of.
     fn kind_at(&self, kinds: &Kinds, name: &str) -> Option<Kind> {
         let mut all = self.described.parameters.iter();
         let one = all.find(|p| {
@@ -117,7 +109,6 @@ impl Endpoint {
         kinds.of_type(one.pointer("/schema/x-of")?.as_str()?)
     }
 
-    /// What is wrong with this code, or with what is told with it, by what its route says; none where nothing is.
     pub(crate) fn is_wrong(&self, code: &str, values: &Tells) -> Option<String> {
         let mut own = self.options.refuses.iter().chain(&self.goes_on);
         let general = general(code);
@@ -135,7 +126,6 @@ impl Endpoint {
         })
     }
 
-    /// The error as it is answered. A code nobody was told of is a mistake of the program: 500 outside of production.
     pub(crate) fn told(&self, error: Error, strict: bool) -> Error {
         let Some(no) = error.refusal() else {
             return error;
@@ -155,7 +145,6 @@ impl Endpoint {
     }
 }
 
-/// Each of them once, by its name. One that is said twice has to tell the same.
 fn each_once(codes: impl IntoIterator<Item = Code>) -> Result<Vec<Code>, String> {
     let mut all: Vec<Code> = Vec::new();
     for code in codes {
@@ -180,7 +169,6 @@ fn each_once(codes: impl IntoIterator<Item = Code>) -> Result<Vec<Code>, String>
     Ok(all)
 }
 
-/// Says of each id in it which kind of record it is of, as the system calls it; nothing where it is of none.
 pub(crate) fn of_kinds(schema: &mut Value, kinds: &Kinds) -> Result<(), String> {
     match schema {
         Value::Object(all) => {

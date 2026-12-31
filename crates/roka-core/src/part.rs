@@ -1,5 +1,3 @@
-//! A part of what stands by its ids, the newest first: so many, behind a cursor or on both sides of a place.
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio_postgres::types::ToSql;
@@ -11,7 +9,6 @@ use crate::{
     listing::{Both, behind, wrong},
 };
 
-/// How many there are at a time where nothing is said, and at most.
 const PAGE: usize = 50;
 const MOST: usize = 200;
 
@@ -30,7 +27,6 @@ pub struct PartAsked {
 /// Where a part begins.
 #[derive(Clone, Copy, Debug)]
 pub struct Begins {
-    /// What is newer has this id or one above it, what is older one below.
     from: Uuid,
     goes: Goes,
     size: usize,
@@ -40,7 +36,6 @@ pub struct Begins {
 enum Goes {
     Older,
     Newer,
-    /// Both ways, from this one where one was named.
     Both(Option<Uuid>),
 }
 
@@ -167,7 +162,6 @@ impl Reader {
             (Some(_), Some(_)) => return Err(wrong("cursor")),
             (Some(place), None) => {
                 let one = place.parse::<Uuid>().ok();
-                // What is there is the first of what comes behind the id above it.
                 let from = one.map(above).or_else(|| behind(place));
                 (from.ok_or_else(|| wrong("around"))?, Goes::Both(one))
             }

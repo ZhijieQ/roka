@@ -1,5 +1,3 @@
-//! What the shop knows of its customers beside their accounts: where to send things.
-
 use std::sync::Arc;
 
 use roka::{
@@ -56,8 +54,6 @@ async fn write(tx: Tx, Json(input): Json<CustomerInput>) -> Result<Json<Customer
     .map(Json)
 }
 
-/// Who closes his account is forgotten here too. His orders stay with the stores, as the law has them keep what was sold; where
-/// they went and how to call him go, for they are personal fields of his.
 pub(crate) async fn forget(tx: Tx, left: Arc<Leaves>) -> Result<()> {
     if left.how == Departure::Closed {
         tx.execute("DELETE FROM shop.customers WHERE id = $1", &[&left.account])
@@ -73,7 +69,6 @@ async fn exported(db: Reader, account: Id<Account>) -> Result<Value> {
     Ok(json!(customer))
 }
 
-/// What the mail provider reports of mail that came back: no more goes to that address, and whose it is is told.
 fn mail_reports() -> Inbound {
     Inbound::new(
         "mail_reports",

@@ -1,4 +1,3 @@
-//! What goes by hand, and what goes with it; and what is taken of files.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -16,7 +15,6 @@ async fn shop(app: roka::App) -> (TestApp, Client, String) {
     (app, manager, store["id"].as_str().unwrap().to_owned())
 }
 
-/// Something of a type that is taken and `size` bytes large.
 fn paper(size: usize) -> Vec<u8> {
     let mut bytes = b"%PDF-1.7\n".to_vec();
     bytes.resize(size, b'x');
@@ -56,7 +54,6 @@ async fn the_picture_of_a_product_goes_once_that_is_gone_from_the_bin() {
     assert!(!there());
 }
 
-/// More than any number in an hour, and past one that cannot go.
 #[tokio::test]
 async fn all_files_nothing_has_go() {
     let (app, manager, _) = shop(shop::app()).await;
@@ -66,7 +63,6 @@ async fn all_files_nothing_has_go() {
         &[&who, &app.now()],
     )
     .await;
-    // The first of them cannot be taken away: where it is kept there is a folder of its name.
     let first: Vec<String> = app
         .sql("SELECT id::text FROM roka_files.file LIMIT 1", &[])
         .await;
@@ -100,7 +96,6 @@ async fn the_system_says_what_is_taken_of_files() {
         .refused(422, "file_type_not_allowed");
 }
 
-/// An archive with these in it, empty all of them.
 fn archive(files: &[&str]) -> Vec<u8> {
     let (mut all, mut directory) = (Vec::new(), Vec::new());
     for name in files {
@@ -146,7 +141,6 @@ async fn a_module_says_what_it_has_a_use_for_and_those_of_an_office_are_told_by_
     assert_eq!(kept, [XLSX.name]);
     let table = manager.upload("t.csv", b"a;b\n1;2".to_vec()).await.ok();
     assert_eq!(table["type"], "text/csv");
-    // Not taken: slides, macros, an archive of anything, a page; and nothing of them is left.
     for (name, bytes) in [
         ("a.xlsx", archive(&[content, "ppt/presentation.xml"])),
         (

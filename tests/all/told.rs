@@ -1,4 +1,3 @@
-//! What people are told (notices), and other systems (webhooks), where they are many.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -27,7 +26,6 @@ fn fair() -> App {
     )]))
 }
 
-/// A way out that only keeps what went by it.
 #[derive(Default)]
 struct Paper(Mutex<Vec<String>>);
 impl Channel for Paper {
@@ -54,7 +52,6 @@ struct Arrived {
     crates: usize,
 }
 
-/// Tells these people of crates that came, of each by itself.
 async fn arrived(tx: Tx, Json(input): Json<Arrived>) -> Result<()> {
     for n in 0..input.crates {
         let id = tx.new_id();
@@ -66,7 +63,6 @@ async fn arrived(tx: Tx, Json(input): Json<Arrived>) -> Result<()> {
     Ok(())
 }
 
-/// Tells of a thing of a kind that no module has.
 async fn told_of_nothing(tx: Tx) -> Result<()> {
     let id: Id<Unheard> = tx.new_id();
     tx.notify(
@@ -87,7 +83,6 @@ impl Resource for Unheard {
     }
 }
 
-/// A yard whose people are told on paper of every crate that comes.
 fn yard(paper: &Arc<Paper>) -> App {
     App::new("told", "0.1.0")
         .migrations(migrations!("through"))
@@ -123,7 +118,6 @@ async fn many_are_told_of_a_record_outside_in_as_many_trips_as_one() {
     assert_eq!(costs[0], costs[1], "{costs:?}");
 }
 
-/// What comes within ten minutes goes together, and of very many only the first are told one by one.
 #[tokio::test]
 async fn very_many_go_together_and_say_how_many_more_there_are() {
     let paper = Arc::new(Paper::default());
@@ -145,14 +139,12 @@ async fn very_many_go_together_and_say_how_many_more_there_are() {
     assert!(all[0].ends_with("and 10 more, in your inbox"), "{all:?}");
 }
 
-/// Two that tell the same person at once do not both find that nothing went lately.
 #[tokio::test]
 async fn two_at_once_tell_him_once() {
     let paper = Arc::new(Paper::default());
     let app = TestApp::start(yard(&paper), &[]).await;
     let ann = app.person("ann").await;
     let me = ann.account().await;
-    // Until both have looked, nobody comes to say what went.
     let db = app.owner_connection().await;
     let held = "BEGIN; LOCK TABLE roka_notices.sent IN EXCLUSIVE MODE";
     db.batch_execute(held).await.unwrap();
@@ -192,7 +184,6 @@ async fn two_ways_out_of_one_name_do_not_start() {
     .await;
 }
 
-/// So many who are there and never came in.
 async fn people(app: &TestApp, many: i32) -> Vec<uuid::Uuid> {
     app.sql(
         "INSERT INTO roka_accounts.account (id, kind, state, created_at) SELECT gen_random_uuid(), 'person', 'active', now() FROM generate_series(1, $1) RETURNING id",
@@ -221,7 +212,6 @@ async fn many_are_told_the_same_in_as_many_trips_as_one_and_each_once() {
         assert_eq!(told, [i64::from(many)]);
     }
     assert_eq!(costs[0], costs[1], "{costs:?}");
-    // Named twice, told once.
     let me = ann.account().await;
     ann.post("/api/fair", json!([me, me])).await.ok();
     app.work().await;
@@ -297,7 +287,6 @@ async fn one_that_is_down_holds_up_no_other_and_uses_up_no_tries_of_what_waits()
         admin.post("/api/hooks", hook).await.ok();
     }
     ann.post("/api/parcels", json!(500)).await.ok();
-    // What is to be told is written down in few trips, however much it is.
     let mut costs = 0;
     for _ in 0..100 {
         let before = app.trips();
@@ -311,7 +300,6 @@ async fn one_that_is_down_holds_up_no_other_and_uses_up_no_tries_of_what_waits()
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    // It looks twice, as the first look was a full one.
     assert!(costs < 20, "{costs} trips for a round of 500 changes");
     let (began, before) = (Instant::now(), app.trips());
     app.work().await;
@@ -321,14 +309,12 @@ async fn one_that_is_down_holds_up_no_other_and_uses_up_no_tries_of_what_waits()
         trips < 500,
         "{trips} trips to send 500, some written down together, in {took:?}"
     );
-    // A few of the first, and then one at a time.
     assert_eq!(dead.take().len(), 20);
     let untried = "SELECT count(*) FROM roka_hooks.delivery WHERE state = 'waiting' AND tries = 0";
     assert_eq!(app.sql::<i64>(untried, &[]).await, [480]);
     app.later(SignedDuration::from_secs(70));
     app.work().await;
     assert_eq!(dead.take().len(), 1);
-    // Up again: one goes through, and then all of them.
     dead.answers(200);
     for _ in 0..3 {
         app.later(SignedDuration::from_mins(20));

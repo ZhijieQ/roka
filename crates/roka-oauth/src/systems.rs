@@ -1,5 +1,3 @@
-//! The systems people sign in to by their account here, as an administrator puts them down.
-
 use std::sync::Arc;
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
@@ -22,9 +20,7 @@ use crate::{
     who::judge,
 };
 
-/// The most a picture has, in bytes.
 const PICTURE: usize = 64 << 10;
-/// How the pictures begin that are taken, by what they are.
 const PICTURES: [(&str, &[u8]); 3] = [
     ("image/png", b"\x89PNG\r\n\x1a\n"),
     ("image/jpeg", b"\xff\xd8\xff"),
@@ -216,7 +212,6 @@ struct There {
     said: String,
 }
 
-/// What is wrong with it, each where it stands: `within` what was sent.
 async fn fits(tx: &Tx, input: &SystemInput, public: bool, within: &str) -> Result<()> {
     let mut faults = Vec::new();
     let mut wrong =
@@ -366,7 +361,6 @@ pub(crate) async fn add(tx: Tx, Json(new): Json<NewSystem>) -> Result<Created<Sy
     Ok(Created(SystemMade { system, secret }))
 }
 
-/// It as it is, and nobody else at it.
 async fn held(tx: &Tx, id: Id<Client>) -> Result<SystemSeen> {
     let sql = "SELECT id FROM roka_oauth.client WHERE id = $1 AND kind = 'system' FOR UPDATE";
     let _: Uuid = tx.scalar(sql, &[&id]).await?;
@@ -414,7 +408,6 @@ pub(crate) async fn another_secret(
     let was = held(&tx, id).await?;
     check(!was.public, "no_secret")?;
     let until = tx.now() + SignedDuration::from_hours(input.older_for_hours);
-    // Two at most: the newest of those that are there stays for that time, and what is older goes.
     tx.execute(
         "DELETE FROM roka_oauth.secret WHERE client_id = $1 AND (until <= $2 OR id <> (SELECT id FROM roka_oauth.secret WHERE client_id = $1 ORDER BY made_at DESC, id DESC LIMIT 1) OR $3 <= $2)",
         &[&id, &tx.now(), &until],
@@ -433,7 +426,6 @@ pub(crate) async fn another_secret(
     Ok(Json(SystemSecretMade { secret, system }))
 }
 
-/// Nobody has anything of it any more.
 async fn end_all(tx: &Tx, id: Id<Client>) -> Result<()> {
     let of = [
         "DELETE FROM roka_oauth.code WHERE client_id = $1",
@@ -473,7 +465,6 @@ pub(crate) async fn turn_on(tx: Tx, Path(id): Path<Id<Client>>) -> Result<Json<S
 pub(crate) async fn remove(tx: Tx, Path(id): Path<Id<Client>>) -> Result<()> {
     may(&tx)?;
     let was = held(&tx, id).await?;
-    // While it is still there: whoever is signed in to it, it is told of.
     end_all(&tx, id).await?;
     tx.execute("DELETE FROM roka_oauth.client WHERE id = $1", &[&id])
         .await?;

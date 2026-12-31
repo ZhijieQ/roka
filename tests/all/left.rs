@@ -1,10 +1,8 @@
-//! What many tests begin with alike is done once: each goes on from there on a copy of its own (roka-testing, `TestApp::leave`).
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use roka_testing::{SignedDuration, TestApp, json};
+use roka_testing::{SignedDuration, TestApp, Value, json};
 use shop::app;
 
-/// Two go on from where the first was left: with who was there, with the mail nobody had looked at and by the clock as it stood;
-/// what one does the other does not see.
 #[tokio::test]
 async fn others_go_on_from_where_one_was_left() {
     let first = TestApp::start(app(), &[("APP_REGISTRATION", "open")]).await;
@@ -27,7 +25,32 @@ async fn others_go_on_from_where_one_was_left() {
     two.person("cy").await;
 }
 
-/// What it had going goes with it: else each test would leave something that tries again for ever to hear a database that is gone.
+#[tokio::test]
+async fn what_all_begin_with_is_done_once() {
+    let done = AtomicUsize::new(0);
+    let begun = async || {
+        let does = async |app: TestApp| {
+            done.fetch_add(1, Ordering::Relaxed);
+            let ann = app.person("ann").await;
+            let came_to = json!({"id": ann.account().await, "in": ann.session()});
+            app.later(SignedDuration::from_hours(30));
+            (app, came_to)
+        };
+        TestApp::begun("ann is there", app, &[], does).await
+    };
+    let text = |of: &Value| of.as_str().unwrap().to_owned();
+    let ((one, first), (two, second)) = tokio::join!(begun(), begun());
+    let (three, third) = begun().await;
+    assert_eq!((&first, &first), (&second, &third));
+    assert!(done.load(Ordering::Relaxed) <= 1, "done more than once");
+    for app in [one, two, three] {
+        assert_eq!(app.now().to_string(), "2027-01-05T15:00:00Z");
+        let ann = app.anyone().in_session(&text(&first["in"]));
+        assert_eq!(ann.account().await, text(&first["id"]));
+        app.person("bo").await;
+    }
+}
+
 #[tokio::test]
 async fn one_that_is_dropped_leaves_nothing_running() {
     let app = TestApp::start(shop::app(), &[]).await;

@@ -1,5 +1,3 @@
-//! The routes by which the people who run a system change its settings while it runs.
-
 use std::{
     collections::{BTreeSet, HashMap},
     sync::Arc,
@@ -7,11 +5,11 @@ use std::{
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, AnySetting, Choice, Cut, Fault, Id, PartAsked, Permission, Reader, Record, Refusal,
-    Result, RowsOf, SETTINGS_CHANGED, Schema, Topic, Tx, Usual, refuse,
+    Account, AnySetting, Choice, Cut, Fault, Happening, Id, PartAsked, Permission, PlaceAt, Reader,
+    Record, Refusal, Result, RowsOf, SETTINGS_CHANGED, Schema, Setting, Topic, Tx, Usual, refuse,
 };
 use roka_web::{Json, Module, Path, Query, SIGNED_IN, delete, get, put};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -20,6 +18,33 @@ use crate::at::At;
 /// To change the settings of the modules that name no permission of their own for it (`Module::settings_by`), where it is held.
 pub const MANAGE_SETTINGS: Permission =
     Permission::new("settings.manage", "Change the settings").in_any_place();
+
+/// A setting is another than before, told in the transaction in which somebody changes it or has it be as usual again. Not told where the
+/// same counts as before, nor when a new version of the program has another usual value. A place that goes to lie within another one has
+/// it told by whoever moves it ([`SettingsThere`]).
+#[derive(Clone, Debug)]
+pub struct SettingChanged {
+    pub name: &'static str,
+    /// The place it was changed for, which goes for those within it too, but for one that has its own; none: for everything.
+    pub at: Option<PlaceAt>,
+    was: Value,
+    became: Value,
+}
+
+impl SettingChanged {
+    /// What counted there before, and what does now; none where it is another setting.
+    pub fn of<T: DeserializeOwned>(&self, setting: &Setting<T>) -> Result<Option<(T, T)>> {
+        if self.name != setting.name {
+            return Ok(None);
+        }
+        let read = |value: &Value| serde_json::from_value(value.clone());
+        Ok(Some((read(&self.was)?, read(&self.became)?)))
+    }
+}
+
+impl Happening for SettingChanged {
+    const NAME: &'static str = "settings.changed";
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Registered {
@@ -32,7 +57,6 @@ impl Registered {
     fn always(&self) -> bool {
         self.setting.group().is_some_and(|group| group.always)
     }
-    /// While the system may only be looked at, a setting is not changed but where it says so.
     async fn may_change(&self, tx: &Tx) -> Result<()> {
         let within = tx.within().await?;
         within.lets(self.module, self.always())
@@ -66,6 +90,7 @@ pub(crate) struct Known(pub Vec<Registered>);
 pub(crate) fn module() -> Module {
     Module::new("settings")
         .permissions(&[MANAGE_SETTINGS])
+        .tells::<SettingChanged>()
         .routes([
             get("/api/settings", SIGNED_IN, settings),
             get("/api/settings/{name}/changes", SIGNED_IN, changes),
@@ -125,7 +150,6 @@ struct Set {
     changed_at: Timestamp,
 }
 
-/// The places he may change a setting for, and those they are within, whose settings count there too.
 struct Reached {
     everything: bool,
     places: HashMap<String, BTreeSet<Uuid>>,
@@ -274,7 +298,6 @@ fn known(db: &Reader, name: &str) -> Result<Registered> {
         .ok_or_else(|| Refusal::not_found().into())
 }
 
-/// A field within another; the whole of it where no field is said.
 fn within(of: &str, field: &str) -> String {
     if field.is_empty() {
         of.to_owned()
@@ -283,9 +306,70 @@ fn within(of: &str, field: &str) -> String {
     }
 }
 
-/// Counts from the next request on, in every instance.
-fn told(tx: &Tx) {
-    tx.changed(Topic::new(SETTINGS_CHANGED));
+/// What counts at a place, taken down before it goes to lie within another one: what it has from above may be another there. Once it
+/// lies there, in the same transaction, [`SettingsThere::told`] tells of each that is ([`SettingChanged`]), as if somebody had changed it.
+#[must_use = "whoever goes by a setting hears of it only once it is told"]
+pub struct SettingsThere(Vec<Changing>);
+
+impl SettingsThere {
+    pub async fn before(tx: &Tx, at: PlaceAt) -> Result<Self> {
+        let known: Arc<Known> = tx.shared()?;
+        let all = known.0.iter().map(|one| one.setting);
+        let mut all: Vec<_> = all.filter(|setting| setting.in_places()).collect();
+        all.sort_unstable_by_key(|setting| setting.name());
+        let names: Vec<_> = all.iter().map(|setting| setting.name()).collect();
+        hold(tx, &names).await?;
+        let mut there = Vec::with_capacity(all.len());
+        for setting in all {
+            let was = tx.setting_as_json(setting, Some(at)).await?;
+            let at = Some(at);
+            there.push(Changing { setting, at, was });
+        }
+        Ok(Self(there))
+    }
+    pub async fn told(self, tx: &Tx) -> Result<()> {
+        for one in self.0 {
+            one.done(tx).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn hold(tx: &Tx, names: &[&str]) -> Result<()> {
+    let sql = "SELECT pg_advisory_xact_lock(hashtextextended('roka.setting ' || name, 0)) FROM unnest($1::text[]) WITH ORDINALITY n (name, nth) ORDER BY nth";
+    tx.execute(sql, &[&names]).await?;
+    Ok(())
+}
+
+struct Changing {
+    setting: &'static dyn AnySetting,
+    at: Option<PlaceAt>,
+    was: Value,
+}
+
+impl Changing {
+    async fn begin(tx: &Tx, setting: &'static dyn AnySetting, at: &At) -> Result<Self> {
+        hold(tx, &[setting.name()]).await?;
+        tx.changed(Topic::new(SETTINGS_CHANGED));
+        let at = at.place(tx)?;
+        let was = tx.setting_as_json(setting, at).await?;
+        Ok(Self { setting, at, was })
+    }
+    async fn done(self, tx: &Tx) -> Result<()> {
+        let Self { setting, at, was } = self;
+        let became = tx.setting_as_json(setting, at).await?;
+        if was == became {
+            return Ok(());
+        }
+        let name = setting.name();
+        tx.tell(SettingChanged {
+            name,
+            at,
+            was,
+            became,
+        })
+        .await
+    }
 }
 
 async fn change(
@@ -310,6 +394,7 @@ async fn change(
             .collect();
         return Err(no.into());
     }
+    let changing = Changing::begin(&tx, setting, &at).await?;
     let before: Option<Value> = tx
         .scalar(
             "SELECT (SELECT value FROM roka.setting WHERE name = $1 AND place_kind IS NOT DISTINCT FROM $2 AND place_id IS NOT DISTINCT FROM $3 FOR UPDATE)",
@@ -323,11 +408,9 @@ async fn change(
     .await?;
     let was: Vec<Value> = before.into_iter().collect();
     tx.note("setting", serde_json::json!({"name": name, "place_kind": at.place_kind, "place_id": at.place_id, "was": was, "became": [input.value]}));
-    told(&tx);
-    Ok(())
+    changing.done(&tx).await
 }
 
-/// What was set where nothing is any more.
 #[derive(Record)]
 struct Taken {
     value: Value,
@@ -337,7 +420,7 @@ async fn take_back(tx: Tx, Path(name): Path<String>, Query(at): Query<At>) -> Re
     let one = known(&tx, &name)?;
     at.require(&tx, one.by)?;
     one.may_change(&tx).await?;
-    // `one`: none set there is 404.
+    let changing = Changing::begin(&tx, one.setting, &at).await?;
     let before: Taken = tx
         .one(
             "DELETE FROM roka.setting WHERE name = $1 AND place_kind IS NOT DISTINCT FROM $2 AND place_id IS NOT DISTINCT FROM $3 RETURNING value",
@@ -348,6 +431,5 @@ async fn take_back(tx: Tx, Path(name): Path<String>, Query(at): Query<At>) -> Re
         "setting",
         serde_json::json!({"name": name, "place_kind": at.place_kind, "place_id": at.place_id, "was": [before.value], "became": []}),
     );
-    told(&tx);
-    Ok(())
+    changing.done(&tx).await
 }

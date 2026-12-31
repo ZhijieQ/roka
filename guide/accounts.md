@@ -15,6 +15,7 @@ How somebody signs in: [login](login.md). What programs of others hold: [keys](p
 - What of a person goes with him: `Module::hears` with `Leaves`, `Departure` says how. What you keep of him beside his records:
   `Module::personal(name, about, export)`, where `db.unchecked(why).all_his(account, table, sql)` finds also what is old or was deleted; what stays for a reason, `Module::personal_stays(name, about, why)`.
 - Somebody's address was shown to be his: hear `Verified`.
+- What somebody may do is another than before, by a person or by the clock: hear [`RightsChanged`](grants.md#told-to-the-modules).
 - Whoever holds `accounts.manage` puts right what another who holds no more than he signs in by: `PUT /api/accounts/{id}/username`, `/email`, `/number`. It is there at
   once, but nobody gets back in by the address or signs in by the number before it is shown to be his: by the letter that goes to the address, by a code he asks for
   himself. He is told by whom, and so is the address before; to do more then, hear `roka::accounts::SetRight`.
@@ -45,7 +46,20 @@ Somebody who tries a system for trying needs no such account: he is a person the
 | `POST /api/me/close` | closes his account. Login, address, passwords and sessions go, fields marked personal are emptied in the records about him, older ones that were put aside too, and in the audit; the records stay, and so does the number of the account |
 
 Which fields are personal, and what a module keeps beside, is said once ([by code](#accounts-by-code), [data](data.md)); all three go by it. Not reached: what others wrote of him in free text, files
-he sent, what already went to other systems or lies in a backup. Somebody without an account of whom a record holds a name is for the module that keeps it.
+he sent, what already went to other systems or lies in a backup. Somebody without an account of whom a record holds a name is for the module that keeps it:
+
+```rust
+let contact = tx.lock(id, may(EDIT)).await?;
+tx.erase_history(&[id], &[Contact::name.into(), Contact::phone.into()]).await?;
+tx.delete(&contact).await
+```
+
+- These fields of these records go from all the audit has of them, in this transaction, also where it was put aside or pressed. The rows of a kind that belong to a record are one such field: `InHistory::parts::<Line>()`.
+- What is written of this very operation has nothing of them either, and says which went (`roka.erased` in its detail), who did it and when. All else stays as it was written, and what was chosen to be [proved](traces.md) agrees.
+- One of them that lies in [the bin](bin.md) goes from there for good, and one deleted in the same transaction does not come into it.
+- What the record itself says now is yours to empty or to delete. What you noted beside (`Tx::note`), told in a notice, or gave to a task is not reached: say the id there, not the name.
+- An answer that is kept for the same request is there for a day, for whoever sent it: give nothing back of what was erased.
+- At most 100 records at once, and no field by which it is judged who sees them: who is told that one was deleted is known by what the audit has of it.
 
 ## What pages remember for him
 

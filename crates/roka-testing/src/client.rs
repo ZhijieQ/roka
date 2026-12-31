@@ -4,18 +4,23 @@ use axum::{
     body::Body,
     http::{HeaderMap, Method},
 };
-use roka::visitor::{Answered, Asked, Visitor};
+use roka::{
+    core::Events,
+    visitor::{Answered, Asked, Visitor},
+};
 use serde_json::Value;
 
-use crate::{TestApp, on_heap, sessions::Sessions};
+use crate::{TestApp, heard_by, on_heap, sessions::Sessions};
+
+const SESSION: &str = "__Host-session";
 
 /// Somebody who uses the system, as a browser or a program does: with the cookie he was given, or his key, from an address of his
 /// own. Each request that changes something comes with a new `Idempotency-Key`.
 #[derive(Clone)]
 pub struct Client {
     by: Visitor,
-    /// Those who are signed in here stay so while the clock is turned.
     sessions: Arc<Sessions>,
+    events: Events,
 }
 
 /// What came back.
@@ -62,6 +67,7 @@ impl Client {
         Self {
             by: Visitor::new(app.router(), IpAddr::from([10, n[0], n[1], n[2]])),
             sessions: app.sessions.clone(),
+            events: app.context().events.clone(),
         }
     }
 
@@ -84,14 +90,25 @@ impl Client {
     pub fn copied(&self) -> Self {
         Self {
             by: self.by.copied(),
-            sessions: self.sessions.clone(),
+            ..self.clone()
         }
     }
 
     /// The cookie of his session, as a browser sends it.
     pub fn cookie(&self) -> Option<String> {
-        let kept = self.by.cookie("__Host-session")?;
-        Some(format!("__Host-session={kept}"))
+        let kept = self.by.cookie(SESSION)?;
+        Some(format!("{SESSION}={kept}"))
+    }
+
+    /// Signed in as whoever has this session ([`Client::session`]).
+    #[must_use]
+    pub fn in_session(self, session: &str) -> Self {
+        self.by.keep(SESSION, session.to_owned());
+        self
+    }
+    /// What his session goes by, for a test that begins where another left him ([`TestApp::begun`]).
+    pub fn session(&self) -> String {
+        self.by.cookie(SESSION).expect("he is not signed in")
     }
 
     /// His account.
@@ -136,7 +153,8 @@ impl Client {
         self.send(Method::DELETE, path, None, None).await
     }
 
-    /// Asks for an answer that comes again whenever it has become another.
+    /// Asks for an answer that comes again whenever it has become another. What was changed before is no news to it: whether it had been
+    /// told by then would hang on how quick the machine is.
     pub async fn live(&self, path: &str) -> Live {
         let asked = Asked {
             method: Method::GET,
@@ -146,6 +164,7 @@ impl Client {
             live: true,
         };
         self.sessions.keep_up().await;
+        heard_by(&self.events, &self.events).await;
         let answer = self.by.open(asked).await.unwrap();
         assert_eq!(answer.status(), 200);
 
@@ -240,7 +259,6 @@ impl Live {
             }
         }
     }
-    /// The kind and the data of the next event.
     async fn event(&mut self, within: std::time::Duration) -> Option<(Option<String>, String)> {
         use futures_util::StreamExt;
         let ends = tokio::time::Instant::now() + within;
@@ -257,7 +275,7 @@ impl Live {
                     }
                 }
                 if kind.is_none() && data.is_empty() {
-                    continue; // a beat
+                    continue;
                 }
                 return Some((kind, data));
             }

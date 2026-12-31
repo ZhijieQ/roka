@@ -53,7 +53,6 @@ impl Served {
 
 /// The cookie of a session. The browser keeps it from scripts and from every other site.
 pub const COOKIE: &str = "__Host-session";
-/// How many answers may be sent live at once.
 const MOST_LIVE: usize = 10_000;
 
 /// What a request shows of who is calling.
@@ -85,6 +84,8 @@ pub struct Settings {
     /// How many requests are worked on at once, and how long another waits for a place.
     pub most_requests: usize,
     pub patience: Duration,
+    /// An answer that is sent live is not sent again sooner.
+    pub live_apart: Duration,
     /// How many requests a second each account, key, or address of somebody not signed in may make, and how many at once.
     pub rate: (u32, u32),
     /// In which a proxy says where a request comes from.
@@ -102,7 +103,6 @@ pub struct Settings {
     pub strict: bool,
 }
 
-/// Where the built pages are, and the policy they are given with.
 #[derive(Clone)]
 struct Pages {
     folder: PathBuf,
@@ -137,12 +137,11 @@ impl Ends {
 
 /// The interface, put together.
 pub struct Server {
-    /// What can be done and no route does ([`leads_nowhere`]).
     nowhere: Vec<String>,
     pub(crate) cx: Context,
     pub(crate) identify: Box<dyn Identify>,
     pub(crate) gate: Arc<Gate>,
-    /// Room for what is kept of the bodies that are still coming.
+    pub(crate) anew: Arc<Gate>,
     pub(crate) kept: Arc<Semaphore>,
     pub(crate) limits: Limits,
     pub(crate) address_header: Option<String>,
@@ -150,45 +149,36 @@ pub struct Server {
     pages: Option<Pages>,
     pub(crate) strict: bool,
     answered: Arc<around::Answered>,
-    /// Room for answers sent live, and who has some.
     pub(crate) live: Arc<Semaphore>,
     pub(crate) lives: Arc<Lives>,
-    /// Says that the program is to stop.
+    pub(crate) live_apart: Duration,
     pub(crate) draining: watch::Sender<bool>,
     takes: watch::Sender<Takes>,
     turned_away: watch::Sender<u64>,
     endpoints: Vec<Arc<Endpoint>>,
-    /// What plain axum routers say of their addresses.
     described: Vec<(&'static str, Value)>,
-    /// The modules of the system, beside those Roka puts in itself.
     own: Vec<&'static str>,
-    /// What belongs to records and is read of many of them at once.
     pub(crate) rows: Vec<crate::Rows>,
-    /// Each with the name it has in the audit.
     routers: Vec<(String, Plain)>,
 }
 
-/// Two answer at one address: which they are, for one of them may be Roka's own.
 fn twice(at: &str, first: &str, then: &str) -> String {
     format!(
         "{at}: the module {first} answers there, and the module {then} too; one of them needs another address"
     )
 }
 
-/// A route ready to answer, and behind it its form, where it has one.
 fn with_its_form(module: &str, route: Route, kinds: &Kinds) -> Result<Vec<Endpoint>, String> {
     let mut endpoint = Endpoint::new(module, route)?;
     let mut form = endpoint.its_form()?;
     endpoint.hears_of(kinds)?;
     if let Some(form) = &mut form {
         form.hears_of(kinds)?;
-        // What it says that is in the way is what the other is refused with.
         form.options.refuses.clone_from(&endpoint.options.refuses);
     }
     Ok(std::iter::once(endpoint).chain(form).collect())
 }
 
-/// What can be done with a record by its kind and that no route does: a page would show it, and nothing would answer.
 fn leads_nowhere(endpoints: &[Arc<Endpoint>], kinds: &Kinds) -> Vec<String> {
     let all = endpoints.iter().flat_map(|one| &one.options.does);
     let done: BTreeSet<(&str, &str)> = all.map(|(kind, name)| (*kind, name.as_str())).collect();
@@ -278,6 +268,7 @@ impl Server {
             cx,
             identify,
             gate: Gate::new(settings.most_requests, settings.patience),
+            anew: Gate::unhurried((settings.most_requests / 4).max(1)),
             kept: Arc::new(Semaphore::new(coming::MOST_KEPT)),
             limits: Limits::new(settings.rate),
             address_header: settings.address_header,
@@ -286,6 +277,7 @@ impl Server {
             strict: settings.strict,
             live: Arc::new(Semaphore::new(MOST_LIVE)),
             lives: Arc::default(),
+            live_apart: settings.live_apart,
             draining: watch::Sender::new(false),
             takes: watch::Sender::new(Takes::All),
             turned_away: watch::Sender::new(0),
@@ -341,7 +333,6 @@ impl Server {
         *self.takes.borrow() != Takes::None
     }
 
-    /// The router as [`Server::takes`] has it at each moment.
     fn as_it_takes(self: &Arc<Self>, router: Router) -> Router {
         let through = |State((server, health)): State<(Arc<Self>, Router)>,
                        request: Request,
@@ -409,7 +400,6 @@ impl Server {
             .merge(line::router(self, asked))
             .merge(self.health())
             .fallback(move |request: Request| pages_or_nothing(pages, request));
-        // Packed as it is sent, so as fast as can be: most of what it saves is saved then.
         let pack = CompressionLayer::new()
             .quality(CompressionLevel::Fastest)
             .compress_when(
@@ -426,7 +416,6 @@ impl Server {
         Ok(self.as_it_takes(all))
     }
 
-    /// Whether the request comes from the page of a site that may call here (APP_CORS_ORIGINS).
     pub(crate) fn lists(&self, headers: &HeaderMap) -> bool {
         let site = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
         site.is_some_and(|site| self.cors.iter().any(|s| s == site))
@@ -466,7 +455,6 @@ impl Server {
         }
     }
 
-    /// Who is calling: 401 where what he shows proves nothing, nobody where he shows nothing.
     pub(crate) async fn caller(
         &self,
         headers: &HeaderMap,
@@ -481,7 +469,6 @@ impl Server {
         });
         let proof = match key {
             Some(Some(key)) => Some(Proof::Bearer(key)),
-            // Something else than a key was shown; it is not taken for somebody who shows nothing.
             Some(None) => None,
             None => match around::cookie(headers, COOKIE) {
                 Some(session) => Some(Proof::Cookie(session)),
@@ -502,7 +489,6 @@ impl Server {
             }
             None => Err(Refusal::not_signed_in().into()),
         };
-        // What proves nothing counts against where it comes from.
         match &found {
             Ok(_) => self.limits.was_right(shown.unwrap_or_default()),
             Err(error) if seen && error.refusal().is_some() => self.limits.was_wrong(&origin)?,
@@ -512,7 +498,6 @@ impl Server {
     }
 }
 
-/// The page that an address belongs to where there is no file of that name.
 async fn page_above(folder: &Path, at: &str) -> PathBuf {
     let first = at.trim_start_matches('/').split('/').next().unwrap_or("");
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
@@ -525,7 +510,6 @@ async fn page_above(folder: &Path, at: &str) -> PathBuf {
     folder.join("index.html")
 }
 
-/// The folder of the pages of this release, or that of another which has the part that is asked for and this one has not.
 async fn with_the_part(own: PathBuf, others: &Path, at: &str) -> PathBuf {
     let part = Path::new(at.trim_start_matches('/'));
     let there = async |folder: &Path| {
@@ -547,8 +531,6 @@ async fn with_the_part(own: PathBuf, others: &Path, at: &str) -> PathBuf {
     own
 }
 
-/// A file of the pages; where there is none, the page itself, which knows its own addresses. What begins with /api/ is none.
-/// Pages of another kind may lie in a folder of their own beside them: an address beneath it is theirs, and never brings the others.
 async fn pages_or_nothing(pages: Option<Pages>, request: Request) -> Response {
     let reads = [Method::GET, Method::HEAD].contains(request.method());
     let page = pages.filter(|_| reads && !request.uri().path().starts_with("/api/"));
@@ -560,12 +542,10 @@ async fn pages_or_nothing(pages: Option<Pages>, request: Request) -> Response {
     else {
         return Problem::from(Refusal::not_found()).into_response();
     };
-    // Files under assets/ have a print of what is in them in their name: they never change, and one that is gone is gone.
     let stays = request.uri().path().starts_with("/assets/");
     if stays && let Some(others) = others {
         folder = with_the_part(folder, &others, request.uri().path()).await;
     }
-    // As the build packed them, where it did.
     let files = ServeDir::new(&folder)
         .precompressed_br()
         .precompressed_gzip();
@@ -589,8 +569,6 @@ async fn pages_or_nothing(pages: Option<Pages>, request: Request) -> Response {
     if response.status().is_success() {
         response.extensions_mut().insert(crate::around::MayPack);
     }
-    // A page asked again answers "not modified" without a type of its own, and the browser keeps the headers of that answer with
-    // what it has: how long it is kept and the page's policy go with it, or it is not kept, and its scripts are refused.
     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
         let how = if stays {
             "public, max-age=31536000, immutable"
@@ -613,11 +591,9 @@ async fn pages_or_nothing(pages: Option<Pages>, request: Request) -> Response {
 struct Through {
     server: Arc<Server>,
     action: Action,
-    /// Who it is for, without what answers.
     plain: Arc<Plain>,
 }
 
-/// What stands before a plain axum router: who is calling and whether he is let in, and whether a write comes from our own pages.
 async fn let_through(State(through): State<Through>, request: Request, next: Next) -> Response {
     let Through {
         server,
@@ -645,7 +621,6 @@ async fn let_through(State(through): State<Through>, request: Request, next: Nex
                 for_guests: plain.for_guests,
                 confirmed: false,
                 assistants: challenge.is_some(),
-                // What an assistant asks for behind its door is judged there, each by itself.
                 always: plain.always || challenge.is_some(),
                 everywhere: !plain.scoped,
                 action: &action,
@@ -679,12 +654,10 @@ async fn let_through(State(through): State<Through>, request: Request, next: Nex
     response
 }
 
-/// It says no, or that something went wrong: nothing was given away.
 fn refuses(status: StatusCode) -> bool {
     status.is_client_error() || status.is_server_error()
 }
 
-/// What an OpenAPI description is made of.
 impl Server {
     pub fn describe(&self, title: &str, version: &str) -> Value {
         crate::openapi::openapi(
@@ -708,11 +681,41 @@ impl Server {
             .iter()
             .map(|e| (e.method.as_str(), e.path.as_str(), &e.action))
     }
+    /// Of each of them, in the same order, the function that does it, where that was written once and stands in several modules, each with a
+    /// type of its own: `notes::saying::change` of `notes::saying::change<leave::Leave>`. Done under one, it was done.
+    pub fn shared(&self) -> impl Iterator<Item = Option<String>> {
+        self.endpoints.iter().map(|e| written_once(e.options.by))
+    }
+}
+
+fn written_once(by: &str) -> Option<String> {
+    if !by.contains('<') || by.contains("{{closure}}") {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut name = String::new();
+    for c in by.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => name.push(c),
+            _ => {}
+        }
+    }
+    Some(name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_written_once_is_told_from_what_was_written_for_one() {
+        let once = written_once("notes::saying::change<leave::Leave, alloc::vec::Vec<u8>>");
+        assert_eq!(once.as_deref(), Some("notes::saying::change"));
+        assert_eq!(written_once("leave::leaves::cancel"), None);
+        assert_eq!(written_once("notes::made<leave::Leave>::{{closure}}"), None);
+    }
 
     #[tokio::test]
     async fn a_file_of_the_pages_is_sent_as_the_build_packed_it() {
@@ -757,7 +760,6 @@ mod tests {
         let before = (false, "script of before".into());
         assert_eq!(ask("/assets/b.js", "").await, before);
         assert_eq!(ask("/assets/c.js", "").await, (false, String::new()));
-        // What lies beneath a folder with a page of its own is of that page, and not of the one above it.
         let beneath = || (false, "page beneath".into());
         assert_eq!(ask("/practice/", "").await, beneath());
         assert_eq!(ask("/practice/people/7", "").await, beneath());

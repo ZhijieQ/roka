@@ -1,5 +1,3 @@
-//! By which grant something was done: the tightest of those that would have let him, and what of it whoever did it is told.
-
 use jiff::Timestamp;
 use serde::Serialize;
 use uuid::Uuid;
@@ -60,17 +58,11 @@ pub struct ByGrant {
     pub given_by: Option<Id<Account>>,
 }
 
-/// How tightly a grant holds whoever has it: the tightest is the least. First over how much, then what its role lets him do, then for
-/// how long; of two that are alike in all of this, the one that was given first. No two are the same, and nothing in it hangs on
-/// where or when it is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Tight {
-    /// Over his own, in a place, over everything.
     wide: u8,
-    /// How many places.
     places: usize,
     below: bool,
-    /// How many permissions; the last of all: whatever there is.
     does: usize,
     for_good: bool,
     until: Option<Timestamp>,
@@ -97,7 +89,6 @@ impl Held {
             given: grant.id.uuid(),
         }
     }
-    /// The tightest first.
     pub(crate) fn by_tightness(&self, grants: &mut [&Grant]) {
         if grants.len() > 1 {
             grants.sort_by_cached_key(|one| self.tight(one));
@@ -106,7 +97,6 @@ impl Held {
 }
 
 impl Caller {
-    /// What he is told of the right he did something by.
     fn told(&self, right: &ByRight) -> By {
         let held = match right.of {
             None => Some(&self.held),
@@ -116,7 +106,6 @@ impl Caller {
             }
         };
         let own = right.of.is_none();
-        // Who has a key may be anybody: who gives what to whom is nothing to him.
         let himself = own && self.way == Way::Person && self.key.is_none();
         let mut grants = Vec::with_capacity(right.grants.len());
         for id in &right.grants {

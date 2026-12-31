@@ -33,7 +33,10 @@ async fn a_client_that_keeps_its_connections_loses_nothing_it_saves() {
     let (_stop, stops) = watch::channel(false);
     let saved = Router::new().route("/", post(async |_: String| "saved"));
     let last = Duration::from_secs(1);
-    let comes = roka::web::Comes::default();
+    let comes = roka::web::Comes {
+        head: Duration::from_secs(1),
+        ..Default::default()
+    };
     tokio::spawn(roka::web::serve(listener, saved, stops, last, comes));
 
     let mut begun = TcpStream::connect(at).await.unwrap();
@@ -41,7 +44,6 @@ async fn a_client_that_keeps_its_connections_loses_nothing_it_saves() {
     let mut lines = Vec::new();
     for n in 0..60 {
         let mut line = TcpStream::connect(at).await.unwrap();
-        // Some have never been used: whoever opens one more than he needs keeps it as well.
         if n % 3 > 0 {
             assert!(saves(&mut line).await.unwrap());
         }
@@ -50,7 +52,7 @@ async fn a_client_that_keeps_its_connections_loses_nothing_it_saves() {
     let since = Instant::now();
     let each = lines.into_iter().zip(0_u32..).map(|(mut line, n)| {
         tokio::spawn(async move {
-            let at = Duration::from_millis(9_500) + n * Duration::from_millis(25);
+            let at = Duration::from_millis(600) + n * Duration::from_millis(25);
             tokio::time::sleep_until(since + at).await;
             let saved = saves(&mut line).await;
             (!matches!(saved, Ok(true))).then(|| format!("{at:?}: {saved:?}"))

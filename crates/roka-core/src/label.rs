@@ -1,7 +1,3 @@
-//! What a record is called where another names it. A field that holds the id of another says so by its type, [`Ref`], and is answered
-//! with what that one is called ([`Resource::label`]): `{"id": "…", "label": "North"}`. All that one answer names is asked for at
-//! once, whatever kinds it is of; what he does not see is `null`, as if nothing were named there.
-
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
@@ -17,7 +13,8 @@ use tokio_postgres::types::{FromSql, ToSql};
 use uuid::Uuid;
 
 use crate::{
-    Column, Id, Kind, Params, Points, Reader, Resource, Result, Schema, Single, Topic,
+    Column, Field, Id, Kind, Params, Points, Reader, Resource, Result, Schema, Serial, Single,
+    Topic,
     field::How,
     record::{BytesMut, IsNull, SqlError, Type},
 };
@@ -127,6 +124,7 @@ impl<T: 'static> Single for Ref<T> {
 /// `Product::name.into()`, `Label::of(Person::number).and(Person::name)`.
 pub struct Label<T> {
     fields: Vec<&'static str>,
+    serials: Vec<&'static str>,
     of: std::marker::PhantomData<fn() -> T>,
 }
 
@@ -134,6 +132,7 @@ impl<T> Label<T> {
     pub fn of<V: Single>(field: Column<T, V>) -> Self {
         Self {
             fields: vec![field.name],
+            serials: V::SERIAL.then_some(field.name).into_iter().collect(),
             of: std::marker::PhantomData,
         }
     }
@@ -141,6 +140,7 @@ impl<T> Label<T> {
     #[must_use]
     pub fn and<V: Single>(mut self, field: Column<T, V>) -> Self {
         self.fields.push(field.name);
+        self.serials.extend(V::SERIAL.then_some(field.name));
         self
     }
 }
@@ -150,7 +150,6 @@ impl<T, V: Single> From<Column<T, V>> for Label<T> {
     }
 }
 
-/// What is wrong with what a kind is called by, if anything: the program does not start with it.
 pub(crate) fn wrong<T: Resource>() -> Option<String> {
     let label = T::label()?;
     let sealed = |field: &&&str| T::SEALED.iter().any(|(name, _)| name == *field);
@@ -161,11 +160,9 @@ pub(crate) fn wrong<T: Resource>() -> Option<String> {
     ))
 }
 
-/// That whoever asks sees the row of the kind that stands under this alias: by its own rule, or because it is himself, whose account
-/// has this id. Asked aside: naming one is not what the route's permission is weighed over.
 pub(crate) fn sees<T: Resource>(db: &Reader, alias: &str, params: &mut Params) -> String {
     let prefix = format!("{alias}.");
-    let said = T::visible().said(db.here(), &prefix, params);
+    let said = db.aside_at(&T::visible(), &prefix, params);
     match db.caller().account {
         Some(me) if said != crate::rule::YES => {
             format!("({said} OR {prefix}id = {})", params.add(me))
@@ -174,7 +171,6 @@ pub(crate) fn sees<T: Resource>(db: &Reader, alias: &str, params: &mut Params) -
     }
 }
 
-/// That he sees what this column names.
 pub(crate) fn seen_at<T: Resource>(db: &Reader, column: &str, params: &mut Params) -> String {
     let alias = format!("named_{}", T::NAME);
     format!(
@@ -184,19 +180,18 @@ pub(crate) fn seen_at<T: Resource>(db: &Reader, column: &str, params: &mut Param
     )
 }
 
-/// What the rows of a kind that stand under an alias are called, as whoever asks sees it: a field he does not see whole is as it is where
-/// he opens one.
 pub(crate) struct Called {
-    /// Each field of the label, as SQL.
     fields: Vec<String>,
-    /// All of them are seen whole by everybody: they stand there as they are kept, and an index of them serves.
     whole: bool,
+    searched: Vec<String>,
+    serials: bool,
 }
 
 impl Called {
     pub(crate) fn by<T: Resource>(db: &Reader, alias: &str, params: &mut Params) -> Self {
         let rules = T::fields_seen();
-        let fields = T::label().map(|label| label.fields).unwrap_or_default();
+        let label = T::label();
+        let (fields, serials) = label.map(|l| (l.fields, l.serials)).unwrap_or_default();
         let ruled = |field: &&str| rules.iter().any(|rule| rule.name() == *field);
         let whole = !fields.iter().any(ruled);
         let prefix = format!("{alias}.");
@@ -205,7 +200,7 @@ impl Called {
             let Some(rule) = rules.iter().find(|rule| rule.name() == field) else {
                 return column;
             };
-            let says = rule.who.said(db.here(), &prefix, params);
+            let says = db.aside_at(&rule.who, &prefix, params);
             match rule.how {
                 How::Hidden => format!("CASE WHEN {says} THEN {column} END"),
                 How::Covered => {
@@ -213,12 +208,20 @@ impl Called {
                 }
             }
         };
+        let is_serial: Vec<_> = fields.iter().map(|f| serials.contains(f)).collect();
+        let fields: Vec<_> = fields.into_iter().map(&mut shown).collect();
+        let each = fields.iter().zip(is_serial);
+        let searched = each.map(|(field, is_serial)| match is_serial {
+            true => Serial::compared(field),
+            false => field.clone(),
+        });
         Self {
-            fields: fields.into_iter().map(&mut shown).collect(),
+            searched: searched.collect(),
+            fields,
             whole,
+            serials: !serials.is_empty(),
         }
     }
-    /// All of it in one, with blanks between; NULL where it is called nothing.
     pub(crate) fn label(&self) -> String {
         if self.fields.is_empty() {
             return "NULL::text".to_owned();
@@ -230,20 +233,17 @@ impl Called {
             .collect();
         format!("nullif(concat_ws(' ', {}), '')", each.join(", "))
     }
-    /// What stands behind ORDER BY for them, with a comma behind it.
     pub(crate) fn order(&self) -> String {
         self.fields.iter().map(|one| format!("{one}, ")).collect()
     }
-    /// That it has all these words in it. Where a list of the kind is searched by the same fields, by its index.
     pub(crate) fn like(&self, words: &str, params: &mut Params) -> String {
         if self.fields.is_empty() {
             return crate::rule::NO.to_owned();
         }
-        crate::listing::searched(&self.fields, self.whole, words, params)
+        crate::listing::searched(&self.searched, self.whole, self.serials, words, params)
     }
 }
 
-/// What those of these are called that he sees: `(id, label)`.
 pub(crate) fn asked<T: Resource>(db: &Reader, ids: Vec<Uuid>, params: &mut Params) -> String {
     let alias = "named";
     let these = params.add(ids);
@@ -256,7 +256,6 @@ pub(crate) fn asked<T: Resource>(db: &Reader, ids: Vec<Uuid>, params: &mut Param
     )
 }
 
-/// What those of these are called, whoever asks: `(id, label)`. A field that not everybody sees whole is not told of anybody.
 pub(crate) fn plainly<T: Resource>(ids: Vec<Uuid>, params: &mut Params) -> String {
     let rules = T::fields_seen();
     let fields = T::label().map(|label| label.fields).unwrap_or_default();
@@ -288,10 +287,8 @@ pub struct Named {
     at: usize,
 }
 
-/// What stands where a record is named, until it is known whether he sees it.
 const NOTHING: &str = "null";
 
-/// An answer that is being written: how far it is, and what was named in it.
 struct Writing {
     at: Rc<Cell<usize>>,
     refs: Vec<Named>,
@@ -300,7 +297,6 @@ thread_local! {
     static WRITING: RefCell<Option<Writing>> = const { RefCell::new(None) };
 }
 
-/// Where it is written to: says how far it is.
 struct Counted {
     json: Vec<u8>,
     at: Rc<Cell<usize>>,
@@ -323,7 +319,6 @@ impl io::Write for Counted {
 impl Written {
     /// Writes an answer. What it names has no label yet: [`Reader::labelled`].
     pub fn of(answer: &impl Serialize) -> Result<Self> {
-        /// Puts back what was being written before, also where this panics.
         struct Before(Option<Writing>);
         impl Drop for Before {
             fn drop(&mut self) {
@@ -351,8 +346,6 @@ impl Written {
     }
 }
 
-/// By itself it is written as its id is, so that what is kept of a record and what is told of its changes is the same whoever looks;
-/// in an answer ([`Written::of`]) with what it is called.
 impl<T: 'static> Serialize for Ref<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let at = WRITING.with_borrow(|now| now.as_ref().map(|it| it.at.clone()));
@@ -361,7 +354,6 @@ impl<T: 'static> Serialize for Ref<T> {
         };
         let at = so_far.get();
         let done = s.serialize_unit()?;
-        // One that is put into a value of its own first stands nowhere yet.
         if so_far.get() != at + NOTHING.len() {
             return Err(serde::ser::Error::custom(
                 "a Ref is written into something else than the answer itself: its label cannot be put there",
@@ -380,10 +372,8 @@ impl<T: 'static> Serialize for Ref<T> {
     }
 }
 
-/// What the records are called that an answer names: only those he sees are in it.
 pub(crate) type Labels = HashMap<(&'static str, Uuid), Option<String>>;
 
-/// One of them as it is answered.
 pub(crate) fn shown(labels: &Labels, of: &'static str, id: Uuid) -> Json {
     match labels.get(&(of, id)) {
         Some(label) => json!({"id": id, "label": label}),
@@ -391,7 +381,6 @@ pub(crate) fn shown(labels: &Labels, of: &'static str, id: Uuid) -> Json {
     }
 }
 
-/// What came of [`Reader::ask_labels`].
 pub(crate) fn read_labels(
     types: Vec<&'static str>,
     got: Vec<roka_database::Got>,
@@ -425,7 +414,6 @@ impl Reader {
         Ok(out)
     }
 
-    /// What these are called, each of the type the code calls it by; those he does not see are left out.
     pub(crate) async fn labels(
         &self,
         named: impl IntoIterator<Item = (&'static str, Uuid)>,
@@ -471,7 +459,7 @@ impl Reader {
             let Some(kind) = self.context().kinds.get(&name) else {
                 continue;
             };
-            self.watch_table(kind.table);
+            self.watch_called(kind.table, &ids);
             let mut params = Params::default();
             let sql = (kind.called)(ids.clone(), &mut params);
             let with: Vec<_> = params.refs().collect();
@@ -484,7 +472,6 @@ impl Reader {
         Ok(all)
     }
 
-    /// Adds what asks for them, one statement for each type; gives those types.
     pub(crate) fn ask_labels(
         &self,
         named: impl IntoIterator<Item = (&'static str, Uuid)>,
@@ -499,10 +486,9 @@ impl Reader {
             ids.dedup();
             let kind = self.kind_named(of)?;
             match self.kind_told(kind.table) {
-                // Of very many the kind is watched instead of each.
                 Some(told) if ids.len() <= 100 => {
                     let each = ids.iter().map(|id| Topic::of(told, *id));
-                    each.for_each(|one| self.watch(one));
+                    each.for_each(|one| self.hears(one));
                 }
                 _ => self.watch_table(kind.table),
             }

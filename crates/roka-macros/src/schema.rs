@@ -28,7 +28,6 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
         let name = said.name(ident, &whole);
         let (ty, limits) = (&field.ty, limits(&field.attrs, &field.ty)?);
         let answered_for = answered_for(&field.attrs)?;
-        // Without it serde takes one left out for `null`: a change of the name alone would empty all the rest.
         if !said.default && !whole.default && is_edit(ty) {
             return Err(Error::new_spanned(
                 ty,
@@ -140,12 +139,9 @@ pub fn entries(input: &DeriveInput) -> Result<TokenStream> {
     })
 }
 
-/// What `#[schema(…)]` says of the whole.
 #[derive(Default)]
 struct Itself {
-    /// What else is sent is let be, where a standard says so.
     open: bool,
-    /// What it is called in the description of the interface, where that is not the name of the type.
     name: Option<String>,
 }
 
@@ -178,7 +174,6 @@ struct Serde {
     rename_all: Option<String>,
     default: bool,
     skip: bool,
-    /// It is left out where there is none: it never says `null`.
     left_out: bool,
 }
 
@@ -218,7 +213,6 @@ impl Serde {
 }
 
 impl Serde {
-    /// What a field is called as JSON, in something of which `whole` is said.
     fn name(&self, ident: &syn::Ident, whole: &Self) -> String {
         let plain = ident.to_string().trim_start_matches("r#").to_owned();
         let by_rule = || renamed(&plain, whole.rename_all.as_deref()?);
@@ -230,7 +224,6 @@ fn text(meta: &ParseNestedMeta<'_>) -> Result<String> {
     Ok(meta.value()?.parse::<LitStr>()?.value())
 }
 
-/// The name of a field as serde has it by a rule; none where it knows no such rule.
 fn renamed(name: &str, rule: &str) -> Option<String> {
     let words = || name.split('_').filter(|w| !w.is_empty());
     let capital = |word: &str| {
@@ -254,7 +247,6 @@ fn renamed(name: &str, rule: &str) -> Option<String> {
     })
 }
 
-/// What `#[check(...)]` adds to the schema of a field.
 fn limits(attributes: &[Attribute], ty: &syn::Type) -> Result<TokenStream> {
     let mut all = TokenStream::new();
     if let Some(of_a_type) = attributes.iter().find(|a| a.path().is_ident("schema")) {
@@ -265,7 +257,6 @@ fn limits(attributes: &[Attribute], ty: &syn::Type) -> Result<TokenStream> {
     }
     for attribute in attributes.iter().filter(|a| a.path().is_ident("check")) {
         attribute.parse_nested_meta(|meta| {
-            // What it is written on is asked where the type stands, so that the compiler points there.
             let mut holds = |what: &str| {
                 let what = syn::Ident::new(what, ty.span());
                 all.extend(quote_spanned!(ty.span()=> {
@@ -305,7 +296,6 @@ fn limits(attributes: &[Attribute], ty: &syn::Type) -> Result<TokenStream> {
     Ok(all)
 }
 
-/// What `#[form(answered_for)]` adds to the schema of a field.
 fn answered_for(attributes: &[Attribute]) -> Result<Option<TokenStream>> {
     let mut is = None;
     for attribute in attributes.iter().filter(|a| a.path().is_ident("form")) {

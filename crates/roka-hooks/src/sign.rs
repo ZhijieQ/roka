@@ -1,13 +1,10 @@
-//! Signatures as Standard Webhooks has them (https://www.standardwebhooks.com): an HMAC-SHA256 of the id, the moment and the
-//! body, under a secret written `whsec_` and its bytes in base64.
+// https://www.standardwebhooks.com
 
 use aws_lc_rs::{constant_time, hmac};
 use base64::{Engine, prelude::BASE64_STANDARD};
 
-/// How far the moment of a message may be from ours.
 pub(crate) const LEEWAY: i64 = 5 * 60;
 
-/// A new secret: 24 random bytes.
 pub(crate) fn new_secret() -> String {
     format!(
         "whsec_{}",
@@ -15,7 +12,6 @@ pub(crate) fn new_secret() -> String {
     )
 }
 
-/// Whether a secret is one Standard Webhooks can sign with: `whsec_` and 24 to 64 bytes in base64.
 pub(crate) fn fits(secret: &str) -> bool {
     BASE64_STANDARD
         .decode(secret.strip_prefix("whsec_").unwrap_or(secret))
@@ -29,7 +25,6 @@ fn key(secret: &str) -> Option<hmac::Key> {
     Some(hmac::Key::new(hmac::HMAC_SHA256, &bytes))
 }
 
-/// `v1,…` of one secret.
 fn one(secret: &str, id: &str, at: i64, body: &[u8]) -> Option<String> {
     let mut context = hmac::Context::with_key(&key(secret)?);
     context.update(format!("{id}.{at}.").as_bytes());
@@ -37,7 +32,6 @@ fn one(secret: &str, id: &str, at: i64, body: &[u8]) -> Option<String> {
     Some(format!("v1,{}", BASE64_STANDARD.encode(context.sign())))
 }
 
-/// The header `webhook-signature`: one signature for each secret, apart by blanks.
 pub(crate) fn signature(secrets: &[&str], id: &str, at: i64, body: &[u8]) -> String {
     let all: Vec<String> = secrets
         .iter()
@@ -46,7 +40,6 @@ pub(crate) fn signature(secrets: &[&str], id: &str, at: i64, body: &[u8]) -> Str
     all.join(" ")
 }
 
-/// Whether one of the signatures is of this secret, and the moment is near enough to ours.
 pub(crate) fn verify(secret: &str, id: &str, at: &str, said: &str, body: &[u8], now: i64) -> bool {
     let Ok(at) = at.trim().parse::<i64>() else {
         return false;
@@ -70,7 +63,6 @@ pub(crate) fn verify(secret: &str, id: &str, at: &str, said: &str, body: &[u8], 
     })
 }
 
-/// Whether `said` is the HMAC-SHA256 of the body, in hexadecimal, behind `prefix` (`sha256=`).
 pub(crate) fn body_hmac(secret: &str, prefix: &str, said: &str, body: &[u8]) -> bool {
     let Some(tag) = said
         .trim()
@@ -83,7 +75,6 @@ pub(crate) fn body_hmac(secret: &str, prefix: &str, said: &str, body: &[u8]) -> 
     hmac::verify(&key, body, &tag).is_ok()
 }
 
-/// Whether two tokens are the same, in a time that does not tell how much of them is.
 pub(crate) fn same(a: &str, b: &str) -> bool {
     constant_time::verify_slices_are_equal(a.as_bytes(), b.as_bytes()).is_ok()
 }
@@ -92,7 +83,6 @@ pub(crate) fn same(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
 
-    // The example of the standard's own libraries.
     const SECRET: &str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
     const ID: &str = "msg_p5jXN8AQM9LWM0D4loKWxJek";
     const AT: i64 = 1_614_265_330;
@@ -118,7 +108,6 @@ mod tests {
             BODY,
             AT
         ));
-        // A byte more, another id, an old message, another secret.
         assert!(!verify(
             SECRET,
             ID,
@@ -135,7 +124,7 @@ mod tests {
 
     #[test]
     fn a_body_signed_in_hex_and_a_token() {
-        // GitHub's example: the secret "It's a Secret to Everybody", the body "Hello, World!".
+        // https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
         let said = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17";
         assert!(body_hmac(
             "It's a Secret to Everybody",

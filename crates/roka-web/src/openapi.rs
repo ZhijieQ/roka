@@ -1,5 +1,3 @@
-//! The interface as OpenAPI 3.1 says it, worked out from the routes themselves: it cannot say anything else than the program does.
-
 use std::{collections::BTreeSet, sync::Arc};
 
 use axum::http::Method;
@@ -19,8 +17,6 @@ pub const OF_MODULES: &str = "x-of-modules";
 /// What stands beside the fields of any record, or in them: described whether or not a route says it yet.
 pub const COMMON: [&str; 6] = ["ByWhich", "Did", "Money", "Old", "OldInList", "Quantity"];
 
-/// The description of these routes, and of the addresses plain axum routers describe themselves. The types of these modules go by the
-/// name of the module, whoever else has one of that name: `orders.Line`.
 pub(crate) fn openapi(
     title: &str,
     version: &str,
@@ -43,7 +39,6 @@ pub(crate) fn openapi(
             named(open(one), &mut schemas, "", modules);
         }
     }
-    // What goes on by itself may follow from any that changes something.
     let goes_on: Vec<_> = endpoints.iter().flat_map(|one| &one.goes_on).collect();
     let any = goes_on
         .iter()
@@ -86,8 +81,6 @@ pub(crate) fn openapi(
     })
 }
 
-/// Which types of these routes have the name of another of the same module that is not the same: whoever reads the description would not know one from the
-/// other, and a client made of it does not have them both.
 pub(crate) fn called_the_same(endpoints: &[Arc<Endpoint>], modules: &[&str]) -> Vec<String> {
     let (mut schemas, mut wrong) = (Map::new(), Vec::new());
     for endpoint in endpoints {
@@ -203,7 +196,6 @@ fn operation(endpoint: &Endpoint, schemas: &mut Map<String, Value>, modules: &[&
     all
 }
 
-/// What is told with each of these codes that tells something, by the code.
 fn values<'a>(
     codes: impl IntoIterator<Item = &'a Code>,
     schemas: &mut Map<String, Value>,
@@ -222,8 +214,6 @@ pub fn refused() -> Value {
     json!({"description": "It came to nothing.", "content": {"application/problem+json": {"schema": reference("Problem")}}})
 }
 
-/// What is sent, for who reads it: it may get more fields one day, so he is not told that there are no others; and what may be `null`
-/// is there in any case, for what is left out never is.
 fn open(mut schema: Value) -> Value {
     match &mut schema {
         Value::Object(all) => {
@@ -253,8 +243,6 @@ fn open(mut schema: Value) -> Value {
     schema
 }
 
-/// Puts everything that has a name among the schemas, and a reference in its place. Two that have the same name and differ are told
-/// apart: what comes in by `Input` behind it, any other by a number.
 fn named(
     mut schema: Value,
     schemas: &mut Map<String, Value>,

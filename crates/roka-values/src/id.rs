@@ -21,7 +21,6 @@ pub fn least(at: Timestamp) -> Uuid {
     Uuid::from_u64_pair(millis(at) << 16, 0)
 }
 
-/// Since 1970; nothing was made before.
 fn millis(at: Timestamp) -> u64 {
     u64::try_from(at.as_millisecond()).unwrap_or_default()
 }

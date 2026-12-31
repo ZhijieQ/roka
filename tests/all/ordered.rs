@@ -1,4 +1,3 @@
-//! A list in the order of several fields, each its own way, read on and on.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -27,7 +26,6 @@ struct Goods {
 impl Resource for Goods {
     const NAME: &'static str = "goods";
     const TABLE: &'static str = "through.goods";
-    // The same rows, without all that is to be said of a new one.
     const SHOWN_ONLY: bool = true;
     fn visible() -> Rule<Self> {
         anyone()
@@ -99,8 +97,6 @@ async fn a_list_goes_by_several_fields_each_its_own_way_and_loses_none() {
     }
 }
 
-/// So many of them: few different ones and many without, so that each comparison is met with the same, with more and with nothing. The
-/// newest has nothing.
 async fn stocked(app: &TestApp) {
     app.owner_connection()
         .await
@@ -171,7 +167,6 @@ async fn a_list_is_read_both_ways_from_a_place_in_it() {
             assert_eq!(all, wanted, "{asked} from {at}");
         }
     }
-    // By a value: the first that is there or behind it; of those without one, the empty come last, or first from the end on.
     for (asked, before) in [
         ("sort=amount&around=1", "amount < 1"),
         ("sort=-amount&around=0", "amount > 0"),
@@ -261,7 +256,6 @@ async fn a_list_is_put_into_groups_the_one_with_the_newest_first() {
                     (Some(all.len() as u64), &false.into())
                 );
                 assert_eq!(group["value"], group["data"][0][by]);
-                // The list narrowed by it is the group.
                 let value = &group["value"];
                 let said = match value.as_str() {
                     Some(word) => word.to_owned(),

@@ -1,6 +1,3 @@
-//! A list as a file for a spreadsheet (CSV): all that he sees of what he asked for, read a part at a time as it is taken, so that it
-//! is never whole in memory and holds no connection while somebody's line is slow.
-
 use std::{borrow::Cow, sync::Arc};
 
 use bytes::Bytes;
@@ -13,9 +10,7 @@ use crate::{
     Result, Written, listing::wrong,
 };
 
-/// So many rows are read at once.
 const PART: i64 = 1000;
-/// What of a list has no meaning in a file of all of it.
 const OF_PAGES: &[&str] = &[
     "page",
     "page_size",
@@ -35,7 +30,6 @@ pub struct Exported {
     pub bytes: BoxStream<'static, Result<Bytes>>,
 }
 
-/// A column of the file.
 struct Column {
     field: &'static str,
     title: String,
@@ -46,7 +40,6 @@ struct Column {
 enum Is {
     Whole,
     Moment,
-    /// The amount of money or of a quantity, and what it is an amount of.
     Amount,
     Of,
 }
@@ -98,7 +91,6 @@ impl Reader {
         })
     }
 
-    /// Written down before the first row goes: where it cannot be, he gets none.
     async fn told_of(
         &self,
         kind: &str,
@@ -107,7 +99,6 @@ impl Reader {
         rows: i64,
     ) -> Result<()> {
         let mut event = Event::new("export", Outcome::Done);
-        // What was searched for, and what is personal, stays out: the audit is kept after somebody has gone.
         let by = query.0.iter().map(|(name, value)| {
             let covered = name == "search" || personal.contains(&name.as_str());
             let value = if covered { "…" } else { value };
@@ -132,7 +123,6 @@ struct Making<T> {
 
 enum Next {
     Head(String),
-    /// Where it goes on; at first nowhere.
     Rows(Option<String>),
     Nothing,
 }
@@ -147,11 +137,9 @@ impl<T: Resource> Making<T> {
             }
             Next::Rows(after) => after,
         };
-        // A look of its own for each part: what he takes slowly keeps no other from the database.
         let action = Action::new(self.action.clone());
         let db = Reader::for_reports(&self.cx, self.caller.clone(), action).await?;
         let part = db.list_on(&self.how, &self.query, after, PART).await?;
-        // As it would be answered: what a row names stands there by what that is called, where he sees it.
         let rows = db.labelled(Written::of(&part.data)?).await?;
         let mut out = String::new();
         for one in serde_json::from_slice::<Vec<Json>>(&rows)? {
@@ -168,7 +156,6 @@ impl<T: Resource> Making<T> {
     }
 }
 
-/// The columns asked for: all, or `code:Number,placed_at`. None where there is no such one.
 fn columns(kept: &[Kept], said: Option<&str>) -> Option<Vec<Column>> {
     let is = |nth: usize| {
         let one = &kept[nth];
@@ -203,7 +190,6 @@ fn columns(kept: &[Kept], said: Option<&str>) -> Option<Vec<Column>> {
     said.split(',').map(one).collect()
 }
 
-/// What stands in a cell; none where there is nothing.
 fn text(is: Is, value: &Json, zone: &TimeZone) -> Option<String> {
     let plain = |value: &Json| match value {
         Json::Null => None,
@@ -235,7 +221,6 @@ fn text(is: Is, value: &Json, zone: &TimeZone) -> Option<String> {
     }
 }
 
-/// 1250 of a currency with two decimals is 12.50.
 fn in_units(amount: i64, decimals: u32) -> String {
     let sign = if amount < 0 { "-" } else { "" };
     let (amount, one) = (amount.unsigned_abs(), 10_u64.pow(decimals));
@@ -246,7 +231,7 @@ fn in_units(amount: i64, decimals: u32) -> String {
     format!("{sign}{}.{:0width$}", amount / one, amount % one)
 }
 
-/// One line of the file, by RFC 4180.
+// RFC 4180
 fn line(out: &mut String, cells: impl Iterator<Item = String>) {
     for (nth, cell) in cells.enumerate() {
         if nth > 0 {
@@ -264,8 +249,6 @@ fn line(out: &mut String, cells: impl Iterator<Item = String>) {
     out.push_str("\r\n");
 }
 
-/// A cell that begins so is a formula to a spreadsheet, and what somebody typed in would be done on the computer of who opens the
-/// file: with a ' before it it is a text. A number below zero is one.
 fn harmless(cell: &str) -> Cow<'_, str> {
     let is_number = || {
         let digits = cell.strip_prefix('-').unwrap_or(cell);

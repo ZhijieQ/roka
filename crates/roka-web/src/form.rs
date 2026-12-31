@@ -1,5 +1,3 @@
-//! The form of a route: what has to be filled in for it, asked at its address with `/form` behind it ([`crate::Route::asks`]).
-
 use std::sync::Arc;
 
 use axum::http::Method;
@@ -14,18 +12,15 @@ use crate::{
     route::{Call, Options},
 };
 
-/// What a route says of its form.
 #[derive(Clone)]
 pub(crate) struct Its {
     /// The type of what is sent, as the code calls it.
     pub name: &'static str,
     schema: fn() -> Value,
-    /// The record it is done to, and the operation of it; none where something is made.
     of: Option<(&'static str, &'static str)>,
     plan: fn() -> Result<Plan, String>,
     ask: Arc<Ask>,
 }
-/// Asks it: of the record with this id, or of none.
 type Ask = dyn Fn(Visit, Arc<Plan>, Option<uuid::Uuid>, Arc<Incoming>) -> BoxFuture<'static, Result<Answered>>
     + Send
     + Sync;
@@ -40,7 +35,6 @@ impl Its {
             ask: Arc::new(|visit, plan, id, incoming| {
                 Box::pin(async move {
                     let reader = visit.reader().await?;
-                    // Of something new it is not known yet over what the permission is needed: that is asked where it is made.
                     if T::Of::RECORD.is_none()
                         && let Access::Needs(permission) = visit.0.action.access
                     {
@@ -59,7 +53,6 @@ impl Its {
         }
     }
 
-    /// Whether the route takes what the form is of, in one transaction.
     pub(crate) fn fits(&self, described: &Described, call: &Call) -> Result<(), String> {
         if described.body.as_ref() != Some(&(self.schema)()) {
             return Err(format!(
@@ -73,7 +66,6 @@ impl Its {
         Ok(())
     }
 
-    /// Whether what it is done to is what its address says: the record at it, and the operation its last part is called by.
     pub(crate) fn fits_address(
         &self,
         does: Option<&(roka_core::Kind, String)>,
@@ -102,7 +94,6 @@ impl Its {
 }
 
 impl Endpoint {
-    /// What answers its form, where it has one.
     pub(crate) fn its_form(&self) -> Result<Option<Self>, String> {
         let Some(its) = &self.form else {
             return Ok(None);
@@ -113,7 +104,6 @@ impl Endpoint {
         let record = match its.of {
             None => None,
             Some((record, _)) => {
-                // The last of them: `/api/orders/{id}/lines/{line}/cancel` is done to a line.
                 let of =
                     |p: &&Value| p.pointer("/schema/x-of").and_then(Value::as_str) == Some(record);
                 let name = parameters.iter().rfind(of).and_then(|p| p["name"].as_str());
@@ -134,7 +124,6 @@ impl Endpoint {
                     let id = all.find(|(n, _)| n == name).map(|(_, id)| id.parse());
                     match id {
                         Some(Ok(id)) => Some(id),
-                        // An address that cannot be is one that is not there.
                         _ => return Box::pin(async { Err(Refusal::not_found().into()) }),
                     }
                 }

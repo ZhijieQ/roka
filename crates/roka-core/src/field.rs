@@ -1,6 +1,3 @@
-//! Fields that not everybody sees whole: hidden from some, covered for some, or kept sealed in the database. Said once for each kind
-//! of record; opening one, listing many and changing one go by it.
-
 use crate::{
     Column, Field, Kept, Params, Reader, Refusal, Resource, Result, Rule, Schema, Single,
     record::{BytesMut, IsNull, SqlError, Type},
@@ -18,15 +15,18 @@ pub struct FieldRule<T> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum How {
-    /// Who the rule does not let sees nothing there, as if it had nothing.
     Hidden,
-    /// Who the rule does not let sees the first letter and dots.
     Covered,
 }
 
 impl<T> FieldRule<T> {
     pub fn name(&self) -> &'static str {
         self.name
+    }
+    /// Who sees it whole.
+    #[doc(hidden)]
+    pub fn who(&self) -> &Rule<T> {
+        &self.who
     }
     pub(crate) fn hides(&self) -> bool {
         self.how == How::Hidden
@@ -52,14 +52,12 @@ pub fn covered<T>(column: Column<T, String>, unless: Rule<T>) -> FieldRule<T> {
     }
 }
 
-/// The columns of a record as the caller may see them, and for each field with a rule whether he sees it whole.
 pub(crate) fn select<T: Resource>(
     db: &Reader,
     params: &mut Params,
     may: bool,
     whole: bool,
 ) -> String {
-    // Read whole (locked unchecked, to move as what follows from what he does): no rule of a field narrows it.
     let rules = if whole { Vec::new() } else { T::fields_seen() };
     let mut columns = T::columns().iter();
     let mut all = Vec::new();
@@ -71,7 +69,7 @@ pub(crate) fn select<T: Resource>(
             all.push(match rule {
                 None => column.clone(),
                 Some(rule) => {
-                    let says = db.rule(&rule.who, params);
+                    let says = db.rule_by_row(&rule.who, params);
                     match rule.how {
                         How::Hidden => format!("CASE WHEN {says} THEN {column} END AS {column}"),
                         How::Covered => format!("CASE WHEN {says} THEN {column} ELSE roka.cover({column}) END AS {column}"),
@@ -80,7 +78,7 @@ pub(crate) fn select<T: Resource>(
             });
         }
         if let (Some(rule), true) = (rule, may) {
-            let says = db.rule(&rule.who, params);
+            let says = db.rule_by_row(&rule.who, params);
             lets.push(format!("({says}) IS TRUE AS \"may {field}\""));
         }
     }
@@ -88,14 +86,11 @@ pub(crate) fn select<T: Resource>(
     all.join(", ")
 }
 
-/// Who asks for something found or searched by a field he may not see whole would learn what is in it.
 pub(crate) fn not_by_ruled<T: Resource>(
     names: impl IntoIterator<Item = &'static str>,
 ) -> Result<()> {
     not_by::<T>(names, |_| true)
 }
-/// The same of one that is covered: what he is given of it is neither what is there nor nothing. Of a hidden one a list goes by what he sees
-/// ([`sees`]).
 pub(crate) fn not_by_covered<T: Resource>(
     names: impl IntoIterator<Item = &'static str>,
 ) -> Result<()> {
@@ -118,8 +113,6 @@ fn not_by<T: Resource>(
     Ok(())
 }
 
-/// The condition that he who asks sees this field of a record; none where he sees it of every one, so that an index serves him as it would
-/// without the rule.
 pub(crate) fn sees<T: Resource>(db: &Reader, name: &str, params: &mut Params) -> Option<String> {
     let mut rules = T::fields_seen().into_iter();
     let rule = rules.find(|rule| rule.name == name)?;
@@ -303,7 +296,6 @@ impl Reader {
         let mut event = crate::Event::new("reveal", crate::Outcome::Done);
         event.record = Some((T::NAME, id.uuid()));
         event.detail = Some(json!({"field": column.name}));
-        // That he saw it is written down first: where it cannot be, he does not see it.
         self.context().recorded(self.caller(), event).await?;
         Ok(Some(String::from_utf8_lossy(&plain).into_owned()))
     }
@@ -320,7 +312,6 @@ impl Reader {
         self.known::<T>()?;
         let place = sealed_place(T::TABLE, column.name, true);
         let mut params = Params::default();
-        // Sealed by an older key until all are sealed anew: it is there by any.
         let marks = params.add(self.context().keys.marks(&place, plain));
         let lets = self.rule(&who, &mut params);
         let visible = self.rule(&T::visible(), &mut params);

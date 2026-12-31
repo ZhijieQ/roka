@@ -11,8 +11,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    ADMINISTRATOR, MANAGE_GRANTS, MANAGE_ROLES, Permissions, grants::held_for_good,
-    store::changed_roles, vouching::weigh_role,
+    ADMINISTRATOR, MANAGE_GRANTS, MANAGE_ROLES, Permissions, grants::held_for_good, told,
+    vouching::weigh_role,
 };
 
 #[derive(Serialize, Schema)]
@@ -86,7 +86,6 @@ pub(crate) struct Known {
     places: Vec<String>,
 }
 
-/// All there are, to who looks after roles; to anybody else those he holds, which are all he could hand on.
 pub(crate) async fn permissions(db: Reader) -> Result<Json<Vec<Known>>> {
     let all: Arc<Permissions> = db.shared()?;
     let every = looks_after_roles(&db).is_ok();
@@ -147,7 +146,7 @@ impl RoleRow {
     fn seen(self, all: &Permissions) -> RoleSeen {
         let own = all.roles.iter().find(|r| r.name == self.name);
         let has = own
-            .map(|r| r.permissions)
+            .map(|r| r.permissions.as_slice())
             .unwrap_or_default()
             .iter()
             .map(|p| p.name.to_owned());
@@ -226,12 +225,10 @@ pub(crate) async fn add_role(tx: Tx, Json(input): Json<NewRole>) -> Result<Creat
         json!({"title": [null, role.title], "permissions": [null, role.permissions]}),
     );
     kept(&tx, &role.name).await?;
-    tx.with_commit(changed_roles);
     tx.changed(Topic::new(RIGHTS_CHANGED));
     Ok(Created(role.seen(&all)))
 }
 
-/// What is in it from now on, for who asks later what was.
 async fn kept(tx: &Tx, name: &str) -> Result<()> {
     let sql = "INSERT INTO roka_permissions.role_was (name, since, everything, permissions, disabled) SELECT name, $2, everything, permissions, disabled_at IS NOT NULL FROM roka_permissions.role WHERE name = $1 ON CONFLICT (name, since) DO UPDATE SET permissions = excluded.permissions, disabled = excluded.disabled";
     tx.execute(sql, &[&name, &tx.now()]).await?;
@@ -263,8 +260,6 @@ pub(crate) async fn change_role(
         .one(&format!("{ROLES} WHERE name = $1 FOR UPDATE"), &[&name])
         .await?;
     check(name != ADMINISTRATOR.name, "administrator_stays")?;
-    // One that was out of use gives nobody anything: who takes it in use again puts in all there is in it, but for what the program
-    // has no more, which gives nothing.
     let comes_back = before.disabled_at.is_some() && !input.disabled;
     let had = before.permissions.iter();
     let had = had.filter(|name| !comes_back || all.find(name).is_none());
@@ -273,10 +268,9 @@ pub(crate) async fn change_role(
     let put_in = input.permissions.iter();
     let put_in = put_in.filter(|name| !before.permissions.contains(name));
     let put_in = put_in.cloned().collect();
-    // Whoever saves it has seen what the program has in it by now.
     let own = all.roles.iter().find(|r| r.name == name);
     let offered: Vec<&str> = own
-        .map(|r| r.permissions)
+        .map(|r| r.permissions.as_slice())
         .unwrap_or_default()
         .iter()
         .map(|p| p.name)
@@ -290,6 +284,11 @@ pub(crate) async fn change_role(
             &[&name, &input.title, &input.permissions, &offered, &disabled_at],
         )
         .await?;
+    let same = |a: &[String], b: &[String]| {
+        a.iter().all(|one| b.contains(one)) && b.iter().all(|one| a.contains(one))
+    };
+    let is_another = before.disabled_at.is_some() != role.disabled_at.is_some()
+        || !same(&before.permissions, &role.permissions);
     tx.note("role", name);
     tx.note(
         "changes",
@@ -315,13 +314,13 @@ pub(crate) async fn change_role(
     )
     .await?;
     kept(&tx, &role.name).await?;
-    tx.with_commit(changed_roles);
     tx.changed(Topic::new(RIGHTS_CHANGED));
+    if is_another {
+        told::role(&tx, &role.name).await?;
+    }
     Ok(Json(role.seen(&all)))
 }
 
-/// Nobody puts into a role what he does not hold over everything himself, for good, nor what there is not. What he has by standing in
-/// for another is not his to put anywhere: who holds the role has it when that is over, and he may hold it himself.
 async fn may_put_in(tx: &Tx, all: &Permissions, before: &[&String], now: &[String]) -> Result<()> {
     tx.require_everywhere(MANAGE_ROLES)?;
     let new = now.iter().filter(|name| !before.contains(name));

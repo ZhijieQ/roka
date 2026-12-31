@@ -1,5 +1,3 @@
-//! From JSON to protobuf and back, by what the messages are: each in one pass over the bytes, and nothing in between.
-
 use std::fmt::Write as _;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -12,7 +10,6 @@ const VARINT: u32 = 0;
 const FIXED64: u32 = 1;
 const SIZED: u32 = 2;
 const FIXED32: u32 = 5;
-/// So deep a message may go that somebody sends.
 const DEEPEST: usize = 64;
 
 pub(crate) fn varint(out: &mut Vec<u8>, mut n: u64) {
@@ -27,7 +24,6 @@ fn tag(out: &mut Vec<u8>, number: u32, wire: u32) {
     varint(out, u64::from(number << 3 | wire));
 }
 
-/// Writes something with how long it is before it, which is known only behind it: most are short, and have their one byte there.
 fn sized<E>(out: &mut Vec<u8>, write: impl FnOnce(&mut Vec<u8>) -> Result<(), E>) -> Result<(), E> {
     let at = out.len();
     out.push(0);
@@ -43,7 +39,6 @@ fn sized<E>(out: &mut Vec<u8>, write: impl FnOnce(&mut Vec<u8>) -> Result<(), E>
     Ok(())
 }
 
-/// What an address answered is not what it says it does: a mistake of ours, not of whoever asked.
 #[derive(Debug, thiserror::Error)]
 #[error("the answer is not as it is described, at {at}: {what}")]
 pub(crate) struct NotAsSaid {
@@ -51,10 +46,8 @@ pub(crate) struct NotAsSaid {
     what: &'static str,
 }
 
-/// How a message begins that is sent: whether it is packed, and how long it is.
 pub(crate) const FRAME: usize = 5;
 
-/// An answer in JSON as this message, as it is sent; none where nothing is told.
 pub(crate) fn out(json: Option<&[u8]>, it: usize, all: &[Message]) -> Result<Vec<u8>, NotAsSaid> {
     let mut out = Vec::with_capacity(json.map_or(0, <[u8]>::len) + FRAME);
     out.extend_from_slice(&[0; FRAME]);
@@ -71,7 +64,6 @@ pub(crate) fn out(json: Option<&[u8]>, it: usize, all: &[Message]) -> Result<Vec
     Ok(framed(out))
 }
 
-/// Says in the room left for it how long what follows is.
 pub(crate) fn framed(mut out: Vec<u8>) -> Vec<u8> {
     let n = u32::try_from(out.len().saturating_sub(FRAME)).unwrap_or(u32::MAX);
     if let Some(size) = out.get_mut(1..FRAME) {
@@ -114,7 +106,6 @@ impl<'a> Json<'a> {
         self.all.get(from..self.at).unwrap_or_default()
     }
 
-    /// What stands between the quotes, and whether anything of it is written in another way than it is.
     fn string(&mut self) -> Result<(&'a [u8], bool), NotAsSaid> {
         self.expects(b'"', "no text")?;
         let (from, mut plain) = (self.at, true);
@@ -132,7 +123,6 @@ impl<'a> Json<'a> {
         }
     }
 
-    /// Goes past one value, whatever it is, and gives it as it stands.
     fn any(&mut self) -> Result<&'a [u8], NotAsSaid> {
         self.space();
         let from = self.at;
@@ -162,7 +152,6 @@ impl<'a> Json<'a> {
         }
     }
 
-    /// A number, `true`, `false` or `null`.
     fn word(&mut self) -> &'a [u8] {
         let from = self.at;
         while matches!(self.next(), b'-' | b'+' | b'.' | b'0'..=b'9' | b'a'..=b'z' | b'E') {
@@ -181,7 +170,6 @@ impl<'a> Json<'a> {
         if self.takes(b'}') {
             return Ok(());
         }
-        // They mostly come in the order they are described in.
         let mut next = 0;
         loop {
             self.space();
@@ -215,7 +203,6 @@ impl<'a> Json<'a> {
         out: &mut Vec<u8>,
     ) -> Result<(), NotAsSaid> {
         if self.next() == b'n' {
-            // Nothing is said by saying nothing.
             self.word();
             return Ok(());
         }
@@ -348,24 +335,20 @@ impl<'a> Json<'a> {
     }
 }
 
-/// What somebody asks with, as the address takes it.
 pub(crate) struct Asked {
     /// With what stands behind the question mark.
     pub address: String,
     pub body: Option<Vec<u8>>,
 }
 
-/// A value as it came, not looked at yet.
 #[derive(Clone, Copy)]
 enum Came<'a> {
     Whole(u64),
     Sized(&'a [u8]),
 }
 
-/// What is wrong in what was sent, as an address says it of a JSON.
 struct Wrongs(Vec<Fault>);
 
-/// What was sent cannot be read as this message at all.
 struct Unreadable;
 
 const IN_ADDRESS: AsciiSet = NON_ALPHANUMERIC
@@ -415,7 +398,6 @@ pub(crate) fn asked(sent: &[u8], method: &Method, all: &[Message]) -> Result<Ask
             }
             Place::Body => {
                 let mut json = Vec::with_capacity(sent.len() * 2 + 2);
-                // Nothing said is an object of which nothing is said: what of it is missing is told by its name.
                 let came = if came.is_empty() && matches!(field.holds, Holds::Message(_)) {
                     &vec![Came::Sized(&[])]
                 } else {
@@ -442,7 +424,6 @@ fn way(at: &str, name: &str) -> String {
     }
 }
 
-/// What came of a message, by its fields.
 fn sorted<'a>(
     mut sent: &'a [u8],
     message: &Message,
@@ -531,7 +512,6 @@ fn takes<'a>(sent: &mut &'a [u8], wire: u32) -> Result<Came<'a>, Unreadable> {
     }
 }
 
-/// A value as it stands in an address.
 fn word(
     field: &Field,
     came: Came<'_>,
@@ -551,7 +531,6 @@ fn word(
     }
 }
 
-/// What came of one field, as JSON.
 fn values(
     field: &Field,
     came: &[Came<'_>],
@@ -696,7 +675,6 @@ fn object(
                 if may {
                     emptied.push(name);
                 } else {
-                    // It is none that can be empty, or something was given for it.
                     let mut fault = Fault::new(way(at, &field.name), "invalid");
                     fault.given = Some(name);
                     wrongs.0.push(fault);
@@ -855,7 +833,6 @@ mod tests {
         );
         let told = told.unwrap();
         let mut read = Thing::decode(&told[FRAME..]).unwrap();
-        // The first `more` stands in the first within, and there `any` was put in.
         let of = &mut read.within[0];
         assert_eq!(std::mem::take(&mut of.any), any);
         read.any = any.to_owned();

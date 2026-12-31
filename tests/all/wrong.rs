@@ -1,5 +1,3 @@
-//! What is written wrongly, and would only have been wrong in silence: each is told at the start or where it is done, with what it
-//! lacks.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -55,7 +53,6 @@ fn renaming() -> Operation<Gadget> {
     Operation::new("rename", owned()).unaddressed()
 }
 
-/// A system of gadgets, with this beside it.
 fn with(module: Module) -> App {
     App::new("gadgets", "0.1.0")
         .migrations(migrations!("through"))
@@ -68,7 +65,6 @@ fn with(module: Module) -> App {
         .module(module)
 }
 
-/// It went wrong in the program, and this is said of it.
 fn said(came: &Answer, why: &str) {
     let cause = came.body["cause"].as_str().unwrap_or_default();
     assert!(
@@ -113,7 +109,6 @@ const COLD_AFTER: Setting<Option<i64>> = Setting::new(
 .least(1)
 .for_all();
 
-/// Only what was put aside is pressed.
 #[tokio::test]
 #[should_panic(expected = "store is pressed, but never put aside first: Module::goes_warm")]
 async fn what_is_never_put_aside_cannot_be_pressed() {
@@ -124,7 +119,6 @@ async fn what_is_never_put_aside_cannot_be_pressed() {
     TestApp::start(shop::app().module(module), &[]).await;
 }
 
-/// Why nobody counts by it is said, or it may not be.
 #[tokio::test]
 #[should_panic(expected = "it is not said why nobody counts by what is old in shop.orders")]
 async fn what_is_pressed_says_why_it_may_be() {
@@ -132,7 +126,6 @@ async fn what_is_pressed_says_why_it_may_be() {
     TestApp::start(shop::app().module(module), &[]).await;
 }
 
-/// What a hall had of its own would count for nothing.
 #[tokio::test]
 #[should_panic(
     expected = "the setting gadgets.warm_after_days says when records are put aside, everywhere the same: .for_all()"
@@ -205,7 +198,6 @@ async fn an_operation_its_kind_does_not_tell_of_is_told() {
     );
 }
 
-/// Whoever writes the module goes on with the rest; it is not to come to those who work with it.
 #[tokio::test]
 async fn an_operation_no_route_does_is_refused_by_check_and_in_production() {
     #[derive(Clone, Debug, Serialize, Schema, Record)]
@@ -244,7 +236,6 @@ async fn an_operation_no_route_does_is_refused_by_check_and_in_production() {
     );
 }
 
-/// One of theirs.
 async fn gadget(app: &TestApp, owner: &str) -> String {
     let sql = "WITH hall AS (INSERT INTO through.hall VALUES (gen_random_uuid(), NULL, 'h') RETURNING id) INSERT INTO through.gadget SELECT gen_random_uuid(), $1::text::uuid, id, 'one', true FROM hall RETURNING id::text";
     app.sql(sql, &[&owner]).await.remove(0)
@@ -348,7 +339,6 @@ async fn a_range_on_money_is_of_its_amount() {
 struct Named {
     name: String,
 }
-/// Forgets what it is told to forget.
 async fn renames(
     tx: Tx,
     Path(id): Path<Id<Gadget>>,
@@ -401,7 +391,6 @@ async fn what_is_locked_is_saved_or_said_to_be_as_it_was() {
     assert!(name().await.is_empty());
 }
 
-/// Where people work it is not in their way: it is written down for whoever keeps the program.
 #[tokio::test]
 async fn in_production_nobody_is_stopped_by_a_mistake() {
     let module = Module::new("told").role(MAKER).routes([
@@ -433,7 +422,6 @@ struct New {
     hall_id: Id<Hall>,
     how: String,
 }
-/// Makes one that is of nobody who asks, in a hall that is only named.
 async fn makes(tx: Tx, Json(input): Json<New>) -> Result<Json<Id<Gadget>>> {
     let owner_id = match input.how.as_str() {
         "his" => tx.account()?,
@@ -494,7 +482,6 @@ async fn what_is_made_in_a_place_nobody_was_asked_about_is_told() {
     };
     let why = "a gadget is made in a hall without its having been asked whether the caller may make one there";
     said(&ask(&ann, "forgotten").await, why);
-    // What he holds is not looked at: that it was not asked is the mistake.
     said(&ask(&bob, "forgotten").await, why);
     said(&ask(&bob, "asked elsewhere").await, why);
     ask(&ann, "asked").await.refused(403, "not_allowed");
@@ -507,7 +494,7 @@ async fn what_is_made_in_a_place_nobody_was_asked_about_is_told() {
     assert_eq!(made, ["asked", "his", "said"]);
 }
 
-#[derive(Serialize, Schema)]
+#[derive(Serialize, Schema, Record)]
 struct Many {
     many: i64,
 }
@@ -515,37 +502,55 @@ const COUNT: &str = "SELECT count(*) FROM through.gadget";
 
 #[tokio::test]
 async fn a_live_answer_says_what_it_hangs_on() {
-    async fn forgets(db: Reader) -> Result<Json<Many>> {
+    async fn reads(db: Reader) -> Result<Json<Many>> {
         let many = db.unchecked("for the test").scalar(COUNT, &[]).await?;
         Ok(Json(Many { many }))
     }
     async fn says_another(db: Reader) -> Result<Json<Many>> {
         db.watch("gadgets");
-        forgets(db).await
+        reads(db).await
     }
     async fn says_nothing(db: Reader) -> Result<Json<Many>> {
         let many = db.scalar("SELECT count(*) FROM through.tick", &[]).await?;
         Ok(Json(Many { many }))
     }
-    async fn says_it(db: Reader) -> Result<Json<Many>> {
-        db.watch(Gadget::NAME);
-        forgets(db).await
+    async fn opens(db: Reader, Path(id): Path<Id<Gadget>>) -> Result<Json<Many>> {
+        db.find(id).await?;
+        reads(db).await
+    }
+    async fn says_one(db: Reader) -> Result<Json<Many>> {
+        db.watch(format!("{}/{}", Gadget::NAME, uuid::Uuid::nil()));
+        reads(db).await
+    }
+    async fn makes_one(tx: Tx) -> Result<()> {
+        let of = tx.unchecked("for the test");
+        let mut one: Gadget = of.one("SELECT * FROM through.gadget LIMIT 1", &[]).await?;
+        one.id = tx.new_id();
+        of.insert(&one).await
+    }
+    async fn makes(tx: Tx) -> Result<()> {
+        let sql = "INSERT INTO through.gadget SELECT gen_random_uuid(), owner_id, hall_id, 'one more', true FROM through.gadget";
+        tx.unchecked("for the test").execute(sql, &[]).await?;
+        tx.changed(Gadget::NAME);
+        Ok(())
     }
     async fn says_its_own(db: Reader) -> Result<Json<Many>> {
         db.watch("ticks");
         says_nothing(db).await
     }
     let module = Module::new("told").topics(&["ticks"]).routes([
-        get("/api/many/forgets", SIGNED_IN, forgets).live(),
+        get("/api/many/it", SIGNED_IN, reads).live(),
+        get("/api/many/one", SIGNED_IN, says_one).live(),
+        get("/api/many/beside/{id}", SIGNED_IN, opens).live(),
+        post("/api/many/makes", SIGNED_IN, makes),
+        post("/api/many/makes_one", SIGNED_IN, makes_one),
         get("/api/many/another", SIGNED_IN, says_another).live(),
         get("/api/many/nothing", SIGNED_IN, says_nothing).live(),
-        get("/api/many/it", SIGNED_IN, says_it).live(),
         get("/api/many/own", SIGNED_IN, says_its_own).live(),
     ]);
     let app = TestApp::start(with(module), &[]).await;
     let ann = app.person("ann").await;
     for (name, why) in [
-        ("forgets", "say db.watch(\"gadget\")"),
         (
             "another",
             "a live answer watches gadgets, which is the name of nothing",
@@ -556,14 +561,99 @@ async fn a_live_answer_says_what_it_hangs_on() {
         let end = page.end(std::time::Duration::from_secs(5)).await.unwrap();
         let cause = end["cause"].as_str().unwrap_or_default();
         assert!(cause.contains(why), "{end}");
-        // Asked once, it is as good as any.
-        ann.get(&format!("/api/many/{name}")).await.ok();
+        said(&ann.get(&format!("/api/many/{name}")).await, why);
     }
-    for name in ["it", "own"] {
+    let long = std::time::Duration::from_secs(5);
+    let mut pages = Vec::new();
+    let mine = gadget(&app, &ann.account().await).await;
+    for (name, many) in [
+        ("it", 1),
+        (&format!("beside/{mine}"), 1),
+        ("one", 1),
+        ("own", 0),
+    ] {
         let mut page = ann.live(&format!("/api/many/{name}")).await;
-        let first = page.next(std::time::Duration::from_secs(5)).await;
-        assert_eq!(first, Some(json!({"many": 0})), "{name}");
+        let first = page.next(long).await;
+        assert_eq!(first, Some(json!({"many": many})), "{name}");
+        pages.push(page);
     }
+    ann.post("/api/many/makes_one", json!({})).await.ok();
+    for page in &mut pages[..2] {
+        assert_eq!(page.next(long).await, Some(json!({"many": 2})));
+    }
+    let short = std::time::Duration::from_millis(500);
+    assert_eq!(pages[2].next(short).await, None);
+    ann.post("/api/many/makes", json!({})).await.ok();
+    for page in &mut pages[..3] {
+        assert_eq!(page.next(long).await, Some(json!({"many": 4})));
+    }
+}
+
+#[tokio::test]
+async fn every_address_that_is_read_is_asked_by_who_may_all_and_by_who_may_in_one_place() {
+    #[derive(Deserialize, Schema)]
+    struct In {
+        hall_id: Id<Hall>,
+    }
+    #[derive(Deserialize, Schema)]
+    struct Called {
+        name: String,
+    }
+    async fn opens(db: Reader, Path(id): Path<Id<Gadget>>) -> Result<Json<Gadget>> {
+        Ok(Json(db.find(id).await?))
+    }
+    async fn in_hall(db: Reader, Query(of): Query<In>) -> Result<Json<Hall>> {
+        Ok(Json(db.find(of.hall_id).await?))
+    }
+    async fn called(db: Reader, Query(of): Query<Called>) -> Result<Json<Hall>> {
+        Ok(Json(db.find(Hall::name.is(of.name)).await?))
+    }
+    async fn tagged(db: Reader, Path(tag): Path<String>) -> Result<Json<Hall>> {
+        Ok(Json(db.find(Hall::name.is(tag)).await?))
+    }
+    async fn each_has(db: Reader) -> Result<Json<Vec<Many>>> {
+        let sql = "SELECT 12 / count(*) AS many FROM through.gadget g WHERE {visible:gadget g}";
+        Ok(Json(db.all_visible(sql, &[]).await?))
+    }
+    async fn says_nothing(db: Reader) -> Result<Json<Many>> {
+        let many = db.scalar("SELECT count(*) FROM through.tick", &[]).await?;
+        Ok(Json(Many { many }))
+    }
+    let module = Module::new("told").routes([
+        list("/api/gadgets", SIGNED_IN, Listing::<Gadget>::new()),
+        get("/api/gadgets/{id}", SIGNED_IN, opens),
+        get("/api/gadgets/in", SIGNED_IN, in_hall),
+        get("/api/gadgets/called", SIGNED_IN, called),
+        get("/api/gadgets/each", SIGNED_IN, each_has),
+        get("/api/tags/{tag}", SIGNED_IN, tagged),
+        get("/api/ticks", SIGNED_IN, says_nothing).live(),
+    ]);
+    let app = TestApp::start(with(module), &[]).await;
+    let (ann, bob) = (app.person("ann").await, app.person("bob").await);
+    gadget(&app, &bob.account().await).await;
+    let sql =
+        "INSERT INTO through.hall VALUES (gen_random_uuid(), NULL, 'other') RETURNING id::text";
+    let other: Vec<String> = app.sql(sql, &[]).await;
+    let given = ["/api/gadgets/called?name=other", "/api/gone"];
+    let found = app.reads(&ann, ("hall", &other[0]), &given).await;
+    let broke = |who: &str, at: &str| {
+        let of_him = found
+            .broken
+            .iter()
+            .find(|one| one.contains(who) && one.contains(at));
+        of_him.cloned().unwrap_or_default()
+    };
+    assert!(
+        broke("in one hall", "/each").contains("division by zero"),
+        "{found}"
+    );
+    for who in ["the administrator", "in one hall"] {
+        assert!(broke(who, "/ticks").contains("watches nothing"), "{found}");
+    }
+    assert_eq!(found.broken.len(), 3, "{found}");
+    assert_eq!(found.not_told, [""; 0]);
+    assert_eq!(found.no_record, ["GET /api/tags/{tag}"]);
+    assert_eq!(found.for_nothing, ["/api/gone"]);
 }
 
 #[tokio::test]
@@ -594,7 +684,6 @@ async fn a_visit_is_not_sent_live() {
     .await;
 }
 
-/// A gadget is free again, and the others are not. One by the name of its hall closes that, of which it says nothing.
 struct Frees;
 impl Deadline for Frees {
     type Of = Gadget;
@@ -606,7 +695,7 @@ impl Deadline for Frees {
             hall.name = "closed".to_owned();
             tx.save(&mut hall).await?;
         } else {
-            let mut others: Vec<Gadget> = tx.lock_all(besides(it.id), anyone()).await?;
+            let mut others: Vec<Gadget> = tx.lock_all(besides(&it), anyone()).await?;
             others.iter_mut().for_each(|one| one.free = false);
             tx.save_all(&mut others).await?;
         }
@@ -614,7 +703,6 @@ impl Deadline for Frees {
         tx.save(&mut it).await
     }
 }
-/// The same, which finds the others as it is reached.
 struct FreesFound;
 impl Deadline for FreesFound {
     type Of = Gadget;
@@ -624,14 +712,13 @@ impl Deadline for FreesFound {
         Frees::reached(tx, it).await
     }
 }
-fn besides(id: Id<Gadget>) -> Rule<Gadget> {
-    not(Gadget::id.is(id))
+fn besides(it: &Gadget) -> Rule<Gadget> {
+    not(Gadget::id.is(it.id)).and(Gadget::owner_id.is(it.owner_id))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
 enum Others {
     Unsaid,
-    /// All but one of them.
     Some,
     Given,
     Found,
@@ -647,7 +734,7 @@ async fn starts(tx: Tx, Path(id): Path<Id<Gadget>>, Json(others): Json<Others>) 
     }
     let mut frees = tx.deadline::<Frees>(id);
     if others != Others::Unsaid {
-        let all = tx.find_all(besides(id)).await?;
+        let all = tx.find_all(besides(&it)).await?;
         for one in all.iter().skip(usize::from(others == Others::Some)) {
             frees = frees.also(About::of(one.id));
         }
@@ -659,34 +746,35 @@ async fn starts(tx: Tx, Path(id): Path<Id<Gadget>>, Json(others): Json<Others>) 
 async fn a_deadline_says_what_it_changes_besides() {
     let unsaid = "changes a hall, which it does not say it is over";
     let which = "and was started without saying so";
-    for (name, others, wrong) in [
+    let module = Module::new("frees")
+        .deadline::<Frees>()
+        .deadline::<FreesFound>()
+        .routes([post("/api/gadgets/{id}/frees", SIGNED_IN, starts)]);
+    let app = TestApp::start(with(module), &[]).await;
+    let all = [
         ("hall", Others::Given, Some(unsaid)),
         ("hall", Others::Found, Some(unsaid)),
         ("one", Others::Unsaid, Some(which)),
         ("one", Others::Some, Some(which)),
         ("one", Others::Given, None),
         ("one", Others::Found, None),
-    ] {
-        let module = Module::new("frees")
-            .deadline::<Frees>()
-            .deadline::<FreesFound>()
-            .routes([post("/api/gadgets/{id}/frees", SIGNED_IN, starts)]);
-        let app = TestApp::start(with(module), &[]).await;
-        let ann = app.person("ann").await;
+    ];
+    for (nth, (name, others, wrong)) in all.into_iter().enumerate() {
+        let ann = app.person(&format!("ann{nth}")).await;
         let whose = ann.account().await;
         let one = gadget(&app, &whose).await;
         for _ in 0..2 {
             gadget(&app, &whose).await;
         }
-        let named = "UPDATE through.gadget SET free = id <> $1::text::uuid, name = $2 RETURNING 1";
-        app.sql::<i32>(named, &[&one, &name]).await;
+        let named = "UPDATE through.gadget SET free = id <> $1::text::uuid, name = $2 WHERE owner_id = $3::text::uuid RETURNING 1";
+        app.sql::<i32>(named, &[&one, &name, &whose]).await;
         let starts = format!("/api/gadgets/{one}/frees");
         ann.post(&starts, json!(others)).await.ok();
         app.later(SignedDuration::from_mins(1));
         app.work().await;
         let free = "SELECT free FROM through.gadget WHERE id = $1::text::uuid";
         let free: Vec<bool> = app.sql(free, &[&one]).await;
-        let why = "SELECT failed FROM roka_tasks.task WHERE failed IS NOT NULL";
+        let why = "DELETE FROM roka_tasks.task RETURNING coalesce(failed, '')";
         let told = app.sql::<String>(why, &[]).await.join(" ");
         assert_eq!(free, [wrong.is_none()], "{told}");
         assert!(told.contains(wrong.unwrap_or_default()), "{told}");

@@ -1,6 +1,3 @@
-//! Which records something is about, said in one way wherever something is asked of them or done to them: one by its id,
-//! several by theirs, or those a rule holds for, in an order and no more than so many.
-
 use uuid::Uuid;
 
 use crate::{
@@ -44,7 +41,6 @@ impl<T> From<Id<T>> for Which<T> {
 }
 impl<T> From<Vec<Id<T>>> for Which<T> {
     fn from(mut ids: Vec<Id<T>>) -> Self {
-        // One asked for twice is one.
         ids.sort_unstable();
         ids.dedup();
         By::These(ids).into()
@@ -81,7 +77,7 @@ impl<T> Which<T> {
     fn sorted<V: Field>(mut self, by: Column<T, V>, down: bool) -> Self {
         self.sorts.push(Sort {
             name: by.name,
-            columns: by.sorted(),
+            columns: by.ordered_by(),
             down,
         });
         self
@@ -93,7 +89,6 @@ impl<T> Which<T> {
         self
     }
 
-    /// Where one is asked for: the first in the order that was said, else two, so that it is known when there are.
     pub(crate) fn only_one(mut self) -> Self {
         self.most = match (&self.by, self.sorts.is_empty()) {
             (By::One(_), _) => None,
@@ -102,14 +97,12 @@ impl<T> Which<T> {
         };
         self
     }
-    /// In another order than that of their ids.
     pub(crate) fn is_sorted(&self) -> bool {
         !self.sorts.is_empty()
     }
     pub(crate) fn is_limited(&self) -> bool {
         self.most.is_some()
     }
-    /// How many there have to be: each that was named.
     pub(crate) fn named(&self) -> Option<usize> {
         match &self.by {
             By::One(_) => Some(1),
@@ -117,7 +110,12 @@ impl<T> Which<T> {
             By::Those(_) => None,
         }
     }
-    /// The ids of those that were named.
+    pub(crate) fn one(&self) -> Option<Uuid> {
+        match &self.by {
+            By::One(id) => Some(Uuid::from(*id)),
+            By::These(_) | By::Those(_) => None,
+        }
+    }
     pub(crate) fn ids(&self) -> Option<Vec<Uuid>> {
         match &self.by {
             By::One(id) => Some(vec![Uuid::from(*id)]),
@@ -133,7 +131,6 @@ impl<T> Which<T> {
         by.iter().copied().chain(self.sorts.iter().map(|s| s.name))
     }
 
-    /// Their order, to stand behind ORDER BY: always one only, by the id where the fields leave it open.
     pub(crate) fn order(&self) -> String {
         let way = |down: bool| if down { " DESC" } else { "" };
         let mut all: Vec<_> = self
@@ -141,14 +138,12 @@ impl<T> Which<T> {
             .iter()
             .flat_map(|s| s.columns.iter().map(|c| format!("{c}{}", way(s.down))))
             .collect();
-        // The same way as the field before it: one index serves both.
         all.push(format!(
             "id{}",
             way(self.sorts.last().is_some_and(|s| s.down))
         ));
         all.join(", ")
     }
-    /// The order, and that they are no more than so many.
     pub(crate) fn tail(&self) -> String {
         let order = match &self.by {
             By::One(_) => String::new(),
@@ -161,17 +156,13 @@ impl<T> Which<T> {
     }
 }
 
-/// What of the records that are there is looked at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sight {
-    /// What the caller may see, and of each no more than he may.
     His,
-    /// All of it.
     Whole,
 }
 
 impl Reader {
-    /// Has those a rule holds for stand among the others where they lie in blocks, as far as what stays of them tells it.
     pub(crate) async fn undo_those<T: Resource>(&self, which: &Which<T>) -> Result<bool> {
         match &which.by {
             By::Those(rule) => self.undo_by(rule).await,
@@ -179,7 +170,6 @@ impl Reader {
         }
     }
 
-    /// The condition for the records something is about, to stand behind WHERE. Whoever watches hears of them.
     pub(crate) fn meant<T: Resource>(
         &self,
         which: &Which<T>,
@@ -192,7 +182,7 @@ impl Reader {
         }
         let those = match &which.by {
             By::One(id) => {
-                self.watch(*id);
+                self.hears(*id);
                 format!("id = {}", params.add(*id))
             }
             By::These(ids) => {
@@ -201,13 +191,11 @@ impl Reader {
                 format!("id = ANY ({})", params.add(ids))
             }
             By::Those(rule) => {
-                // Which they are may change with any of the kind.
-                self.watch(Topic::new(T::NAME));
+                self.hears(Topic::new(T::NAME));
                 self.rule(rule, params)
             }
         };
         Ok(match sight {
-            // Past the rule of the kind, which says of itself which rows are of it.
             Sight::Whole => match T::AMONG {
                 Some((column, word)) => format!("{those} AND {column} = {}", params.add(word)),
                 None => those,
@@ -216,21 +204,29 @@ impl Reader {
         })
     }
 
-    /// The kind whose records, or whose parts, are in this table.
     pub(crate) fn watch_table(&self, table: &str) {
         let kinds = &self.context().kinds;
         if let Some(part) = kinds.parts().find(|part| part.table == table) {
-            return self.watch(Topic::new(part.of));
+            return self.hears(Topic::new(part.of));
         }
         for kind in kinds
             .all()
             .filter(|kind| kind.table == table && !kind.shown_only)
         {
-            self.watch(Topic::new(kind.name));
+            self.hears(Topic::new(kind.name));
+        }
+    }
+    pub(crate) fn watch_called(&self, table: &str, ids: &[Uuid]) {
+        match self.kind_told(table) {
+            Some(kind) if ids.len() <= 100 => {
+                ids.iter().for_each(|id| self.hears(Topic::of(kind, *id)));
+            }
+            _ => self.watch_table(table),
         }
     }
     /// The kind that what is changed in this table is told of: of two that look at one table, the one that is written.
-    pub(crate) fn kind_told(&self, table: &str) -> Option<&'static str> {
+    #[doc(hidden)]
+    pub fn kind_told(&self, table: &str) -> Option<&'static str> {
         let kinds = &self.context().kinds;
         let part = kinds.parts().find(|part| part.table == table);
         let mut all = kinds.all().filter(|kind| kind.table == table);
@@ -238,12 +234,11 @@ impl Reader {
         part.map(|part| part.of).or(kind.map(|kind| kind.name))
     }
 
-    /// Each of them, or where they are many the kind.
     pub(crate) fn watch_these<T: Resource>(&self, ids: impl ExactSizeIterator<Item = Uuid>) {
         if ids.len() > 100 {
-            self.watch(Topic::new(T::NAME));
+            self.hears(Topic::new(T::NAME));
         } else {
-            ids.for_each(|id| self.watch(Topic::of(T::NAME, id)));
+            ids.for_each(|id| self.hears(Topic::of(T::NAME, id)));
         }
     }
 }

@@ -1,7 +1,6 @@
 //! The addresses of a system that read, asked in GraphQL: several of them at once, of each answer only what is wanted, and from a record on
 //! to those it names and those that name it. What there is to ask for is worked out of the routes and the kinds of records; each part of a
 //! question is asked of its address, through the same door and by the same rules as anybody asks it.
-//!
 //! The language is read and answered here, not by a library: those there are want each type written in Rust and give values one by one,
 //! and here the types are known only once the program starts, and an answer is there as JSON already, out of which it is cut.
 
@@ -156,7 +155,6 @@ struct Written {
     schema: String,
 }
 
-/// An answer of GraphQL: it says itself what went wrong with which part.
 struct Answered(Reply);
 
 impl Output for Answered {
@@ -324,7 +322,6 @@ impl Answers {
     }
 }
 
-/// Whether he is told what there is to ask for: whoever may read it as it is written.
 async fn lets_know(parts: &InParts) -> Result<()> {
     let server = parts.server()?;
     let mut all = server.endpoints().iter();

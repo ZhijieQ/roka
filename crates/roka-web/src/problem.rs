@@ -31,8 +31,6 @@ struct Body<'a> {
     cause: Option<String>,
 }
 
-/// The same answer with what went wrong in it, which goes along in the response: `around::logged` puts it in its place where the
-/// system is being written, and nobody else sees it.
 #[derive(Clone)]
 pub(crate) struct WithCause(pub Vec<u8>);
 
@@ -66,7 +64,6 @@ fn said(no: &Refusal) -> Said<'_> {
 }
 
 impl Problem {
-    /// The no it is told as: that the database is away, or that somebody else holds on to what he wants to change, passes, and who asked may ask the same again.
     fn refusal(&self) -> Option<Cow<'_, Refusal>> {
         match self.0.refusal() {
             Some(no) => Some(Cow::Borrowed(no)),
@@ -93,7 +90,6 @@ impl Problem {
     pub fn json(&self) -> Vec<u8> {
         self.said(false)
     }
-    /// The same with its cause, where the system is one that is being made.
     pub(crate) fn said(&self, with_cause: bool) -> Vec<u8> {
         if let Error::Failed(error) = &self.0 {
             tracing::error!(error = format!("{error:#}"), "request failed");

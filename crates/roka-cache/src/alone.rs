@@ -1,5 +1,3 @@
-//! Without the feature `redis`: there is no service beside the instances, and each keeps its own.
-
 use std::{convert::Infallible, marker::PhantomData, time::Duration};
 
 #[derive(Clone, Default)]

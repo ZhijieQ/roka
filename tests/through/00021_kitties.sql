@@ -1,11 +1,9 @@
--- Kitties money is taken from: what a refusal tells besides its code (telling.rs).
 CREATE TABLE through.kitty (
   id            uuid PRIMARY KEY,
   branch        uuid NOT NULL,
   shut          boolean NOT NULL DEFAULT false,
   left_over     bigint NOT NULL,
   left_over_currency text NOT NULL,
-  -- How much whoever keeps it wants to stay in it.
   floor         integer
 );
 CREATE TABLE through.taking (

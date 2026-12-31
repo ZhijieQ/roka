@@ -112,7 +112,6 @@ impl Action {
         }
     }
 
-    /// The transaction it is done in, which ends when nobody waits for it any more.
     pub(crate) fn within(&self, db: roka_database::Tx) -> Result<roka_database::Tx> {
         let Some(until) = self.until else {
             return Ok(db);
@@ -124,7 +123,6 @@ impl Action {
     }
 }
 
-/// Whoever is asked for something says himself that the time is over: what the database says of it comes a little after.
 const LEFT_TO_SAY_SO: Duration = Duration::from_millis(100);
 
 /// How something went that may have been done before.
@@ -135,7 +133,6 @@ pub struct Done<O> {
     pub replayed: bool,
 }
 
-/// The way out of the work when the same request was answered before.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("answered before")]
 pub(crate) struct Answered;
@@ -157,7 +154,9 @@ impl Context {
             Ok(done) => Ok(done.answer),
             Err(error) => {
                 if !action.tried {
-                    self.record_error(caller, &action.name, true, &error).await;
+                    self.record_error(caller, &action.name, true, &error)
+                        .boxed()
+                        .await;
                 }
                 Err(error.noted())
             }
@@ -185,7 +184,9 @@ impl Context {
         match self.repeated(caller, action, Some(&keep), work).await {
             Ok(done) => Ok(done),
             Err(error) => {
-                self.record_error(caller, &action.name, true, &error).await;
+                self.record_error(caller, &action.name, true, &error)
+                    .boxed()
+                    .await;
                 Err(error.noted())
             }
         }
@@ -202,7 +203,6 @@ impl Context {
         F: Fn(Tx) -> Fut,
         Fut: Future<Output = Result<O>>,
     {
-        // Three times at most in all: the first, and twice again.
         let mut again = 2;
         let (mut rounds, mut looks) = (0, 0);
         let mut as_they_are = Vec::new();
@@ -212,10 +212,9 @@ impl Context {
                 Err(error) => error,
                 done => return done,
             };
-            // Something is to be done first of a record it came for; all it had locked is free again meanwhile.
             if let Some(first) = error.first().filter(|first| first.found) {
                 looks += 1;
-                if !self.settle_found(first).await? || looks == owing::ROUNDS {
+                if !self.settle_found(first).boxed().await? || looks == owing::ROUNDS {
                     as_they_are.push(first.kind);
                 }
             } else if let Some(first) = error.first() {
@@ -223,7 +222,7 @@ impl Context {
                     return Err(owing::come_again(caller, first));
                 }
                 rounds += 1;
-                self.settle(caller, first).await?;
+                self.settle(caller, first).boxed().await?;
             } else if error.collided() && again > 0 {
                 again -= 1;
             } else {
@@ -245,20 +244,22 @@ impl Context {
         Fut: Future<Output = Result<O>>,
     {
         let once = keep.map(|k| k.once.clone());
-        let tx = Tx::begin(self, caller.clone(), action.clone(), once).await?;
+        let tx = Tx::begin(self, caller.clone(), action.clone(), once)
+            .boxed()
+            .await?;
         tx.finds_as_they_are(as_they_are);
         let mut result = safely(async {
             let answer = work(tx.clone()).await?;
             tx.left_nothing_open()?;
-            tx.go_on().await?;
+            tx.go_on().boxed().await?;
             Ok(answer)
         })
         .await;
-        if keep.is_some() && !tx.is_broken() {
-            // Work that asked the database nothing, or went wrong before it did: the same request may have been answered.
-            if let Err(error) = tx.begun().await {
-                result = Err(error);
-            }
+        if keep.is_some()
+            && !tx.is_broken()
+            && let Err(error) = tx.begun().await
+        {
+            result = Err(error);
         }
         if let (Some(kept), Some(keep)) = (tx.answered(), keep) {
             return keep.given(kept);
@@ -278,7 +279,6 @@ impl Context {
             } else if let Err(error) = tx.check_weighed() {
                 result = Err(error);
             } else if action.if_match.is_some() && !tx.if_matched() {
-                // Said and never compared: he would think it was safe from what others changed meanwhile.
                 result = Err(Refusal::new(400, "if_match_unchecked").into());
             }
         }
@@ -287,7 +287,7 @@ impl Context {
             Err(error) => return self.came_to_nothing(tx, keep, error).await,
         };
         let proves = match action.audited && !action.tried {
-            true => tx.proves().await,
+            true => tx.proves().boxed().await,
             false => Ok(Arc::default()),
         };
         let proves = match proves {
@@ -296,7 +296,7 @@ impl Context {
         };
         let (mut last, touched, topics, notes, any) = tx.take_changes();
         if action.tried {
-            return match tx.undo(last).await {
+            return match tx.undo(last).boxed().await {
                 Ok(()) => Ok(Done {
                     answer,
                     replayed: false,
@@ -304,8 +304,6 @@ impl Context {
                 Err(error) => self.came_to_nothing(tx, None, error).await,
             };
         }
-        // The system looks again and again, and anybody may ask without signing in: where nothing was changed and nothing is said
-        // of it, there is nothing to keep, and nobody fills the audit with it.
         let nobody = caller.account.is_none() && caller.key.is_none();
         if action.audited && (any || !nobody || action.outcome != Outcome::Done) {
             let notes = (!notes.is_empty()).then(|| Json::Object(notes));
@@ -317,9 +315,7 @@ impl Context {
                 event.grants.clone_from(&first.grants);
                 event.clone().write(&mut last, &caller, tx.now(), &proves);
             }
-            // What was changed was, whatever it is that failed.
             event.outcome = Outcome::Done;
-            // Each by whose right it was done: what is of nobody's own goes with the first.
             let mut by_whose: Vec<(_, Vec<_>)> = Vec::new();
             for one in touched {
                 let whose = one.by_right.clone().unwrap_or_else(|| first.clone());
@@ -344,7 +340,7 @@ impl Context {
             let kept = Kept::Answer((keep.to)(&answer)?);
             keep.once.keep(&mut last, &kept, tx.now())?;
         }
-        match tx.finish(last).await {
+        match tx.finish(last).boxed().await {
             Ok(()) => Ok(Done {
                 answer,
                 replayed: false,
@@ -353,8 +349,6 @@ impl Context {
         }
     }
 
-    /// Undoes it; of a request that may come again, the refusal is kept. What has to be looked up once more is on another
-    /// connection, so its own is given back first: with all of them taken, everybody would wait for one more.
     async fn came_to_nothing<O>(
         &self,
         tx: Tx,
@@ -366,9 +360,8 @@ impl Context {
             (None, Error::Refused(no)) => (**no).clone(),
             (None, Error::Failed(_)) => {
                 drop(tx);
-                // What was sent with the first statement may have been answered before, and the statement failed because of it.
                 if let (Some(keep), false) = (keep, error.collided())
-                    && let Some(kept) = self.kept(keep.once).await?
+                    && let Some(kept) = self.kept(keep.once).boxed().await?
                 {
                     return keep.given(kept);
                 }
@@ -380,7 +373,7 @@ impl Context {
         };
         if tx.is_broken() {
             drop(tx);
-            return match self.kept(keep.once).await? {
+            return match self.kept(keep.once).boxed().await? {
                 Some(kept) => keep.given(kept),
                 None => Err(no.into()),
             };
@@ -389,7 +382,7 @@ impl Context {
         last.say("ROLLBACK TO SAVEPOINT work");
         keep.once
             .keep(&mut last, &Kept::Refusal(no.clone()), tx.now())?;
-        if let Err(error) = tx.finish(last).await {
+        if let Err(error) = tx.finish(last).boxed().await {
             tracing::warn!(%error, "a refusal is not kept for the same request");
         }
         Err(no.into())
@@ -426,7 +419,6 @@ impl<O> Keep<'_, O> {
     }
 }
 
-/// A panic is an error like any other.
 pub(crate) async fn safely<O>(work: impl Future<Output = Result<O>>) -> Result<O> {
     AssertUnwindSafe(work)
         .catch_unwind()

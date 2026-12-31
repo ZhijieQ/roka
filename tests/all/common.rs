@@ -1,4 +1,3 @@
-/// What is said where a system would begin that does not fit together; nothing where it does begin.
 pub(crate) async fn said_of(
     begins: impl Future<Output = anyhow::Result<()>> + Send + 'static,
 ) -> String {
@@ -17,7 +16,6 @@ pub(crate) async fn said_of(
     }
 }
 
-/// None of these systems begins, each for what is said of it. No database is asked for that.
 pub(crate) async fn none_begins<const N: usize>(all: [(roka::prelude::App, &str); N]) {
     for (app, why) in all {
         let said = said_of(async { roka::Program::described(app).await.map(drop) }).await;
@@ -25,7 +23,6 @@ pub(crate) async fn none_begins<const N: usize>(all: [(roka::prelude::App, &str)
     }
 }
 
-/// The same of what is looked at once there is a database: the records beside their tables, and what their rules ask.
 pub(crate) async fn none_begins_with_a_database<const N: usize>(
     all: [(roka::prelude::App, &str); N],
 ) {

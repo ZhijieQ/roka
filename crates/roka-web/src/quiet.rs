@@ -11,7 +11,6 @@ use std::{
 use hyper::rt::{Sleep, Timer};
 use tokio::{sync::Semaphore, time};
 
-/// How long a client may take to send the head of a request, once it has begun.
 pub(crate) const HEAD: Duration = Duration::from_secs(10);
 
 /// How long a connection nobody says anything on is kept. A proxy in front has to let go of it first: whoever closes while the
@@ -19,20 +18,21 @@ pub(crate) const HEAD: Duration = Duration::from_secs(10);
 /// most others for a minute or a minute and a half.
 pub const KEPT: Duration = Duration::from_secs(150);
 
-/// How long one connection may be quiet, by what was heard on it since a request was waited for.
 #[derive(Clone)]
 pub(crate) struct Quiet {
     heard: Arc<AtomicBool>,
     room: Arc<Semaphore>,
     most: usize,
+    head: Duration,
 }
 
 impl Quiet {
-    pub fn new(room: Arc<Semaphore>, most: usize) -> Self {
+    pub fn new(room: Arc<Semaphore>, most: usize, head: Duration) -> Self {
         Self {
             heard: Arc::default(),
             room,
             most,
+            head,
         }
     }
     pub fn hears(&self) {
@@ -44,16 +44,14 @@ impl Quiet {
             quiet: self.clone(),
             end: end.into(),
             begun: false,
-            sleep: Box::pin(time::sleep(HEAD)),
+            sleep: Box::pin(time::sleep(self.head)),
         }
     }
-    /// So many are there that a place is worth more than a connection somebody may come back to.
     fn crowded(&self) -> bool {
         self.room.available_permits() < self.most / 2
     }
 }
 
-/// Over when a connection was quiet for too long.
 pub(crate) struct Lasts {
     quiet: Quiet,
     end: time::Instant,
@@ -66,7 +64,8 @@ impl Future for Lasts {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         if !self.begun && self.quiet.heard.load(Ordering::Relaxed) {
             self.begun = true;
-            self.sleep.as_mut().reset(time::Instant::now() + HEAD);
+            let end = time::Instant::now() + self.quiet.head;
+            self.sleep.as_mut().reset(end);
         }
         loop {
             ready!(self.sleep.as_mut().poll(cx));
@@ -74,7 +73,7 @@ impl Future for Lasts {
             if self.begun || now >= self.end || self.quiet.crowded() {
                 return Poll::Ready(());
             }
-            let next = self.end.min(now + HEAD);
+            let next = self.end.min(now + self.quiet.head);
             self.sleep.as_mut().reset(next);
         }
     }
@@ -101,7 +100,8 @@ impl Timer for Quiet {
         self.heard.store(false, Ordering::Relaxed);
         lasts.end = deadline.into();
         lasts.begun = false;
-        lasts.sleep.as_mut().reset(time::Instant::now() + HEAD);
+        let next = time::Instant::now() + lasts.quiet.head;
+        lasts.sleep.as_mut().reset(next);
     }
 }
 
@@ -118,7 +118,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_quiet_line_is_kept_longer_than_a_proxy_keeps_it_and_a_head_that_has_begun_is_not() {
         let room = Arc::new(Semaphore::new(4));
-        let quiet = Quiet::new(room.clone(), 4);
+        let quiet = Quiet::new(room.clone(), 4, HEAD);
         assert_eq!(took(quiet.sleep(KEPT)).await, KEPT.as_secs());
 
         let mut timer = quiet.sleep(KEPT);

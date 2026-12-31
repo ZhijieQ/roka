@@ -1,6 +1,3 @@
-//! What is done by the clock, for the people who run a system: when each is due and how it last went; to have one wait, have it done
-//! now, at other times than the program has it, and pass over a time of it that will never go well.
-
 use std::{sync::Arc, time::Duration};
 
 use jiff::{
@@ -45,7 +42,6 @@ pub(crate) fn module() -> Module {
     ])
 }
 
-/// How often something is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
 pub(crate) enum How {
     Every,
@@ -69,7 +65,6 @@ impl How {
         }
     }
 
-    /// Those it can be done by instead ([`Round::may_be`]).
     fn all_for(round: &Round) -> Vec<Self> {
         if round.never_waits {
             return Vec::new();
@@ -122,7 +117,6 @@ impl From<When> for Timing {
 }
 
 impl Timing {
-    /// As it stands in the database; none: what a program of another time wrote there and this one cannot read.
     pub(crate) fn kept(kept: Value) -> Option<When> {
         serde_json::from_value::<Self>(kept).ok()?.when().ok()
     }
@@ -171,7 +165,6 @@ impl Timing {
         })
     }
 
-    /// The same for this one, with what keeps it from being done so.
     fn when_for(&self, round: &Round) -> Result<When> {
         let mut faults = Vec::new();
         if !How::all_for(round).contains(&self.how) {
@@ -261,7 +254,6 @@ pub(crate) struct Seen {
     paused_why: Option<String>,
 }
 
-/// For the command line.
 impl std::fmt::Display for Seen {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}  next {}", self.name, self.next)?;
@@ -349,14 +341,12 @@ fn seen(round: &Round, row: Row, rests: bool) -> Seen {
     }
 }
 
-/// What the people who run the system do with one of them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Does {
     Now,
     Pause,
     Resume,
     Skip,
-    /// From now on at these times; none: at those of the program.
     Move(Option<Timing>),
 }
 
@@ -369,7 +359,6 @@ struct Stands {
 }
 
 impl Rounds {
-    /// All there are, the next first.
     pub(crate) async fn seen(&self, db: &Reader) -> Result<Vec<Seen>> {
         let names: Vec<&str> = self.all.iter().map(|round| round.name).collect();
         let sql = "SELECT name, due, at, until IS NOT NULL AND until > $2 AS doing, went, took, since, tries, failed, away, paused_at, paused_by, paused_why, chosen FROM roka.round WHERE name = ANY ($1) ORDER BY at, name";
@@ -383,7 +372,6 @@ impl Rounds {
         Ok(all.collect())
     }
 
-    /// Changes one of them, with why, in the audit. It is no more done while it is done already, nor while it waits.
     pub(crate) async fn change(&self, tx: &Tx, name: &str, does: Does, why: &str) -> Result<()> {
         let round = self.all.iter().find(|round| round.name == name);
         let round = round.ok_or_else(Refusal::not_found)?;
@@ -444,7 +432,6 @@ impl Rounds {
                 let kept = kept.map(serde_json::to_value).transpose()?;
                 let becomes = round.as_chosen(when);
                 let next = becomes.moved(due, now, zone);
-                // What is due and goes wrong is tried again when it would have been.
                 let sql = "UPDATE roka.round SET chosen = $2, due = $3, turn = CASE WHEN $3::timestamptz <= $4 THEN turn END, at = CASE WHEN $3::timestamptz <= $4 AND since IS NOT NULL THEN at ELSE $3 END WHERE name = $1";
                 tx.execute(sql, &[&name, &kept, &next, &now]).await?;
                 tx.note("was", serde_json::to_value(Timing::from(is.when))?);
@@ -484,22 +471,18 @@ async fn change(tx: &Tx, name: &str, does: Does, why: &str) -> Result<()> {
     rounds.change(tx, name, does, why).await
 }
 
-/// Has it done at once. What is done for each of its times is done for the first that is missed, or for now where none is.
 async fn now(tx: Tx, Path(name): Path<String>, Json(input): Json<Why>) -> Result<()> {
     change(&tx, &name, Does::Now, &input.why).await
 }
 
-/// Has it wait until somebody lets it go on. What is under way ends as it would.
 async fn pause(tx: Tx, Path(name): Path<String>, Json(input): Json<Why>) -> Result<()> {
     change(&tx, &name, Does::Pause, &input.why).await
 }
 
-/// Lets it go on: what came due meanwhile is made up for as after the system was down.
 async fn resume(tx: Tx, Path(name): Path<String>, Json(input): Json<Why>) -> Result<()> {
     change(&tx, &name, Does::Resume, &input.why).await
 }
 
-/// Passes over the time that is due and will not go well, so that those after it are done.
 async fn skip(tx: Tx, Path(name): Path<String>, Json(input): Json<Why>) -> Result<()> {
     change(&tx, &name, Does::Skip, &input.why).await
 }
@@ -519,7 +502,6 @@ struct Move {
     why: String,
 }
 
-/// Has it done at these times from now on, by all instances, and not at those of the program.
 async fn set_when(tx: Tx, Path(name): Path<String>, Json(input): Json<Move>) -> Result<()> {
     let Move {
         how,
@@ -537,7 +519,6 @@ async fn set_when(tx: Tx, Path(name): Path<String>, Json(input): Json<Move>) -> 
     change(&tx, &name, Does::Move(Some(timing)), &why).await
 }
 
-/// Has it done at the times of the program again.
 async fn usual_when(tx: Tx, Path(name): Path<String>, Json(input): Json<Why>) -> Result<()> {
     change(&tx, &name, Does::Move(None), &input.why).await
 }

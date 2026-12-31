@@ -1,5 +1,3 @@
-//! Another system that is sent to: it keeps what comes, and answers as it is told.
-
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::{

@@ -1,24 +1,23 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, PoisonError, RwLock},
+    sync::Arc,
 };
 
 use jiff::Timestamp;
 use roka_core::{
-    Account, Caller, Grant, Held, Id, Marks, Memory, Permission, Places, Record, Result, Role,
-    RoleNow, Scope, StandsFor, Trees,
+    Account, Action, Caller, Context, Grant, Held, Id, InMemory, Marks, Memory, Permission, Places,
+    Record, Result, Rights, Role, RoleNow, Scope, StandsFor, Trees, Tx,
 };
-use roka_database::{Batch, Got, Param, Pool};
+use roka_database::Pool;
+use roka_tasks::Enqueue as _;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::ADMINISTRATOR;
+use crate::{ADMINISTRATOR, told::Brought};
 
 pub(crate) type Roles = HashMap<String, InUse>;
 
-/// A role in use: what it lets one do over everything or what is his own, and what in each kind of place, where only those of its
-/// permissions count that can be held there.
 #[derive(Clone)]
 pub(crate) struct InUse {
     role: Arc<RoleNow>,
@@ -31,30 +30,50 @@ impl InUse {
     }
 }
 
+#[derive(Record)]
+struct WasThere {
+    was_there: bool,
+}
+
+/// A role the program comes with: as one module brings it, with what others put into it.
+#[derive(Clone, Debug)]
+pub struct Offered {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub permissions: Vec<Permission>,
+    pub for_programs: bool,
+}
+impl From<Role> for Offered {
+    fn from(role: Role) -> Self {
+        Self {
+            name: role.name,
+            title: role.title,
+            permissions: role.permissions.to_vec(),
+            for_programs: role.for_programs,
+        }
+    }
+}
+
 /// What this system has of permissions, roles and places, and the roles as they are now.
 pub struct Permissions {
     pub(crate) known: BTreeMap<&'static str, Permission>,
-    pub(crate) roles: Vec<Role>,
+    pub(crate) roles: Vec<Offered>,
     pub(crate) places: Arc<Places>,
     pub(crate) shareable: Vec<roka_web::Shareable>,
-    now: RwLock<(i64, Arc<Roles>)>,
+    now: InMemory<Roles>,
 }
 
-/// By permission a mark of the records that were shared with somebody for it.
 pub(crate) type Shared = BTreeMap<String, String>;
 
-/// These in SQL, of the shares for which `those` is so: the mark is another where they are others.
 fn shared(those: &str) -> String {
     format!(
         "(SELECT coalesce(json_object_agg(p, which), '{{}}') FROM (SELECT p, sum(hashtextextended(kind || record_id, 0))::text AS which FROM roka.share, unnest(permissions) p WHERE {those} GROUP BY p) its)"
     )
 }
 
-/// What is held, as the database gives it: an array of these, in this order.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Row {
     pub(crate) grant: Id<Grant>,
-    /// As whom, where it is by standing in for that one.
     pub(crate) as_id: Option<Uuid>,
     pub(crate) role: String,
     pub(crate) scope: String,
@@ -65,7 +84,6 @@ pub(crate) struct Row {
     pub(crate) given_by: Option<Id<Account>>,
 }
 
-/// [`Row`]s out of `roka_permissions.held`.
 pub(crate) const ROWS: &str = "json_agg(json_build_array(grant_id, as_id, role, scope, place_kind, place_id, below, until, given_by))";
 
 impl Permissions {
@@ -76,7 +94,7 @@ impl Permissions {
 
     pub fn new(
         known: impl IntoIterator<Item = Permission>,
-        roles: Vec<Role>,
+        mut roles: Vec<Offered>,
         places: Arc<Places>,
         shareable: Vec<roka_web::Shareable>,
     ) -> Self {
@@ -84,12 +102,13 @@ impl Permissions {
         for role in &roles {
             all.extend(role.permissions.iter().map(|p| (p.name, *p)));
         }
+        roles.push(ADMINISTRATOR.into());
         Self {
             known: all,
             roles,
             places,
             shareable,
-            now: RwLock::default(),
+            now: InMemory::default(),
         }
     }
 
@@ -98,8 +117,8 @@ impl Permissions {
         self.known.keys().copied()
     }
     /// The roles the program comes with, [`ADMINISTRATOR`] last: he may do everything, so nothing is listed with him.
-    pub fn offered(&self) -> impl Iterator<Item = &Role> {
-        self.roles.iter().chain([&ADMINISTRATOR])
+    pub fn offered(&self) -> impl Iterator<Item = &Offered> {
+        self.roles.iter()
     }
     /// Whether a role is called otherwise than the program calls it: it was made here, or given another title.
     pub fn renamed(&self, role: &str, title: &str) -> bool {
@@ -112,7 +131,6 @@ impl Permissions {
         self.known.get(name).copied()
     }
 
-    /// Whether one of these can be held in places of this kind.
     pub(crate) fn any_held_in(&self, permissions: &[String], kind: &str) -> bool {
         permissions
             .iter()
@@ -122,34 +140,35 @@ impl Permissions {
 
     /// Brings the roles the program comes with into the database: one nobody has changed is as the program has it; what is new in one
     /// that was changed is left for a person to take in.
-    pub async fn bring_up_to_date(&self, pool: &Pool) -> Result<()> {
-        let db = pool.get().await?;
-        let mut batch = Batch::default();
+    pub async fn bring_up_to_date(&self, cx: &Context) -> Result<()> {
+        let caller = Caller::system("permissions.roles_brought");
+        let action = Action::new("permissions.roles_brought");
+        cx.transaction(
+            &caller,
+            &action,
+            |tx| async move { self.brought(&tx).await },
+        )
+        .await
+    }
+    async fn brought(&self, tx: &Tx) -> Result<()> {
         for role in self.offered() {
             let permissions: Vec<&str> = role.permissions.iter().map(|p| p.name).collect();
-            let with: Vec<Param> = vec![
-                Box::new(role.name),
-                Box::new(role.title),
-                Box::new(role.name == ADMINISTRATOR.name),
-                Box::new(permissions),
-            ];
-            batch.change(
-                "roles",
-                None,
-                "INSERT INTO roka_permissions.role AS r (name, title, everything, permissions, offered) VALUES ($1, $2, $3, $4, $4) ON CONFLICT (name) DO UPDATE SET title = excluded.title, permissions = excluded.permissions, offered = excluded.offered WHERE NOT r.edited AND (r.title, r.permissions) IS DISTINCT FROM (excluded.title, excluded.permissions)",
-                with,
-            );
+            let everything = role.name == ADMINISTRATOR.name;
+            let was_there: Option<WasThere> = tx
+                .maybe(
+                    "INSERT INTO roka_permissions.role AS r (name, title, everything, permissions, offered) VALUES ($1, $2, $3, $4, $4) ON CONFLICT (name) DO UPDATE SET title = excluded.title, permissions = excluded.permissions, offered = excluded.offered WHERE NOT r.edited AND (r.title, r.permissions) IS DISTINCT FROM (excluded.title, excluded.permissions) RETURNING xmax <> 0 AS was_there",
+                    &[&role.name, &role.title, &everything, &permissions],
+                )
+                .await?;
+            let Some(WasThere { was_there }) = was_there else {
+                continue;
+            };
+            if was_there {
+                let role = role.name.to_owned();
+                tx.enqueue(Brought { role })?;
+            }
         }
-        let changed = batch.alone(&db).await?;
-        if changed
-            .iter()
-            .any(|got| matches!(got, Got::Changed(n) if *n > 0))
-        {
-            let mut bump = Batch::default();
-            changed_roles(&mut bump);
-            bump.alone(&db).await?;
-        }
-        db.execute(
+        tx.execute(
             "INSERT INTO roka_permissions.role_was (name, since, everything, permissions, disabled)
              SELECT r.name, now(), r.everything, r.permissions, r.disabled_at IS NOT NULL FROM roka_permissions.role r
              LEFT JOIN LATERAL (SELECT * FROM roka_permissions.role_was w WHERE w.name = r.name ORDER BY w.since DESC LIMIT 1) last ON true
@@ -164,18 +183,18 @@ impl Permissions {
     /// What somebody holds, as three columns to stand in another's statement: `account` and `now` are SQL that give his id and
     /// the moment. [`Permissions::held_in`] reads them.
     pub fn columns(account: &str, now: &str) -> String {
+        let is_stopped = crate::is_stopped(account, now);
         let shared = shared(&format!(
-            "account_id = {account} AND (until IS NULL OR until > {now}) AND NOT EXISTS (SELECT FROM roka_permissions.pause p WHERE p.account_id = {account} AND p.role IS NULL AND p.ended_at IS NULL AND (p.until IS NULL OR p.until > {now}))"
+            "account_id = {account} AND (until IS NULL OR until > {now}) AND NOT {is_stopped}"
         ));
         Self::those(account, now, "", &shared)
     }
-    /// The same of one role alone, whose name is given by SQL too: without what was shared with him.
     pub(crate) fn columns_of(role: &str, account: &str, now: &str) -> String {
         Self::those(account, now, &format!(" AND role = {role}"), "'{}'::json")
     }
     fn those(account: &str, now: &str, only: &str, shared: &str) -> String {
         format!(
-            "(SELECT n FROM roka_permissions.version) AS version, {} AS marks,
+            "{} AS marks,
  (SELECT coalesce({ROWS}, '[]') FROM roka_permissions.held({now}) WHERE account_id = {account}{only}) AS grants,
  {shared} AS shared",
             Marks::COLUMN
@@ -183,7 +202,7 @@ impl Permissions {
     }
 
     /// Whoever gives him a role, or changes what is in one of his, waits until this is done.
-    pub async fn holds_no_more_meanwhile(tx: &roka_core::Tx, account: Id<Account>) -> Result<()> {
+    pub async fn holds_no_more_meanwhile(tx: &Tx, account: Id<Account>) -> Result<()> {
         let sql = "SELECT FROM roka_accounts.account WHERE id = $1 FOR NO KEY UPDATE";
         tx.execute(sql, &[&account]).await?;
         let sql = "SELECT FROM roka_permissions.role WHERE name IN (SELECT role FROM roka_permissions.grant WHERE account_id = $1 AND ended_at IS NULL) ORDER BY name FOR KEY SHARE";
@@ -237,8 +256,6 @@ impl Permissions {
         }))
     }
 
-    /// He with no more of what is his now than what ends no earlier than this moment, or never where there is none: of his own grants,
-    /// and of what was shared with him of this one record.
     pub(crate) async fn till_then(
         &self,
         db: &roka_core::Reader,
@@ -263,7 +280,6 @@ impl Permissions {
         })
     }
 
-    /// What he holds and will, by when it ends: what he has by standing in for another with that, or with the other's own.
     pub(crate) async fn parts_to_come(
         db: &roka_core::Reader,
         account: Id<Account>,
@@ -285,15 +301,45 @@ impl Permissions {
         row: &tokio_postgres::Row,
         at: usize,
     ) -> Result<(Held, Marks)> {
-        let (version, marks) = (row.try_get(at)?, Marks::read(row, at + 1)?);
+        let marks = Marks::read(row, at)?;
         let (Json(grants), Json(shared)): (Json<Vec<Row>>, Json<Shared>) =
-            (row.try_get(at + 2)?, row.try_get(at + 3)?);
+            (row.try_get(at + 1)?, row.try_get(at + 2)?);
         if grants.is_empty() && shared.is_empty() {
             return Ok((Held::default(), marks));
         }
-        let roles = self.at(version, pool).await?;
+        let roles = self.as_marked(marks.of(Memory::Roles), pool).await?;
         let trees = self.places.as_marked(marks.of(Memory::Places), pool);
         Ok((held_with(&roles, trees.await?, grants, shared), marks))
+    }
+
+    /// What every person whose account is active holds now, and those he stands in for, as this transaction sees it: without what was
+    /// shared with him, which is of a record and not of a place.
+    pub async fn rights(&self, db: &roka_core::Reader) -> Result<Rights> {
+        let sql = format!(
+            "WITH its (at) AS (
+               SELECT unnest(ARRAY[begins_at, until]) FROM roka_permissions.grant WHERE ended_at IS NULL
+               UNION ALL SELECT until FROM roka_permissions.pause WHERE ended_at IS NULL
+               UNION ALL SELECT unnest(ARRAY[begins_at, until]) FROM roka_permissions.stand_in WHERE ended_at IS NULL)
+             SELECT (SELECT max(at) FROM its WHERE at <= $1) AS since, (SELECT min(at) FROM its WHERE at > $1) AS until,
+               (SELECT coalesce(json_agg(json_build_array(account_id, grants) ORDER BY account_id), '[]') FROM (
+                  SELECT h.account_id, {ROWS} AS grants FROM (SELECT * FROM roka_permissions.held($1)) h
+                  JOIN roka_accounts.account a ON a.id = h.account_id WHERE a.state = 'active' AND a.kind = 'person'
+                  GROUP BY 1) his) AS people"
+        );
+        let all: Vec<AllHeld> = db.all_beneath(&sql, &[&db.now()]).await?;
+        let AllHeld {
+            since,
+            until,
+            people,
+        } = all
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("nothing said of who holds what"))?;
+        let (roles, trees) = (self.roles_in(db).await?, db.trees().await?);
+        let held = |grants| held_with(&roles, trees.clone(), grants, Shared::new());
+        let people = people.0.into_iter();
+        let people = people.map(|(who, grants)| (who, held(grants)));
+        Ok(Rights::new(people.collect(), (since, until)))
     }
 
     pub(crate) fn in_use(&self, role: RoleNow) -> InUse {
@@ -316,7 +362,6 @@ impl Permissions {
         }
     }
 
-    /// The roles in use as one transaction sees them, the roles it changed itself too.
     pub(crate) async fn roles_in(&self, db: &roka_core::Reader) -> Result<Roles> {
         self.all_roles_in(db, false).await
     }
@@ -326,7 +371,7 @@ impl Permissions {
         out_of_use: bool,
     ) -> Result<Roles> {
         let all: Vec<RoleRow> = db
-            .all(
+            .all_beneath(
                 "SELECT name, title, everything, permissions FROM roka_permissions.role WHERE $1 OR disabled_at IS NULL",
                 &[&out_of_use],
             )
@@ -347,6 +392,13 @@ impl Permissions {
 }
 
 #[derive(Record)]
+struct AllHeld {
+    since: Option<Timestamp>,
+    until: Option<Timestamp>,
+    people: Json<Vec<(Id<Account>, Vec<Row>)>>,
+}
+
+#[derive(Record)]
 struct RoleRow {
     name: String,
     title: String,
@@ -354,7 +406,6 @@ struct RoleRow {
     permissions: Vec<String>,
 }
 
-/// Those grants of somebody that end at one moment, or never.
 #[derive(Record)]
 pub(crate) struct Part {
     pub(crate) until: Option<Timestamp>,
@@ -362,7 +413,6 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    /// Whether it ends no earlier than what ends then (none: never).
     pub(crate) fn lasts(&self, until: Option<Timestamp>) -> bool {
         match (self.until, until) {
             (None, _) => true,
@@ -372,7 +422,6 @@ impl Part {
     }
 }
 
-/// The grants and shares of somebody, out of the [`Permissions::columns`].
 #[derive(Record)]
 pub(crate) struct Holds {
     pub(crate) grants: serde_json::Value,
@@ -386,10 +435,8 @@ impl Holds {
     }
 }
 
-/// What he holds by these grants and shares, with these roles and places.
 pub(crate) fn held_with(roles: &Roles, trees: Arc<Trees>, all: Vec<Row>, shared: Shared) -> Held {
     let mut own = Vec::new();
-    // In no order that hangs on chance: those he stands in for are asked in the same one each time.
     let mut others: BTreeMap<Uuid, Vec<Grant>> = BTreeMap::new();
     for one in all {
         let Some(InUse { role, placed }) = roles.get(&one.role) else {
@@ -400,7 +447,6 @@ pub(crate) fn held_with(roles: &Roles, trees: Arc<Trees>, all: Vec<Row>, shared:
             ("everything", _, _) => Scope::Everything,
             ("own", _, _) => Scope::Own,
             (_, Some(kind), Some(id)) => Scope::Place { kind, id, below },
-            // Something this program does not know gives nothing.
             (_, _, _) => continue,
         };
         let role = match &scope {
@@ -433,39 +479,22 @@ pub(crate) fn held_with(roles: &Roles, trees: Arc<Trees>, all: Vec<Row>, shared:
 }
 
 impl Permissions {
-    async fn at(&self, version: i64, pool: &Pool) -> Result<Arc<Roles>> {
-        {
-            let now = self.now.read().unwrap_or_else(PoisonError::into_inner);
-            if now.0 == version {
-                return Ok(now.1.clone());
-            }
-        }
-        let db = pool.get().await?;
-        // The version first: a role that changes in between is read again at the next request.
-        let sql = "SELECT (SELECT n FROM roka_permissions.version), name, title, everything, permissions FROM roka_permissions.role WHERE disabled_at IS NULL";
-        let (mut read, mut roles) = (version, Roles::new());
-        for row in roka_database::rows(&db, sql, &[]).await? {
-            read = row.try_get(0)?;
-            let role = RoleNow {
-                name: row.try_get(1)?,
-                title: row.try_get(2)?,
-                all: row.try_get(3)?,
-                permissions: row.try_get::<_, Vec<String>>(4)?.into_iter().collect(),
-            };
-            roles.insert(role.name.clone(), self.in_use(role));
-        }
-        let roles = Arc::new(roles);
-        *self.now.write().unwrap_or_else(PoisonError::into_inner) = (read, roles.clone());
-        Ok(roles)
+    async fn as_marked(&self, mark: Uuid, pool: &Pool) -> Result<Arc<Roles>> {
+        let read = async || {
+            let db = pool.get().await?;
+            let sql = "SELECT name, title, everything, permissions FROM roka_permissions.role WHERE disabled_at IS NULL";
+            let rows = roka_database::rows(&db, sql, &[]).await?;
+            let each = rows.iter().map(|row| {
+                let role = RoleNow {
+                    name: row.try_get(0)?,
+                    title: row.try_get(1)?,
+                    all: row.try_get(2)?,
+                    permissions: row.try_get::<_, Vec<String>>(3)?.into_iter().collect(),
+                };
+                Ok((role.name.clone(), self.in_use(role)))
+            });
+            each.collect()
+        };
+        self.now.as_marked(mark, read).await
     }
-}
-
-/// Has every instance read the roles again.
-pub(crate) fn changed_roles(into: &mut Batch) {
-    into.change(
-        "roles",
-        Some(1),
-        "UPDATE roka_permissions.version SET n = n + 1",
-        Vec::new(),
-    );
 }

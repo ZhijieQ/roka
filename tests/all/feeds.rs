@@ -1,5 +1,3 @@
-//! One system outside sends all its messages to one address, and their types belong to different modules (`Inbound::by_type`):
-//! each goes to the module it is of, one of a type nobody takes is refused, and what does not fit together does not start.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -15,7 +13,6 @@ use roka_testing::{Body, Method, SignedDuration, TestApp, json};
 
 use crate::none_begins;
 
-/// What each module took, in order, by the message's id.
 static TAKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn taker(module: &'static str) -> impl Fn(Tx, Received) -> std::future::Ready<Result<()>> + Clone {
@@ -87,7 +84,6 @@ async fn each_type_of_one_source_s_messages_goes_to_its_own_module() {
     app.work().await;
     let taken = TAKEN.lock().unwrap().clone();
     assert_eq!(taken, ["orders m1", "aftersales m2"]);
-    // The one of a type nobody takes waits for a person.
     let stuck = app.admin().await.get("/api/inbound/stuck").await.ok()["data"].take();
     assert!(stuck.to_string().contains("event_unknown"), "{stuck}");
     let sources = app.admin().await.get("/api/inbound/sources").await.ok();
@@ -95,17 +91,13 @@ async fn each_type_of_one_source_s_messages_goes_to_its_own_module() {
     assert!(sources[0]["account_id"].is_string(), "{sources}");
     assert_eq!(sources[0]["stuck"], 1);
     assert_eq!(sources[0]["stuck_since"], json!(app.now().to_string()));
-    // No role was given to that account: it is said where it is set.
     assert_eq!(sources[0]["unfit"], "holds_nothing");
     app.grant(&account.to_string(), "administrator", None).await;
     let sources = app.admin().await.get("/api/inbound/sources").await.ok();
     assert_eq!(sources[0]["unfit"], json!(null));
-    // The secret is never shown again.
     assert!(!sources.to_string().contains(secret), "{sources}");
 }
 
-/// The module whose message it was is told that it stopped, for its own people to know: once, and not again for being tried again in vain
-/// that day. One of a type nobody takes is nobody's.
 #[tokio::test]
 async fn whose_message_stopped_is_told_once_for_a_reason_and_a_day() {
     static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -161,7 +153,6 @@ async fn whose_message_stopped_is_told_once_for_a_reason_and_a_day() {
     admin.post(&format!("{at}/again"), json!({})).await.ok();
     works().await;
     assert_eq!(*TOLD.lock().unwrap(), [first, second, second]);
-    // That it could not be told leaves it stopped, and it is tried again; not where it is not wanted any more by then.
     *NO.lock().unwrap() = "not_today";
     admin.post(&format!("{at}/again"), json!({})).await.ok();
     works().await;
@@ -176,8 +167,6 @@ async fn whose_message_stopped_is_told_once_for_a_reason_and_a_day() {
     assert_eq!(TOLD.lock().unwrap().len(), 3);
 }
 
-/// What could not be done says which one it was, as the other system calls it, and what was wrong in it; whoever sets the source is
-/// told what its account has to hold, and what it lacks.
 #[tokio::test]
 async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
     let no = |_tx, _got| {
@@ -228,7 +217,6 @@ async fn what_could_not_be_done_says_which_one_it_was_and_what_was_wrong() {
     );
 }
 
-/// What a message is about may come after it: tried again by itself for half a day, and then a person looks at it.
 #[tokio::test]
 async fn what_is_not_there_yet_is_done_once_it_is() {
     static THERE: Mutex<bool> = Mutex::new(false);
@@ -241,7 +229,6 @@ async fn what_is_not_there_yet_is_done_once_it_is() {
     let app = TestApp::start(App::new("feeds", "0.1.0").inbound(orders), &[]).await;
     let parcels = app.source("parcels", &[]).await;
     let states = "SELECT string_agg(state, ' ' ORDER BY their_id) FROM roka_hooks.received";
-    // Each a little later than it says, so that what failed together is not tried together.
     let tried = async |minutes: i64| {
         app.later(SignedDuration::from_mins(minutes) * 3 / 2);
         app.work().await;
@@ -291,17 +278,13 @@ async fn a_source_given_in_two_ways_or_in_none_does_not_start() {
     .await;
 }
 
-/// What stands behind an address under this name.
 fn behind<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     let mut all = query.split('&').filter_map(|p| p.split_once('='));
     all.find(|(n, _)| *n == name).map(|(_, said)| said)
 }
 
-/// What opens what the parcels' source seals: made at the start, by its own client.
 struct Opens(u8);
 
-/// One that signs nothing: its secret stands behind the address, it seals what it sends, wants to hear "success" and the number, and
-/// before it sends anything it asks whether the address is ours.
 fn parcels(sealed: bool) -> Inbound {
     let seen = |got: &Arrived<'_>| {
         if behind(got.query, "key") != Some(got.secret) {
@@ -370,7 +353,6 @@ async fn asks(app: &TestApp, method: Method, behind: &str, body: &str) -> (u16, 
 #[tokio::test]
 async fn one_with_a_way_of_its_own_is_seen_opened_and_answered_by_its_own_code() {
     let (app, good) = with_parcels(false).await;
-    // It asks whether the address is ours: its word comes back; one who does not know the secret hears nothing of it.
     let hears = asks(&app, Method::GET, &format!("{good}&echo=8812"), "").await;
     assert_eq!(hears, (200, "8812".to_owned()));
     assert_eq!(
@@ -378,7 +360,6 @@ async fn one_with_a_way_of_its_own_is_seen_opened_and_answered_by_its_own_code()
         401
     );
     assert_eq!(asks(&app, Method::GET, &good, "").await.0, 401);
-    // What it sends is opened, taken once, and each time it hears its answer.
     let body = r#"{"id": "p1", "what": "there", "number": 77}"#;
     for _ in 0..2 {
         assert_eq!(
@@ -389,7 +370,6 @@ async fn one_with_a_way_of_its_own_is_seen_opened_and_answered_by_its_own_code()
     app.work().await;
     let taken = TAKEN.lock().unwrap().clone();
     assert_eq!(taken, [r#"p1 "there" kind=moved x-attempt=2"#]);
-    // Of what stood beside it only what was asked for is kept: a header or a word behind the address may be what gives the right.
     let kept: Vec<String> = app
         .sql("SELECT r::text FROM roka_hooks.received r", &[])
         .await;
@@ -399,7 +379,6 @@ async fn one_with_a_way_of_its_own_is_seen_opened_and_answered_by_its_own_code()
         "{}",
         kept[0]
     );
-    // The audit has the one that was taken, and points to what is there.
     let about = "SELECT count(*) FROM roka.audit a WHERE action = 'hooks.arrive' AND kind = 'received' AND EXISTS (SELECT FROM roka_hooks.received r WHERE r.id = a.record_id)";
     let all = "SELECT count(*) FROM roka.audit WHERE action = 'hooks.arrive' AND kind = 'received'";
     let counted = (
@@ -407,7 +386,6 @@ async fn one_with_a_way_of_its_own_is_seen_opened_and_answered_by_its_own_code()
         app.sql::<i64>(all, &[]).await,
     );
     assert_eq!(counted, (vec![1], vec![1]));
-    // Months later it is known all the same; its way of showing itself says no time.
     app.later(SignedDuration::from_hours(24 * 90));
     app.rounds().await;
     let left = "SELECT count(*) FROM roka_hooks.received";
@@ -430,7 +408,6 @@ async fn what_a_source_sends_can_be_kept_sealed() {
         )
         .await;
     assert!(!kept[0].contains("lost"), "{}", kept[0]);
-    // Whoever looks at what stopped sees which one it is, and not what it said.
     let stuck = app.admin().await.get("/api/inbound/stuck").await.ok()["data"].take();
     let one = &stuck[0];
     assert_eq!(
@@ -440,7 +417,6 @@ async fn what_a_source_sends_can_be_kept_sealed() {
     assert_eq!(one["refusal"]["code"], "parcel_lost");
 }
 
-/// Anybody can send something to the address of a source: what is not from there does not fill the audit.
 #[tokio::test]
 async fn what_is_not_from_there_is_in_the_audit_once_a_minute() {
     let (app, _) = with_parcels(false).await;
@@ -460,7 +436,6 @@ async fn what_is_not_from_there_is_in_the_audit_once_a_minute() {
     assert_eq!(told().await, [1, 5]);
 }
 
-/// One of the usual ways, answered with a word of its own.
 #[tokio::test]
 async fn a_usual_way_can_be_answered_otherwise() {
     const WAY: Verify = Verify::Token {

@@ -31,7 +31,6 @@ pub(crate) struct WhichRecord {
     record_id: Uuid,
 }
 
-/// With whom a record is shared: those he shared it with himself, and that with him.
 pub(crate) async fn shares(db: Reader, Query(of): Query<WhichRecord>) -> Result<Json<Vec<Share>>> {
     db.all(
         "SELECT * FROM roka.share WHERE kind = $1 AND record_id = $2 AND (given_by = $3 OR account_id = $3) ORDER BY given_at",
@@ -66,7 +65,6 @@ pub(crate) async fn share(tx: Tx, Json(input): Json<NewShare>) -> Result<Created
         input.until.is_none_or(|until| until > tx.now()),
         "until_has_passed",
     )?;
-    // The system gives what the code has decided.
     let till_then = match tx.caller().account {
         Some(me) => {
             let record = (kind.kind, input.record_id);
@@ -99,8 +97,6 @@ pub(crate) struct WhichShare {
     record_id: Uuid,
 }
 
-/// Whoever gave it takes it back, whoever it was given to lets it go, and whoever may share the record takes back any given by
-/// hand; what the system gave, it takes back itself (`tx.unshare`).
 pub(crate) async fn unshare(tx: Tx, Query(which): Query<WhichShare>) -> Result<()> {
     let all: Arc<Permissions> = tx.shared()?;
     let kind = of_kind(&all, &which.kind)?;

@@ -1,4 +1,3 @@
--- Remarks beside crates and shelves, two kinds in one table, and the marks that go with those under a crate (beside.rs).
 CREATE TABLE through.chest (
   id       uuid PRIMARY KEY,
   owner_id uuid NOT NULL,

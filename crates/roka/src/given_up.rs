@@ -1,6 +1,3 @@
-//! The routes by which the people who run a system look after the work that does not go well: what it gave up and waits for a
-//! person, tried again or let go; and what it still tries again by itself, so that nobody learns of it only when that ends.
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -121,7 +118,6 @@ struct AllThatFail {
     data: Vec<Fails>,
 }
 
-/// What is done at its times and has not gone well since.
 #[derive(Record)]
 struct Failed {
     name: String,
@@ -132,7 +128,6 @@ struct Failed {
     away: Option<String>,
 }
 
-/// The rounds first, of which there are few, then the tasks, each by since when.
 async fn failing(db: Reader) -> Result<Json<AllThatFail>> {
     db.require_everywhere(MANAGE_TASKS)?;
     db.watch(UNWELL);
@@ -259,7 +254,6 @@ struct Retried {
     retried: i64,
 }
 
-/// What stopped for one reason goes on together, once that is mended.
 async fn retry_these(tx: Tx, Json(input): Json<These>) -> Result<Json<Retried>> {
     tx.require_everywhere(MANAGE_TASKS)?;
     let queue: Arc<Queue> = tx.shared()?;

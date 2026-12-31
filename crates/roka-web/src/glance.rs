@@ -1,7 +1,3 @@
-//! What is seen at a glance: a number, a few rows. A page asks for all of its glances at once (`GET /api/glances`), and each stands by
-//! itself: one that fails, is too slow or is not for him is empty, and the others are there. Each has a transaction of its own, for
-//! after a statement that failed nothing more is asked in the same.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -18,6 +14,7 @@ use futures_util::{
     FutureExt,
     future::{BoxFuture, join_all},
 };
+use jiff::Timestamp;
 use opentelemetry::{KeyValue, global, metrics::Histogram};
 use roka_core::{
     Access, Action, Error, Fault, ListQuery, Listing, Needs, Reader, Refusal, Resource, Result,
@@ -30,16 +27,10 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-use crate::{
-    Module, Output, Reply, Visit, get, handler::InParts, live::until_then, openapi::OF_MODULES,
-};
+use crate::{Module, Output, Reply, Visit, get, handler::InParts, openapi::OF_MODULES};
 
-/// So many are asked for at once at most: more than a page has room for.
 const MOST: usize = 50;
-/// How long all that were asked for at once are waited for: hundreds of times what one takes that is found by an index, and no longer
-/// than people wait before they take it for broken.
 const LONGEST: Duration = Duration::from_secs(2);
-/// One that did not come is tried again after so long, where the answer is sent live and nothing was said of it before.
 const AGAIN: Duration = Duration::from_secs(30);
 
 static TOOK: LazyLock<Histogram<f64>> = LazyLock::new(|| {
@@ -58,19 +49,16 @@ type Works = dyn Fn(Reader) -> BoxFuture<'static, Result<Value>> + Send + Sync;
 pub struct Glance {
     name: &'static str,
     access: Access,
-    /// What its value looks like.
     schema: Value,
     needs: Vec<(&'static str, Needs)>,
     works: Box<Works>,
 }
 
-/// How many of a list there are.
 #[derive(Serialize)]
 struct Counted {
     total: i64,
     total_is_capped: bool,
 }
-/// Without a name of its own, as a [`roka_core::Page`]: a system may have something called so.
 impl Schema for Counted {
     fn schema() -> Value {
         json!({"type": "object", "required": ["total", "total_is_capped"], "additionalProperties": false, "properties": {
@@ -80,7 +68,6 @@ impl Schema for Counted {
     }
 }
 
-/// The first of a list.
 #[derive(Serialize)]
 struct Firsts<T> {
     data: Vec<T>,
@@ -119,7 +106,6 @@ impl Glance {
             works: Box::new(move |db| {
                 let work = works(db.clone());
                 Box::pin(async move {
-                    // Here already with what the records are called that it names: it becomes a part of another answer.
                     let written = Written::of(&work.await?)?;
                     Ok(serde_json::from_slice(&db.labelled(written).await?)?)
                 })
@@ -173,7 +159,6 @@ impl Glance {
     }
 }
 
-/// Which of them are asked for.
 #[derive(Deserialize)]
 struct Asked {
     names: String,
@@ -184,19 +169,16 @@ impl Schema for Asked {
     }
 }
 
-/// All there are, and the places in which they are worked out: a part of the connections, so that many slow ones leave the rest to all
-/// other requests, and of one no more than half of those, so that it leaves some to the other glances.
 struct Glances {
     all: BTreeMap<&'static str, (Glance, Semaphore)>,
     places: Semaphore,
 }
 
-/// How one came out: what is answered of it, what that hangs on, and until when it is good for: where it did not come, and where it is
-/// another by the clock alone.
 struct Came {
     said: Value,
     watched: BTreeSet<Topic>,
-    until: Option<Instant>,
+    until: Option<Timestamp>,
+    again: Option<Instant>,
 }
 
 impl Came {
@@ -205,6 +187,7 @@ impl Came {
             said: json!({"value": value, "code": null}),
             watched: BTreeSet::new(),
             until: None,
+            again: None,
         }
     }
     fn code(code: &str) -> Self {
@@ -212,11 +195,12 @@ impl Came {
             said: json!({"value": null, "code": code}),
             watched: BTreeSet::new(),
             until: None,
+            again: None,
         }
     }
     fn again(self) -> Self {
         Self {
-            until: Some(Instant::now() + AGAIN),
+            again: Some(Instant::now() + AGAIN),
             ..self
         }
     }
@@ -233,12 +217,12 @@ impl Glances {
             .into());
         }
         let between = visit.0.between.as_ref();
-        // Sent live, only what hangs on something that has changed is worked out again.
         let before = between.and_then(|between| between.before::<BTreeMap<String, Came>>());
         let (mut all, changed) = before.unwrap_or_default();
         all.retain(|_, came| {
             !changed.iter().any(|said| said.is_about(&came.watched))
-                && came.until.is_none_or(|until| Instant::now() < until)
+                && came.until.is_none_or(|until| visit.context().now() < until)
+                && came.again.is_none_or(|again| Instant::now() < again)
         });
         let within = visit.context().within_for(visit.caller()).await?;
         let closed = |name: &str| {
@@ -261,7 +245,6 @@ impl Glances {
                     ((*name).to_owned(), came)
                 }
             });
-        // They wait for a place among themselves, and not in one of those among all requests.
         let new = visit.aside(join_all(missing)).await;
         all.extend(new);
         for came in all.values() {
@@ -272,9 +255,10 @@ impl Glances {
             .map(|(name, came)| (name.clone(), came.said.clone()));
         let said: Map<_, _> = said.collect();
         if let Some(between) = between {
-            let next = all.values().filter_map(|came| came.until).min();
-            let next = next.map(|until| until.saturating_duration_since(Instant::now()));
-            between.keeps(all, next);
+            let again = all.values().filter_map(|came| came.again).min();
+            let again = again.map(|again| again.saturating_duration_since(Instant::now()));
+            let until = all.values().filter_map(|came| came.until).min();
+            between.keeps(all, again, until);
         }
         Ok(Glanced(json!({ "glances": said })))
     }
@@ -341,7 +325,6 @@ impl Glances {
     }
 }
 
-/// Why it came to nothing, as he is told. What is not for him, or not there, says no more than that: neither which nor why.
 fn told(error: &Error) -> &'static str {
     match error.refusal() {
         Some(no) if [401, 403, 404].contains(&no.status) => "not_allowed",
@@ -353,7 +336,6 @@ fn told(error: &Error) -> &'static str {
 }
 
 impl Glance {
-    /// By a list, as it is asked for.
     fn of_list<T: Resource, V: Serialize + Schema, Fut>(
         name: &'static str,
         access: impl Into<Access>,
@@ -387,9 +369,10 @@ impl Glance {
         }
     }
 
-    /// Its value for who asks, and what that hangs on, also where it came to nothing; and until when it holds by the clock, where it
-    /// said so ([`Reader::holds_until`]).
-    async fn works_for(&self, visit: &Visit) -> (Result<Value>, BTreeSet<Topic>, Option<Instant>) {
+    async fn works_for(
+        &self,
+        visit: &Visit,
+    ) -> (Result<Value>, BTreeSet<Topic>, Option<Timestamp>) {
         let live = visit.0.between.is_some().then(Arc::<SentLive>::default);
         let action = Action {
             access: self.access,
@@ -405,7 +388,6 @@ impl Glance {
         let value = value.and_then(|value| reader.check_weighed().map(|()| value));
         let until =
             live.and_then(|live| *live.until.lock().unwrap_or_else(PoisonError::into_inner));
-        let until = until.map(|at| Instant::now() + until_then(at, visit.context().now()));
         match reader.hangs_on() {
             Ok(watched) => (value, watched, until),
             Err(error) => (value.and(Err(error)), reader.watched(), until),
@@ -413,7 +395,6 @@ impl Glance {
     }
 }
 
-/// The answer: each by its name.
 struct Glanced(Value);
 
 impl Output for Glanced {

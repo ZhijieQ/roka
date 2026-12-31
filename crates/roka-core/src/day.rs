@@ -1,5 +1,3 @@
-//! From when to when a day goes.
-
 use std::ops::Range;
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -43,7 +41,6 @@ mod tests {
                 "2026-02-28T16:00:00Z",
                 24,
             ),
-            // The clocks go on an hour, and back.
             (
                 "Europe/Berlin",
                 date(2026, 3, 29),
@@ -56,14 +53,12 @@ mod tests {
                 "2026-10-24T22:00:00Z",
                 25,
             ),
-            // At midnight itself: the day begins at one.
             (
                 "Africa/Cairo",
                 date(2026, 4, 24),
                 "2026-04-23T22:00:00Z",
                 23,
             ),
-            // The hour after midnight comes twice: the day begins with the first.
             (
                 "America/Havana",
                 date(2026, 11, 1),

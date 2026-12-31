@@ -1,6 +1,3 @@
-//! What the tokens are signed by that say who somebody is: RS256, for that is what every library knows. Each key signs for a time and
-//! then there is another; it is shown before it signs and after, as long as others may go by a list they fetched before.
-
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex, PoisonError},
@@ -23,13 +20,9 @@ use uuid::Uuid;
 
 use crate::clients::any_system;
 
-/// So long one signs.
 const SIGNS: SignedDuration = SignedDuration::from_hours(90 * 24);
-/// So long it is shown before it signs, and after.
 const SHOWN: SignedDuration = SignedDuration::from_hours(24);
-/// So long what it signed is known again, once it is shown no more: one signs out with what he was given long before.
 const KNOWN: SignedDuration = SignedDuration::from_hours(90 * 24);
-/// So long whoever fetched the list may go by it, in seconds: less than [`SHOWN`].
 pub(crate) const FRESH: u32 = 3600;
 
 /// For when the keys of the deployment are changed.
@@ -43,7 +36,6 @@ const SECRET: Place = Place {
 };
 
 type Opened = Mutex<HashMap<Uuid, Arc<KeyPair>>>;
-/// To read one takes longer than to sign with it.
 static OPENED: LazyLock<Opened> = LazyLock::new(Opened::default);
 
 #[derive(Record)]
@@ -106,7 +98,6 @@ async fn current(tx: &Tx) -> Result<Signs> {
     tx.one(sql, &[&tx.now()]).await
 }
 
-/// There is one to sign by.
 pub(crate) async fn there_is_one(tx: &Tx) -> Result<()> {
     current(tx).await.map(|_| ())
 }
@@ -115,7 +106,6 @@ fn part(value: &Value) -> Result<String> {
     Ok(BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(value)?))
 }
 
-/// These, signed: a JWT of this type.
 pub(crate) async fn signed(tx: &Tx, kind: &str, said: Map<String, Value>) -> Result<String> {
     let key = current(tx).await?;
     let pair = opened(tx, &key)?;
@@ -135,7 +125,6 @@ pub(crate) async fn signed(tx: &Tx, kind: &str, said: Map<String, Value>) -> Res
     ))
 }
 
-/// What an id token of ours says, however old: none where it is not ours.
 pub(crate) async fn ours(db: &Reader, token: &str) -> Result<Option<Map<String, Value>>> {
     let read = |part: &str| {
         let plain = BASE64_URL_SAFE_NO_PAD.decode(part).ok()?;
@@ -169,7 +158,6 @@ pub(crate) async fn ours(db: &Reader, token: &str) -> Result<Option<Map<String, 
     Ok(fits.ok().and_then(|()| read(said)))
 }
 
-/// Those to know a signature by: the one that signs, the next, and the last as long as somebody may go by an older list.
 pub(crate) async fn shown(db: &Reader) -> Result<Value> {
     let sql = "SELECT name, modulus, exponent FROM roka_oauth.key WHERE signs_until IS NULL OR signs_until > $1 ORDER BY signs_from DESC";
     let all: Vec<Seen> = db.all(sql, &[&(db.now() - SHOWN)]).await?;
@@ -186,7 +174,6 @@ pub(crate) async fn shown(db: &Reader) -> Result<Value> {
     Ok(json!({"keys": all.collect::<Vec<_>>()}))
 }
 
-/// Makes the next where the one that signs comes to its end, and lets go of what is over.
 pub(crate) async fn change(due: Due) -> Result<()> {
     let wanted = {
         let db = due.read().await?;

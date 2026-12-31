@@ -1,5 +1,3 @@
-//! Changing records: locked, made, saved and taken away, one or many in the same number of trips, each with its line in the audit.
-
 use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 
 use anyhow::anyhow;
@@ -19,18 +17,17 @@ use super::{
 };
 use crate::{
     Account, Caller, Column, Fault, Field, Grant, Id, Moves, Operation, Params, Reader, Record,
-    Refusal, Resource, Result, Rule, StandsFor, Topic, Tx, Which, WhyNot,
+    Refusal, Resource, Result, Rule, Serial, StandsFor, Topic, Tx, Which, WhyNot,
     audit::difference,
     field::select,
     many::{MANY, Many},
-    record::{BytesMut, IsNull},
+    record::{BytesMut, IsNull, Kept},
     rule::Here,
     told::whys,
     warm::{is_old, record_is_old},
     which::Sight,
 };
 
-/// So often it is tried to make or to lock what somebody else takes away meanwhile.
 const ROUNDS: usize = 5;
 
 /// Fields that together are of no two records: [`Tx::insert_or_lock`]. A column, or several: `(Stock::store_id, Stock::product_id)`.
@@ -56,13 +53,11 @@ keys!(A 0, B 1, C 2);
 keys!(A 0, B 1, C 2, D 3);
 
 impl Reader {
-    /// The types of the columns of a table, in the order of the fields of its rows.
     pub(super) async fn types<R: Record>(&self, table: &str) -> Result<Vec<Type>> {
         let types = self.0.db.types(&insertion::<R>(table, 1)).await;
         self.went(types).await
     }
 
-    /// Why a rule does not let him, over a record he sees.
     pub(crate) fn lacking<T>(&self, rule: &Rule<T>) -> Refusal {
         match rule.permissions().first() {
             Some(permission) => super::missing(*permission, &self.reach(*permission)),
@@ -85,7 +80,6 @@ impl Tx {
     pub(super) async fn hold_one<T: Resource>(&self, which: Which<T>, sight: Sight) -> Result<T> {
         let mut found = self.hold_them(which.only_one(), sight).await?;
         only_one(&found)?;
-        // One named by its id was missed there already.
         found.pop().ok_or_else(|| Refusal::not_found().into())
     }
     pub(super) async fn hold_them<T: Resource>(
@@ -157,7 +151,6 @@ impl Tx {
         let all = self.lock_as_they_are(which, operation, sight, why).await?;
         Ok(all.into_iter().map(|(his, _)| his).collect())
     }
-    /// One as he sees it, and as it is where that is more.
     pub(crate) async fn lock_whole<T: Resource>(
         &self,
         id: crate::Id<T>,
@@ -188,14 +181,12 @@ impl Tx {
             .collect()
     }
 
-    /// Beside its columns whether a row is one that was put aside, where some of its kind are.
     fn with_old<T: Resource>(&self, columns: String) -> String {
         match self.context().kinds.may_be_old(T::TABLE) {
             true => format!("{columns}, {} AS \"is old\"", is_old(T::TABLE)),
             false => columns,
         }
     }
-    /// What is old is only looked at.
     fn not_old(&self, row: &Row) -> Result<()> {
         let told = row.columns().iter().any(|column| column.name() == "is old");
         if told && row.try_get("is old")? {
@@ -204,7 +195,6 @@ impl Tx {
         Ok(())
     }
 
-    /// While it is made: an operation with a name is among those of its kind, or no page would ever hear that it can be done.
     fn is_told<T: Resource>(&self, operation: &Operation<T>) -> Result<()> {
         let name = operation.name;
         if !self.context().strict
@@ -217,13 +207,6 @@ impl Tx {
         Err(anyhow!("a {kind} is locked for the operation {name}, which is not among those it says can be done with it: Resource::operations").into())
     }
 
-    /// Keeps the rows that are meant (`lock`: FOR SHARE, FOR NO KEY UPDATE) and gives these columns of them, in their order.
-    ///
-    /// Whoever waits for a row goes on with the row as it is by then, but a statement sees all other rows as they were when it
-    /// began, before the wait. So what is asked of other rows too (its parts, a record it points to) is asked by a second
-    /// statement, once the rows are kept: in the same trip where they were named by their ids.
-    ///
-    /// Of those named by their ids one may have been put aside while it was waited for: then it is found there in a second look.
     async fn kept<T: Resource>(
         &self,
         which: &Which<T>,
@@ -240,7 +223,6 @@ impl Tx {
             0 => rows,
             _ => self.kept_once(which, sight, lock, &columns).await?,
         };
-        // What lies in a block nobody locks: whoever sees it is told that it is old.
         let lie = match which.ids() {
             Some(ids) if rows.len() < named => self.reader.undo(T::TABLE, &ids).await?,
             Some(_) => false,
@@ -269,7 +251,6 @@ impl Tx {
         let table = T::TABLE;
         let mut params = Params::default();
         let meant = self.meant(which, sight, &mut params)?;
-        // Kept in the order of their ids, whatever order they are given in.
         let first = if which.is_sorted() && which.is_limited() {
             format!(
                 " AND id IN (SELECT id FROM {table} WHERE {meant}{})",
@@ -293,7 +274,6 @@ impl Tx {
             };
             let with: Vec<_> = params.refs().collect();
             return match which.ids() {
-                // Of those it named, once it has them ([`Tx::nothing_first`]).
                 Some(_) => self.rows_of(&sql, &with).await,
                 None => self.rows_due(&[T::NAME], None, &sql, &with).await,
             };
@@ -335,7 +315,6 @@ impl Tx {
         Ok(got.pop().map(Got::rows).unwrap_or_default())
     }
 
-    /// The columns of a record to be locked, and behind them whether each thing the operation asks of it holds.
     fn asked_of<T: Resource>(
         &self,
         operation: &Operation<T>,
@@ -345,7 +324,6 @@ impl Tx {
         let asked = self.asked_at(operation, sight, &its_own::<T>(), params)?;
         Ok(self.with_old::<T>(asked))
     }
-    /// The same of a row that has something else before its columns.
     fn asked_at<T: Resource>(
         &self,
         operation: &Operation<T>,
@@ -360,7 +338,6 @@ impl Tx {
         });
         for (by, turn) in operation.turns(self.caller()).enumerate() {
             let giving = self.giving(turn, &operation.who);
-            // By which of his grants: by none of them, where he may without; else, of several, by each that lets him alone.
             if !giving.is_empty() {
                 let free = self.by_one(turn, None, &operation.who, (prefix, params));
                 all.push(format!("({free}) IS TRUE AS \"free {by}\""));
@@ -385,7 +362,6 @@ impl Tx {
             }
             let mut says = |rule: &Rule<T>| self.rule_in_at(turn, rule, prefix, params);
             for field in &operation.given {
-                // One it does not name as only for some is a mistake of the code: refused, not let through.
                 let only = operation.only.iter().find(|(name, _)| name == field);
                 let (_, who) = only
                     .ok_or_else(|| anyhow!("{} asks nobody apart for {field}", operation.name))?;
@@ -397,7 +373,6 @@ impl Tx {
         Ok(all.join(", "))
     }
 
-    /// The grants of his, or of whom he stands in for, by which a rule may let him: in the order the statement asks them.
     fn giving<'a, T>(&'a self, turn: Option<&'a StandsFor>, rule: &Rule<T>) -> Vec<&'a Grant> {
         let held = turn.map_or(&self.caller().held, |one| &one.held);
         let asks: Vec<_> = rule
@@ -408,7 +383,6 @@ impl Tx {
             .collect();
         held.giving(&asks)
     }
-    /// The rule by one of them alone, or by none.
     fn by_one<T: Resource>(
         &self,
         turn: Option<&StandsFor>,
@@ -443,7 +417,6 @@ impl Tx {
         }
     }
 
-    /// A row read by [`Tx::asked_of`] is this transaction's to change, if the operation lets him.
     fn locked<T: Resource>(
         &self,
         row: &Row,
@@ -452,8 +425,6 @@ impl Tx {
         why: Option<&'static str>,
     ) -> Result<(T, Option<T>)> {
         let holds = |name: String| row.try_get::<_, bool>(name.as_str());
-        // By his own right, or as one he stands in for who may, of several by the tightest; where nobody may, it is told what the one
-        // who comes furthest lacks.
         let mut furthest: Option<Weighed> = None;
         let mut others = Vec::new();
         for (by, turn) in operation.turns(self.caller()).enumerate() {
@@ -529,7 +500,6 @@ impl Tx {
             sealed: sealed.collect::<Result<_, _>>()?,
         };
         if weighed.fails.is_some() {
-            // Why not by the rights of the others too, where the fields that were sent are his by them.
             let others = others.into_iter().filter(|one| one.not_for_him.is_empty());
             let fails = std::iter::once(weighed.fails).chain(others.map(|one| one.fails));
             if let Some(no) = whys(fails.flatten().map(|(_, why)| why)) {
@@ -553,7 +523,7 @@ impl Tx {
             let asks = operation.who.permissions().iter().map(|one| one.name);
             Locked {
                 asks: asks.collect(),
-                own: !operation.who.own().is_empty(),
+                own: operation.who.names_him(),
                 ..Locked::default()
             }
         } else {
@@ -568,11 +538,9 @@ impl Tx {
             Entry::Occupied(mut before) => drop(before.insert(locked)),
             Entry::Vacant(none) => drop(none.insert(locked)),
         }
-        // One that asks for no right says of nobody by whose it is done.
         if !operation.who.is_open() {
             let right = weighed.by.by(weighed.of);
             self.first_by(|| right.clone());
-            // Locked twice for two things: it stays with the first, but for one that he could do only for somebody else.
             match changes.by_right.entry((T::TABLE, id)) {
                 Entry::Vacant(none) => drop(none.insert(right)),
                 Entry::Occupied(mut first) if first.get().of.is_none() && right.of.is_some() => {
@@ -600,7 +568,6 @@ impl Tx {
     /// Puts something new into its table, if the operation lets the caller: `tx.insert_by(&order, placing())`. Asked as [`Tx::lock`] asks
     /// it, of what he wants to make as it would stand there, and before it does: 403 where it is not for him, with its codes where what
     /// has to hold does not, and it is in the audit by which of his grants he did it.
-    ///
     /// It is none of the [`Resource::operations`], which are what can be done with one that is there: the route says it, `.does(placing())`.
     /// Rows that belong to it go in after it.
     pub async fn insert_by<T: Resource>(
@@ -631,7 +598,6 @@ impl Tx {
         let rows = self.rows_of(&sql, &with).await?;
         let row = rows.first().ok_or_else(Refusal::not_found)?;
         self.locked(row, &operation, Sight::Whole, None)?;
-        // It was not there before: there is nothing it was, and nothing to be done with it but to put it in.
         {
             let mut changes = self.changes();
             let at = (T::TABLE, id);
@@ -665,8 +631,6 @@ impl Tx {
         self.before_naming::<T>(|column| all.iter().filter_map(|it| it.uuid_in(column)).collect())
             .await?;
         self.not_put_under_old(all).await?;
-        // Made in this transaction, they are this transaction's to change: nobody else sees them before the commit. Known before
-        // they are sent, for their parts may go with them; where they come to nothing, so does the whole transaction.
         for id in &ids {
             let mut changes = self.changes();
             changes.created.insert((T::TABLE, *id));
@@ -759,6 +723,8 @@ impl Tx {
         let at: Vec<usize> = (0..types.len())
             .filter(|nth| key.contains(&T::columns()[*nth]))
             .collect();
+        let kept = T::kept();
+        let compared: Vec<_> = at.iter().map(|nth| compared(&kept[*nth])).collect();
         let of_key: Vec<Type> = at.iter().map(|nth| types[*nth].clone()).collect();
         let mut wanted = Vec::with_capacity(all.len());
         for (nth, it) in all.iter().enumerate() {
@@ -767,14 +733,18 @@ impl Tx {
                 let key = key_names::<T>(&at);
                 return Err(anyhow!("a {} without all of its key ({key})", T::NAME).into());
             };
+            let which = |(key, nth): (Vec<u8>, &usize)| {
+                let serial = kept[*nth].serial.then_some(&*key);
+                let serial = serial.and_then(|key| std::str::from_utf8(key).ok()?.parse().ok());
+                serial.map_or(key, |it: Serial| it.which().into_owned().into_bytes())
+            };
+            let key: Vec<Vec<u8>> = key.into_iter().zip(&at).map(which).collect();
             wanted.push((key, nth));
         }
-        // In the order of their keys, whoever makes them, so that no two wait for each other.
         wanted.sort_unstable();
         let mut wanted: Vec<usize> = wanted.into_iter().map(|(_, nth)| nth).collect();
         let mut have: Vec<Option<T>> = all.iter().map(|_| None).collect();
         let mut ids = HashSet::new();
-        // One neither made nor found was there when it was to be made, and is gone now: it is made in the next round.
         for _ in 0..ROUNDS {
             if wanted.is_empty() {
                 break;
@@ -782,7 +752,7 @@ impl Tx {
             let rows: Vec<&T> = wanted.iter().map(|nth| &all[*nth]).collect();
             let behind = format!(
                 " ON CONFLICT ({}) DO NOTHING RETURNING {}",
-                key_names::<T>(&at),
+                compared.join(", "),
                 T::columns().join(", ")
             );
             let mut batch = rows_into::<T, _>(T::TABLE, &rows, &behind);
@@ -811,7 +781,6 @@ impl Tx {
             others.retain(|id| !made.contains_key(id));
             self.nothing_first(T::NAME, others).await?;
             for row in there {
-                // Which of them it is says the database: it alone knows which two keys are the same (1.5 and 1.50).
                 let nth: i64 = row.try_get("roka nth")?;
                 let nth = usize::try_from(nth - 1).ok().and_then(|n| wanted.get(n));
                 let nth = *nth.ok_or_else(|| anyhow!("a {} nobody asked for", T::NAME))?;
@@ -834,8 +803,6 @@ impl Tx {
         given.ok_or_else(|| anyhow!("a {} goes each time before it can be locked", T::NAME).into())
     }
 
-    /// Locks those with the keys of these, seen or not, all in the order of their ids: which of these each is, and whether he sees
-    /// it, is said beside it.
     fn lock_by_key<T: Resource>(
         &self,
         rows: &[&T],
@@ -847,11 +814,18 @@ impl Tx {
         let these = |params: &mut Params| {
             let by_column = columns_of_rows(rows, at);
             let (mut given, mut names, mut same) = (Vec::new(), Vec::new(), Vec::new());
+            let kept = T::kept();
             for (nth, (column, ty)) in by_column.into_iter().zip(types).enumerate() {
                 let mark = params.push(column);
                 given.push(format!("{mark}::{}", array_of(ty)));
-                names.push(format!("\"roka key {nth}\""));
-                same.push(format!("{} = \"roka key {nth}\"", T::columns()[at[nth]]));
+                let (its, name) = (&kept[at[nth]], format!("\"roka key {nth}\""));
+                let key = if its.serial {
+                    Serial::compared(&name)
+                } else {
+                    name.clone()
+                };
+                names.push(name);
+                same.push(format!("{} = {key}", compared(its)));
             }
             format!(
                 "FROM {} JOIN unnest({}) WITH ORDINALITY AS \"roka these\" ({}, \"roka nth\") ON {} ORDER BY id",
@@ -867,14 +841,12 @@ impl Tx {
             Sight::His => self.rule(&T::visible(), &mut params),
             Sight::Whole => "true".to_owned(),
         };
-        // Beside them, and before the columns that are read from behind.
         let read = format!(
             "SELECT \"roka nth\", ({seen}) IS TRUE AS \"roka seen\", {columns} {}",
             these(&mut params)
         );
         let mut batch = Batch::default();
         if looks_elsewhere(&read) {
-            // As in [`Tx::kept`]: kept first, and then asked.
             let mut only = Params::default();
             let sql = format!("SELECT {} FOR NO KEY UPDATE", these(&mut only));
             batch.change(format!("keep {}", T::NAME), None, sql, only.into_vec());
@@ -908,14 +880,12 @@ impl Tx {
     }
     /// The same for many, in one trip: each has its own line in the audit.
     pub async fn save_all<T: Resource>(&self, all: &mut [T]) -> Result<()> {
-        // Those of which the same fields are others are written together.
         let (mut alike, mut touched) = (BTreeMap::<Vec<usize>, Vec<&T>>::new(), Vec::new());
         let mut moves = Moves::of::<T>();
         for it in all {
             let id = identified(it)?;
             self.changes().open.remove(&(T::TABLE, id));
             let writes = if self.changes().created.contains(&(T::TABLE, id)) {
-                // Made in this transaction: written whole, and in the audit once, as made.
                 self.names_first(&mut moves, id, it);
                 columns_of::<T>(|_| true)
             } else {
@@ -923,7 +893,6 @@ impl Tx {
                 let writes = columns_of::<T>(|field| changed.contains_key(field));
                 if !changed.is_empty() {
                     let mut now = self.own(it);
-                    // One he does not see is not among them, and stays.
                     now.retain(|one| changed.contains_key(one.field) || named.contains(&one.id));
                     Self::owns(&mut moves, id, named, now);
                     touched.push((id, changed, owner_of(it)));
@@ -955,7 +924,6 @@ impl Tx {
                 Some(self.types::<T>(T::TABLE).await?)
             };
             match types {
-                // An array of arrays the database would take apart.
                 Some(types) if !writes.iter().any(|nth| is_array(&types[*nth])) => {
                     update_all(&mut batch, &rows, &writes, &types)?;
                 }
@@ -972,7 +940,6 @@ impl Tx {
         self.have_moved(moves).await
     }
 
-    /// What a record made in this transaction names that is then its own, beside what it named when it was last written here.
     fn names_first<T: Resource>(&self, moves: &mut Moves, id: Uuid, it: &T) {
         let now = self.own(it);
         let mut changes = self.changes();
@@ -986,8 +953,6 @@ impl Tx {
         Self::owns(moves, id, before.unwrap_or_default(), now);
     }
 
-    /// What of a locked record is another now, its version with it. What he does not see whole he does not change: what he was given
-    /// of it is not what is there. Beside it what the fields that are others now named before, of what was its own.
     fn changed_of<T: Resource>(
         &self,
         it: &mut T,
@@ -999,7 +964,6 @@ impl Tx {
             .before
             .get_mut(&(T::TABLE, id))
             .ok_or_else(|| anyhow!("{} {id} is saved without having been locked", T::NAME))?;
-        // The version is Roka's to count, whatever the code put there.
         let version = T::version().and_then(|v| Some((v.name, before.seen.get(v.name)?.as_i64()?)));
         let set_version = |it: &mut T, to: i64| {
             if let Some((name, _)) = version
@@ -1016,7 +980,6 @@ impl Tx {
         let sealed = sealed_in(it);
         for (nth, (field, _)) in T::SEALED.iter().enumerate() {
             if before.sealed.get(nth) != sealed.get(nth) {
-                // That it is another, as with a secret one: never what it is.
                 let said = |it: Option<&Json>| it.cloned().unwrap_or(Json::Null);
                 let both = vec![said(before.seen.get(*field)), said(now.get(*field))];
                 changed.insert((*field).to_owned(), Json::Array(both));
@@ -1072,7 +1035,6 @@ impl Tx {
             let id = identified(it)?;
             let at = (T::TABLE, id);
             let mut changes = self.changes();
-            // what it was to be numbered with goes with it
             changes
                 .numbered
                 .retain(|n| !(n.table == T::TABLE && n.id == id));
@@ -1083,8 +1045,6 @@ impl Tx {
                     anyhow!("{} {id} is deleted without having been locked", T::NAME).into(),
                 );
             }
-            // What it was is in the audit, as what changed would be, whole, whatever he sees of it: secrets as nothing, his
-            // personal data his. Of what this transaction made, nobody saw anything.
             if before.is_some() {
                 into_bin.push((id, changes.takes.remove(&at).unwrap_or_default()));
             }
@@ -1120,7 +1080,6 @@ impl Tx {
         Ok(ids.collect::<Result<_, _>>()?)
     }
 
-    /// What goes with these records of a kind, which are about to go ([`crate::GoesWith`]): before them, for a foreign key may say so too.
     async fn go_with<T: Resource>(&self, ids: &[Uuid]) -> Result<()> {
         let kinds = self.context().kinds.clone();
         for one in kinds.with(T::NAME) {
@@ -1129,7 +1088,6 @@ impl Tx {
         Ok(())
     }
 
-    /// Those of this kind that go with records by this field.
     pub(crate) async fn gone_with<T: Resource>(
         &self,
         by: &'static str,
@@ -1152,13 +1110,12 @@ impl Tx {
         self.gone::<T>(&ids, &which, &params).await
     }
 
-    /// Takes away those of a kind that a condition says, of these. Of what they were only that is kept by which it is known who saw them,
-    /// for they are told that it is gone: nothing personal and nothing secret.
     async fn gone<T: Resource>(&self, ids: &[Uuid], which: &str, params: &Params) -> Result<()> {
         #[derive(crate::Record)]
         struct Gone {
             id: Uuid,
             was: Json,
+            named: Json,
         }
         self.before_going::<T>(ids).await?;
         let visible = T::visible();
@@ -1168,16 +1125,20 @@ impl Tx {
             .filter(|name| !T::PERSONAL.contains(name) && !T::SECRET.contains(name))
             .map(|name| format!("'{name}', {name}"))
             .collect();
+        let named = T::points().iter().map(|one| one.field);
+        let named: Vec<String> = named.map(|name| format!("'{name}', {name}")).collect();
         let sql = format!(
-            "DELETE FROM {} WHERE {which} RETURNING id, jsonb_build_object({}) AS was",
+            "DELETE FROM {} WHERE {which} RETURNING id, jsonb_build_object({}) AS was, jsonb_build_object({}) AS named",
             T::TABLE,
-            kept.join(", ")
+            kept.join(", "),
+            named.join(", ")
         );
         let with: Vec<_> = params.refs().collect();
         let gone: Vec<Gone> = self.all_of(&sql, &with).await?;
         for one in &gone {
             let was = crate::audit::gone(&one.was, &[]);
             self.touched_with::<T>(one.id, Some(was), None, "delete");
+            self.named_no_more::<T>(|field| one.named.get(field));
         }
         self.go_along::<T>(gone.into_iter().map(|one| one.id).collect());
         Ok(())
@@ -1190,7 +1151,6 @@ impl Tx {
         owner: Option<Uuid>,
         op: &'static str,
     ) {
-        // The personal data of whose the record is, among what changed: it goes from here when his account goes.
         let personal = owner.zip(changes.as_ref()).and_then(|(of, changed)| {
             let fields: Vec<String> = changed
                 .keys()
@@ -1202,7 +1162,6 @@ impl Tx {
         self.touched_with::<T>(id, changes, personal, op);
     }
 
-    /// The same, where what of the changes is personal data, and whose, is said by the caller.
     pub(super) fn touched_with<T: Resource>(
         &self,
         id: Uuid,
@@ -1210,6 +1169,14 @@ impl Tx {
         personal: Option<(Uuid, Vec<String>)>,
         op: &'static str,
     ) {
+        if let Some(changes) = &changes {
+            self.named_no_more::<T>(|field| changes.get(field)?.get(0));
+        }
+        let fields = changes.as_ref().filter(|_| op == "update");
+        let context = self.context();
+        if context.places.move_with(&context.kinds, T::TABLE, fields) {
+            self.places_moved();
+        }
         let mut all = self.changes();
         let unchecked = all.unchecked.get(&(T::TABLE, id)).copied();
         let by_right = all.by_right.get(&(T::TABLE, id)).cloned();
@@ -1221,13 +1188,20 @@ impl Tx {
             op: Some(op),
             unchecked,
             by_right,
+            erased: None,
         });
         drop(all);
-        self.changed(Topic::new(T::NAME));
-        self.changed(Topic::of(T::NAME, id));
+        self.changed_these(T::NAME, [id]);
     }
 
-    /// Sends what changes something, all of it in one trip.
+    fn named_no_more<'a, T: Resource>(&self, was: impl Fn(&str) -> Option<&'a Json>) {
+        let named = T::points().iter().filter_map(|one| {
+            let id = was(one.field)?.as_str()?.parse().ok()?;
+            Some(Topic::named_before(T::NAME, one.field, id))
+        });
+        locked(&self.reader.0.changed).extend(named);
+    }
+
     pub(super) async fn send_changes(&self, batch: Batch) -> Result<Vec<Got>> {
         if batch.is_empty() {
             return Ok(Vec::new());
@@ -1237,30 +1211,24 @@ impl Tx {
         Ok(got)
     }
 
-    /// This transaction locked or made it: what it may save, it may read the parts of.
     fn mine(&self, table: &'static str, id: Uuid) {
         locked(&self.reader.0.held).insert((table, id));
     }
 }
 
-/// How an operation comes out for a record by the rights of one.
 #[derive(Default)]
 struct Weighed {
-    /// Of whom, where it is one he stands in for.
     of: Option<Id<Account>>,
     by: Grants,
     may: bool,
     not_for_him: Vec<&'static str>,
-    /// The first that does not hold, and its code.
     fails: Option<(usize, WhyNot)>,
 }
 impl Weighed {
-    /// The furthest is where nothing is in the way.
     fn far(&self) -> (bool, bool, usize) {
         let held = self.fails.as_ref().map_or(usize::MAX, |(nth, _)| *nth);
         (self.may, self.may && self.not_for_him.is_empty(), held)
     }
-    /// It comes further than another, or as far by a tighter grant. What he may do himself he does himself.
     fn beats(&self, other: &Self) -> bool {
         let as_far = || self.far() == other.far() && other.of.is_some();
         self.far() > other.far() || as_far() && self.by.tight < other.by.tight
@@ -1272,7 +1240,6 @@ fn ids_of(rows: &[Row]) -> Result<Vec<Uuid>> {
     Ok(ids.collect::<Result<_, _>>()?)
 }
 
-/// How many rows a statement that changes something changed; of one that gives them back, those.
 fn changed(got: &Got) -> u64 {
     match got {
         Got::Changed(n) => *n,
@@ -1280,7 +1247,6 @@ fn changed(got: &Got) -> u64 {
     }
 }
 
-/// Whether what is asked of a row is asked of other rows too.
 fn looks_elsewhere(sql: &str) -> bool {
     sql.as_bytes()
         .windows(6)
@@ -1310,17 +1276,14 @@ fn identified<T: Resource>(it: &T) -> Result<Uuid> {
         .ok_or_else(|| anyhow!("{} has no field `id` that is an Id", T::NAME).into())
 }
 
-/// Whom a record is about, by its subject column, as it is serialized: whose personal data the audit keeps of it.
 fn owner_of<T: Resource>(it: &T) -> Option<Uuid> {
     it.uuid_in(T::subject()?.name)
 }
 
-/// Whether he may not see all fields of each of a kind: what is there is read beside what he sees.
 fn sees_not_all<T: Resource>(sight: Sight) -> bool {
     sight == Sight::His && !T::fields_seen().is_empty()
 }
 
-/// What it keeps sealed, by the names in [`Record::SEALED`].
 pub(super) fn sealed_in<T: Resource>(it: &T) -> Vec<Option<Vec<u8>>> {
     if T::SEALED.is_empty() {
         return Vec::new();
@@ -1338,7 +1301,6 @@ pub(super) fn sealed_in<T: Resource>(it: &T) -> Vec<Option<Vec<u8>>> {
     T::SEALED.iter().map(of).collect()
 }
 
-/// The columns of the fields that are to be written.
 pub(super) fn columns_of<R: Record>(writes: impl Fn(&str) -> bool) -> Vec<usize> {
     let fields = R::fields().iter();
     let fields = fields.flat_map(|(field, count)| std::iter::repeat_n(*field, *count));
@@ -1346,7 +1308,6 @@ pub(super) fn columns_of<R: Record>(writes: impl Fn(&str) -> bool) -> Vec<usize>
     each.map(|(nth, _)| nth).collect()
 }
 
-/// The change of one record, of these of its columns.
 fn update<T: Resource>(batch: &mut Batch, it: &T, writes: &[usize]) {
     let mut with = keyed(it, writes);
     let sets: Vec<String> = writes
@@ -1364,7 +1325,6 @@ fn update<T: Resource>(batch: &mut Batch, it: &T, writes: &[usize]) {
     batch.change(format!("save {}", T::NAME), Some(1), sql, with);
 }
 
-/// The same of many, in one statement.
 fn update_all<T: Resource>(
     batch: &mut Batch,
     rows: &[&T],
@@ -1397,7 +1357,6 @@ fn update_all<T: Resource>(
     Ok(())
 }
 
-/// The values of these columns of rows, by column.
 fn columns_of_rows<T: Record>(rows: &[&T], at: &[usize]) -> Vec<Param> {
     let mut all: Vec<Vec<Param>> = at.iter().map(|_| Vec::with_capacity(rows.len())).collect();
     for row in rows {
@@ -1413,16 +1372,13 @@ fn columns_of_rows<T: Record>(rows: &[&T], at: &[usize]) -> Vec<Param> {
 fn is_array(ty: &Type) -> bool {
     matches!(ty.kind(), Kind::Array(_))
 }
-/// The type of an array of these, as SQL has it.
 fn array_of(ty: &Type) -> String {
     format!("{}[]", named(ty))
 }
-/// A type, as SQL has it.
 fn named(ty: &Type) -> String {
     format!("\"{}\".\"{}\"", ty.schema(), ty.name())
 }
 
-/// `INSERT INTO … VALUES …` of so many rows.
 fn insertion<R: Record>(table: &str, rows: usize) -> String {
     let width = R::columns().len();
     let row = |nth: usize| {
@@ -1438,7 +1394,6 @@ fn insertion<R: Record>(table: &str, rows: usize) -> String {
     )
 }
 
-/// Rows put into a table, with what is said behind: all in one batch.
 pub(super) fn rows_into<R: Record, B: std::borrow::Borrow<R>>(
     table: &str,
     rows: &[B],
@@ -1459,9 +1414,7 @@ pub(super) fn rows_into<R: Record, B: std::borrow::Borrow<R>>(
     batch
 }
 
-/// In pieces of 1, 2, 4, 8 … rows, each of so many values: the database keeps the plan of each, and there are few of them.
 fn in_pieces<B>(rows: &[B], width: usize) -> impl Iterator<Item = &[B]> {
-    // Less than half of what a statement may be given: it may have more to be given than the rows.
     let most = (usize::from(u16::MAX / 2) / width.max(1)).clamp(1, 1024);
     let largest = 1 << most.ilog2();
     let mut rest = rows;
@@ -1473,7 +1426,6 @@ fn in_pieces<B>(rows: &[B], width: usize) -> impl Iterator<Item = &[B]> {
     })
 }
 
-/// The values of these columns of a row.
 pub(super) fn keyed<R: Record>(row: &R, at: &[usize]) -> Vec<Param> {
     let mut all: Vec<Param> = Vec::new();
     row.write(&mut all);
@@ -1483,13 +1435,19 @@ pub(super) fn keyed<R: Record>(row: &R, at: &[usize]) -> Vec<Param> {
         .collect()
 }
 
+fn compared(one: &Kept) -> String {
+    if one.serial {
+        Serial::compared(&one.column)
+    } else {
+        one.column.clone()
+    }
+}
+
 pub(super) fn key_names<R: Record>(at: &[usize]) -> String {
     let names: Vec<&str> = at.iter().map(|nth| R::columns()[*nth].as_str()).collect();
     names.join(", ")
 }
 
-/// Values as the database is sent them, by the type of the column of each: nothing for an empty one, and none at all where one
-/// cannot be told so.
 pub(super) fn written(
     values: Vec<Param>,
     types: impl Iterator<Item = Type>,
@@ -1504,7 +1462,6 @@ pub(super) fn written(
     each.collect()
 }
 
-/// Only what is no other's look at the same rows is written ([`Resource::SHOWN_ONLY`]).
 const fn is_written<T: Resource>() {
     assert!(
         !T::SHOWN_ONLY,

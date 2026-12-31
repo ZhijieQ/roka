@@ -115,9 +115,7 @@ impl Partner {
     }
 }
 
-/// One partner as this running system has it: where, as whom, its breaker.
 struct Made {
-    /// The first is where a path goes; the others by the name each has.
     at: Vec<(&'static str, EnvSetting, Option<String>)>,
     side: Side,
     key: Option<(String, Shown)>,
@@ -145,8 +143,6 @@ pub type Simulates = Arc<
 
 const SIMULATED_KEY: &str = "simulated";
 
-/// The partners of one running system, made at its start from its settings: two systems in one process (tests) do not share
-/// their breakers.
 pub(crate) struct Partners {
     all: BTreeMap<&'static str, Made>,
     http: roka_calls::Http,
@@ -309,7 +305,6 @@ pub trait Asks: Sync {
     }
 
     /// Calls another system by a client of one's own, through what watches it (its breaker, how long a call may take).
-    ///
     /// From a task what comes of it is told in [`Job::call`]. In a request nothing is tried again by itself; what was refused is
     /// answered 422 `<side>_refused`; that it is away, or did not answer where asking again does no harm, 503 `<side>_away`; and
     /// where it may have done it and would do it twice, 502 `<side>_unknown`. It takes no longer than is left to the request.
@@ -342,7 +337,6 @@ impl Asks for Job {
     }
 }
 
-/// When whoever was told that another system is away may ask again: by then its breaker lets one through.
 const AGAIN_IN: Duration = Duration::from_secs(5);
 
 impl Asks for Visit {
@@ -377,7 +371,6 @@ impl Asks for Visit {
                     Refusal::new(503, format!("{name}_away")).again_in(AGAIN_IN)
                 }
             };
-            // Whoever asked is told the code; what the other side said is for who runs this system.
             tracing::warn!(
                 side = name,
                 code = no.code,
@@ -403,7 +396,6 @@ pub fn unknown(error: &Error, partner: &Partner) -> bool {
 /// it is. `Ok` is one to go on with, a refusal the business goes on with (a card that is declined) too; [`No::Refused`] is given up,
 /// in a task to a person; [`No::NotDone`] and [`No::Unknown`] count against it with its breaker, and a task tries again later, but
 /// what is unknown and would be done twice. [`usual`] reads by the status.
-///
 /// `twice` says what it does to the partner to be asked the same again: [`Twice::Known`] sends the key along as the Idempotency-Key.
 /// One the request has already is left as it is. A request that would go anywhere but to the partner's own hosts, or has another key
 /// than is said, is refused (`<partner>_request_unfit`): it would be the same the next time.
@@ -456,7 +448,6 @@ where
             request.headers_mut().insert(name, value);
         }
     }
-    // What the other side said may hold what we sent it.
     let known = there.key.map(|(key, _)| key.as_str());
     let plain = |said: String| match known {
         Some(key) if !key.is_empty() => anyhow::anyhow!(said.replace(key, "…")),

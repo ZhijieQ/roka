@@ -1,6 +1,3 @@
-//! That a system as a whole may only be looked at for a time, or has modules that are closed: whoever puts it together says when, and
-//! each request, what is done by the clock and what pages show go by it.
-
 use std::{collections::BTreeSet, sync::Arc};
 
 use futures_util::future::BoxFuture;

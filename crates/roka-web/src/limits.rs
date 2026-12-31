@@ -1,5 +1,3 @@
-//! How much each asks for: how many requests a second, and how many answers sent live at once.
-
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     hash::{BuildHasher, RandomState},
@@ -12,21 +10,16 @@ use roka_core::{Caller, Origin, Refusal, Result};
 use roka_guard::Rates;
 use tokio::sync::oneshot;
 
-/// Whose requests are counted together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Who {
     Account([u8; 16]),
-    /// Of IPv6 what one subscriber is given, the first 64 bits.
     Address(IpAddr),
-    /// What came from there and proved nothing.
     Wrong(IpAddr),
 }
 
-/// How many times as much an address may ask for that stands for a whole office.
 const OFFICE: u32 = 5;
 
 impl Who {
-    /// Who is counted, and how much of a share one request of his is: somebody by himself uses up his faster than an office does.
     fn of(caller: &Caller) -> (Self, u32) {
         match (caller.key, caller.account) {
             (Some(key), _) => (Self::Account(key.into_bytes()), OFFICE),
@@ -36,13 +29,11 @@ impl Who {
     }
 }
 
-/// So many requests a second each caller may make, and so many at once.
 pub(crate) struct Limits {
     rates: Rates<Who>,
     good: Mutex<Good>,
 }
 
-/// What proved somebody lately, by a print of it: this span of time and the one before.
 struct Good {
     by: RandomState,
     now: HashSet<u64>,
@@ -123,11 +114,8 @@ impl Good {
     }
 }
 
-/// How many answers one may have sent live to him at once, on this instance; an address stands for an office.
 const LIVE_EACH: usize = 40;
 
-/// Who has answers sent live to him. One more than he may have ends the one he has had longest: the page he opened last is the one
-/// he looks at.
 #[derive(Default)]
 pub(crate) struct Lives(Mutex<HashMap<Who, VecDeque<Live>>>);
 
@@ -136,7 +124,6 @@ struct Live {
     ends: oneshot::Sender<()>,
 }
 
-/// One of them, as long as it is sent.
 pub(crate) struct Kept {
     lives: Arc<Lives>,
     who: Who,
@@ -164,7 +151,7 @@ impl Lives {
         if his.len() > most
             && let Some(oldest) = his.pop_front()
         {
-            let _ = oldest.ends.send(()); // it may just have ended by itself
+            let _ = oldest.ends.send(());
         }
         let kept = Kept {
             lives: self.clone(),

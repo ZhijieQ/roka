@@ -139,18 +139,14 @@ impl From<&str> for Text {
 #[derive(Clone, Debug)]
 pub struct Words {
     by: HashMap<Cow<'static, str>, HashMap<Cow<'static, str>, Cow<'static, str>>>,
-    /// The deployment's: APP_LANGUAGE.
     usual: String,
-    /// The languages the system itself has words in.
     spoken: BTreeSet<String>,
-    /// The keys the system gave a text, with the language.
     given: BTreeSet<(String, String)>,
 }
 
 /// The key of what the system is called, as people know it: a shop is not known to its customers by the name of its program.
 pub const SYSTEM: &str = "roka.system";
 
-/// The language of the texts that every key has.
 const LAST: &str = "en";
 
 impl Default for Words {
@@ -264,7 +260,6 @@ impl Words {
         ]
         .iter()
         .find_map(|l| Some((*l, self.by.get(*l)?.get(key)?)));
-        // The words are counted as the language they are in does it, not as the one asked for.
         let Some((language, text)) = found else {
             return key.to_owned();
         };
@@ -331,18 +326,15 @@ pub fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// A text taken apart.
 #[derive(Debug, PartialEq, Eq)]
 enum Piece<'a> {
     Text(&'a str),
     Name(&'a str),
-    /// Words by how many: for each case (`=0`, `one`, `other`) its text, in which `#` is the number.
     Plural(&'a str, Vec<(&'a str, &'a str)>),
 }
 
 const CASES: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
 
-/// `{name}` is what is given under that name, `{{` and `}}` are braces.
 fn parts(text: &str) -> std::result::Result<Vec<Piece<'_>>, &'static str> {
     let mut all = Vec::new();
     let mut rest = text;
@@ -370,7 +362,6 @@ fn parts(text: &str) -> std::result::Result<Vec<Piece<'_>>, &'static str> {
     Ok(all)
 }
 
-/// What is within the brace a text begins with, and what comes after the one that closes it.
 fn braced(text: &str) -> std::result::Result<(&str, &str), &'static str> {
     let mut deep = 0_usize;
     for (at, c) in text.char_indices() {
@@ -387,7 +378,6 @@ fn braced(text: &str) -> std::result::Result<(&str, &str), &'static str> {
     Err("a brace is not closed; a brace itself is written twice")
 }
 
-/// `one {# day} other {# days}`, taken apart.
 fn cases(how: &str) -> std::result::Result<Vec<(&str, &str)>, &'static str> {
     let mut all = Vec::new();
     let mut rest = how.trim();
@@ -412,7 +402,6 @@ fn cases(how: &str) -> std::result::Result<Vec<(&str, &str)>, &'static str> {
     Ok(all)
 }
 
-/// Which case a language has for a number of whole things. Those of whom nothing is said here count as English does: one, and all else.
 fn case_of(language: &str, n: u64) -> &'static str {
     let (tens, ones) = (n % 100, n % 10);
     let few = (2..=4).contains(&ones) && !(12..=14).contains(&tens);
@@ -432,7 +421,6 @@ fn case_of(language: &str, n: u64) -> &'static str {
     }
 }
 
-/// A text with what goes in put in. One that is not written right is shown as it is.
 fn fill(text: &str, with: &Map<String, Json>, language: &str) -> String {
     let Ok(parts) = parts(text) else {
         return text.to_owned();
@@ -531,7 +519,6 @@ mod tests {
             all,
             ["1 день", "3 дня", "5 дней", "11 дней", "21 день", "22 дня"]
         );
-        // English words are counted as in English, whoever reads them.
         let only = Text::words("x.only", json!({"n": 1}));
         assert_eq!(only.say(&words, "zh"), "1 file");
         assert!(words.faults().is_empty());

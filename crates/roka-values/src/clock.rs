@@ -1,12 +1,22 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use jiff::{Timestamp, Unit};
+use tokio::sync::watch;
 
 /// The one time the whole program goes by. It runs with the wall until it is turned; then it stands at the moment it was
-/// turned to and moves only when it is turned again, forward, as the clock of a test world does. Only
-/// development and tests have one to turn (APP_CLOCK, /api/dev/clock); production goes by the wall.
+/// turned to and moves only when it is turned again, forward, as the clock of a test world does. Development
+/// may begin with it standing (APP_CLOCK), a test turns it; production goes by the wall.
 #[derive(Clone, Debug, Default)]
-pub struct Clock(Arc<Mutex<Option<Timestamp>>>);
+pub struct Clock(Arc<Face>);
+
+#[derive(Debug, Default)]
+struct Face {
+    stands: Mutex<Option<Timestamp>>,
+    turned: watch::Sender<()>,
+}
 
 /// A turn to before now: what was written down would lie ahead of the clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -16,11 +26,13 @@ pub struct Backward;
 impl Clock {
     /// A clock that stands at a moment.
     pub fn at(at: Timestamp) -> Self {
-        Self(Arc::new(Mutex::new(Some(kept(at)))))
+        let clock = Self::default();
+        clock.set(at);
+        clock
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Timestamp>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.stands.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn now(&self) -> Timestamp {
@@ -39,20 +51,37 @@ impl Clock {
             return Err(Backward);
         }
         *at = Some(kept(to));
+        drop(at);
+        self.0.turned.send_replace(());
         Ok(())
     }
 
     /// Lets the clock stand at a moment, earlier or later, as where a test begins its world.
     pub fn set(&self, at: Timestamp) {
         *self.lock() = Some(kept(at));
+        self.0.turned.send_replace(());
+    }
+
+    /// Waits until it says `at`. One that stands gets there when it is turned, and not by waiting.
+    pub async fn comes(&self, at: Timestamp) {
+        let mut turned = self.0.turned.subscribe();
+        loop {
+            let left = Duration::try_from(at.duration_since(self.now())).unwrap_or_default();
+            if left.is_zero() {
+                return;
+            }
+            let goes_by_itself = self.stands().is_none();
+            tokio::select! {
+                () = tokio::time::sleep(left + Duration::from_millis(5)), if goes_by_itself => {}
+                _ = turned.changed() => {}
+            }
+        }
     }
 }
 
-/// As the database keeps it: to the microsecond. What is read back is then what was written.
 fn kept(at: Timestamp) -> Timestamp {
     at.round((Unit::Microsecond, 1)).unwrap_or(at)
 }
-/// The clock on the wall.
 #[allow(clippy::disallowed_methods, reason = "this is the program's clock")]
 fn wall() -> Timestamp {
     Timestamp::now()

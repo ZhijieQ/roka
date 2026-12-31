@@ -1,7 +1,3 @@
-//! What is most likely a mistake of who writes a system, and would go wrong in silence: told where it is made, while the system is made
-//! ([`crate::Parts::strict`]). In production nobody is stopped by it. Two of them are looked for there too, for they cost what
-//! somebody did or let everybody do it, and not every branch is gone through before: those are written down and counted.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::LazyLock,
@@ -12,7 +8,7 @@ use opentelemetry::{KeyValue, global, metrics::Counter};
 use uuid::Uuid;
 
 use super::{Changes, locked, order::Lock, write::sealed_in};
-use crate::{Access, PlaceAt, Reader, Resource, Result, Topic, Tx};
+use crate::{Access, PlaceAt, Reader, Resource, Result, Topic, Tx, zone::TOLD_HOW};
 
 static MISTAKES: LazyLock<Counter<u64>> = LazyLock::new(|| {
     global::meter("app")
@@ -22,7 +18,6 @@ static MISTAKES: LazyLock<Counter<u64>> = LazyLock::new(|| {
         .build()
 });
 
-/// What the names of Roka's own changes begin with, up to the first `/`: nobody says them of his own.
 const OF_ROKA: &[&str] = &["roka.", "cache.", "~"];
 const ROKAS: &[&str] = &["batch", "notices", crate::RIGHTS_CHANGED];
 
@@ -30,23 +25,17 @@ const ROKAS: &[&str] = &["batch", "notices", crate::RIGHTS_CHANGED];
 #[derive(Default)]
 pub struct Topics(pub BTreeSet<&'static str>);
 
-/// What is known of one who looks.
 #[derive(Default)]
 pub(super) struct Looks {
-    /// The kinds a statement of one's own read, past what is watched by itself.
     read: BTreeSet<&'static str>,
-    /// A statement of one's own was asked, over whatever tables.
+    said: BTreeSet<String>,
     asked: bool,
-    /// The first name that was watched and that nothing ever tells of.
     unknown: Option<String>,
-    /// Over which places it was asked whether he may.
     may: Vec<PlaceAt>,
     everywhere: bool,
-    /// What it locked, by kind.
     pub(super) locks: BTreeSet<Lock>,
 }
 
-/// What a transaction locked and has not done with yet: by table and id, the kind.
 pub(super) type Open = BTreeMap<(&'static str, Uuid), &'static str>;
 
 impl Reader {
@@ -54,9 +43,8 @@ impl Reader {
         self.context().strict
     }
 
-    /// A statement of one's own is asked: which records an answer then hangs on is his to say.
     pub(super) fn reads_by_itself(&self, sql: &str) {
-        if !self.strict() {
+        if !self.strict() && self.0.action.live.is_none() {
             return;
         }
         let mut looks = locked(&self.0.looks);
@@ -64,7 +52,29 @@ impl Reader {
         looks.read.extend(self.context().kinds.kinds_in(sql));
     }
 
-    /// The name, where nothing goes by it.
+    pub(super) fn follows(&self) -> Vec<Topic> {
+        let looks = locked(&self.0.looks);
+        let (kinds, places) = (&self.context().kinds, &self.context().places);
+        let own = |name: &String| kinds.get(name).is_none() && !places.knows(name);
+        if looks.said.iter().any(own) {
+            return Vec::new();
+        }
+        let more = looks
+            .read
+            .iter()
+            .filter(|kind| !looks.said.contains(**kind));
+        more.map(|kind| Topic::from(*kind)).collect()
+    }
+    pub(super) fn swap_read(&self, read: &mut BTreeSet<&'static str>, said: &mut BTreeSet<String>) {
+        let mut looks = locked(&self.0.looks);
+        std::mem::swap(&mut looks.read, read);
+        std::mem::swap(&mut looks.said, said);
+    }
+    pub(super) fn is_said(&self, topic: &Topic) {
+        let name = topic.as_str().split('/').next().unwrap_or_default();
+        locked(&self.0.looks).said.insert(name.to_owned());
+    }
+
     pub(super) fn is_unknown(&self, topic: &Topic) -> Option<String> {
         let name = topic.as_str();
         let name = name.split_once('/').map_or(name, |(name, _)| name);
@@ -94,27 +104,13 @@ impl Reader {
         if let Some(unknown) = &looks.unknown {
             return Err(anyhow!("a live answer watches {unknown}").into());
         }
-        let about = |kind: &str| {
-            watched
-                .iter()
-                .any(|one| one.as_str().split('/').next() == Some(kind))
-        };
-        // A name of one's own may stand for whatever was read.
-        let own = watched.iter().any(|one| {
-            let kind = one.as_str().split('/').next().unwrap_or_default();
-            self.context().kinds.get(kind).is_none()
-        });
-        let missing = looks.read.iter().find(|kind| !own && !about(kind));
-        if let Some(kind) = missing {
-            return Err(anyhow!("a live answer reads each {kind} by a statement of its own and does not watch them: it would stay as it is; say db.watch(\"{kind}\")").into());
-        }
-        if looks.asked && watched.is_empty() {
+        let tells = |topic: &Topic| !topic.as_str().starts_with(TOLD_HOW);
+        if self.strict() && looks.asked && !watched.iter().any(tells) {
             return Err(anyhow!("a live answer reads by a statement of its own and watches nothing: it would stay as it is; say db.watch(…) of what tells that it has changed").into());
         }
         Ok(watched)
     }
 
-    /// It was asked whether he may do something in this place, or everywhere.
     pub(super) fn may_in(&self, at: Option<PlaceAt>) {
         let mut looks = locked(&self.0.looks);
         match at {
@@ -140,7 +136,6 @@ impl Tx {
                 changes.open.remove(&(T::TABLE, id));
                 continue;
             }
-            // Made here (insert_or_lock gives those too), it is as it was made.
             if changes.created.contains(&(T::TABLE, id)) {
                 continue;
             }
@@ -171,7 +166,6 @@ impl Tx {
         }
     }
 
-    /// A record was locked: it is to be done with, and where he may do something to it he may in its places.
     pub(super) fn opened<T: Resource>(&self, it: &T, id: Uuid, asks: bool, changes: &mut Changes) {
         if !changes.created.contains(&(T::TABLE, id)) {
             changes.open.insert((T::TABLE, id), T::NAME);
@@ -185,7 +179,6 @@ impl Tx {
         }
     }
 
-    /// A mistake that is there in production too: an error while the system is made, written down and counted where people use it.
     fn wrong(&self, what: &'static str, kind: &'static str, said: String) -> Result<()> {
         if self.strict() {
             return Err(anyhow!(said).into());
@@ -203,7 +196,6 @@ impl Tx {
         Ok(())
     }
 
-    /// Nothing that was locked is left as if nobody had thought of it; asked before it is committed.
     pub(crate) fn left_nothing_open(&self) -> Result<()> {
         if self.is_broken() || self.first().is_some() {
             return Ok(());
@@ -218,10 +210,8 @@ impl Tx {
         self.wrong("unsaved", kind, said)
     }
 
-    /// What of these is made in a place nobody was asked about: everybody could make it there.
     pub(super) fn may_be_made<T: Resource>(&self, all: &[T]) -> Result<()> {
         let caller = self.caller();
-        // What is a place itself was in none before: nobody can have been asked there.
         let places: Vec<_> = T::places()
             .into_iter()
             .filter(|one| one.name != "id")
@@ -242,7 +232,6 @@ impl Tx {
             .chain(caller.account.map(|a| a.uuid()))
             .collect();
         let looks = locked(&self.reader.0.looks);
-        // Of a permission no place has the route has asked already.
         let by_route =
             matches!(self.reader.0.action.access, Access::Needs(one) if one.is_in_no_place());
         if looks.everywhere || by_route {
@@ -254,7 +243,6 @@ impl Tx {
                 .as_ref()
                 .and_then(|owner| it.uuid_in(owner.name))
                 .is_some_and(|of| his.contains(&of));
-            // In any field of it: it may be of the place above the one that was asked about (made in a shop, and its company's).
             let ids: Vec<Uuid> = T::columns()
                 .iter()
                 .filter_map(|one| it.uuid_in(one))

@@ -1,6 +1,3 @@
-//! The connection to a RabbitMQ, made by us: TLS as everywhere else in the program, against the certificates this machine trusts.
-//! What lapin brings for it would read certificates and keys in every old form there is, by some forty crates more.
-
 use std::{
     future::Future,
     io::{self, Read, Write},
@@ -32,7 +29,6 @@ use tokio::{
 };
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
-/// Connects to an address, over TLS where it is `amqps`.
 pub(crate) async fn connect(url: &str) -> anyhow::Result<Connection> {
     let uri: AMQPUri = url
         .parse()
@@ -62,7 +58,6 @@ pub(crate) enum Line {
     Tls(Box<TlsStream<TcpStream>>),
 }
 
-/// The same of either.
 macro_rules! either {
     ($line:expr, $one:ident => $does:expr) => {
         match $line.get_mut() {
@@ -106,7 +101,6 @@ impl AsyncWrite for Line {
     }
 }
 
-/// What lapin runs on: tokio, but that its connections are ours.
 #[derive(Clone, Debug)]
 pub(crate) struct Kit(Tokio);
 

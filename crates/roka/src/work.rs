@@ -1,6 +1,3 @@
-//! The routes by which it is seen how work gets on: what somebody put in as one, for him and for the people who run the system, and to
-//! stop it; and for those people how it stands with each kind of work, and to have a kind wait.
-
 use std::{sync::Arc, time::Duration};
 
 use jiff::Timestamp;
@@ -95,7 +92,6 @@ struct Mine {
     data: Vec<Seen>,
 }
 
-/// What the caller put in himself in the last days, the newest first.
 async fn mine(db: Reader) -> Result<Json<Mine>> {
     let me = db.caller().account.ok_or_else(Refusal::not_found)?;
     let all = db.batches_of(me).await?.into_iter();
@@ -104,7 +100,6 @@ async fn mine(db: Reader) -> Result<Json<Mine>> {
     }))
 }
 
-/// One that the caller put in, or that he looks after.
 async fn his(db: &Reader, id: Id<Batch>) -> Result<Progress> {
     let of = db.progress(id).await?.ok_or_else(Refusal::not_found)?;
     if of.account_id.is_none() || of.account_id != db.caller().account {
@@ -118,7 +113,6 @@ async fn one(db: Reader, Path(id): Path<Id<Batch>>) -> Result<Json<Seen>> {
     Ok(Json(his(&db, id).await?.into()))
 }
 
-/// Stops it: what waits of it is not done any more, and what is under way ends where it can. One that is over already is left alone.
 async fn stop(tx: Tx, Path(id): Path<Id<Batch>>) -> Result<()> {
     his(&tx, id).await?;
     cancel(&tx, id).await?;
@@ -185,7 +179,6 @@ struct Why {
     why: String,
 }
 
-/// Has a kind of work wait, on all instances, until somebody lets it go on. What is under way ends as it would.
 async fn pause(tx: Tx, Path(name): Path<String>, Json(input): Json<Why>) -> Result<()> {
     tx.require_everywhere(MANAGE_TASKS)?;
     let queue: Arc<Queue> = tx.shared()?;

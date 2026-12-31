@@ -1,5 +1,3 @@
-//! Accounts and those who look after them: a second factor that cannot be stepped round, what is not done in the name of who is
-//! shut out, and what goes with an account.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -20,7 +18,8 @@ use roka::{
 use roka_testing::{Client, Device, PASSWORD, SignedDuration, TestApp, Value, json};
 
 use crate::shop::{
-    by_passkey, code_of, let_in, open_store, order, passkey, payer, sent_in, shop, signed,
+    begun_store, by_passkey, code_of, let_in, open_store, order, passkey, payer, sent_in, shop,
+    signed,
 };
 
 const REQUIRED: [(&str, &str); 2] = [
@@ -28,7 +27,6 @@ const REQUIRED: [(&str, &str); 2] = [
     ("APP_SECOND_FACTOR", "required"),
 ];
 
-/// Shows a passkey anew in the session he is in, as the page does.
 async fn shows(client: &Client, device: &Device) {
     let asked = client
         .post("/api/auth/confirm/passkey/begin", json!({}))
@@ -43,14 +41,12 @@ async fn shows(client: &Client, device: &Device) {
         .ok();
 }
 
-/// A password alone does not add a factor of one's own to an account that has one: the one there is, is shown.
 #[tokio::test]
 async fn who_has_a_passkey_and_came_by_his_password_shows_it_and_sets_up_no_other() {
     let app = TestApp::start(shop::app(), &REQUIRED).await;
     let bob = app.sign_up("bob@example.com").await;
     let laptop = Device::new("https://example.test");
     passkey(&bob, &laptop, "laptop").await;
-    // A passkey is a second factor, and not the code of a telephone.
     let me = bob.get("/api/me").await.ok();
     assert_eq!(
         (&me["has_second_factor"], &me["has_code"]),
@@ -69,7 +65,6 @@ async fn who_has_a_passkey_and_came_by_his_password_shows_it_and_sets_up_no_othe
         .post("/api/me/passkeys/begin", json!({"name": "mine"}))
         .await
         .refused(403, "second_factor_missing");
-    // Bob himself comes by his password too, and shows the one he has.
     let elsewhere = app.anyone().signed_in("bob@example.com", PASSWORD).await;
     shows(&elsewhere, &laptop).await;
     elsewhere.get("/api/orders").await.ok();
@@ -77,7 +72,6 @@ async fn who_has_a_passkey_and_came_by_his_password_shows_it_and_sets_up_no_othe
     passkey(&elsewhere, &phone, "phone").await;
 }
 
-/// Begun while there was none, finished once there is one: the second of two is not the first.
 #[tokio::test]
 async fn a_factor_begun_before_another_was_there_is_not_finished_after_it() {
     let app = TestApp::start(shop::app(), &REQUIRED).await;
@@ -90,7 +84,6 @@ async fn a_factor_begun_before_another_was_there_is_not_finished_after_it() {
     let begun = thief.post("/api/me/factor", json!({})).await.ok();
     let laptop = Device::new("https://example.test");
     passkey(&bob, &laptop, "laptop").await;
-    // His other sessions ended with it; one that comes in again has nothing to go on with.
     thief.get("/api/me").await.refused(401, "not_signed_in");
     let thief = app.anyone().signed_in("bob@example.com", PASSWORD).await;
     let his = Device::new("https://example.test");
@@ -108,8 +101,6 @@ async fn a_factor_begun_before_another_was_there_is_not_finished_after_it() {
         .refused(403, "second_factor_missing");
 }
 
-/// The link who manages accounts gives is for who lost everything: his passkeys go as the code of his telephone does, and where a
-/// second factor is wanted he sets one up anew.
 #[tokio::test]
 async fn a_link_from_who_manages_accounts_takes_the_passkeys_away_too() {
     let app = TestApp::start(shop::app(), &[("APP_REGISTRATION", "open")]).await;
@@ -148,7 +139,6 @@ async fn a_link_from_who_manages_accounts_takes_the_passkeys_away_too() {
     assert_eq!(told, ["shop: your password was changed"]);
 }
 
-/// Who sets his first password has changed nothing: he is not told that his password is another, as if somebody else had been there.
 #[tokio::test]
 async fn the_first_password_of_an_account_made_for_somebody_alarms_nobody() {
     let app = TestApp::start(shop::app(), &[]).await;
@@ -175,7 +165,6 @@ async fn the_first_password_of_an_account_made_for_somebody_alarms_nobody() {
         .await;
 }
 
-/// How somebody shows who he is becomes another: he is told, for it may not have been he.
 #[tokio::test]
 async fn whoever_gets_or_loses_a_second_factor_is_told_by_mail() {
     let app = shop().await;
@@ -200,7 +189,6 @@ async fn whoever_gets_or_loses_a_second_factor_is_told_by_mail() {
     assert_eq!(told().await, ["shop: a passkey was added"]);
     bob.delete("/api/me/factor").await.ok();
     assert_eq!(told().await, ["shop: no code is asked any more"]);
-    // Taken away though it was not there: nothing to tell.
     bob.delete("/api/me/factor").await.ok();
     assert!(told().await.is_empty());
     let id = made["id"].as_str().unwrap();
@@ -208,7 +196,6 @@ async fn whoever_gets_or_loses_a_second_factor_is_told_by_mail() {
     assert_eq!(told().await, ["shop: a passkey was removed"]);
 }
 
-/// A key is the program's account: it is given only by who holds as much, and only for what there is.
 #[tokio::test]
 async fn a_key_of_a_program_is_not_given_by_who_holds_less_than_it() {
     let app = shop().await;
@@ -230,7 +217,6 @@ async fn a_key_of_a_program_is_not_given_by_who_holds_less_than_it() {
     ops.post(&keys(&strong), json!({"name": "mine", "until": until}))
         .await
         .refused(403, "not_allowed");
-    // Not for a part of it either: what is in the part may be more tomorrow.
     let part = json!({"name": "mine", "until": until, "permissions": ["accounts.manage"]});
     ops.post(&keys(&strong), part)
         .await
@@ -247,7 +233,6 @@ async fn a_key_of_a_program_is_not_given_by_who_holds_less_than_it() {
     );
 }
 
-/// Shuts an account out (`disable`), or lets it in again (`enable`), as who manages accounts does.
 async fn does(app: &TestApp, account: &str, what: &str) {
     let admin = app.admin().await;
     admin
@@ -258,8 +243,6 @@ async fn does(app: &TestApp, account: &str, what: &str) {
     admin.post(&to, json!({})).await.ok();
 }
 
-/// The letter to whom an account was made for says what he signs in by; without either a name or an address there is no account, and
-/// both fields are marked.
 #[tokio::test]
 async fn who_gets_an_account_is_told_his_login() {
     let app = TestApp::start(shop::app(), &[]).await;
@@ -286,7 +269,6 @@ async fn who_gets_an_account_is_told_his_login() {
     );
 }
 
-/// How many passkeys one may have is the same everywhere: an account is in no store.
 #[tokio::test]
 async fn how_many_passkeys_one_may_have_is_set_for_no_place() {
     let app = TestApp::start(shop::app(), &[]).await;
@@ -298,7 +280,6 @@ async fn how_many_passkeys_one_may_have_is_set_for_no_place() {
     admin.put(set, json!({"value": 1})).await.ok();
 }
 
-/// One with a name and an address, by whose password he comes in.
 async fn of_two_logins(app: &TestApp, name: &str) -> (String, Client) {
     let address = format!("{name}@example.com");
     let new = json!({"kind": "person", "username": name, "email": address});
@@ -311,15 +292,12 @@ async fn of_two_logins(app: &TestApp, name: &str) -> (String, Client) {
     (id, anyone.signed_in(name, PASSWORD).await)
 }
 
-/// What somebody who is not in is answered.
 async fn tries(app: &TestApp, login: &str, password: &str) -> (u16, Value) {
     let body = json!({"login": login, "password": password});
     let came = app.anyone().post("/api/auth/login", body).await;
     (came.status, came.body)
 }
 
-/// His password is looked at ten times in a quarter of an hour, whichever of his logins it comes by, and whether to come in or to show
-/// anew that it is he.
 #[tokio::test]
 async fn a_password_is_tried_so_often_by_all_the_logins_of_an_account_together() {
     let app = TestApp::start(shop::app(), &[]).await;
@@ -333,20 +311,16 @@ async fn a_password_is_tried_so_often_by_all_the_logins_of_an_account_together()
         let no = ann.post("/api/auth/confirm", wrong).await;
         no.refused(401, "login_failed");
     }
-    // By neither was it ten times, and he is not told to wait: who tries both would know that they are one's. The right one is not
-    // looked at all the same.
     let nobody = tries(&app, "nobody", PASSWORD).await;
     assert_eq!(nobody.0, 401);
     assert_eq!(tries(&app, "ann", PASSWORD).await, nobody);
     assert_eq!(tries(&app, "ann@example.com", PASSWORD).await, nobody);
-    // Who is in already hears it.
     let right = json!({"password": PASSWORD});
     let no = ann.post("/api/auth/confirm", right.clone()).await;
     no.refused(429, "too_many_attempts");
     let admin = app.admin().await;
     let seen = format!("/api/accounts/{id}");
     assert_eq!(admin.get(&seen).await.ok()["waits"], true);
-    // What was not looked at makes him wait no longer.
     app.later(SignedDuration::from_mins(14));
     assert_eq!(tries(&app, "ann", PASSWORD).await.0, 401);
     app.later(SignedDuration::from_mins(2));
@@ -356,8 +330,6 @@ async fn a_password_is_tried_so_often_by_all_the_logins_of_an_account_together()
     assert_eq!(admin.get(&seen).await.ok()["waits"], false);
 }
 
-/// Whoever knows a name and guesses an address of the same person learns nothing: after the one was tried too often, the other is
-/// answered like one that nobody has, from the first time to the one that waits.
 #[tokio::test]
 async fn a_login_is_answered_like_one_nobody_has_while_the_account_waits() {
     let app = TestApp::start(shop::app(), &[]).await;
@@ -371,7 +343,6 @@ async fn a_login_is_answered_like_one_nobody_has_while_the_account_waits() {
         assert_eq!(hers, tries(&app, "nobody", PASSWORD).await, "{nth}");
         assert_eq!(hers.0, if nth < 10 { 401 } else { 429 });
     }
-    // Who knows that it was not she ends the wait, by both.
     let end = format!("/api/accounts/{id}/unlock");
     app.admin().await.post(&end, json!({})).await.ok();
     assert_eq!(tries(&app, "ann", PASSWORD).await.0, 204);
@@ -414,7 +385,6 @@ async fn nothing_is_told_by_a_webhook_nor_done_for_a_source_in_the_name_of_a_shu
         .await
         .ok();
     let id = placed["order"]["id"].as_str().unwrap().to_owned();
-    // What is paid is not booked in the name of the shut account: it waits for a person, and says why.
     let (headers, body) = signed(
         secret,
         "msg_1",
@@ -430,7 +400,6 @@ async fn nothing_is_told_by_a_webhook_nor_done_for_a_source_in_the_name_of_a_shu
     let why = stuck[0]["error"].as_str().unwrap();
     assert!(why.contains("account_shut"), "{why}");
     assert_eq!(stuck[0]["refusal"]["code"], "account_shut");
-    // And where it is said as whom it is done, that nothing can be.
     let sources = admin.get("/api/inbound/sources").await.ok();
     let payments = sources
         .as_array()
@@ -439,7 +408,6 @@ async fn nothing_is_told_by_a_webhook_nor_done_for_a_source_in_the_name_of_a_shu
         .find(|s| s["name"] == "payments")
         .unwrap();
     assert_eq!(payments["unfit"], "account_shut");
-    // Nor is another system told by it.
     let deliveries = format!(
         "/api/hooks/{}/deliveries",
         hook["hook"]["id"].as_str().unwrap()
@@ -460,7 +428,6 @@ async fn nothing_is_told_by_a_webhook_nor_done_for_a_source_in_the_name_of_a_shu
     assert_eq!(other.waiting(), 0);
 }
 
-/// Bob, who chose to be told by mail of what he paid; and an order of his paid, by its id.
 async fn told_by_mail(app: &TestApp) -> Client {
     let bob = app.sign_up("bob@example.com").await;
     bob.put(
@@ -480,7 +447,6 @@ async fn pays(manager: &Client, bob: &Client, order: Value) -> String {
         .ok();
     id
 }
-/// What went to him of orders paid, since it was last asked.
 fn paid(app: &TestApp) -> Vec<String> {
     let all = app.mails().into_iter();
     all.filter(|m| m.text.contains("is paid"))
@@ -488,17 +454,14 @@ fn paid(app: &TestApp) -> Vec<String> {
         .collect()
 }
 
-/// Whoever is shut out is told nothing outside, of what comes now or of what waited to go; his inbox has it.
 #[tokio::test]
 async fn whoever_is_shut_out_gets_no_mail_of_his_notices_and_finds_them_when_he_is_back() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, manager, store, product) = begun_store(20).await;
     let bob = told_by_mail(&app).await;
     let me = bob.account().await;
     pays(&manager, &bob, order(&store, &product, 1)).await;
     app.work().await;
     assert_eq!(paid(&app).len(), 1);
-    // Held for ten minutes after the first; then he is shut out, and another comes.
     pays(&manager, &bob, order(&store, &product, 1)).await;
     app.work().await;
     let last = bob
@@ -515,7 +478,6 @@ async fn whoever_is_shut_out_gets_no_mail_of_his_notices_and_finds_them_when_he_
     app.work().await;
     app.later(SignedDuration::from_mins(11));
     app.work().await;
-    // The channel sends to no shut account whatever: that nothing is even handed to it is in what went.
     assert!(paid(&app).is_empty());
     let went: Vec<i64> = app
         .sql(
@@ -529,11 +491,9 @@ async fn whoever_is_shut_out_gets_no_mail_of_his_notices_and_finds_them_when_he_
     assert_eq!(bob.get("/api/me/notices").await.ok()["unread"], 3);
 }
 
-/// What waited to go together is looked at when it goes: what he sees no more by then is not told.
 #[tokio::test]
 async fn what_waited_to_go_together_says_nothing_of_what_he_sees_no_more() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, manager, store, product) = begun_store(20).await;
     let bob = told_by_mail(&app).await;
     let cid = app.sign_up("cid@example.com").await;
     let buys = || order(&store, &product, 1);
@@ -563,8 +523,6 @@ async fn what_waited_to_go_together_says_nothing_of_what_he_sees_no_more() {
     assert!(went[0].contains("2 of the same kind"), "{}", went[0]);
 }
 
-/// All that points to an account goes when it is closed: how he signed in, by the company's login too, so that who comes by it
-/// again is somebody new.
 #[tokio::test]
 async fn nothing_that_lets_somebody_in_is_left_of_a_closed_account() {
     let company = roka_testing::Company::start().await;
@@ -577,8 +535,6 @@ async fn nothing_that_lets_somebody_in_is_left_of_a_closed_account() {
     bob.post("/api/me/factor", json!({})).await.ok();
     bob.post("/api/me/close", json!({})).await.ok();
     app.work().await;
-    // Whatever table of the accounts points to one, now and in time to come; but for when it was shut, which lets nobody in, and by
-    // which nobody is said to have held anything after.
     let tables: Vec<String> = app
         .sql(
             "SELECT DISTINCT format('SELECT count(*) FROM %s WHERE %I = $1::text::uuid', c.conrelid::regclass, a.attname) FROM pg_constraint c
@@ -597,7 +553,6 @@ async fn nothing_that_lets_somebody_in_is_left_of_a_closed_account() {
     assert_ne!(again.account().await, first);
 }
 
-/// Anybody may say he is an assistant's program: one nobody lets in is let go of after a day, one somebody has in stays.
 #[tokio::test]
 async fn a_program_of_an_assistant_nobody_let_in_is_let_go_of() {
     let app = shop().await;
@@ -613,7 +568,6 @@ async fn a_program_of_an_assistant_nobody_let_in_is_let_go_of() {
     app.later(SignedDuration::from_hours(2));
     app.rounds().await;
     assert_eq!(app.sql::<String>(names, &[]).await, ["Helper"]);
-    // Nor is one kept for ever that nobody has in any more.
     app.later(SignedDuration::from_hours(24 * 100));
     app.rounds().await;
     app.later(SignedDuration::from_hours(2));
@@ -621,7 +575,6 @@ async fn a_program_of_an_assistant_nobody_let_in_is_let_go_of() {
     assert!(app.sql::<String>(names, &[]).await.is_empty());
 }
 
-/// A list that is longer than a page says so: nobody takes the first fifty for all there are.
 #[tokio::test]
 async fn the_list_of_grants_says_where_it_goes_on() {
     let app = shop().await;
@@ -647,7 +600,6 @@ async fn the_list_of_grants_says_where_it_goes_on() {
     admin.get(&elsewhere).await.refused(400, "cursor_invalid");
 }
 
-/// He ends all his other sessions at once: he does not know which of them somebody else has.
 #[tokio::test]
 async fn one_ends_all_his_other_sessions_and_stays_himself() {
     let app = shop().await;
@@ -695,11 +647,9 @@ async fn while_one_request_writes_that_he_is_there_the_others_go_on() {
     assert_eq!(app.sql::<Timestamp>(seen, &[]).await, [app.now()]);
 }
 
-/// Whoever may see all that happens looks it up; what he asked is in the audit before he is shown anything.
 #[tokio::test]
 async fn what_was_done_is_looked_up_by_who_may_and_that_is_written_down() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, _, store, product) = begun_store(10).await;
     let bob = app.sign_up("bob@example.com").await;
     let me = bob.account().await;
     let placed = bob
@@ -733,7 +683,6 @@ async fn what_was_done_is_looked_up_by_who_may_and_that_is_written_down() {
         .map(|l| l["action"].as_str().unwrap())
         .collect();
     assert_eq!(what, ["accounts.login", "audit.search"], "the newest first");
-    // Both days count, whole.
     let today = app.now().to_string()[..10].to_owned();
     let days = format!("account={me}&from={today}&to={today}");
     assert!(!found(&days).await.is_empty());
@@ -746,7 +695,6 @@ async fn what_was_done_is_looked_up_by_who_may_and_that_is_written_down() {
         .get(&format!("/api/audit?from={today}&to=2020-01-01"))
         .await
         .refused(422, "input_invalid");
-    // What was looked for is written down, and is found itself.
     let asked: Vec<Value> = app
         .sql(
             "SELECT detail FROM roka.audit WHERE action = 'audit.search' AND outcome = 'done' AND detail ? 'record_id'",
@@ -754,7 +702,6 @@ async fn what_was_done_is_looked_up_by_who_may_and_that_is_written_down() {
         )
         .await;
     assert_eq!(asked, [json!({"kind": "order", "record_id": id})]);
-    // A page says where it goes on.
     for _ in 0..101 {
         app.context()
             .record(
@@ -771,7 +718,6 @@ async fn what_was_done_is_looked_up_by_who_may_and_that_is_written_down() {
         50,
         "any of them"
     );
-    // By the kind of record and the end of the name: what the page of an order calls it.
     let ends = |l: &Value| {
         l["action"]
             .as_str()
@@ -796,19 +742,16 @@ async fn what_was_done_is_looked_up_by_who_may_and_that_is_written_down() {
     let next = first["next_cursor"].as_str().unwrap();
     let on = admin.get(&format!("{path}&cursor={next}")).await.ok();
     assert_eq!(on["data"][0], whole[50]);
-    // Where it went on stands in it, and not the cursor, which says nothing to whoever reads it.
     let seen = "SELECT detail FROM roka.audit WHERE action = 'audit.search' AND detail ? 'after'";
     let seen: Vec<Value> = app.sql(seen, &[]).await;
     assert_eq!(
         seen,
         [json!({"action": ["test.made"], "after": whole[49]["id"]})]
     );
-    // A cursor is of what was asked with it.
     for other in ["/api/audit?action=test.other", "/api/audit?outcome=done"] {
         let other = admin.get(&format!("{other}&cursor={next}")).await;
         other.refused(400, "cursor_invalid");
     }
-    // Around one of them, by its id or by its moment, and on from there to both ends.
     let of = |page: &Value| page["data"].as_array().unwrap().clone();
     let one = whole[60]["id"].as_str().unwrap();
     let around = admin.get(&format!("{path}&around={one}&limit=20")).await;
@@ -836,8 +779,6 @@ async fn what_was_done_is_looked_up_by_who_may_and_that_is_written_down() {
     none.refused(404, "not_found");
 }
 
-/// A setting, a role, a day, a hook, where a source's messages go: none of them is a record with a history one can open, so the
-/// audit itself says which it was, what it was before and what it is.
 #[tokio::test]
 async fn what_has_no_history_of_its_own_says_in_the_audit_what_became_of_it() {
     let app = TestApp::start(shop::app(), &[]).await;
@@ -852,7 +793,6 @@ async fn what_has_no_history_of_its_own_says_in_the_audit_what_became_of_it() {
     for week in [json!(["monday"]), json!(["friday"])] {
         admin.put(setting, json!({"value": week})).await.ok();
     }
-    // Who changed it last, and when, stands with it.
     let all = admin.get("/api/settings").await.ok();
     let week = all
         .as_array()
@@ -889,7 +829,6 @@ async fn what_has_no_history_of_its_own_says_in_the_audit_what_became_of_it() {
     admin.post("/api/roles", role).await.ok();
     let role = json!({"title": "Clerk", "permissions": [], "disabled": true});
     admin.put("/api/roles/clerk", role).await.ok();
-    // What stayed as it was is not among it.
     assert_eq!(
         said("permissions.put_roles_name").await,
         [
@@ -918,7 +857,6 @@ async fn what_has_no_history_of_its_own_says_in_the_audit_what_became_of_it() {
         .put("/api/inbound/sources/payments", source)
         .await
         .ok();
-    // That the secret is another is said, not what it is.
     assert_eq!(
         said("hooks.put_inbound_sources_name").await,
         [
@@ -927,7 +865,6 @@ async fn what_has_no_history_of_its_own_says_in_the_audit_what_became_of_it() {
     );
 }
 
-/// One account is opened by whoever sees the list of them, and by nobody else.
 #[tokio::test]
 async fn one_account_is_opened_by_who_sees_the_list() {
     let app = TestApp::start(shop::app(), &[]).await;
@@ -938,7 +875,6 @@ async fn one_account_is_opened_by_who_sees_the_list() {
     let list = admin.get("/api/accounts?search=ann").await.ok();
     assert_eq!(one, list["data"][0]);
     assert_eq!(one["username"], "ann");
-    // By their ids, for the names of those another page speaks of.
     let bob = app.person("bob").await.account().await;
     let two = format!("/api/accounts?id={},{bob}", ann.account().await);
     let two = admin.get(&two).await.ok();
@@ -949,7 +885,6 @@ async fn one_account_is_opened_by_who_sees_the_list() {
         .map(|a| &a["username"])
         .collect();
     assert_eq!(names, ["bob", "ann"]);
-    // Only those of programs, where something is to be done as one.
     app.program("carrier").await;
     let programs = admin.get("/api/accounts?kind=program").await.ok();
     assert_eq!(programs["data"].as_array().unwrap().len(), 1);
@@ -962,10 +897,8 @@ async fn one_account_is_opened_by_who_sees_the_list() {
         .refused(404, "not_found");
 }
 
-/// Whoever asks what another holds asks it in his own transaction: with every connection in use nobody waits for a second.
 #[tokio::test]
 async fn as_many_at_once_as_like_look_into_accounts_with_few_connections() {
-    // A place for each of them: a busy machine must not turn one away before he comes to the connections.
     let few = [("APP_DB_MAX_CONNS", "2"), ("APP_MAX_REQUESTS", "24")];
     let app = TestApp::start(shop::app(), &few).await;
     let bob = app.person("bob").await.account().await;
@@ -980,8 +913,6 @@ async fn as_many_at_once_as_like_look_into_accounts_with_few_connections() {
     }
 }
 
-/// Shut out, he keeps what he was given, for he may only be locked for a while; a system where he has gone for good takes it from
-/// him then, and it is not his again when he comes back.
 #[tokio::test]
 async fn a_module_hears_whose_an_address_is_once_he_has_shown_it() {
     let heard = Arc::new(Mutex::new(Vec::new()));
@@ -1009,7 +940,6 @@ async fn a_module_hears_whose_an_address_is_once_he_has_shown_it() {
     let heard = heard.lock().unwrap();
     let of_ann = |address: &str| heard.contains(&(address.to_owned(), id.clone()));
     assert!(of_ann("ann@example.com") && of_ann("ann@new.example"));
-    // Asking for another address shows nothing yet.
     assert!(
         !before
             .iter()

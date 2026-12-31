@@ -1,11 +1,7 @@
-//! What is chosen of an answer is cut out of it as it stands: its bytes are gone over once, and what is given is copied from them. No tree
-//! is made of the whole, and no number or text is read and written again.
-
 use std::ops::Range;
 
 use crate::plan::{Chosen, Pick, Takes};
 
-/// Where it stands in the bytes.
 type Span = Range<usize>;
 
 /// One value of an answer, as much of it as is chosen.
@@ -96,7 +92,6 @@ impl Going<'_> {
         }
     }
 
-    /// Behind the text that begins here.
     fn text(&mut self) -> Result<Span, Broken> {
         self.wants(b'"')?;
         let from = self.at;
@@ -111,7 +106,6 @@ impl Going<'_> {
         }
     }
 
-    /// Behind the value that begins here, whatever it is.
     fn whole(&mut self) -> Result<Cut, Broken> {
         let first = self.next()?;
         let from = self.at;
@@ -208,7 +202,6 @@ impl Going<'_> {
         }
     }
 
-    /// An id, or that of the record that is named: `{"id": "…", "label": "…"}`.
     fn id(&mut self) -> Result<Cut, Broken> {
         if self.next()? != b'{' {
             return self.whole();

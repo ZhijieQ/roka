@@ -1,6 +1,3 @@
-//! What a system is made of, told by the program itself: for whoever compares it with what is written about it, draws it, or looks
-//! what an update of it brought.
-
 use roka_core::{Access, When};
 use roka_tasks::Queue;
 use serde_json::{Value, json};
@@ -79,6 +76,16 @@ impl Program {
         }))
     }
 
+    /// Which technique each reminder is worked by and by what of its rules it was chosen, as JSON: `asks`, how it is found whose it is
+    /// (`reminders.together`, `reminders.alone`), `again`, what is looked at again once something has changed (`reminders.changed`,
+    /// `reminders.turned`, `reminders.whole`; none where each looks for himself), and what they were chosen by. It asks the database,
+    /// which [`Program::parts`] does not.
+    pub async fn chosen(&self) -> anyhow::Result<Value> {
+        let shared = |wrong: roka_core::Error| wrong.into_anyhow();
+        let all = self.cx.shared::<roka_notices::Reminders>();
+        all.map_err(shared)?.chosen(&self.cx).await.map_err(shared)
+    }
+
     pub(crate) fn settings_there(&self) -> anyhow::Result<Value> {
         let shared = |wrong: roka_core::Error| wrong.into_anyhow();
         let known = self.cx.shared::<adjust::Known>().map_err(shared)?;
@@ -93,7 +100,6 @@ impl Program {
     }
 }
 
-/// When a round is due, in words.
 fn when(when: When) -> String {
     match when {
         When::Every(time) => format!("every {time:?}"),

@@ -1,14 +1,21 @@
 use std::{
     io::{BufRead, BufReader, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
+    path::Path,
     process::ExitCode,
     thread::sleep,
     time::Duration,
 };
 
-use roka_hack as _;
-
 const MOST_EATEN: usize = 200;
+
+fn done() -> String {
+    let secrets = std::env::vars().filter(|(name, _)| name.starts_with("APP_"));
+    let names: Vec<String> = secrets.map(|(name, _)| format!("\"{name}\"")).collect();
+    let process = std::process::id();
+    let known = names.join(",");
+    format!("{{\"process\":{process},\"known\":[{known}]}}")
+}
 
 fn answer(mut to: UnixStream) -> std::io::Result<()> {
     let mut from = BufReader::new(to.try_clone()?);
@@ -33,18 +40,17 @@ fn answer(mut to: UnixStream) -> std::io::Result<()> {
         from.read_exact(&mut body)?;
         let said = String::from_utf8_lossy(&body).into_owned();
         let path = first.split_whitespace().nth(1).unwrap_or_default();
+        if let Some(told) = path.strip_prefix("/until") {
+            while !Path::new(told).exists() {
+                sleep(Duration::from_millis(5));
+            }
+        }
         let (status, answer) = match path {
+            path if path.starts_with("/until/") => ("200 OK", done()),
             "/healthz" => ("200 OK", "\"well\"".to_owned()),
             "/job" => {
                 sleep(Duration::from_millis(said.trim().parse().unwrap_or(0)));
-                let secrets = std::env::vars().filter(|(name, _)| name.starts_with("APP_"));
-                let names: Vec<String> = secrets.map(|(name, _)| format!("\"{name}\"")).collect();
-                let process = std::process::id();
-                let known = names.join(",");
-                (
-                    "200 OK",
-                    format!("{{\"process\":{process},\"known\":[{known}]}}"),
-                )
+                ("200 OK", done())
             }
             "/eat" => {
                 let mut eaten = Vec::new();

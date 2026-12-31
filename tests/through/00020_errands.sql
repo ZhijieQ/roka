@@ -1,4 +1,3 @@
--- Errands done for clients by helpers: records that name others, which not everybody sees (labels.rs).
 CREATE TABLE through.client (
   id     uuid PRIMARY KEY,
   branch uuid NOT NULL,

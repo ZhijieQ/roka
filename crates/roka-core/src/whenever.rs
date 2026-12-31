@@ -1,6 +1,3 @@
-//! What goes on by itself the moment a condition begins to hold of a record, in the transaction that made it hold: said once, and
-//! not behind each thing that may make it so.
-
 use std::{collections::BTreeSet, sync::Arc};
 
 use futures_util::future::BoxFuture;
@@ -17,12 +14,10 @@ type OrElse<T> = Arc<dyn Fn(Tx, T, Refusal) -> BoxFuture<'static, Result<()>> + 
 
 /// The moment `holds` begins to hold of a record of this kind, `does` goes on with it: before the transaction that made it so is
 /// committed, as whoever made it so, with the record locked. Of any kind there is, also another module's, which need not know.
-///
 /// It begins to hold where it did not before what this transaction did to the record, and does by the end; of one made here, where
 /// it does by the end. It is asked of the record and its parts ([`crate::having`]), and of the records of other kinds that point to it
 /// where that is said: [`Whenever::by`]. Who is calling, what he may and what time it is are not asked: for a time that is over there
 /// are deadlines. What a statement of one's own changes past Roka ([`Tx::unchecked`]) is not noticed.
-///
 /// ```ignore
 /// Module::new("shop").whenever(
 ///     Whenever::new("orders.paid", having(Line::open.is(false)).and(Order::paid_at.is_missing()), |tx, mut order: Order| async move {
@@ -40,7 +35,6 @@ pub struct Whenever<T> {
     or_else: Option<OrElse<T>>,
 }
 
-/// Records of another kind whose `column` names the one it is about.
 #[derive(Clone, Copy)]
 struct By {
     kind: &'static str,
@@ -116,14 +110,12 @@ impl<T: Resource> Whenever<T> {
         Ok(true)
     }
 
-    /// The record, if the condition still holds of it.
     async fn locked(&self, tx: &Tx, id: Uuid) -> Result<Option<T>> {
         let holds = self.holds.clone();
         let it = Rule::new(Vec::new(), move |asked| {
             let (id, its) = (asked.params.add(id), holds.sql(asked));
             format!("{}id = {id} AND {its}", asked.prefix)
         });
-        // It goes on by itself, whatever he may: the audit says by which condition.
         let (all, why) = (anyone().into(), Some(self.name));
         let its = tx.lock_them(it.into(), &all, Sight::Whole, why).await?;
         let it = its.into_iter().next();
@@ -194,10 +186,14 @@ impl Watched {
             params,
             prefix: &format!("{}.", self.table),
             places: here.places,
+            rights: here.rights,
             turn: None,
             denied: false,
             somebody: None,
             unshared: false,
+            by_row: here.by_row,
+            among: None,
+            only: None,
         })
     }
 
@@ -218,12 +214,15 @@ impl Watched {
                 by.kind
             ));
         }
-        let places = Places::default();
+        let (places, rights) = (Places::default(), std::sync::Arc::default());
         let said = |caller: &Caller, now| {
             let here = Here {
                 caller,
                 now,
                 places: &places,
+                rights: &rights,
+                by_row: false,
+                among: None,
             };
             let mut params = Params::default();
             let sql = self.asked(here, &mut params);
@@ -265,7 +264,6 @@ impl Kinds {
     pub(crate) fn is_watched(&self, kind: &str) -> bool {
         self.whenever.iter().any(|one| one.kind == kind)
     }
-    /// The kinds conditions are over that look at the records of this kind too, each with the column that names them.
     pub(crate) fn looked_at_by(
         &self,
         kind: &str,

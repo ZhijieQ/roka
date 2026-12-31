@@ -1,10 +1,8 @@
-//! What all modules bring, gathered: each thing once, and what does not fit told all at once.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::ensure;
-use roka_core::{HeldIn, Permission, Places, Role, Round};
-use roka_permissions::ADMINISTRATOR;
+use roka_core::{HeldIn, Permission, Places, Round};
+use roka_permissions::{ADMINISTRATOR, Offered};
 use roka_tasks::{Deadlines, Queue};
 use roka_web::{Brought, Shareable};
 use serde_json::Value as Json;
@@ -34,7 +32,7 @@ pub(crate) struct Gathered {
     pub queue: Queue,
     pub deadlines: Deadlines,
     pub permissions: Vec<Permission>,
-    pub roles: Vec<Role>,
+    pub roles: Vec<Offered>,
     pub shareable: Vec<Shareable>,
     pub rounds: Vec<Round>,
     pub notices: roka_notices::Kinds,
@@ -42,7 +40,6 @@ pub(crate) struct Gathered {
     pub topics: roka_core::Topics,
 }
 
-/// What a permission is told from another of its name by.
 fn told(one: &roka_core::Permission) -> String {
     match one.places {
         roka_core::HeldIn::None => one.title.to_owned(),
@@ -54,14 +51,10 @@ fn told(one: &roka_core::Permission) -> String {
     }
 }
 
-/// Whose each name is. A name is one thing in the whole system: of two that have one, the later would take the place of the earlier
-/// without a word, and the records of the one be judged by the rule of the other.
 #[derive(Default)]
 struct Names(BTreeMap<(&'static str, &'static str), (String, &'static str)>);
 
 impl Names {
-    /// `what` tells two things of one name apart; the same thing may be given by several. Gives what is wrong where the name is
-    /// another's already.
     fn take(
         &mut self,
         sort: &'static str,
@@ -108,10 +101,13 @@ impl Gathered {
         wrong.extend(roka_streams::tasks(&mut all.queue).err());
         let mut names = Names::default();
         let mut whose_role = BTreeMap::from([(ADMINISTRATOR.name, "permissions")]);
-        for module in modules {
+        for module in modules.iter_mut() {
             all.take(module, &mut names, &mut whose_role, &mut wrong);
         }
-        let in_roles = all.roles.iter().flat_map(|r| r.permissions);
+        for module in modules.iter_mut() {
+            all.put_into_roles(module, &mut wrong);
+        }
+        let in_roles = all.roles.iter().flat_map(|r| &r.permissions);
         for one in all.permissions.iter().chain(in_roles) {
             let HeldIn::These(kinds) = one.places else {
                 continue;
@@ -226,6 +222,23 @@ impl Gathered {
         Ok(all)
     }
 
+    fn put_into_roles(&mut self, module: &mut Brought, wrong: &mut Vec<String>) {
+        for (name, its) in module.in_roles.drain(..) {
+            let Some(role) = self.roles.iter_mut().find(|role| role.name == name) else {
+                wrong.push(format!(
+                    "the module {} puts something into the role {name}, which no module brings: Module::role",
+                    module.name
+                ));
+                continue;
+            };
+            for one in its {
+                if !role.permissions.iter().any(|there| there.name == one.name) {
+                    role.permissions.push(*one);
+                }
+            }
+        }
+    }
+
     fn take(
         &mut self,
         module: &mut Brought,
@@ -240,13 +253,13 @@ impl Gathered {
         });
         let all = module.permissions.drain(..).chain(at_routes);
         let permissions: Vec<_> = all.chain(of_glances).collect();
-        let in_roles = module.roles.iter().flat_map(|r| r.permissions);
-        for one in permissions.iter().chain(in_roles) {
+        let in_roles = module.roles.iter().map(|r| r.permissions);
+        let in_roles = in_roles.chain(module.in_roles.iter().map(|(_, all)| *all));
+        for one in permissions.iter().chain(in_roles.flatten()) {
             wrong.extend(names.take("permission", one.name, &told(one), module.name));
         }
         self.permissions.extend(permissions);
         for role in &module.roles {
-            // Not even the same one: who gives it says what is in it.
             if let Some(whose) = whose_role.insert(role.name, module.name) {
                 wrong.push(format!(
                     "the role {} is there twice: in the module {whose} and in the module {}",
@@ -254,7 +267,7 @@ impl Gathered {
                 ));
             }
         }
-        self.roles.append(&mut module.roles);
+        self.roles.extend(module.roles.drain(..).map(Offered::from));
         for route in &module.routes {
             let needs = route.needs().iter().map(|(table, needs)| Wanted {
                 table,
@@ -294,7 +307,6 @@ impl Gathered {
             self.kinds.add_along(one);
         }
         for part in module.parts.drain(..) {
-            // personal data of nobody in particular: whom to empty it for, export it to, cannot be told
             if !part.personal.is_empty() && !part.about {
                 wrong.push(format!(
                     "{} has personal fields, and {} says of nobody whom it is about (Resource::subject)",
@@ -352,7 +364,10 @@ impl Gathered {
             self.settings.push(Registered {
                 setting,
                 module: module.name,
-                by: module.settings_by.unwrap_or(MANAGE_SETTINGS),
+                by: setting
+                    .changed_by()
+                    .or(module.settings_by)
+                    .unwrap_or(MANAGE_SETTINGS),
             });
         }
         for one in module.warm.drain(..) {

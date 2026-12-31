@@ -1,5 +1,3 @@
-//! So much of a unit: 12.50 kg, 3 cases. Which units there are, and how many of one another is, the system says.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -112,7 +110,6 @@ pub enum Rounding {
 /// and over several of them too.
 #[derive(Clone, Debug, Default)]
 pub struct Units {
-    /// Those that can be turned into each other have one number; one of a unit is so much of what all of them are measured by.
     known: BTreeMap<String, (usize, Ratio)>,
 }
 
@@ -130,7 +127,6 @@ impl Units {
                 return Err(wrong());
             }
             let ratio = |of: &Quantity| Ratio::of(&of.amount).ok_or(Unfit::TooLarge);
-            // One of `this` is so many of `is`.
             let one = ratio(is)?.over(ratio(this)?).ok_or(Unfit::TooLarge)?;
             let there = |unit: &str| known.get(unit).copied();
             match (there(&this.unit), there(&is.unit)) {
@@ -156,7 +152,6 @@ impl Units {
                         return Err(wrong());
                     }
                     if a != b {
-                        // Two that did not know of each other: those of the second are measured as the first are.
                         let more = this_one.over(other).ok_or(Unfit::TooLarge)?;
                         for (group, ratio) in known.values_mut().filter(|(g, _)| *g == b) {
                             *group = a;
@@ -189,7 +184,6 @@ impl Units {
         };
         let turned = || {
             let (digits, scale) = quantity.amount.parts();
-            // To the smallest that is kept: digits × num × 10^places over den × 10^scale.
             let ten = Ratio::new(10_i128.checked_pow(places)?, 10_i128.checked_pow(scale)?);
             let whole =
                 Ratio::new(digits, ratio.den).times(Ratio::new(ratio.num, 1).times(ten)?)?;
@@ -206,7 +200,6 @@ impl Units {
     }
 }
 
-/// A fraction in its lowest terms, the lower one more than none. Nothing is rounded: what does not fit is none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ratio {
     num: i128,
@@ -232,7 +225,6 @@ impl Ratio {
         Some(Self::new(digits, 10_i128.checked_pow(places)?))
     }
     fn times(self, other: Self) -> Option<Self> {
-        // Made small first, so that what fits is not lost on the way.
         let (a, b) = (
             Self::new(self.num, other.den),
             Self::new(other.num, self.den),
@@ -242,7 +234,6 @@ impl Ratio {
             den: a.den.checked_mul(b.den)?,
         })
     }
-    /// Over one that is not none.
     fn over(self, other: Self) -> Option<Self> {
         self.times(Self::new(other.den, other.num))
     }
@@ -267,7 +258,6 @@ mod tests {
             same(("1", "lb"), ("0.45359237", "kg")),
             same(("1", "case"), ("12", "piece")),
             same(("1", "pallet"), ("40", "layer")),
-            // Two that were by themselves come together.
             same(("2", "layer"), ("5", "case")),
         ])
         .unwrap()
@@ -311,7 +301,6 @@ mod tests {
         assert_eq!(near("1", "kg", "lb", 4), "2.2046");
         assert_eq!(near("1", "pallet", "piece", 0), "1200");
         assert_eq!(near("-300", "piece", "pallet", 2), "-0.25");
-        // Not known to anybody, and still itself.
         assert_eq!(near("2.50", "roll", "roll", 1), "2.5");
         for (amount, up, down, nearest) in [
             ("25", "3", "2", "2"),
@@ -360,7 +349,6 @@ mod tests {
             );
             assert_eq!(Units::new(&wrong).unwrap_err(), said);
         }
-        // Said twice, or the other way round, it is the same.
         let again = [twelve.clone(), twelve, same(("24", "piece"), ("2", "case"))];
         assert!(Units::new(&again).is_ok());
     }

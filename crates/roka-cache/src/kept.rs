@@ -1,9 +1,3 @@
-//! Values kept in the memory of one instance: so many at most, each for so long, and each read once for all who ask for it at once.
-//!
-//! What goes when there is no more room is found as SIEVE does it: a hand goes from the oldest to the newest, lets stay what was
-//! asked for since it came by last, and takes the first that was not. What is asked for once goes soon, and a value found is only
-//! marked: nothing is moved.
-
 use std::{
     collections::HashMap,
     hash::{BuildHasher as _, RandomState},
@@ -17,12 +11,10 @@ use tokio::sync::OnceCell;
 pub(crate) struct Kept<V> {
     parts: Vec<Mutex<Part<V>>>,
     hasher: RandomState,
-    /// So many in each part.
     most: usize,
     lasts: Duration,
 }
 
-/// From so many on they are in parts, each with its lock.
 const LARGE: usize = 1024;
 const PARTS: usize = 16;
 
@@ -33,9 +25,7 @@ struct Part<V> {
     oldest: Option<usize>,
     newest: Option<usize>,
     hand: Option<usize>,
-    /// What is being read just now, by key.
     under_way: HashMap<Arc<str>, Arc<Reading<V>>>,
-    /// When something was forgotten last: who began to look at the database before sees what was before.
     forgot: Option<Instant>,
 }
 
@@ -43,19 +33,16 @@ struct One<V> {
     key: Arc<str>,
     value: Arc<V>,
     since: Instant,
-    /// Asked for since the hand came by last.
     asked: bool,
     older: Option<usize>,
     newer: Option<usize>,
 }
 
-/// One value that is read for all who ask for it meanwhile.
 struct Reading<V> {
     begun: Instant,
     came: OnceCell<std::result::Result<Arc<V>, Shared>>,
 }
 
-/// Why it could not be read, for each who waited for it: as it is, so that each can tell what it was (the database is away).
 #[derive(Clone, Debug)]
 enum Shared {
     Refused(Box<roka_core::Refusal>),
@@ -95,7 +82,6 @@ impl Shared {
 enum Found<V> {
     Kept(Arc<V>),
     Reading(Arc<Reading<V>>),
-    /// What he reads may be what was before: it is for him alone.
     Alone,
 }
 
@@ -115,7 +101,6 @@ impl<V> Kept<V> {
         lock(&self.parts[nth])
     }
 
-    /// Forgets a key, an empty one all of it; what is being read of it just now is not kept.
     pub(crate) fn forget(&self, key: &str) {
         let now = Instant::now();
         if key.is_empty() {
@@ -160,8 +145,6 @@ impl<V> Kept<V> {
         Found::Reading(reading)
     }
 
-    /// The value of a key: kept, being read just now by another, or read. `from`: since when the database is as who asks sees it.
-    /// Says too whether it was there.
     pub(crate) async fn get<Fut: Future<Output = Result<V>>>(
         &self,
         key: &str,
@@ -178,15 +161,12 @@ impl<V> Kept<V> {
             key,
             reading,
         };
-        // Where who reads it goes away, the next of those who wait reads it.
         let read = async { read().await.map(Arc::new).map_err(Shared::of) };
         let came = waits.reading.came.get_or_init(|| read).await.clone();
         (came.map_err(Shared::back), false)
     }
 }
 
-/// One who waits for what is being read. The first who has it keeps it for all, and the last who goes away without it takes it
-/// from what is being read.
 struct Waits<'a, V> {
     kept: &'a Kept<V>,
     key: &'a str,
@@ -197,7 +177,6 @@ impl<V> Drop for Waits<'_, V> {
     fn drop(&mut self) {
         let mut part = self.kept.part(self.key);
         let ours = part.under_way.get(self.key);
-        // Forgotten meanwhile, what was read may be what was before.
         if !ours.is_some_and(|ours| Arc::ptr_eq(ours, &self.reading)) {
             return;
         }
@@ -319,7 +298,6 @@ mod tests {
     fn has(kept: &Kept<u32>, key: &str) -> bool {
         kept.part(key).at.contains_key(key)
     }
-    /// The chain holds just those that are there, either way.
     fn whole<V>(kept: &Kept<V>) {
         for part in &kept.parts {
             let part = lock(part);
@@ -402,7 +380,6 @@ mod tests {
             assert!(error.chain().any(is_io), "{error:#}");
         }
         assert_eq!(times.load(Ordering::SeqCst), 1);
-        // It is not kept that it went wrong.
         for (one, _) in futures_util::future::join_all((0..5).map(|_| ask(false))).await {
             assert_eq!(*one.unwrap(), 7);
         }
@@ -445,7 +422,6 @@ mod tests {
         let mut old = std::pin::pin!(old);
         assert!(futures_util::poll!(&mut old).is_pending());
         kept.forget("a");
-        // Who sees the database as it was before reads for himself.
         assert_eq!(
             *kept
                 .get("a", Some(before), || async { Ok(1) })

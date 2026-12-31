@@ -1,5 +1,3 @@
-//! Which of two a deployment is.
-
 /// One for trying, whose data is made up and may be emptied at any time, or the real one. It is the same program in both; its database
 /// remembers which it is of.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

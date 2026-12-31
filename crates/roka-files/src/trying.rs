@@ -1,5 +1,3 @@
-//! A place proves itself: all that is ever asked of one is done once, a line for each, and what was put there goes again.
-
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, ensure};
@@ -170,7 +168,6 @@ impl Place {
         done
     }
 
-    /// As a page does it: it asks whether it may, puts a part, and reads the answer.
     async fn by_browser(&self, store: &Store, name: &str, site: Option<&str>) -> Result<()> {
         let site = site.context("where the pages are is not said: set APP_PUBLIC_URL")?;
         let upload = store.begin(name).await?;

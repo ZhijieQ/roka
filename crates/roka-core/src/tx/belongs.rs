@@ -1,5 +1,3 @@
-//! What belongs to the record that names it ([`crate::Belonging`]): it comes and goes as the field that names it is written.
-
 use std::collections::HashSet;
 
 use uuid::Uuid;
@@ -7,7 +5,6 @@ use uuid::Uuid;
 use crate::{Comes, Moves, Record, Resource, Result, Tx};
 
 impl Tx {
-    /// What the fields of this one name that is then its own.
     pub(super) fn own<R: Record>(&self, it: &R) -> Vec<Comes> {
         let fields = self.context().kinds.owning(R::points());
         let named = fields.filter_map(|p| {
@@ -21,7 +18,6 @@ impl Tx {
         named.collect()
     }
 
-    /// Of a record of this kind, or of its parts: what named these before names those now.
     pub(super) fn owns(into: &mut Moves, record: Uuid, before: Vec<Uuid>, now: Vec<Comes>) {
         let named: HashSet<Uuid> = now.iter().map(|one| one.id).collect();
         let gone = before.iter().filter(|id| !named.contains(*id));

@@ -1,6 +1,3 @@
-//! What was done, by whom and from where. It is written in the transaction of what it tells, so that the one is never there
-//! without the other; what was refused or failed has no transaction, and is written by itself.
-
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
@@ -16,11 +13,11 @@ use crate::{
     tx::Touched,
 };
 
-const PROVED: &str = "WITH said AS (INSERT INTO roka.audit (id, at, action, outcome, codes, account_id, way, key_id, cause, kind, record_id, changes, detail, address, agent, trace, acting_id, credential, personal_of, personal, op, grants, turn, mark, prints, salt_whence, salt_changes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, coalesce($23, roka.outside_turn()), $24, $25, $26, $27))
+const PROVED: &str = "WITH said AS (INSERT INTO roka.audit (id, at, action, outcome, codes, account_id, way, key_id, cause, kind, record_id, changes, detail, address, agent, trace, acting_id, credential, personal_of, personal, op, grants, turn, mark, prints, salt_whence, salt_rest, salt_changes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, coalesce($23, roka.outside_turn()), $24, $25, $26, $27, $28))
      INSERT INTO roka.audit_waits (id, mark) VALUES ($1, $24)";
-const MANY_PROVED: &str = "WITH said AS (INSERT INTO roka.audit (id, at, action, outcome, codes, account_id, way, key_id, cause, address, agent, trace, acting_id, credential, grants, kind, record_id, op, changes, detail, personal_of, personal, turn, mark, prints, salt_whence, salt_changes)
-     SELECT id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, kind, record_id, op, changes, detail, personal_of, CASE WHEN personal IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(personal)) END, coalesce($23, roka.outside_turn()), mark, prints, salt_whence, salt_changes
-     FROM unnest($15::uuid[], $16::text[], $17::uuid[], $18::text[], $19::jsonb[], $20::jsonb[], $21::uuid[], $22::jsonb[], $24::bytea[], $25::bytea[], $26::bytea[], $27::bytea[]) AS x (id, kind, record_id, op, changes, detail, personal_of, personal, mark, prints, salt_whence, salt_changes)
+const MANY_PROVED: &str = "WITH said AS (INSERT INTO roka.audit (id, at, action, outcome, codes, account_id, way, key_id, cause, address, agent, trace, acting_id, credential, grants, kind, record_id, op, changes, detail, personal_of, personal, turn, mark, prints, salt_whence, salt_rest, salt_changes)
+     SELECT id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, kind, record_id, op, changes, detail, personal_of, CASE WHEN personal IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(personal)) END, coalesce($23, roka.outside_turn()), mark, prints, salt_whence, salt_rest, salt_changes
+     FROM unnest($15::uuid[], $16::text[], $17::uuid[], $18::text[], $19::jsonb[], $20::jsonb[], $21::uuid[], $22::jsonb[], $24::bytea[], $25::bytea[], $26::bytea[], $27::bytea[], $28::bytea[]) AS x (id, kind, record_id, op, changes, detail, personal_of, personal, mark, prints, salt_whence, salt_rest, salt_changes)
      RETURNING id, mark)
      INSERT INTO roka.audit_waits (id, mark) SELECT id, mark FROM said WHERE mark IS NOT NULL";
 const LONGEST_AGENT: usize = 300;
@@ -79,7 +76,6 @@ impl<'a> Event<'a> {
         }
     }
 
-    /// The same for each record that was touched, with what became of it.
     pub(crate) fn write_each(
         self,
         touched: Vec<Touched>,
@@ -89,18 +85,15 @@ impl<'a> Event<'a> {
         proves: &Proves,
     ) {
         let each = touched.into_iter().map(|one| {
-            // Locked past what he sees: why that was right stands beside what became of it.
-            let detail = match one.unchecked {
-                None => self.detail.clone(),
-                Some(why) => {
-                    let mut detail = match &self.detail {
-                        Some(Json::Object(notes)) => notes.clone(),
-                        _ => Map::new(),
-                    };
-                    detail.insert("roka.unchecked".to_owned(), Json::from(why));
-                    Some(Json::Object(detail))
+            let why = one.unchecked.map(|why| ("roka.unchecked", Json::from(why)));
+            let erased = one.erased.map(|all| ("roka.erased", Json::from(all)));
+            let mut detail = self.detail.clone();
+            for (name, value) in why.into_iter().chain(erased) {
+                let notes = detail.get_or_insert_with(|| Json::Object(Map::new()));
+                if let Some(notes) = notes.as_object_mut() {
+                    notes.insert(name.to_owned(), value);
                 }
-            };
+            }
             Event {
                 record: Some((one.kind, one.id)),
                 changes: one.changes.map(Json::Object),
@@ -162,21 +155,28 @@ impl<'a> Event<'a> {
         if marks.iter().any(Option::is_some) {
             let proved = marks.iter().flatten().count();
             let (mut mark, mut prints) = (Vec::new(), Vec::new());
-            let (mut whence, mut own) = (Vec::new(), Vec::new());
+            let (mut whence, mut rest, mut own) = (Vec::new(), Vec::new(), Vec::new());
             for one in marks {
-                let one = one.map(|one| (one.mark, one.prints, one.salt_whence, one.salt_changes));
-                let (a, b, c, d) = one.map_or((None, None, None, None), |(a, b, c, d)| {
-                    (Some(a), Some(b), Some(c), d)
-                });
+                let (one, changes) = one
+                    .map(|one| {
+                        let salts = (one.salt_whence, one.salt_rest);
+                        ((one.mark, one.prints, salts), one.salt_changes)
+                    })
+                    .unzip();
+                let (a, b, salts) =
+                    one.map_or((None, None, None), |(a, b, c)| (Some(a), Some(b), Some(c)));
+                let (c, d) = salts.unzip();
                 mark.push(a);
                 prints.push(b);
                 whence.push(c);
-                own.push(d);
+                rest.push(d);
+                own.push(changes.flatten());
             }
             with.extend([
                 Box::new(mark) as Param,
                 Box::new(prints),
                 Box::new(whence),
+                Box::new(rest),
                 Box::new(own),
             ]);
             into.change("audit", Some(proved as u64), MANY_PROVED, with);
@@ -259,6 +259,7 @@ impl<'a> Event<'a> {
                     Box::new(it.mark) as Param,
                     Box::new(it.prints),
                     Box::new(it.salt_whence),
+                    Box::new(it.salt_rest),
                     Box::new(it.salt_changes),
                 ]);
                 PROVED
@@ -268,14 +269,11 @@ impl<'a> Event<'a> {
     }
 }
 
-/// What he came with, as far as it can be kept.
 fn agent(caller: &Caller) -> String {
     let agent = caller.origin.agent.chars().take(LONGEST_AGENT);
     agent.map(|c| if c == '\0' { '?' } else { c }).collect()
 }
 
-/// What he showed that it is he: the cookie of a session, the token of a device, a key; nothing for the system, or for who is not
-/// signed in.
 fn credential(caller: &Caller) -> Option<&'static str> {
     if caller.way == crate::Way::Assistant {
         return Some("assistant");
@@ -333,8 +331,6 @@ impl Context {
         self.record(caller, event).await;
     }
 
-    /// Writes down which of these he asked for are there, and out of his sight: of no other is there a line, or anybody could fill
-    /// the audit with what he makes up. It is looked at when he has his answer, so that how long that took does not tell it either.
     async fn look_for(&self, caller: &Caller, action: &str, kind: &'static str, ids: &[Uuid]) {
         if caller.account.is_none() {
             return;
@@ -353,7 +349,6 @@ impl Context {
                     drop(place);
                 });
             }
-            // So much is asked for that is not to be seen that whoever asks waits for it.
             Err(_) => looks.await,
         }
     }
@@ -408,11 +403,8 @@ impl Context {
     }
 }
 
-/// So many at once are looked for while nobody waits for it.
 const AT_ONCE: u32 = 4;
-/// Of what one request named so many at most.
 const MOST_UNSEEN: usize = 100;
-/// The same asked for again by the same one within so long is one line.
 const ONCE_IN: SignedDuration = SignedDuration::from_mins(1);
 const NOT_FOUND: &str = "not_found";
 
@@ -425,7 +417,6 @@ impl Default for Unseen {
     }
 }
 
-/// What a record was before it went, field by field: secrets as nothing.
 pub(crate) fn gone(before: &Json, secret: &[&str]) -> Map<String, Json> {
     let Some(before) = before.as_object() else {
         return Map::new();
@@ -441,7 +432,6 @@ pub(crate) fn gone(before: &Json, secret: &[&str]) -> Map<String, Json> {
     each.collect()
 }
 
-/// The fields that are another now: `{"status": ["placed", "paid"]}`. Of a secret one only that it is.
 pub(crate) fn difference(before: &Json, after: &Json, secret: &[&str]) -> Map<String, Json> {
     let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
         return Map::new();

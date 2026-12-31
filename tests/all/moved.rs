@@ -1,4 +1,3 @@
-//! Files go from one place to another while people send more.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -54,7 +53,6 @@ impl Moves {
         all.map(|one| (one.id.to_string(), one.size)).collect()
     }
     async fn copy(&self, from: &Place, to: &Place, back: bool) -> anyhow::Result<Copied> {
-        // Each run is a program of its own.
         let db = alone(&self.app).await;
         moving::copy(&db, (from, to), back, &self.known().await, |_| ()).await
     }
@@ -91,7 +89,6 @@ async fn a_run_goes_on_where_the_one_before_it_stopped() {
     let went = moves.copy(&here, &there, false).await.unwrap();
     assert_eq!((went.there, went.now), (6, 0));
 
-    // Broken off after one was there and before it was noted; another went, one is spoiled there, one was written anew here, one came.
     let sql = "DELETE FROM roka_files.moved WHERE name = $1";
     moves.db.execute(sql, &[&first]).await.unwrap();
     let gone = format!("/api/files/{second}");
@@ -107,14 +104,12 @@ async fn a_run_goes_on_where_the_one_before_it_stopped() {
     assert_eq!(in_it(far), in_it(&at));
     assert_eq!(went.lost, Vec::<String>::new());
 
-    // One that is nowhere is told of.
     std::fs::remove_file(at.join(&third)).unwrap();
     std::fs::remove_file(far.join(&third)).unwrap();
     let went = moves.copy(&here, &there, false).await.unwrap();
     assert_eq!(went.lost, [third]);
 }
 
-/// What is missing or cut off where it came from is no reason to take the copy away: it may be the only one.
 #[tokio::test]
 async fn a_first_place_that_loses_some_takes_none_from_the_other() {
     let moves = Moves::begin().await;
@@ -133,7 +128,6 @@ async fn a_first_place_that_loses_some_takes_none_from_the_other() {
     assert_eq!((went.lost.len(), went.left), (0, 1));
     assert_eq!(in_it(far), before);
 
-    // What the system knows nothing of and is only in the first place stays when that is cleared.
     std::fs::write(at.join("pack-1"), b"packed").unwrap();
     std::fs::remove_file(far.join("pack-1")).unwrap();
     let went = moves.clear(&here, &there, true).await.unwrap();
@@ -141,7 +135,6 @@ async fn a_first_place_that_loses_some_takes_none_from_the_other() {
     assert_eq!(in_it(&at).into_keys().collect::<Vec<_>>(), ["pack-1"]);
 }
 
-/// Another disk, or none, where all of it was.
 #[tokio::test]
 async fn a_first_place_that_is_empty_all_at_once_stops_it() {
     let moves = Moves::begin().await;
@@ -197,7 +190,6 @@ async fn nothing_goes_from_the_first_place_unless_all_is_in_the_other() {
     assert_eq!(in_it(moves.far.path()).len(), 2);
 }
 
-/// Until the first place is cleared, what goes, goes there too, and what is not found is read from there.
 #[tokio::test]
 async fn the_first_place_is_heeded_until_it_is_cleared() {
     let moves = Moves::begin().await;
@@ -227,7 +219,6 @@ async fn the_first_place_is_heeded_until_it_is_cleared() {
         "{said:?}"
     );
 
-    // Back again: what was there is looked at, and only what came since is written.
     std::fs::write(far.join(&stays), std::fs::read(at.join(&stays)).unwrap()).unwrap();
     let sent = ann.upload("b.png", PIXEL.to_vec()).await.ok();
     let new = sent["id"].as_str().unwrap().to_owned();

@@ -1,4 +1,3 @@
-//! Files that have their place in a record: a field names one, and it is the record's from then until another is named.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -69,7 +68,6 @@ impl Input {
     }
 }
 
-/// Made with one of them, and saved with another in the same transaction.
 async fn make(tx: Tx, Json(input): Json<Input>) -> Result<Created<Album>> {
     let mut it = Album {
         id: tx.new_id(),
@@ -94,7 +92,6 @@ async fn change(tx: Tx, Path(id): Path<Id<Album>>, Json(input): Json<Input>) -> 
     tx.replace_parts(id, &input.sheets(id)).await
 }
 
-/// Two at once that name the same one.
 async fn two(tx: Tx, Json(input): Json<Input>) -> Result<()> {
     let one = |id| Album {
         id,
@@ -135,7 +132,6 @@ async fn picture(who: &Client) -> String {
     sent["id"].as_str().unwrap().to_owned()
 }
 
-/// Whose these are now: the id of the record, or nothing.
 async fn whose(app: &TestApp, files: &[&String]) -> Vec<String> {
     let ids: Vec<uuid::Uuid> = files.iter().map(|id| id.parse().unwrap()).collect();
     app.sql(
@@ -164,7 +160,6 @@ async fn a_file_is_the_record_s_while_a_field_names_it() {
     let all = [&cover, &back, &scan, &other];
     assert_eq!(whose(&app, &all).await, [&its, &its, &its, ""]);
 
-    // Somebody else saves it: what it has stays, wherever in it that stands now, and only his own comes to it.
     let body = json!({"cover_id": back, "back_id": other, "like_id": null, "pages": [null, scan]});
     bob.put(&at, body).await.ok();
     assert_eq!(whose(&app, &all).await, ["", &its, &its, &its]);
@@ -175,14 +170,12 @@ async fn a_file_is_the_record_s_while_a_field_names_it() {
     ann.put(&at, body).await.ok();
     assert_eq!(whose(&app, &all).await, [&its, "", "", &its]);
 
-    // Another only names it.
     let like = json!({"cover_id": null, "back_id": null, "like_id": cover});
     let like = ann.post("/api/albums", like).await.ok();
     let like = format!("/api/albums/{}", like["id"].as_str().unwrap());
     assert_eq!(whose(&app, &[&cover]).await, [its.as_str()]);
     ann.delete(&like).await.ok();
     assert_eq!(whose(&app, &[&cover]).await, [its.as_str()]);
-    // They lie in the bin with it.
     ann.delete(&at).await.ok();
     assert_eq!(whose(&app, &all).await, [&its, "", "", &its]);
     let held = "SELECT count(*) FROM roka.bin WHERE kind = 'album'";
@@ -214,7 +207,6 @@ async fn a_file_is_of_one_record_and_of_a_type_the_field_takes() {
     let no = ann.post("/api/albums/two", body).await;
     no.refused(422, "file_unknown");
     assert_eq!(whose(&app, &[&cover, &paper]).await, ["", ""]);
-    // Where no type is said, it takes all the system does.
     let body = json!({"cover_id": null, "back_id": paper, "like_id": null});
     ann.post("/api/albums", body).await.ok();
     assert_ne!(whose(&app, &[&paper]).await, [""]);
@@ -253,7 +245,6 @@ async fn a_pdf_may_stand_in_a_page_of_ours_and_nothing_else_may() {
         );
         let policy = answer.headers["content-security-policy"].to_str().unwrap();
         assert!(policy.contains(ancestors), "{policy}");
-        // A browser that has it asks whether it is still the same, and puts the headers of that answer over those it has.
         let has = answer.headers["etag"].to_str().unwrap();
         let ann = ann.copied().with_header("if-none-match", has);
         let same = ann.get(&format!("/api/files/{file}")).await;

@@ -1,10 +1,7 @@
-//! Clears out what is no data: codes, counts and answers whose time is over.
-
 use tokio_postgres::types::ToSql;
 
 use crate::{Context, Result, hot_side};
 
-/// How many rows of a table go in one statement.
 const AT_ONCE: i64 = 5000;
 
 /// Lets go of the rows of a table of one's own (no record's) that `which` says, however many: some thousand in a transaction of their

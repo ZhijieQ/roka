@@ -1,6 +1,3 @@
-//! Standing in for somebody for a time: what he may do by some of his roles, somebody else may do too, as he. Nothing is copied: what
-//! the one stood in for loses, the other has no more at his next request.
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -11,7 +8,10 @@ use roka_core::{
 use roka_web::{Created, Json, Path, Query};
 use serde::{Deserialize, Serialize};
 
-use crate::{InPlaceOf, MANAGE_GRANTS, Permissions};
+use crate::{
+    InPlaceOf, MANAGE_GRANTS, Permissions,
+    told::{self, Kind, Moment},
+};
 
 /// Somebody stands in for somebody else: in these of his roles, from then till then.
 #[derive(Clone, Debug, Serialize, Schema, Record)]
@@ -77,7 +77,6 @@ impl StandInSeen {
     }
 }
 
-/// What these roles are called.
 async fn called(db: &Reader, names: &[String]) -> Result<Vec<RoleCalled>> {
     let all: Arc<Permissions> = db.shared()?;
     let sql = "SELECT name, title, false AS renamed FROM roka_permissions.role WHERE name = ANY ($1) ORDER BY name";
@@ -94,7 +93,6 @@ pub(crate) struct Whose {
     account: Option<Id<Account>>,
 }
 
-/// The roles in which somebody may be stood in for now: the caller, or, for who gives roles everywhere, one who holds no more than he.
 pub(crate) async fn roles_to_stand_in(
     db: Reader,
     Query(Whose { account }): Query<Whose>,
@@ -106,7 +104,6 @@ pub(crate) async fn roles_to_stand_in(
     called(&db, &names).await.map(Json)
 }
 
-/// Of another only who gives roles everywhere says who stands in, and only of one who holds no more than he.
 async fn may_say_for(db: &Reader, whose: Id<Account>) -> Result<()> {
     if whose == db.account()? {
         return Ok(());
@@ -124,7 +121,6 @@ async fn may_say_for(db: &Reader, whose: Id<Account>) -> Result<()> {
     callers.no_more_than_caller(db, whose, MANAGE_GRANTS).await
 }
 
-/// Only what is his by a role he was given himself: what he has by standing in for another is not his to pass on.
 async fn held_himself(db: &Reader, whose: Id<Account>) -> Result<Vec<String>> {
     let sql = "SELECT ARRAY(SELECT DISTINCT role FROM roka_permissions.held($2) WHERE account_id = $1 AND as_id IS NULL)";
     db.scalar(sql, &[&whose, &db.now()]).await
@@ -145,7 +141,6 @@ pub(crate) struct WhichStandIns {
     around: Option<String>,
 }
 
-/// Those in which the caller is one of the two; all of them where he gives roles everywhere. The newest first.
 pub(crate) async fn stand_ins(
     db: Reader,
     Query(which): Query<WhichStandIns>,
@@ -202,7 +197,6 @@ pub(crate) struct Give {
     until: Timestamp,
 }
 
-/// Has somebody stand in for the caller, or, where he gives roles everywhere, for somebody who holds no more than he does.
 pub(crate) async fn stand_in(tx: Tx, Json(input): Json<Give>) -> Result<Created<StandIn>> {
     let whose = input.for_id.unwrap_or(tx.account()?);
     may_say_for(&tx, whose).await?;
@@ -218,11 +212,10 @@ pub(crate) async fn stand_in(tx: Tx, Json(input): Json<Give>) -> Result<Created<
         whom: whose,
     };
     let stand_in = stands(&tx, who, input.roles, begins, input.until).await?;
-    told(&tx, &stand_in)?;
+    noted(&tx, &stand_in)?;
     Ok(Created(stand_in))
 }
 
-/// Writes it down, whoever says so.
 pub(crate) async fn stands(
     tx: &Tx,
     InPlaceOf { by, whom: whose }: InPlaceOf,
@@ -239,7 +232,6 @@ pub(crate) async fn stands(
     let there: Vec<Id<Account>> = tx.scalar(sql, &[&whose, &by]).await?;
     check(there.contains(&whose), "account_unknown").at_field("for_id")?;
     check(there.contains(&by), "account_unknown").at_field("by_id")?;
-    // Whoever may do everything makes another who may, till a day: nobody is it by standing in.
     let fit: bool = tx
         .scalar(
             "SELECT count(*) = cardinality($1::text[]) AND count(*) > 0 FROM roka_permissions.role WHERE name = ANY ($1) AND NOT everything",
@@ -254,10 +246,14 @@ pub(crate) async fn stands(
         )
         .await?;
     tx.changed(rights_of(by));
+    let which = (Kind::StandIn, stand_in.id.uuid());
+    Moment::wait(tx, which, Some(begins), Some(until))?;
+    if begins <= tx.now() {
+        told::stand_in(tx, &stand_in, true).await?;
+    }
     Ok(stand_in)
 }
 
-/// Either of the two takes it back, or who gives roles everywhere.
 pub(crate) async fn stand_in_over(tx: Tx, Path(id): Path<Id<StandIn>>) -> Result<()> {
     let me = tx.account()?;
     let all = tx.caller().own_reach(MANAGE_GRANTS).everything;
@@ -265,32 +261,36 @@ pub(crate) async fn stand_in_over(tx: Tx, Path(id): Path<Id<StandIn>>) -> Result
     let there: Option<StandIn> = tx.maybe(sql, &[&id, &all, &me]).await?;
     there.ok_or_else(Refusal::not_found)?;
     match over(&tx, id).await? {
-        Some(gone) => told(&tx, &gone),
+        Some(gone) => noted(&tx, &gone),
         None => Ok(()),
     }
 }
 
-/// It is over, whoever says so; none where there was none any more.
 pub(crate) async fn over(tx: &Tx, id: Id<StandIn>) -> Result<Option<StandIn>> {
     let sql = "UPDATE roka_permissions.stand_in SET ended_at = $2 WHERE id = $1 AND ended_at IS NULL AND until > $2 RETURNING *";
     let gone: Option<StandIn> = tx.maybe(sql, &[&id, &tx.now()]).await?;
     if let Some(one) = &gone {
-        tx.changed(rights_of(one.by_id));
+        is_over(tx, one).await?;
     }
     Ok(gone)
 }
-
-/// All in which he is one of the two: for one who leaves.
-pub(crate) async fn all_over(tx: &Tx, account: Id<Account>) -> Result<()> {
-    let sql = "UPDATE roka_permissions.stand_in SET ended_at = $2 WHERE $1 IN (for_id, by_id) AND ended_at IS NULL AND until > $2 RETURNING *";
-    let gone: Vec<StandIn> = tx.all(sql, &[&account, &tx.now()]).await?;
-    for one in &gone {
-        tx.changed(rights_of(one.by_id));
+async fn is_over(tx: &Tx, one: &StandIn) -> Result<()> {
+    tx.changed(rights_of(one.by_id));
+    if one.begins_at <= tx.now() {
+        told::stand_in(tx, one, false).await?;
     }
     Ok(())
 }
 
-/// What he may do has changed: to be told to what he has open, and to what those have open who stand in for him.
+pub(crate) async fn all_over(tx: &Tx, account: Id<Account>) -> Result<()> {
+    let sql = "UPDATE roka_permissions.stand_in SET ended_at = $2 WHERE $1 IN (for_id, by_id) AND ended_at IS NULL AND until > $2 RETURNING *";
+    let gone: Vec<StandIn> = tx.all(sql, &[&account, &tx.now()]).await?;
+    for one in &gone {
+        is_over(tx, one).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn rights_changed(tx: &Tx, account: Id<Account>) -> Result<()> {
     let sql = "SELECT ARRAY(SELECT by_id FROM roka_permissions.stand_in WHERE for_id = $1 AND ended_at IS NULL AND until > $2)";
     let others: Vec<Id<Account>> = tx.scalar(sql, &[&account, &tx.now()]).await?;
@@ -300,8 +300,7 @@ pub(crate) async fn rights_changed(tx: &Tx, account: Id<Account>) -> Result<()> 
     Ok(())
 }
 
-/// In the audit, with both.
-fn told(tx: &Tx, one: &StandIn) -> Result<()> {
+fn noted(tx: &Tx, one: &StandIn) -> Result<()> {
     tx.about("account", one.for_id);
     tx.about("account", one.by_id);
     tx.note("stand_in", serde_json::to_value(one)?);

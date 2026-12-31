@@ -1,5 +1,3 @@
-//! A part of a transaction that is undone alone where it is refused.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use roka_database::Batch;
@@ -9,7 +7,6 @@ use uuid::Uuid;
 use super::{Before, Locked, Open, locked, steps::Steps, touched::AllTouched, watching::Watching};
 use crate::{ByRight, Refusal, Result, Topic, Tx, error::Earlier};
 
-/// How a transaction stood before the part.
 struct Stood {
     last: (usize, usize),
     before: HashMap<(&'static str, Uuid), Before>,
@@ -36,8 +33,6 @@ struct Stood {
 }
 
 impl Tx {
-    /// Does something that comes to nothing by itself where it is refused: what was done before it stays, and the refusal is given
-    /// back. Whatever else goes wrong in it is wrong with all of the transaction.
     pub(crate) async fn apart<O>(
         &self,
         work: impl Future<Output = Result<O>>,
@@ -48,7 +43,6 @@ impl Tx {
         let stood = self.stands();
         let error = match work.await {
             Ok(done) => {
-                // Given back, or each part of hundreds would lie within all before it until the commit.
                 let mut done_with = Batch::default();
                 done_with.say("RELEASE SAVEPOINT apart");
                 self.send_batch(done_with).await?;
@@ -99,7 +93,6 @@ impl Tx {
         }
     }
 
-    /// A mistake of the code found meanwhile ([`Tx::mistake`]) stays one.
     fn stands_again(&self, stood: Stood) {
         let mut changes = self.changes();
         changes.last.back_to(stood.last);
@@ -132,7 +125,7 @@ impl Tx {
         if let Some(after) = &inner.after {
             locked(after).truncate(stood.after);
         }
-        // What went wrong since went with it.
+        self.reader.known_rights().is_over();
         inner
             .broken
             .store(false, std::sync::atomic::Ordering::Release);

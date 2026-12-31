@@ -8,7 +8,6 @@ pub struct Wrong {
     code: &'static str,
     why: String,
     at: Option<At>,
-    /// What there is too much of: what, how much, and how much there may be.
     much: Option<(&'static str, usize, usize)>,
 }
 

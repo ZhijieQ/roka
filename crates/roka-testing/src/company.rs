@@ -1,6 +1,3 @@
-//! Somebody else who vouches for people, the login of a company or Google's, as far as a test needs it: it says of whoever comes
-//! what the test has it say, signed by a key of its own.
-
 use std::sync::{
     Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
@@ -28,9 +25,7 @@ pub struct Company {
     pub at: String,
     key: EncodingKey,
     says: Mutex<Value>,
-    /// It says the address is seen to be his.
     verifies: AtomicBool,
-    /// It says when he last showed who he is, and says that it does.
     times: AtomicBool,
 }
 

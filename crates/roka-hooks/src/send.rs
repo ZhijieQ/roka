@@ -1,8 +1,3 @@
-//! What a hook is to be told goes out by one task of the hook, some at once and written down together: a hook that is slow or down
-//! takes one place of all there are, and one that is told much does not hold up the others. Each change is tried again for about a
-//! day. While nothing goes through to a hook only one is tried now and then, and what waits behind it uses up no try; three days on
-//! end, and it is stopped, and whoever made it is told, or whoever looks after the system where that is the same.
-
 use std::{sync::Arc, time::Duration};
 
 use futures_util::future::try_join_all;
@@ -30,12 +25,9 @@ use crate::{
 
 pub const SERVICE: &str = "hooks";
 
-/// A hook that has failed this long on end, and in at least so many turns, is stopped.
 const GIVE_UP: SignedDuration = SignedDuration::from_hours(72);
 const FAILURES: i32 = 10;
-/// How long a call to the other side may take.
 const WITHIN: Duration = Duration::from_secs(10);
-/// How long after each failure one is tried again: about a day in all.
 const AGAIN: &[SignedDuration] = &[
     SignedDuration::from_mins(1),
     SignedDuration::from_mins(5),
@@ -44,23 +36,17 @@ const AGAIN: &[SignedDuration] = &[
     SignedDuration::from_hours(6),
     SignedDuration::from_hours(14),
 ];
-/// So many are written down together, and may be sent once more where the program ends before that.
 const TOGETHER: i64 = 20;
-/// So many of them are under way at once.
 const AT_ONCE: usize = 4;
-/// After so many times that, the next hook has its turn.
 const TURNS: usize = 10;
-/// How long a hook that is down rests: half as long as it has been down, and between these.
 const RESTS: (SignedDuration, SignedDuration) =
     (SignedDuration::from_mins(1), SignedDuration::from_mins(15));
 
-/// Sends what waits for a hook.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Send {
     pub hook: Id<Hook>,
 }
 
-/// A hook that is on.
 #[derive(Clone, Record)]
 struct On {
     id: Id<Hook>,
@@ -85,11 +71,9 @@ struct Due {
     at: Timestamp,
     tries: i32,
     turn: i64,
-    /// What it was, of what is gone.
     was: Option<Value>,
 }
 
-/// How one went.
 struct Went {
     id: Id<Delivery>,
     tried: bool,
@@ -121,13 +105,11 @@ impl Task for Send {
     }
 }
 
-/// Sends some of what is due. Says whether to go on; where not, the task is put in again for when there is something to do.
 async fn some(job: &Job, hook: Id<Hook>) -> Result<bool> {
     let cx = job.context();
     let now = cx.now();
     let (hook, due) = {
         let db = Reader::begin(cx, Caller::system("hooks"), Action::new(Send::NAME)).await?;
-        // Gone, or stopped: what waits for a stopped one goes when it is on again.
         let Some(hook) = db
             .maybe::<On>(
                 "SELECT id, url, account_id, secret, older, older_until, failing_since, rests_until, created_by FROM roka_hooks.hook WHERE id = $1 AND on_since IS NOT NULL",
@@ -138,7 +120,6 @@ async fn some(job: &Job, hook: Id<Hook>) -> Result<bool> {
             return Ok(false);
         };
         let most = match hook.failing_since {
-            // Whether it is up again is seen by one.
             Some(_) => 1,
             None => TOGETHER,
         };
@@ -193,17 +174,14 @@ async fn some(job: &Job, hook: Id<Hook>) -> Result<bool> {
     .await
 }
 
-/// What the account of the hook sees of it, and how the rest went: it is not told.
 async fn seen(cx: &Context, hook: &On, due: Vec<Due>) -> Result<(Vec<Due>, Vec<Went>)> {
     let callers: Arc<CallersOf> = cx.shared()?;
     let caller = callers.0.caller(cx, hook.account_id).await?;
     let caller = Caller {
         way: roka_core::Way::Program,
-        // Not what it has by standing in for another, no more than a key does.
         held: caller.held.clone().by_himself(),
         ..caller
     };
-    // Nothing is told in the name of an account that is shut, whatever it holds.
     let shut = caller.shut;
     let mut sees = std::collections::BTreeSet::new();
     if !shut {
@@ -242,7 +220,6 @@ async fn seen(cx: &Context, hook: &On, due: Vec<Due>) -> Result<(Vec<Due>, Vec<W
     Ok((seen, not.collect()))
 }
 
-/// What it is signed with: the secret, and the one before as long as the other side may not have the new one.
 fn secrets(cx: &Context, hook: &On) -> Result<Vec<String>> {
     let id = hook.id.uuid();
     let mut all = vec![String::from_utf8(cx.keys.open(
@@ -334,7 +311,6 @@ async fn send(
         (Some(_), None) => ("failed", SignedDuration::ZERO),
         (Some(_), Some(wait)) => ("waiting", wait),
     };
-    // A little more at random, so that what failed together is not tried together.
     let more = i64::try_from(wait.as_millis() / 2).unwrap_or_default();
     let more = SignedDuration::from_millis(rand::random_range(0..=more));
     Ok(Went {
@@ -348,9 +324,6 @@ async fn send(
     })
 }
 
-/// Writes how they went. Where nothing goes through, the hook rests; where nothing has for three days, it is stopped and whoever
-/// made it is told. What was put in before a switch goes to the side of then, and says nothing of the one that is `simulated` or not
-/// now. Says whether to go on.
 async fn outcome(tx: &Tx, hook: On, went: &[Went], simulated: bool) -> Result<bool> {
     let ids: Vec<Uuid> = went.iter().map(|w| w.id.uuid()).collect();
     let tried: Vec<bool> = went.iter().map(|w| w.tried).collect();
@@ -388,7 +361,6 @@ async fn outcome(tx: &Tx, hook: On, went: &[Went], simulated: bool) -> Result<bo
             &[&hook.id, &since, &until],
         )
         .await?;
-    // Three days on end, and tried often enough to be sure: two failures days apart are no hook that is down.
     if failures < FAILURES || down < GIVE_UP {
         tx.enqueue_at(Send { hook: hook.id }, until)?;
         return Ok(false);
@@ -403,7 +375,6 @@ async fn outcome(tx: &Tx, hook: On, went: &[Went], simulated: bool) -> Result<bo
         &[&hook.id],
     )
     .await?;
-    // Whoever looks after the system is told of it by that.
     let told = who_holds(tx, LOOK_AFTER_SYSTEM, Scope::Everything).await?;
     if !told.contains(&hook.created_by) {
         let says = match simulated {
@@ -421,7 +392,6 @@ async fn outcome(tx: &Tx, hook: On, went: &[Went], simulated: bool) -> Result<bo
     Ok(false)
 }
 
-/// insert, update, delete as Standard Webhooks names what happened: `order.created`.
 fn past(op: &str) -> &'static str {
     match op {
         "insert" => "created",

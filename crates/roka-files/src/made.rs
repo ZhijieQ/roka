@@ -1,5 +1,3 @@
-//! What the system itself keeps: what it made or fetched.
-
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -15,10 +13,8 @@ use crate::{
 /// `by`, of the type it says: loose, as one just sent is, until a transaction attaches it to a record ([`Attach`]); one that is
 /// not attached goes after a day. Not looked at as a picture: kept as it is. Only of a type that is taken ([`Files::types`]) or
 /// that the system writes ([`MADE`]): `file_type_not_kept` otherwise.
-///
 /// The bytes come as a stream and go on as they come: an export of gigabytes is never whole in memory. What the system makes has
 /// no upper size ([`Files::largest`] is for what people send); the store keeps it whole or not at all.
-///
 /// What it was given from outside goes by [`fetched`].
 pub async fn keep<S>(
     cx: &Context,
@@ -71,7 +67,6 @@ where
         height: None,
         held: None,
     };
-    // Written down before it is there, as an upload is: whatever becomes of it, what nobody has a use for goes.
     let caller = roka_core::Caller::system("files.keep");
     cx.transaction(&caller, &roka_core::Action::new("files.keep"), |tx| {
         let file = file.clone();

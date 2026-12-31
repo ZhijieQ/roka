@@ -1,6 +1,5 @@
 //! Telling many others, and hearing from them, through a system made for it: devices that report, what people do, every change for
 //! a warehouse of data. Kafka or RabbitMQ, whichever address is given (APP_STREAMS_URL).
-//!
 //! What is said is written down in the transaction it belongs to, and carried over afterwards: it is said when the change is there,
 //! and not when it is not. What is heard is taken in many at a time, in one transaction with how far was read: once, however often
 //! it came. Work of the system's own needs none of this: it is in the database (tasks).
@@ -126,7 +125,6 @@ impl Say for Tx {
 /// The tables of this crate.
 pub const MIGRATIONS: roka_core::Set = roka_core::migrations!("migrations", "streams");
 
-/// One to be carried over.
 pub(crate) struct Out {
     pub id: i64,
     pub key: String,
@@ -135,17 +133,13 @@ pub(crate) struct Out {
     pub turn: Option<i64>,
 }
 
-/// The other system, whichever it is.
 pub(crate) trait Other: Send + Sync {
-    /// Says all of these to one topic, in their order. Refused: it answers, and does not take one of them, however often it is
-    /// said. Otherwise it may take them later.
     fn say<'a>(
         &'a self,
         topic: &'a str,
         all: &'a [Out],
     ) -> BoxFuture<'a, std::result::Result<(), No<anyhow::Error>>>;
 
-    /// Listens until `stop` says so, or something goes wrong.
     fn hear<'a>(
         &'a self,
         s: &'a Running,
@@ -159,25 +153,17 @@ pub struct Streams {
     other: Option<Box<dyn Other>>,
     ears: Vec<Ear>,
     me: Uuid,
-    /// Topics that were not taken lately: until when each is left alone.
     rests: Mutex<HashMap<String, Instant>>,
 }
 
-/// So long somebody has a turn without taking it again; and nothing done in one takes longer than a part of it.
 pub(crate) const TURN: f64 = 30.0;
 pub(crate) const WITHIN: Duration = Duration::from_secs(10);
-/// So many of a topic are carried over at once, and so many topics.
 const CARRIED: i64 = 500;
 const TOPICS: usize = 8;
-/// So long a topic that was not taken is left alone.
 const REST: Duration = Duration::from_secs(5);
-/// So often it is looked whether what is said is simulated and whether the system may only be looked at.
 const LOOKS: Duration = Duration::from_secs(5);
-/// What was said waits no longer than this where somebody carries it over and the other system takes it.
 const LONG: Duration = Duration::from_mins(5);
-/// After so many failures of one by itself it waits for a person.
 const TRIES: u32 = 5;
-/// Nobody says the same again after so long.
 const HEARD_FOR: &str = "7 days";
 
 impl Streams {
@@ -197,7 +183,6 @@ impl Streams {
             Some(("amqp" | "amqps", _)) => Err(anyhow!(
                 "streams: this program is built without RabbitMQ: the feature rabbitmq of roka"
             )),
-            // It holds a password: the error must not show it.
             _ => Err(anyhow!(
                 "streams: not an address such as kafka://host:9092 or amqps://name:password@host"
             )),
@@ -244,7 +229,6 @@ impl Streams {
         Ok(ear.ok_or_else(|| anyhow!("nobody listens to {topic} as {group} any more"))?)
     }
 
-    /// Says one that was refused before: refused again, it is given up again.
     pub(crate) async fn say_one(
         self: &Arc<Self>,
         cx: &Context,
@@ -275,7 +259,6 @@ impl Streams {
         }
         while let Some(ended) = all.join_next().await {
             if let Err(error) = ended {
-                // One alone would be missing until the program is begun anew: whoever runs this sees that it ended.
                 tracing::error!(%error, "streams");
                 return;
             }
@@ -298,16 +281,13 @@ impl Streams {
     }
 }
 
-/// TLS against the certificates this machine trusts.
 #[cfg(any(feature = "kafka", feature = "rabbitmq"))]
 fn tls() -> anyhow::Result<rustls::ClientConfig> {
     use rustls_platform_verifier::ConfigVerifierExt;
-    // An error says only that it has been set before, to the same.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     Ok(rustls::ClientConfig::with_platform_verifier()?)
 }
 
-/// The streams of a running system.
 #[derive(Clone)]
 pub(crate) struct Running {
     cx: Context,
@@ -322,7 +302,6 @@ impl Running {
         }
     }
 
-    /// Goes on whatever happens to the other system: after each failure it waits longer.
     async fn hears(&self, ear: &Ear, stop: watch::Receiver<bool>) {
         let mut wait = Duration::from_secs(1);
         while !*stop.borrow() {
@@ -430,7 +409,6 @@ impl Running {
         Ok(())
     }
 
-    /// Nothing new is taken in while the system may only be looked at: what others say stays with them until it is asked for again.
     async fn only_looked_at(&self) -> bool {
         let within = self.cx.within().await;
         within.is_ok_and(|within| within.only_looked_at)
@@ -463,7 +441,6 @@ impl Running {
     }
 
     async fn prune(&self) -> Result<()> {
-        // By the database's clock, as they are written.
         let old = format!("at < now() - interval '{HEARD_FOR}'");
         roka_core::clear_out(&self.cx, "roka_streams.heard", &old, &[]).await
     }
@@ -494,7 +471,6 @@ impl Running {
         Ok(went.into_iter().sum())
     }
 
-    /// Where the other system does not take a topic now, it is left alone for a while.
     async fn carry_or_rest(&self, topic: String) -> i64 {
         match self.carry_topic(&topic).await {
             Ok(n) => n,
@@ -506,10 +482,7 @@ impl Running {
         }
     }
 
-    /// Carries over the first of one topic, in their order. An instance that stops after they were taken and before they are
-    /// crossed off says them twice, with the same marks.
     async fn carry_topic(&self, topic: &str) -> Result<i64> {
-        // Anew for each: among many slow ones the turn would run out.
         if !self.mine("said").await? {
             return Ok(0);
         }
@@ -530,7 +503,6 @@ impl Running {
             });
         }
         let (mut went, mut from) = (0, 0);
-        // Together; where one of them is refused, one by one, so that it is known which.
         let mut most = all.len();
         let begun = Instant::now();
         while let Some(left) = all.get(from..(from + most).min(all.len())) {
@@ -539,7 +511,6 @@ impl Running {
             let way = stands.way(turn);
             let alike = left.iter().take_while(|out| stands.way(out.turn) == way);
             let some = &left[..alike.count()];
-            // The turn is over soon: what is left goes in the next.
             if some.is_empty() || begun.elapsed() > WITHIN {
                 break;
             }
@@ -614,7 +585,6 @@ impl Running {
         rows.iter().map(one).collect()
     }
 
-    /// Takes a turn, or takes it once more: by the clock of the database, the one all instances share.
     pub(crate) async fn mine(&self, name: &str) -> Result<bool> {
         let mut ask = Batch::default();
         ask.read(
@@ -624,7 +594,6 @@ impl Running {
         );
         Ok(!self.rows(ask).await?.is_empty())
     }
-    /// Leaves it to another at once.
     pub(crate) async fn leave(&self, name: &str) {
         let mut ask = Batch::default();
         let with: Vec<Param> = vec![Box::new(name.to_owned()), Box::new(self.streams.me)];
@@ -634,14 +603,13 @@ impl Running {
             "DELETE FROM roka_streams.turn WHERE name = $1 AND by = $2",
             with,
         );
-        let _ = self.alone(ask).await; // it runs out by itself
+        let _ = self.alone(ask).await;
     }
 
     async fn alone(&self, batch: Batch) -> Result<Vec<Got>> {
         let db = self.cx.write.get().await?;
         Ok(batch.alone(&db).await?)
     }
-    /// The rows of the last statement of these.
     pub(crate) async fn rows(&self, batch: Batch) -> Result<Vec<tokio_postgres::Row>> {
         let got = self.alone(batch).await?.pop();
         Ok(got.map(Got::rows).unwrap_or_default())
@@ -652,8 +620,6 @@ impl Running {
         Ok(())
     }
 
-    /// Takes in what was heard; `places` writes, for so many of them, how far was read. What goes wrong together is taken one by one,
-    /// and one that goes wrong by itself, refused or again and again, waits for a person.
     pub(crate) async fn take(
         &self,
         ear: &Ear,
@@ -671,7 +637,6 @@ impl Running {
                 .new_in(ear, std::slice::from_ref(one), nth + 1, places)
                 .await
             {
-                // The database is away, not the message wrong: what is left is heard again when it is back.
                 if no_fault_of_theirs(&error) {
                     return Err(error);
                 }
@@ -686,7 +651,6 @@ impl Running {
         Ok(())
     }
 
-    /// Takes in those that are new, in one transaction with their marks and with how far was read.
     async fn new_in(
         &self,
         ear: &Ear,
@@ -701,7 +665,6 @@ impl Running {
         };
         let work = |tx: Tx| {
             let all = all.to_vec();
-            // Each time it is done: a transaction another was in the way of is done again.
             tx.with_commit(|last| places(upto, last));
             async move {
                 let marks: Vec<Vec<u8>> = all.iter().filter_map(|m| m.mark.clone()).collect();
@@ -711,7 +674,6 @@ impl Running {
                         tx.all(HEARD, &[&ear.topic, &ear.group, &marks]).await?;
                     let mut first: std::collections::HashSet<Vec<u8>> =
                         first.into_iter().map(|h| h.mark).collect();
-                    // One that is there twice among these counts once too.
                     new.retain(|m| m.mark.as_ref().is_none_or(|mark| first.remove(mark)));
                 }
                 if !new.is_empty() {
@@ -723,7 +685,6 @@ impl Running {
         self.cx.transaction(&caller, &action, work).await
     }
 
-    /// Has one wait for a person; it counts as heard, so that it comes once however often it is told.
     async fn aside(
         &self,
         ear: &Ear,
@@ -752,9 +713,7 @@ impl Running {
     }
 }
 
-/// The topics something was said to, each found by the index: there may be a million of one and one of another.
 const TOPICS_SAID: &str = "WITH RECURSIVE t AS ((SELECT topic FROM roka_streams.said ORDER BY topic LIMIT 1) UNION ALL SELECT (SELECT s.topic FROM roka_streams.said s WHERE s.topic > t.topic ORDER BY s.topic LIMIT 1) FROM t WHERE t.topic IS NOT NULL) SELECT topic FROM t WHERE topic IS NOT NULL";
-/// Keeps marks, and gives those that were not there.
 const HEARD: &str = "INSERT INTO roka_streams.heard (topic, grp, mark) SELECT $1, $2, m FROM unnest($3::bytea[]) m ON CONFLICT DO NOTHING RETURNING mark";
 
 #[derive(roka_core::Record)]
@@ -762,7 +721,6 @@ struct Heard {
     mark: Vec<u8>,
 }
 
-/// It went wrong for what the database was just then, not for what was heard.
 fn no_fault_of_theirs(error: &roka_core::Error) -> bool {
     error.is_database_away() || error.is_held_up() || error.collided()
 }

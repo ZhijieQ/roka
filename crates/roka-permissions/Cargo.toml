@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# No test stands in it: those of tests/ go through it.
 [lib]
 test = false
 
@@ -18,6 +17,8 @@ anyhow.workspace = true
 roka-database.workspace = true
 jiff.workspace = true
 roka-core.workspace = true
+roka-guard.workspace = true
+roka-tasks.workspace = true
 roka-web.workspace = true
 serde.workspace = true
 serde_json.workspace = true

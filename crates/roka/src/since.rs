@@ -1,25 +1,19 @@
-//! What of the interface was taken away, renamed or asked for anew since a description that was released: whoever was made for that one
-//! would come to harm. What was added is said nothing of.
-
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
-/// Which way something goes: into the system it may only ask for less than before, out of it it may only promise more.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Way {
     In,
     Out,
 }
 
-/// Each thing that breaks a caller of `before`, with the address it is at.
 pub(crate) fn broken(before: &Value, now: &Value) -> Vec<String> {
     let mut found = Vec::new();
     for (path, methods) in object(before.get("paths")) {
         for (method, was) in object(Some(methods)) {
             let at = format!("{} {path}", method.to_uppercase());
             let Some(is) = now["paths"].get(path).and_then(|p| p.get(method)) else {
-                // It was said that it goes, and what is there instead.
                 if was.get("deprecated") != Some(&Value::Bool(true)) {
                     found.push(format!("{at} is gone"));
                 }
@@ -41,7 +35,6 @@ pub(crate) fn broken(before: &Value, now: &Value) -> Vec<String> {
 struct Both<'a> {
     before: &'a Value,
     now: &'a Value,
-    /// Types with a name that were compared here already: one may hold itself.
     seen: BTreeSet<(String, String, Way)>,
     found: Vec<String>,
 }
@@ -59,7 +52,6 @@ impl<'a> Both<'a> {
                     }
                     self.schema(name, &one["schema"], &n["schema"], Way::In);
                 }
-                // A key that nothing is kept by any more does no harm.
                 None if name == "Idempotency-Key" => {}
                 None => self.found.push(format!("{name} is not taken any more")),
             }
@@ -141,7 +133,6 @@ impl<'a> Both<'a> {
             return;
         }
         let (old, new) = (forms(was), forms(is));
-        // Of those that come in every one is still taken; of those that go out none is new.
         let (each, among) = match way {
             Way::In => (&old, &new),
             Way::Out => (&new, &old),
@@ -168,7 +159,6 @@ impl<'a> Both<'a> {
                     let (was, is) = pair(**other);
                     self.one(at, was, is, way);
                 }
-                // Of several forms alike one has to be as it was.
                 several => {
                     let whole = std::mem::take(&mut self.found);
                     let seen = self.seen.clone();
@@ -193,7 +183,6 @@ impl<'a> Both<'a> {
         resolved(if before { self.before } else { self.now }, schema).1
     }
 
-    /// Of one form each.
     fn one(&mut self, at: &str, was: &'a Value, is: &'a Value, way: Way) {
         let ((a, was), (b, is)) = (resolved(self.before, was), resolved(self.now, is));
         if let (Some(a), Some(b)) = (a, b)
@@ -254,7 +243,6 @@ impl<'a> Both<'a> {
         }
     }
 
-    /// Less is taken than was.
     fn limits(&mut self, at: &str, was: &Value, is: &Value) {
         let number = |of: &Value, name: &str| of.get(name).and_then(Value::as_f64);
         for (name, up) in [
@@ -272,7 +260,6 @@ impl<'a> Both<'a> {
             };
             let tighter =
                 number(was, name).is_none_or(|old| if up { new < old } else { new > old });
-            // At least none says nothing.
             if tighter && !(new == 0.0 && name.starts_with("min") && name != "minimum") {
                 self.found
                     .push(format!("{}is held to {name} {} now", said(at), is[name]));
@@ -309,7 +296,6 @@ impl<'a> Both<'a> {
     }
 }
 
-/// What an address tells with each of its own codes.
 fn values(route: &Value) -> Option<&Value> {
     route.pointer("/responses/default/content/application~1problem+json/schema/allOf/1/properties/code/anyOf/1/x-values")
 }
@@ -333,7 +319,6 @@ fn text<'a>(of: &'a Value, name: &str) -> &'a str {
     of.get(name).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// A type by its name, and what it is.
 fn resolved<'a>(all: &'a Value, schema: &'a Value) -> (Option<&'a str>, &'a Value) {
     let Some(name) = text(schema, "$ref")
         .rsplit('/')
@@ -346,7 +331,6 @@ fn resolved<'a>(all: &'a Value, schema: &'a Value) -> (Option<&'a str>, &'a Valu
     (Some(name), there.unwrap_or(&Value::Null))
 }
 
-/// One of several forms, or the one there is.
 fn forms(schema: &Value) -> Vec<&Value> {
     for name in ["anyOf", "oneOf"] {
         let all = list(schema, name);

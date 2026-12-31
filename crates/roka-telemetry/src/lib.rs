@@ -38,14 +38,12 @@ use uuid::Uuid;
 
 /// What sends spans and metrics; [`Telemetry::stop`] sends what is still waiting.
 pub struct Telemetry {
-    /// None where they go nowhere.
     sent: Option<(out::Spans, out::Thread)>,
     metrics: SdkMeterProvider,
     log: Lines,
 }
 
 impl Drop for Telemetry {
-    /// The last lines are written before the program ends.
     fn drop(&mut self) {
         self.log.written();
     }
@@ -132,8 +130,7 @@ fn lets_through(level: &str) -> anyhow::Result<FilterFn<impl Fn(&Metadata<'_>) -
 
 const LAST: Duration = Duration::from_secs(5);
 
-/// Where the times that are measured in seconds are told apart: from a statement of a millisecond to a task of an hour. By itself
-/// OpenTelemetry takes the numbers for milliseconds, and nearly all there is would fall into its first part.
+// https://opentelemetry.io/docs/specs/otel/metrics/sdk/#explicit-bucket-histogram-aggregation: its own are for milliseconds
 const SECONDS: [f64; 19] = [
     0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
     60.0, 300.0, 1200.0, 3600.0,

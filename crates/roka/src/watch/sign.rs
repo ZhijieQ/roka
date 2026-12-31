@@ -1,6 +1,3 @@
-//! The sign of life: an address outside is asked once a minute. Whoever keeps it tells when nothing comes any more, for a program that is
-//! gone tells nobody.
-
 use std::{sync::Arc, time::Duration};
 
 use jiff::{SignedDuration, Timestamp};
@@ -17,9 +14,7 @@ use super::SIGN_TO;
 
 pub(crate) const SERVICE: &str = "sign_of_life";
 const WITHIN: Duration = Duration::from_secs(10);
-/// Of what is answered nothing is wanted.
 const MOST: usize = 64 << 10;
-/// None has got through for so long.
 const LONG: SignedDuration = SignedDuration::from_mins(5);
 
 #[derive(Record)]
@@ -63,7 +58,6 @@ async fn simulated(cx: &Context, to: &str, answers: Answers) -> Result<Option<St
     })
 }
 
-/// Only at the end of a round that went well: one that does not is no sign that all is well.
 pub(super) async fn give(due: &Due) -> Result<()> {
     let cx = due.context();
     let to = due.read().await?.setting(&SIGN_TO, None).await?;
@@ -81,7 +75,6 @@ pub(super) async fn give(due: &Due) -> Result<()> {
             match out.send(asked).await {
                 Ok(answer) if (200..300).contains(&answer.status) => None,
                 Ok(answer) => Some(format!("it answered {}", answer.status)),
-                // The address itself may be what nobody else is to know.
                 Err(Refused::Address(_)) => Some("this address may not be asked".to_owned()),
                 Err(refused) => Some(refused.to_string()),
             }
@@ -100,7 +93,6 @@ pub(super) async fn give(due: &Due) -> Result<()> {
     Ok(())
 }
 
-/// Whether those before got through.
 pub(super) async fn look(at: AtWork) -> Result<Found> {
     let db = at.read().await?;
     if db.setting(&SIGN_TO, None).await?.is_none() {

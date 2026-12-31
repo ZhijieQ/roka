@@ -27,7 +27,6 @@ path = "all/of_claims.rs"
 name = "rest"
 path = "all/main.rs"
 
-# By itself, for only it has clients that others wrote, and all that belongs to one.
 [[test]]
 name = "grpc"
 path = "grpc/main.rs"
@@ -66,9 +65,6 @@ tonic-reflection.workspace = true
 tonic-types.workspace = true
 tower.workspace = true
 uuid = { workspace = true, features = ["v4"] }
-
-[dependencies]
-roka-hack = { version = "0.1", path = "../crates/roka-hack" }
 
 [build-dependencies]
 roka-build.workspace = true

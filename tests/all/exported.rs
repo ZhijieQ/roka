@@ -1,17 +1,15 @@
-//! A list as a file for a spreadsheet (`Accept: text/csv`).
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
 )]
 
-use roka_testing::{Method, TestApp, json};
+use roka_testing::{Method, json};
 
-use crate::shop::{open_store, order};
+use crate::shop::{begun_store, order};
 
 #[tokio::test]
 async fn a_list_is_taken_as_a_file_of_all_he_sees_and_that_is_written_down() {
-    let app = TestApp::start(shop::app(), &[("APP_REGISTRATION", "open")]).await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, _, store, product) = begun_store(10).await;
     let (ann, bob) = (
         app.sign_up("ann@example.com").await,
         app.sign_up("bob@example.com").await,
@@ -22,7 +20,6 @@ async fn a_list_is_taken_as_a_file_of_all_he_sees_and_that_is_written_down() {
     bob.post("/api/orders", order(&store, &product, 1))
         .await
         .ok();
-    // More than one part of it.
     app.owner_connection()
         .await
         .execute(
@@ -50,7 +47,6 @@ async fn a_list_is_taken_as_a_file_of_all_he_sees_and_that_is_written_down() {
     );
     let text = String::from_utf8(bytes).unwrap();
     let lines: Vec<&str> = text.split("\r\n").collect();
-    // The head, his and the 2500, and nothing behind the last.
     assert_eq!(lines.len(), 2503);
     assert_eq!(
         lines[0],
@@ -71,7 +67,6 @@ async fn a_list_is_taken_as_a_file_of_all_he_sees_and_that_is_written_down() {
         .await;
     assert_eq!(written, ["order 2501"]);
 
-    // All columns where he names none; none of what is nobody's.
     let (_, all) = file
         .raw(
             Method::GET,
@@ -91,7 +86,6 @@ async fn a_list_is_taken_as_a_file_of_all_he_sees_and_that_is_written_down() {
             .await
             .refused(400, "query_invalid");
     }
-    // The list of the stores says nothing of a file.
     file.get("/api/stores").await.refused(406, "not_exported");
     app.owner_connection()
         .await

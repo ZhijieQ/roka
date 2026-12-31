@@ -1,4 +1,3 @@
-//! Work put in as one: how far it is, to stop it, what is done after it; and what holds for a kind of work over all instances.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -23,7 +22,6 @@ use tokio::sync::{Notify, watch};
 #[derive(Default)]
 struct Kept {
     fails: AtomicBool,
-    /// What the one after the batch was told: how many went well, failed, were dropped.
     after: Mutex<Vec<(i64, i64, i64)>>,
     steps: AtomicUsize,
     begun: Notify,
@@ -37,7 +35,6 @@ fn seen(job: &Job) -> Result<Arc<Kept>> {
     Ok(job.shared::<Seen>()?.0.clone())
 }
 
-/// One of many; the one of `bad` may fail.
 #[derive(Serialize, Deserialize)]
 struct Letter {
     to: String,
@@ -51,7 +48,6 @@ impl Task for Letter {
     }
 }
 
-/// A long one, in steps, each let go by the test.
 #[derive(Serialize, Deserialize)]
 struct Long {}
 impl Task for Long {
@@ -68,7 +64,6 @@ impl Task for Long {
     }
 }
 
-/// What is done after all of it.
 #[derive(Serialize, Deserialize)]
 struct After {}
 impl Task for After {
@@ -89,7 +84,6 @@ impl Task for After {
     }
 }
 
-/// No more than two of these at once, wherever they are done.
 #[derive(Serialize, Deserialize)]
 struct Narrow {}
 impl Task for Narrow {
@@ -106,7 +100,6 @@ impl Task for Narrow {
     }
 }
 
-/// Forty of these a minute.
 #[derive(Serialize, Deserialize)]
 struct Paced {}
 impl Task for Paced {
@@ -117,7 +110,6 @@ impl Task for Paced {
     }
 }
 
-/// Done once for whoever puts it in: of no batch.
 #[derive(Serialize, Deserialize)]
 struct Known {}
 impl Task for Known {
@@ -211,7 +203,6 @@ async fn how_far_it_is_is_seen_and_what_comes_after_is_done_once() {
     assert!(!of["ended"].is_null());
     assert_eq!(of["gives_id"], of["id"]);
     assert_eq!(*kept.after.lock().unwrap(), [(3, 1, 0)]);
-    // One that a person has tried again goes well: what comes after is not done anew.
     kept.fails.store(false, SeqCst);
     let ids: Vec<i64> = app.sql("SELECT id FROM roka_tasks.task", &[]).await;
     let why = json!({"why": "the address is right now"});
@@ -222,7 +213,6 @@ async fn how_far_it_is_is_seen_and_what_comes_after_is_done_once() {
     assert_eq!(counts(&ann.get(&at).await.ok()), [4, 4, 0, 0, 0]);
     let mine = ann.get("/api/batches").await.ok();
     assert_eq!(mine["data"].as_array().unwrap().len(), 1);
-    // Of nobody else.
     let bob = app.person("bob").await;
     bob.get(&at).await.refused(404, "not_found");
     bob.post(&format!("{at}/cancel"), json!({}))
@@ -231,7 +221,6 @@ async fn how_far_it_is_is_seen_and_what_comes_after_is_done_once() {
     assert_eq!(bob.get("/api/batches").await.ok()["data"], json!([]));
 }
 
-/// Whoever has his open sees another come, get on and be stopped, without asking again; so does whoever has one of them open.
 #[tokio::test]
 async fn how_far_it_is_comes_by_itself() {
     const WAITS: Duration = Duration::from_secs(5);
@@ -256,7 +245,6 @@ async fn how_far_it_is_comes_by_itself() {
     assert_eq!(counts(&one.next(WAITS).await.unwrap()), [2, 0, 0, 2, 0]);
 }
 
-/// One given up and then let go of is no more to be done; one of none is over at once.
 #[tokio::test]
 async fn what_is_let_go_of_and_what_was_none() {
     let kept = Arc::new(Kept::default());
@@ -295,7 +283,7 @@ async fn one_that_is_cancelled_ends_at_its_next_step() {
     let put = ann.post("/api/long", json!({})).await.ok();
     let at = format!("/api/batches/{}", put["batch"].as_str().unwrap());
     let (queue, cx) = (app.program.queue.clone(), app.context().clone());
-    let works = tokio::spawn(async move { queue.work(&cx).await }); // one after the other
+    let works = tokio::spawn(async move { queue.work(&cx).await });
     kept.begun.notified().await;
     kept.go.notify_one();
     kept.begun.notified().await;
@@ -322,7 +310,6 @@ async fn one_that_is_cancelled_ends_at_its_next_step() {
     );
 }
 
-/// A migration changes what waits, what was given up and what comes after a batch, where a task is given something else or has another name.
 #[tokio::test]
 async fn what_waits_is_changed_by_a_migration() {
     let kept = Arc::new(Kept::default());
@@ -356,7 +343,6 @@ async fn what_waits_is_changed_by_a_migration() {
     assert_eq!(*kept.after.lock().unwrap(), [(0, 1, 0), (1, 0, 0)]);
 }
 
-/// The program that did the last one ended before it looked: a minute later it is seen to.
 #[tokio::test]
 async fn one_whose_end_nobody_saw_ends_all_the_same() {
     let kept = Arc::new(Kept::default());
@@ -418,7 +404,6 @@ async fn a_kind_that_waits_is_left_alone_until_it_goes_on() {
     assert_eq!(app.work().await, 3);
 }
 
-/// Two instances, each with places for four: together never more than two.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_more_at_once_than_may_be_over_all_instances() {
     let kept = Arc::new(Kept::default());
@@ -451,7 +436,6 @@ async fn no_more_at_once_than_may_be_over_all_instances() {
     assert_eq!(kept.most.load(SeqCst), 2);
 }
 
-/// Forty a minute: three at once, then one after the other; and in no minute more, wherever it is laid.
 #[tokio::test]
 async fn no_more_in_a_while_than_may_be() {
     let app = TestApp::start(made(&Arc::default()), &[]).await;

@@ -1,4 +1,3 @@
--- Bills paid in several payments, and the crates sent off once they are (whenever.rs).
 CREATE TABLE through.bill (
   id     uuid PRIMARY KEY,
   owed   bigint NOT NULL,

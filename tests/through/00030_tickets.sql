@@ -1,4 +1,3 @@
--- What waits at a desk, and what was said of it (views.rs, glances.rs).
 CREATE TABLE through.ticket (
   id        uuid PRIMARY KEY,
   owner_id  uuid NOT NULL,

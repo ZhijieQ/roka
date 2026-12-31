@@ -1,4 +1,3 @@
-//! What was deleted lies in the bin, and comes back whole (`GET /api/bin`), with the crates of `beside.rs` and the shop.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -16,7 +15,6 @@ const EVERYTHING: &str = "SELECT x FROM (
     UNION ALL SELECT to_jsonb(t)::text FROM through.reading t UNION ALL SELECT to_jsonb(t)::text FROM roka.share t
     UNION ALL SELECT kind || record_id FROM roka_files.file WHERE record_id IS NOT NULL) all_of ORDER BY x COLLATE \"C\"";
 
-/// A crate of Ann's with a remark by Bob, who handles them all: a file and a mark with it, and how far it was read.
 struct Yard {
     app: TestApp,
     ann: Client,

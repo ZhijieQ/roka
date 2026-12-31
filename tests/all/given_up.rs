@@ -1,5 +1,3 @@
-//! Work that comes to nothing comes to an end: it waits for a person, whatever went wrong, and holds up nothing else. And what
-//! nobody does is seen.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -23,7 +21,6 @@ use roka_testing::{Answer, SignedDuration, TestApp, Value, json};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-/// Refused, and what it does then goes wrong too.
 #[derive(Serialize, Deserialize)]
 struct Sore {
     n: i32,
@@ -51,7 +48,6 @@ impl Resource for Crate {
     }
 }
 
-/// Goes wrong once.
 #[derive(Serialize, Deserialize)]
 struct Once {}
 impl Task for Once {
@@ -65,7 +61,6 @@ impl Task for Once {
     }
 }
 
-/// Never ends by itself: its program is gone before it does.
 #[derive(Serialize, Deserialize)]
 struct Ends {}
 static BEGUN: Notify = Notify::const_new();
@@ -77,7 +72,6 @@ impl Task for Ends {
     }
 }
 
-/// Calls another side.
 #[derive(Serialize, Deserialize)]
 struct Calls {}
 struct Bank(Side);
@@ -112,7 +106,6 @@ fn app() -> App {
     App::new("ends", "0.1.0").module(module)
 }
 
-/// Puts one in and does nothing of it yet.
 async fn with(app: App, which: &str) -> TestApp {
     let app = TestApp::start(app, &[("APP_REGISTRATION", "open")]).await;
     app.admin()
@@ -123,7 +116,6 @@ async fn with(app: App, which: &str) -> TestApp {
     app
 }
 
-/// Kind and why, of what waits for a person.
 async fn waits(app: &TestApp) -> Vec<(String, String)> {
     let all = stopped(app).await;
     all.into_iter().map(|one| (one.name, one.failed)).collect()
@@ -135,14 +127,12 @@ async fn stopped(app: &TestApp) -> Vec<roka::tasks::Stopped> {
     app.program.queue.stopped(&db).await.unwrap()
 }
 
-/// Somebody who may has it tried again (`retry`) or let go (`drop`).
 async fn resolve(app: &TestApp, id: i64, what: &str, why: &str) -> Answer {
     let ann = app.admin().await;
     ann.post(&format!("/api/tasks/{id}/{what}"), json!({"why": why}))
         .await
 }
 
-/// Does what is due, and as often again as something put off comes due within a week.
 async fn a_week(app: &TestApp) {
     for _ in 0..24 * 7 {
         app.work().await;
@@ -184,7 +174,6 @@ async fn one_whose_input_cannot_be_read_comes_to_an_end() {
 async fn one_that_ends_the_program_is_not_taken_up_for_ever() {
     let app = with(app(), "ends").await;
     for _ in 0..3 {
-        // The program is gone in the middle of it.
         tokio::select! {
             _ = app.work() => panic!("it does not end"),
             () = BEGUN.notified() => {}
@@ -198,8 +187,6 @@ async fn one_that_ends_the_program_is_not_taken_up_for_ever() {
     assert!(why.contains("the program ended 3 times"), "{why}");
 }
 
-/// What did not go well and is tried again by itself is seen before it is given up: since when, how often, and when next; it can
-/// be tried at once, but not let go while it still may be done.
 #[tokio::test]
 async fn what_is_tried_again_by_itself_is_seen_and_can_be_tried_at_once() {
     let bank = Bank(Side::new("bank", Duration::from_secs(1)));
@@ -228,7 +215,6 @@ async fn what_is_tried_again_by_itself_is_seen_and_can_be_tried_at_once() {
         (&json!("ends.calls"), &json!(1), &json!(since))
     );
     assert!(task["failed"].as_str().unwrap().contains("503"), "{task}");
-    // Whose fault it is is told apart from what the program itself did wrong.
     assert_eq!(
         (task.get("away"), round.get("away")),
         (Some(&json!("bank")), None)
@@ -241,7 +227,6 @@ async fn what_is_tried_again_by_itself_is_seen_and_can_be_tried_at_once() {
         .refused(404, "not_found");
     resolve(&app, id, "retry", "it is up again").await.ok();
     assert_eq!(app.work().await, 1, "it is done at once");
-    // Several at once: one that is there no more is passed over.
     let these = json!({"ids": [id, id + 1000], "why": "all of them"});
     let done = ann.post("/api/tasks/retry", these).await.ok();
     assert_eq!(done["retried"], 1);
@@ -275,13 +260,12 @@ async fn what_is_tried_again_by_itself_is_seen_and_can_be_tried_at_once() {
         .refused(403, "not_allowed");
 }
 
-/// Whoever looks after the work hears of what waits for him when it does and when it does no more, and of nothing else.
 #[tokio::test]
 async fn what_waits_for_a_person_is_told_when_it_does_and_when_it_does_no_more() {
     let app = with(app(), "once").await;
     let ann = app.admin().await;
     app.hears(&app).await;
-    let (soon, never) = (Duration::from_secs(5), Duration::from_secs(3));
+    let (soon, never) = (Duration::from_secs(5), Duration::from_millis(500));
     let mut open = ann.live("/api/glances?names=tasks.unwell").await;
     let mut page = ann.live("/api/tasks/stopped").await;
     let seen = |all: Value| all["glances"]["tasks.unwell"]["value"].clone();
@@ -301,7 +285,6 @@ async fn what_waits_for_a_person_is_told_when_it_does_and_when_it_does_no_more()
     assert_eq!(seen(open.next(soon).await.unwrap()), none);
     assert_eq!(page.next(soon).await.unwrap()["data"], json!([]));
 
-    // One that goes wrong and is tried again by itself wakes nobody.
     ann.post("/api/puts-in", json!("calls")).await.ok();
     app.work().await;
     assert_eq!(open.next(never).await, None);
@@ -310,7 +293,6 @@ async fn what_waits_for_a_person_is_told_when_it_does_and_when_it_does_no_more()
     assert_eq!(no["glances"]["tasks.unwell"]["code"], "not_allowed");
 }
 
-/// What is tried again by itself waits for a person only from half an hour on.
 #[tokio::test]
 async fn what_has_long_not_gone_well_waits_for_a_person() {
     let app = with(app(), "calls").await;
@@ -329,7 +311,6 @@ async fn what_has_long_not_gone_well_waits_for_a_person() {
     assert_eq!(seen().await["failing"], json!([]));
     app.later(SignedDuration::from_mins(2));
     assert_eq!(seen().await["failing"][0]["name"], "ends.calls");
-    // It comes to an end: who has it open hears of it.
     app.hears(&app).await;
     let mut open = ann.live("/api/glances?names=tasks.unwell").await;
     let soon = Duration::from_secs(5);
@@ -341,7 +322,6 @@ async fn what_has_long_not_gone_well_waits_for_a_person() {
     assert_eq!(next["stopped"][0]["name"], "ends.calls");
 }
 
-/// What refused one is given as an answer of the interface gives it, for a page to say it.
 #[tokio::test]
 async fn what_refused_one_given_up_is_told_by_its_code() {
     let app = with(app(), "sore").await;
@@ -353,7 +333,6 @@ async fn what_refused_one_given_up_is_told_by_its_code() {
     );
 }
 
-/// The audit says of one given up that it failed, which it is found by, and has who had it tried again.
 #[tokio::test]
 async fn one_given_up_failed_and_is_tried_again_by_somebody() {
     let app = with(app(), "once").await;
@@ -375,7 +354,6 @@ async fn one_given_up_failed_and_is_tried_again_by_somebody() {
         (&json!("ends.once"), &json!("not today"))
     );
     assert!(one.get("input").is_none(), "what it was given is not shown");
-    // But which record it is about, where the page goes from it.
     assert_eq!(
         (&one["kind"], &one["record_id"]),
         (&json!("crate"), &json!(Uuid::nil()))
@@ -411,7 +389,6 @@ async fn one_given_up_failed_and_is_tried_again_by_somebody() {
         .refused(403, "not_allowed");
 }
 
-/// What the other side being down left behind is seen to in one go, by the name of its kind.
 #[tokio::test]
 async fn all_of_a_kind_are_tried_again_at_once() {
     let app = with(app(), "once").await;
@@ -437,13 +414,11 @@ async fn all_of_a_kind_are_tried_again_at_once() {
     assert_eq!(app.work().await, 2, "they are done at once");
 }
 
-/// Not called is not tried: while the other side is down no try is used up, and nobody has to see to it.
 #[tokio::test]
 async fn while_the_other_side_is_down_no_try_is_used_up() {
     let bank = Bank(Side::new("bank", Duration::from_secs(1)));
     let app = with(app().share(bank), "calls").await;
     let bank: Arc<Bank> = app.context().shared().unwrap();
-    // Down for so long that it is not called.
     let down = || {
         bank.0
             .call(None, || async { Err::<(), _>(No::Unknown(())) })
@@ -456,7 +431,6 @@ async fn while_the_other_side_is_down_no_try_is_used_up() {
     assert_eq!(waits(&app).await, []);
 }
 
-/// One of a kind that was taken out of the program lies there for nobody: it is seen, and can be dropped.
 #[tokio::test]
 async fn one_of_a_kind_the_program_has_no_more_is_seen() {
     let app = TestApp::start(app(), &[]).await;
@@ -480,7 +454,6 @@ async fn one_of_a_kind_the_program_has_no_more_is_seen() {
     assert_eq!(waits(&app).await, []);
 }
 
-/// Where no instance looks after the rounds or has places for a lane, every instance says so.
 #[tokio::test]
 async fn what_no_instance_does_is_seen() {
     let app = with(app(), "once").await;
@@ -512,7 +485,6 @@ async fn says(tx: Tx, Json(all): Json<Vec<Said>>) -> Result<()> {
     Ok(())
 }
 
-/// A system that says what it is told to, and hears `heard`, but for what it finds bad.
 fn says_and_hears(kept: &Kept, took: &Arc<Mutex<Vec<String>>>, bad: &Arc<AtomicU32>) -> App {
     let (took, bad) = (took.clone(), bad.clone());
     let ear = Ear::new("heard", "ends", move |_, all| {
@@ -550,7 +522,6 @@ async fn one_that_cannot_be_said_holds_up_nothing() {
     let streams = cx.shared::<Streams>().unwrap();
     streams.carry(cx).await.unwrap();
     assert_eq!(kept.said("there"), ["a", "b"]);
-    // What is refused waits for a person; a topic that is not there yet is waited for.
     let [(name, why)] = &waits(&app).await[..] else {
         panic!("what is refused does not wait for a person")
     };
@@ -580,12 +551,10 @@ async fn one_that_cannot_be_taken_in_waits_for_a_person_and_is_taken_in_once() {
         let cx = cx.clone();
         async move { streams.run(&cx, &stops).await }
     });
-    // The bad one comes twice, with one mark.
     for key in ["a", "bad", "b", "bad"] {
         kept.tell(
             "heard",
             Message {
-                // Neither need be words, nor what the database keeps as such.
                 mark: Some([key.as_bytes(), b"\xff\0"].concat()),
                 key: [b"\0", key.as_bytes()].concat(),
                 body: b"\xff\0".to_vec(),

@@ -42,7 +42,7 @@ async fn remove(tx: Tx, Path(id): Path<Id<Order>>) -> Result<()> {
 - Then what it needs: `Path`, `Query`, `Json`; `ListQuery` for a list of your own by `db.list(&listing, &query)`; `roka::web::Upload` for bytes
   as they come.
 - It gives `Json<…>`, or `Created<…>` for 201.
-- A route with a permission also has to say over what it is held: by `lock` or `find` with a rule, or `tx.require(REFUND, place)`; for what is
+- A route with a permission also has to say over what it is held: by `lock` or `find` with a rule that asks it of the record or of one it names (`along`), or `tx.require(REFUND, place)`; for what is
   in no place `tx.require_everywhere(MANAGE)`, for what hangs on no data `tx.require_anywhere(MANAGE)`. Without it only who holds it over everything passes, and what takes a `Visit` lets nobody else in to begin with: see `.scoped()`.
 
 | Added to a route | Says |

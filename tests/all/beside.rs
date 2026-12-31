@@ -1,6 +1,3 @@
-//! Records that go with another's (`Module::goes_with`): remarks beside a crate and beside a shelf, two kinds in one table
-//! (`Resource::AMONG`). They are seen by who sees what they are beside, but for whoever has only that one shared with him (`unshared`), and go
-//! when it goes, with what they had and what goes with them.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -52,7 +49,6 @@ impl Resource for Shelf {
     }
 }
 
-/// Under what, by the word that stands in the table.
 macro_rules! remark {
     ($name:ident, $of:ty, $called:literal, $word:literal) => {
         #[derive(Clone, Debug, Serialize, Schema, Record)]
@@ -218,7 +214,6 @@ async fn what_is_beside_a_record_is_seen_with_it_but_not_by_a_share_and_goes_wit
     let db = app.owner_connection().await;
     let sql = "INSERT INTO through.chest VALUES ($1, $2, 'tea')";
     db.execute(sql, &[&id, &owner]).await.unwrap();
-    // One of the other kind in the same table, with the same record: that the ids differ is chance.
     let other = "INSERT INTO through.aside VALUES ($1, 'shelf', $2, $3, 'of a shelf')";
     db.execute(other, &[&shelf, &id, &owner]).await.unwrap();
     let read = "INSERT INTO through.reading VALUES ('crate', $1, $2), ('shelf', $1, $2)";
@@ -239,7 +234,6 @@ async fn what_is_beside_a_record_is_seen_with_it_but_not_by_a_share_and_goes_wit
     ann.get(&at).await.ok();
     let under = format!("/api/remarks?record_id={id}");
     assert_eq!(ann.get(&under).await.ok()["total"], json!(1));
-    // The other kind's is not among them, whoever asks and past every rule.
     ann.get(&format!("/api/remarks/{shelf}"))
         .await
         .refused(404, "not_found");
@@ -247,7 +241,6 @@ async fn what_is_beside_a_record_is_seen_with_it_but_not_by_a_share_and_goes_wit
     let wrong = format!("/api/crates/{id}/wrongly");
     assert_eq!(ann.post(&wrong, json!({})).await.status, 500);
 
-    // Whoever sees nothing of the crate sees nothing under it and says nothing there; nor does one it was shared with alone.
     let cid_id = cid.account().await;
     for shared in [false, true] {
         if shared {
@@ -264,7 +257,6 @@ async fn what_is_beside_a_record_is_seen_with_it_but_not_by_a_share_and_goes_wit
         .refused(403, "not_allowed");
     }
 
-    // What a notice names is called as it is by now, or by nothing.
     app.work().await;
     let first = || async { ann.get("/api/me/notices").await.ok()["data"][0]["text"].clone() };
     assert_eq!(first().await, "Something was said under tea; tea");
@@ -288,7 +280,6 @@ async fn what_is_beside_a_record_is_seen_with_it_but_not_by_a_share_and_goes_wit
     );
 }
 
-/// Whoever goes empties his own words, of each kind once.
 #[tokio::test]
 async fn his_words_of_each_kind_in_the_table_are_known_once_and_go_with_him() {
     let app = TestApp::start(crates(), &[]).await;

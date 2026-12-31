@@ -1,7 +1,3 @@
-//! What goes into a text and is written another way in each language, or by another clock for each reader: a moment, a time of day, a
-//! day, an amount. It is kept as what it is, and written when it is known who reads it, as the pages write it. How a language writes
-//! them is a text too (`roka.format.…`): whoever adds a language says it there.
-
 use std::collections::HashMap;
 
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
@@ -19,7 +15,6 @@ pub struct To<'a> {
     pub zone: Zone,
 }
 
-/// Somebody of whom only the language is known: a moment is said by UTC, and says so.
 impl<'a> From<&'a str> for To<'a> {
     fn from(language: &'a str) -> Self {
         let zone = Zone {
@@ -37,10 +32,8 @@ const MONEY: &str = "$money";
 const CALLED: &str = "$called";
 const TEXT: &str = "$text";
 
-/// What is said where somebody or something has no name any more.
 const NAMELESS: &str = "roka.nameless";
 
-/// The record a value names ([`Text::called`]).
 fn record(value: &Json) -> Option<(String, Uuid)> {
     let it = value.get(CALLED)?;
     let id = it.get("id")?.as_str()?.parse().ok()?;
@@ -106,13 +99,11 @@ impl Text {
     }
 }
 
-/// The text that goes into another ([`Text::within`]).
 pub(crate) fn inner(value: &Json) -> Option<Text> {
     serde_json::from_value(value.get(TEXT)?.clone()).ok()
 }
 
 impl Words {
-    /// What goes into a text, as whoever it is said to reads it.
     pub(crate) fn written(&self, to: &To<'_>, with: &Map<String, Json>) -> Map<String, Json> {
         with.iter()
             .map(|(name, value)| {
@@ -138,7 +129,6 @@ impl Words {
             TEXT => serde_json::from_value::<Text>(value.clone())
                 .ok()
                 .map(|text| text.say(self, to.clone())),
-            // Only what sends it on its way opens it first.
             roka_core::SEALED => Some(roka_core::HIDDEN.to_owned()),
             _ => None,
         }
@@ -181,7 +171,6 @@ impl Words {
         )
     }
 
-    /// Where it is not his own clock, as far as is known, he is told which it is.
     fn elsewhere(&self, to: &To<'_>, here: &ZonedDateTime, said: String) -> String {
         if to.zone.by != ByZone::System {
             return said;
@@ -248,7 +237,6 @@ impl Words {
     }
 }
 
-/// What a clock is ahead of UTC: `UTC+1`, `UTC-3:30`, `UTC`.
 fn from_utc(seconds: i32) -> String {
     let (hours, minutes) = (seconds.abs() / 3600, seconds.abs() / 60 % 60);
     let sign = if seconds < 0 { '-' } else { '+' };

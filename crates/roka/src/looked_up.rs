@@ -1,8 +1,3 @@
-//! Looking up in the audit what was done: for whoever may see all that happens in the system. Each time it is asked, each page too,
-//! is in the audit itself before anything is shown. It says which record, what was done and how it came out; not what changed in
-//! it: whoever wants to know opens the record, where its own rule says what he sees. Of what is no record one can open (a setting, a
-//! role, a hook) the line itself says what was done to it.
-
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::Date};
@@ -22,7 +17,6 @@ use uuid::Uuid;
 pub const READ_AUDIT: Permission =
     Permission::new("audit.read", "Look up what was done, by anybody");
 
-/// The name of it in the audit.
 const SEARCH: &str = "audit.search";
 
 pub(crate) fn module() -> Module {
@@ -48,7 +42,6 @@ struct Which {
     around: Option<String>,
 }
 
-/// What was done to one record, the newest first, for whom its kind lets see it ([`roka_core::Resource::history`]).
 async fn history(db: Reader, Query(which): Query<Which>) -> Result<Json<History>> {
     let kind = db.context().kinds.get(&which.kind);
     let kind = kind.ok_or_else(Refusal::not_found)?;
@@ -62,10 +55,8 @@ async fn history(db: Reader, Query(which): Query<Which>) -> Result<Json<History>
         .map(Json)
 }
 
-/// One line of the audit, for its id.
 enum Line {}
 
-/// How it came out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
 enum Came {
     Done,
@@ -73,7 +64,6 @@ enum Came {
     Failed,
 }
 
-/// How it was done ([`roka_core::Way`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
 enum Through {
     Person,
@@ -198,7 +188,6 @@ struct ItsStandIn {
     given_by: Option<Id<Account>>,
 }
 
-/// As the database puts it together, out of a line `h`.
 const IN_FULL: &str = "json_build_object(
  'grants', (SELECT coalesce(json_agg(json_build_object('id', g.id, 'account_id', g.account_id, 'role', g.role, 'title', coalesce(r.title, g.role), 'renamed', false, 'scope', g.scope, 'place_kind', g.place_kind, 'place_id', g.place_id, 'below', g.below, 'until', g.until, 'given_by', g.given_by, 'given_at', g.given_at, 'ended_at', g.ended_at) ORDER BY o.nth), '[]')
    FROM unnest(h.grants) WITH ORDINALITY o (id, nth) JOIN roka_permissions.grant g ON g.id = o.id LEFT JOIN roka_permissions.role r ON r.name = g.role),
@@ -241,7 +230,6 @@ struct FoundPage {
     next_cursor: Option<String>,
 }
 
-/// The names of what was done, each looked for behind the one before: there are a few hundred at most, and any number of lines.
 const NAMED: &str = "WITH RECURSIVE each (action) AS (
    SELECT min(action) FROM roka.audit
    UNION ALL SELECT (SELECT h.action FROM roka.audit h WHERE h.action > each.action ORDER BY h.action LIMIT 1) FROM each WHERE each.action IS NOT NULL)
@@ -251,7 +239,6 @@ fn right_below(id: Uuid) -> Uuid {
     Uuid::from_u128(id.as_u128().saturating_sub(1))
 }
 
-/// The newest first.
 async fn search(db: Reader, Query(mut sought): Query<Sought>) -> Result<Json<FoundPage>> {
     db.require_everywhere(READ_AUDIT)?;
     if let (Some(from), Some(to)) = (sought.from, sought.to)
@@ -260,7 +247,6 @@ async fn search(db: Reader, Query(mut sought): Query<Sought>) -> Result<Json<Fou
         return Err(Refusal::invalid(vec![Fault::new("from", "invalid")]).into());
     }
     let cx = db.context();
-    // The ids are made from the clock: the days are found by them, without another index.
     let his = db.zone_here().await?.zone;
     let least_of = |day: Date| -> Result<Uuid> {
         let at = day
@@ -288,15 +274,12 @@ async fn search(db: Reader, Query(mut sought): Query<Sought>) -> Result<Json<Fou
     if let Some(place) = &part.around {
         detail["around"] = json!(place);
     }
-    // Written before anything is shown: what cannot be written is not shown.
     let asked = Event {
         detail: Some(detail),
         ..Event::new(SEARCH, Outcome::Done)
     };
     cx.recorded(db.caller(), asked).await?;
-    // What is done to one of these stands in its own history.
     let records: Vec<&str> = cx.kinds.all().map(|kind| kind.name).collect();
-    // Of all that was ever done, by their names, those that may be meant: each is found by the index, and not by reading every line.
     let among = match &sought.action {
         Some(_) => format!("AND h.action = ANY (({NAMED})::text[])"),
         None => String::new(),
@@ -330,9 +313,7 @@ async fn search(db: Reader, Query(mut sought): Query<Sought>) -> Result<Json<Fou
     } in begins.reads()
     {
         let sql = sql_of(newer, most);
-        // Behind which it goes on.
         let last = if newer { right_below(at) } else { at };
-        // All of one lies together.
         if sought.record_id.is_some() {
             let mut all = with.to_vec();
             all.push(&last);

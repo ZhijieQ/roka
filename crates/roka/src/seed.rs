@@ -1,8 +1,3 @@
-//! What a system for trying is filled with: a seed. One is done by its people, by the interface and as they would, so that nothing is there
-//! which the system itself could not have come to: permissions hold, numbers run on, the history says who. Another is written down record
-//! by record and put in as it stands, for data that is in use elsewhere too, and is put in anew when the system is reset. Never into
-//! the real system, and never beside records that are there.
-
 use std::{
     collections::BTreeSet,
     net::{IpAddr, Ipv4Addr},
@@ -20,7 +15,7 @@ use roka_core::{
     Account, Action, Caller, Context, Error, Id, PlaceAt, RIGHTS_CHANGED, Result, Role, Scope,
     Topic, Tx,
 };
-use roka_permissions::{ADMINISTRATOR, Permit as _};
+use roka_permissions::{ADMINISTRATOR, Permissions, Permit as _};
 use roka_tasks::Queue;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -31,7 +26,6 @@ use crate::{
     visitor::{Asked, Visitor},
 };
 
-/// `App::seed`: a name, and what it does.
 #[derive(Clone)]
 pub(crate) struct Seed {
     pub name: &'static str,
@@ -48,17 +42,14 @@ struct Inner {
     rounds: Arc<Rounds>,
     router: axum::Router,
     name: &'static str,
-    /// How many things were asked for so far.
     asked: AtomicU64,
     past: Mutex<Past>,
     kept: Mutex<roka_core::Shared>,
     administrator: Id<Account>,
 }
 
-/// How far back the clock was set, from where on what is done by the clock is due.
 struct Past {
     first: Timestamp,
-    /// The rounds do not know of it yet.
     new: bool,
 }
 
@@ -202,7 +193,6 @@ impl Seeded {
 
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
         let seeding = &self.of.0;
-        // The clock may have gone on by months: he has come in just now, whenever it is.
         let had = self.visitor.cookie(roka_web::COOKIE);
         let secret = roka_accounts::stand_in(&seeding.cx, self.account, had).await?;
         self.visitor.keep(roka_web::COOKIE, secret);
@@ -226,7 +216,6 @@ impl Seeded {
     }
 }
 
-/// `App::prepared`: a name, the moment it was written for, and what puts it in.
 #[derive(Clone)]
 pub(crate) struct Prepared {
     pub name: &'static str,
@@ -241,7 +230,6 @@ pub struct Putting(Arc<Under>);
 struct Under {
     tx: Tx,
     weeks: i64,
-    /// Those it made: nobody else who is made up can be sat for.
     people: Mutex<Vec<Id<Account>>>,
     records: AtomicU64,
     kept: Mutex<roka_core::Shared>,
@@ -330,17 +318,15 @@ impl Putting {
             people.push(account);
         }
         for (role, at) in roles {
-            self.grant(account, role, *at).await?;
+            self.grant(account, role.name, *at).await?;
         }
         Ok(())
     }
-    /// Gives one of them ([`Putting::person`]) a role more: that of a module put in after the one that has the people.
-    pub async fn grant(
-        &self,
-        account: Id<Account>,
-        role: &Role,
-        at: Option<PlaceAt>,
-    ) -> Result<()> {
+    /// Gives one of them ([`Putting::person`]) a role more, by its name: that of a module put in after the one that has the people.
+    pub async fn grant(&self, account: Id<Account>, name: &str, at: Option<PlaceAt>) -> Result<()> {
+        let all: Arc<Permissions> = self.0.tx.shared()?;
+        let role = all.offered().find(|one| one.name == name);
+        let role = role.ok_or_else(|| anyhow!("no module brings a role {name}"))?;
         let made = {
             let people = self.0.people.lock();
             let people = people.unwrap_or_else(PoisonError::into_inner);
@@ -359,7 +345,8 @@ impl Putting {
             return Err(anyhow!("{account} is to be {}: {why}", role.name).into());
         }
         let scope = at.map_or(Scope::Everything, Scope::from);
-        self.0.tx.grant(account, role, scope).await
+        let role = Role::new(role.name, role.title, &[]);
+        self.0.tx.grant(account, &role, scope).await
     }
     /// A sequence of the module goes on after the last number that is written down, and never back.
     pub async fn goes_on(&self, sequence: &str, last: i64) -> Result<()> {
@@ -394,7 +381,6 @@ fn moved(it: &mut Value, weeks: i64) -> anyhow::Result<()> {
 
 const YEAR: &str = "{year:";
 
-/// The same as the practice front of a project does with it (`moved` of its `written.ts`).
 fn moved_text(text: &str, weeks: i64) -> anyhow::Result<Option<Value>> {
     let on = |day: Date| day.checked_add(jiff::Span::new().weeks(weeks));
     let shape = |like: &str| {
@@ -433,13 +419,13 @@ fn moved_text(text: &str, weeks: i64) -> anyhow::Result<Option<Value>> {
     Ok(Some(alone.map_or_else(|| out.into(), Value::from)))
 }
 
-/// Puts in all parts of one name, in the order the modules gave them; how many records those are.
 async fn put_in(tx: &Tx, name: &str) -> Result<i64> {
     let all = tx.shared::<Vec<Prepared>>()?;
     let parts: Vec<_> = all.iter().filter(|one| one.name == name).collect();
     let Some(first) = parts.first() else {
         return Ok(0);
     };
+    tx.numbers_by_itself();
     let putting = Putting(Arc::new(Under {
         tx: tx.clone(),
         weeks: tx
@@ -454,7 +440,6 @@ async fn put_in(tx: &Tx, name: &str) -> Result<i64> {
     for part in parts {
         (part.puts)(putting.clone()).await?;
     }
-    // Whoever was made up before and is not any more has no seat.
     let people = {
         let people = &putting.0.people;
         people
@@ -471,8 +456,6 @@ async fn put_in(tx: &Tx, name: &str) -> Result<i64> {
     Ok(i64::try_from(made).unwrap_or(i64::MAX))
 }
 
-/// What is written down and was put in once is put in anew, as the system is reset: how many records. What the people of a seed did is
-/// not done again: it is forgotten that it was, and the command does it anew.
 pub(crate) async fn put_in_again(tx: &Tx) -> Result<i64> {
     let all = tx.shared::<Vec<Prepared>>()?;
     let written: BTreeSet<_> = all.iter().map(|one| one.name).collect();
@@ -511,7 +494,7 @@ impl Program {
             bail!("there is no seed {name}; there is: {}", all.join(", "));
         }
         self.check_tables().await?;
-        let roles = self.permissions.bring_up_to_date(&self.cx.write).await;
+        let roles = self.permissions.bring_up_to_date(&self.cx).await;
         roles.map_err(Error::into_anyhow)?;
         let db = self.cx.write.get().await?;
         let sql = "SELECT done_at IS NOT NULL FROM roka.seed WHERE name = $1";
@@ -525,7 +508,6 @@ impl Program {
         let sql = "SELECT account_id FROM roka_permissions.grant WHERE role = $1 AND scope = 'everything' AND ended_at IS NULL ORDER BY id LIMIT 1";
         let there = db.query_opt(sql, &[&ADMINISTRATOR.name]).await?;
         drop(db);
-        // Nobody can read it off the program: it is of the keys of this deployment, and the same each time.
         let password = self.settings.keys.sign("seed", b"password");
         let password: String = password.chars().rev().take(16).collect();
         let (caller, action) = (Caller::system("command seed"), Action::new("system.seed"));
@@ -566,7 +548,6 @@ impl Program {
         }))
     }
 
-    /// Has its people do what they do.
     async fn lived(&self, seeds: &[&Seed], administrator: Id<Account>) -> anyhow::Result<()> {
         let name = seeds.first().map_or("", |seed| seed.name);
         let db = self.cx.write.get().await?;

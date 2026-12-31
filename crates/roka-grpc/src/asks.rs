@@ -1,5 +1,3 @@
-//! The other side of it: a call of another system, as the client of whoever calls it, and what comes back.
-
 use std::collections::BTreeMap;
 
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Version, header};
@@ -102,7 +100,6 @@ pub fn read<A: Message + Default>(
     let headers = answer.headers();
     let status = headers.get(STATUS).and_then(|v| v.to_str().ok());
     let Some(status) = status.and_then(|status| status.parse::<i32>().ok()) else {
-        // Something between here and there answered, or what was there broke off.
         return Err(match answer.status() {
             StatusCode::OK => No::Unknown("it does not say how it ended".to_owned()),
             StatusCode::TOO_MANY_REQUESTS => No::NotDone(answer.status().to_string()),
@@ -118,16 +115,13 @@ pub fn read<A: Message + Default>(
     }
     let refused = refused(partner, status, headers);
     match status {
-        // Cancelled, unknown, too late, broken, away, lost: nobody can say whether it was done.
         1 | 2 | 4 | 13 | 14 | 15 => Err(No::Unknown(refused.to_string())),
         8 => Err(No::NotDone(refused.to_string())),
-        // It does not know the method, or us: nothing the business goes on with.
         12 | 16 => Err(No::Refused(refused.to_string())),
         _ => Ok(Err(refused)),
     }
 }
 
-/// Some pad what is binary in a header, and some do not.
 const EITHER: GeneralPurpose = GeneralPurpose::new(
     &STANDARD,
     GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),

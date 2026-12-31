@@ -1,10 +1,7 @@
-//! The people a system for trying is filled with: made up, and nobody signs in as one of them. Whoever may sits in his seat.
-
 use roka_core::{Account, Context, Id, Result, ResultExt, Tx};
 
 use crate::{normal, sessions};
 
-/// What the sessions of a seed are known by, to be taken away again.
 const AGENT: &str = "seed";
 
 /// Somebody who is made up, under this number: where he is there already, he is again as at the beginning.

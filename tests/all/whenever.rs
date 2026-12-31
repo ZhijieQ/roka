@@ -1,5 +1,3 @@
-//! What goes on by itself the moment something holds of a record: once, whatever made it so, together with that or not at all; or
-//! it stops where the reason is told.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -93,11 +91,9 @@ fn is_paid() -> Rule<Bill> {
     })
 }
 
-/// Whether what sends the crates stops in the middle, for a test that ends it there.
 #[derive(Default)]
 struct Hangs(AtomicBool);
 
-/// Bills know nothing of crates; crates go when their bill is paid.
 fn bills() -> Module {
     let paid = Whenever::new(
         "bills.paid",
@@ -164,7 +160,6 @@ async fn send(tx: Tx, bill: Bill) -> Result<()> {
     check(crates.iter().all(|one| !one.broken), "crate_broken")
 }
 
-/// `stops`: a bill whose crates cannot go is stuck, and says why; else it is not paid either.
 fn crates(stops: bool) -> Module {
     let mut goes =
         Whenever::new("crates.send", Bill::state.is(State::Paid), send).refuses(&["crate_broken"]);
@@ -264,7 +259,6 @@ fn app(stops: bool) -> App {
         .module(crates(stops))
 }
 
-/// A bill of 100 with these lines and one crate: their addresses.
 async fn made(who: &Client, lines: Value, broken: bool) -> (String, String) {
     let new = json!({"owed": 100, "lines": lines});
     let id = |it: Value| it.as_str().unwrap().to_owned();
@@ -281,7 +275,6 @@ async fn made(who: &Client, lines: Value, broken: bool) -> (String, String) {
 async fn it_goes_on_once_whatever_made_it_so() {
     let app = TestApp::start(app(false), &[]).await;
     let boss = app.admin().await;
-    // Who pays may see neither bills nor crates: it goes on all the same.
     let ann = app.person("ann").await;
     let (bill, packed) = made(&ann, json!([false]), false).await;
     let pay = format!("{bill}/payments");
@@ -294,10 +287,8 @@ async fn it_goes_on_once_whatever_made_it_so() {
     assert_eq!(stands().await, (json!("open"), json!(0), json!(0)));
     let last = ann.post(&pay, json!(40)).await.ok();
     assert_eq!(stands().await, (json!("paid"), json!(1), json!(1)));
-    // It held before this: nothing begins.
     ann.post(&pay, json!(40)).await.ok();
     assert_eq!(stands().await, (json!("paid"), json!(1), json!(1)));
-    // It holds no more, and then again.
     let last = format!("/api/payments/{}", last.as_str().unwrap());
     let (other, _) = made(&ann, json!([]), false).await;
     let to = other.rsplit('/').next().unwrap();
@@ -309,10 +300,8 @@ async fn it_goes_on_once_whatever_made_it_so() {
         (&other["state"], &other["paid"]),
         (&json!("open"), &json!(0))
     );
-    // What stands with the bill is seen too.
     ann.put(&format!("{bill}/lines"), json!([true])).await.ok();
     assert_eq!(stands().await.0, "closed");
-    // He did it, and the audit says what made the system do so.
     let id = bill.rsplit('/').next().unwrap();
     let why = "SELECT a.detail->>'roka.unchecked' FROM roka.audit a JOIN roka_accounts.login w USING (account_id) WHERE a.record_id::text = $1 AND a.op = 'update' AND w.value = 'ann' ORDER BY a.id";
     assert_eq!(
@@ -321,11 +310,44 @@ async fn it_goes_on_once_whatever_made_it_so() {
     );
 }
 
+const LOOKER: Role = Role::new("looker", "Looks at bills", &[LOOK]);
+#[tokio::test]
+async fn who_holds_what_is_as_before_where_what_gave_it_was_undone() {
+    async fn is_there_nobody(tx: &Tx, bill: &Bill) -> Result<bool> {
+        let nobody = nobody_holds::<Bill>(LOOK, []).and(Bill::id.is(bill.id));
+        let its = tx.unchecked("a test").find_all(nobody).await?;
+        Ok(!its.is_empty())
+    }
+    let tries = |tx: Tx, bill: Bill| async move {
+        let me = tx.caller().account()?;
+        tx.grant(me, &LOOKER, Scope::Everything).await?;
+        check(is_there_nobody(&tx, &bill).await?, "somebody_looks")
+    };
+    let goes = Whenever::new("lookers.tried", Bill::state.is(State::Paid), tries)
+        .refuses(&["somebody_looks"])
+        .or_else(|tx: Tx, mut bill: Bill, no: Refusal| async move {
+            let is = is_there_nobody(&tx, &bill).await?;
+            bill.state = State::Stuck;
+            bill.told = Some(format!("{}: {is}", no.code));
+            tx.save(&mut bill).await
+        });
+    let app = App::new("bills", "0.1.0")
+        .migrations(migrations!("through"))
+        .module(bills())
+        .module(Module::new("lookers").role(LOOKER).whenever(goes));
+    let app = TestApp::start(app, &[]).await;
+    let ann = app.person("ann").await;
+    let new = json!({"owed": 0, "lines": []});
+    let bill = ann.post("/api/bills", new).await.ok();
+    let bill = format!("/api/bills/{}", bill.as_str().unwrap());
+    let it = app.admin().await.get(&bill).await.ok();
+    assert_eq!(it["told"], "somebody_looks: true", "{it}");
+}
+
 #[tokio::test]
 async fn one_makes_the_next_hold_and_what_is_made_so_begins_at_once() {
     let app = TestApp::start(app(false), &[]).await;
     let boss = app.admin().await;
-    // Nothing is owed: made so, it is paid, and as its lines are done it is closed.
     let new = json!({"owed": 0, "lines": [true]});
     let bill = boss.post("/api/bills", new).await.ok();
     let there = boss
@@ -381,7 +403,6 @@ async fn where_it_cannot_neither_side_has_changed_or_it_stops_where_it_says_why(
         (&there["state"], &there["told"], &there["paid"]),
         (&json!("stuck"), &json!("crate_broken"), &json!(1))
     );
-    // Of what it had done by then nothing stayed: not the crate, nor a word of it in the audit.
     assert_eq!(boss.get(&packed).await.ok()["sent"], 0);
     let said = "SELECT count(*) FROM roka.audit WHERE (kind = 'crate' AND op = 'update') OR detail ? 'sent'";
     assert_eq!(stops.sql::<i64>(said, &[]).await, [0]);
@@ -398,7 +419,6 @@ async fn ended_in_the_middle_neither_side_has_changed() {
     let sent = boss.post(&pay, json!(100));
     let ended = tokio::time::timeout(std::time::Duration::from_millis(500), sent).await;
     assert!(ended.is_err());
-    // The power is off: nothing of it is there for who comes next.
     let cut = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = current_user AND datname = current_database() AND pid <> pg_backend_pid()";
     let db = app.context().write.get().await.unwrap();
     db.batch_execute(cut).await.unwrap();
@@ -457,7 +477,6 @@ async fn what_goes_round_for_ever_is_a_mistake_that_is_told() {
     assert_eq!(app.admin().await.post("/api/bills", new).await.status, 500);
 }
 
-/// Many in one transaction, some of which are refused half-way: each is whole or not at all, and as it is alone.
 #[tokio::test]
 async fn of_many_at_once_each_is_as_it_is_alone() {
     let app = TestApp::start(app(true), &[]).await;
@@ -474,7 +493,6 @@ async fn of_many_at_once_each_is_as_it_is_alone() {
                 .await
                 .ok();
             let alone = now(&alone).await;
-            // Among many, each third is broken where these are not, and the other way round.
             let mut all = Vec::new();
             for nth in 0..15 {
                 all.push((

@@ -1,5 +1,3 @@
-//! The command line of a system.
-
 use std::{
     io::{BufRead, IsTerminal},
     sync::{Arc, OnceLock},
@@ -61,7 +59,6 @@ const HELP: &str = "what there is to do:
   machines [<name>=<what it begins with, as APP_DOES>]... [--without <name>...]    write as JSON how it would be with these begun and those gone: which of all are there now, what somebody altered of them, and what of it nobody would do any more
   ready [<url>]         whether the running program says it is ready: by default the one listening here (a health check)";
 
-/// The commands every system has.
 pub(crate) fn names() -> std::collections::BTreeSet<&'static str> {
     let lines = HELP.lines().skip(1);
     lines
@@ -69,18 +66,14 @@ pub(crate) fn names() -> std::collections::BTreeSet<&'static str> {
         .collect()
 }
 
-/// Where the program that a command put together tells what changed. In one that serves the background tells it a moment later; a command
-/// ends before that, and whoever has the pages open would go on with what was before.
 #[derive(Clone, Default)]
 pub(crate) struct Begun(Arc<OnceLock<(Events, Pool)>>);
 
 impl Begun {
     pub(crate) fn with(&self, cx: &Context) {
-        // A command puts one together.
         let _ = self.0.set((cx.events.clone(), cx.write.clone()));
     }
 
-    /// What it did before it went wrong is told too.
     async fn told_after(
         &self,
         work: impl Future<Output = anyhow::Result<()>>,
@@ -103,7 +96,6 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
             .build()
     };
     app.fits_together()?;
-    // What a command warns of is said as it is while it serves: on stderr.
     let _logs = match words.first() {
         None | Some(&("serve" | "help" | "--help" | "-h" | "env" | "ready")) => None,
         Some(_) => Some(roka_telemetry::start(None)?),
@@ -118,8 +110,8 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
             env(&app);
             Ok(())
         }
-        [] | ["serve"] => works()?.block_on(serve(app, false)),
-        ["serve", "--tried"] => works()?.block_on(serve(app, true)),
+        [] | ["serve"] => and_goes(works()?, serve(app, false)),
+        ["serve", "--tried"] => and_goes(works()?, serve(app, true)),
         ["prepare"] => works()?.block_on(prepare(&app)),
         ["migrate"] => works()?.block_on(migrate(&app)),
         ["migrate", "--try"] => works()?.block_on(try_migrations(&app)),
@@ -176,21 +168,18 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
     }
 }
 
-/// What there is to do, what the system adds with it.
 fn help(app: &App) -> String {
     let own = app.commands.iter();
     let own = own.map(|c| format!("\n  {:<21} {}", c.usage, c.about));
     [HELP.to_owned()].into_iter().chain(own).collect()
 }
 
-/// Asks the running program whether it is ready, with nothing but the standard library: the image has no curl.
 async fn ready(url: Option<&str>) -> anyhow::Result<()> {
     let at = match url {
         Some(url) => url.to_owned(),
         None => {
             let listens = Settings::listens();
             let (host, port) = listens.rsplit_once(':').unwrap_or(("", &listens));
-            // One that listens everywhere listens here.
             let host = match host {
                 "" | "0.0.0.0" | "[::]" => "127.0.0.1",
                 one => one,
@@ -261,6 +250,12 @@ async fn machines(app: App, rest: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn and_goes<T>(works: tokio::runtime::Runtime, does: impl Future<Output = T>) -> T {
+    let done = works.block_on(does);
+    works.shutdown_background();
+    done
+}
+
 async fn serve(app: App, tried: bool) -> anyhow::Result<()> {
     let mut settings = settings(&app)?;
     if tried {
@@ -287,12 +282,10 @@ async fn serve(app: App, tried: bool) -> anyhow::Result<()> {
     done
 }
 
-/// Until the deployment, or whoever sits at the terminal, says to stop.
 async fn told_to_stop() {
     told([SignalKind::terminate(), SignalKind::interrupt()]).await;
 }
 
-/// Until one of these signals comes. Without signals there is no other way to be told.
 async fn told<const N: usize>(by: [SignalKind; N]) {
     let mut all: Vec<_> = by
         .into_iter()
@@ -305,7 +298,6 @@ async fn told<const N: usize>(by: [SignalKind; N]) {
     futures_util::future::select_all(each).await;
 }
 
-/// The migrations of a system, Roka's first.
 pub(crate) fn sets(migrations: &[Set]) -> Vec<Set> {
     let mut all = vec![
         roka_core::MIGRATIONS,
@@ -331,7 +323,6 @@ pub(crate) fn sets(migrations: &[Set]) -> Vec<Set> {
     all
 }
 
-/// The login an address is of.
 fn login_of(url: &str) -> anyhow::Result<String> {
     roka_database::login_of(url).ok_or_else(|| anyhow!("not an address of PostgreSQL with a login"))
 }
@@ -481,7 +472,6 @@ async fn migrate_at(needs: &Tables, owner: &str, runs: &str, system: System) -> 
         roka_database::migrate_watched(owner, &sets, &[], &roka_core::Reshapes).await?;
         return needs.said(&db, system).await;
     }
-    // What is made from now on is the running program's to use, but for the audit: that it only adds to.
     let quoted = format!("\"{}\"", runs.replace('"', "\"\""));
     let before = format!(
         "ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO {quoted};
@@ -494,6 +484,7 @@ async fn migrate_at(needs: &Tables, owner: &str, runs: &str, system: System) -> 
     db.batch_execute(&format!(
         "REVOKE UPDATE, DELETE, TRUNCATE ON roka.audit, roka.removal, roka.audit_section FROM {quoted};
          GRANT UPDATE (sent_at, refused) ON roka.audit_section TO {quoted};
+         REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON roka.audit_erased FROM {quoted};
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON roka.warm_link FROM {quoted};
          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA roka_cold FROM {quoted}"
     ))
@@ -502,7 +493,6 @@ async fn migrate_at(needs: &Tables, owner: &str, runs: &str, system: System) -> 
 }
 
 impl Tables {
-    /// Once the tables are there: what of them is put aside, and what nobody changes from the seat of another.
     async fn said(&self, db: &tokio_postgres::Client, system: System) -> anyhow::Result<()> {
         crate::old::say(db, &self.warm).await?;
         if system.is_develop() {
@@ -522,7 +512,6 @@ async fn admin(app: App, login: &str) -> anyhow::Result<()> {
 
 async fn seed(app: App, name: &str) -> anyhow::Result<()> {
     let mut settings = settings(&app)?;
-    // It asks for more in a moment than a person in a day, and by a clock that stands.
     settings.rate = (u32::MAX, u32::MAX);
     #[cfg(feature = "mail")]
     let app = app.mailer(roka_mail::Mailer::kept(Vec::new()));
@@ -605,7 +594,7 @@ impl Program {
         password: &str,
     ) -> anyhow::Result<Id<Account>> {
         self.check_tables().await?;
-        let roles = self.permissions.bring_up_to_date(&self.cx.write).await;
+        let roles = self.permissions.bring_up_to_date(&self.cx).await;
         roles.map_err(roka_core::Error::into_anyhow)?;
         let made = first_administrator(&self.cx, login, password, |tx, account| {
             Box::pin(tx.grant(account, &ADMINISTRATOR, Scope::Everything))
@@ -675,7 +664,6 @@ fn setting_of(name: &str) -> anyhow::Result<Option<String>> {
     Settings::one(name).map_err(|wrong| anyhow!("{wrong}"))
 }
 
-/// The files the database has whole that are in the place this setting names, and the packs that are needed there; of a place that is no part of the files, none.
 #[cfg(feature = "files")]
 async fn known_in(
     db: &roka_database::Client,
@@ -776,7 +764,6 @@ async fn clear_files(app: App, name: &str, really: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether the places files are kept in answer, by the setting that names each.
 #[cfg(feature = "files")]
 pub(crate) async fn places_of_files(
     cx: &roka_core::Context,
@@ -929,7 +916,6 @@ async fn rewrap(app: App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Who somebody is is signed from now on by another key, and what was signed before is known no more.
 #[cfg(feature = "provider")]
 async fn renew_signing(app: App) -> anyhow::Result<()> {
     let program = program(app).await?;
@@ -942,7 +928,6 @@ async fn renew_signing(app: App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The tables as a migration would make them.
 async fn tables(app: App, rest: &[&str]) -> anyhow::Result<()> {
     let program = Program::described(app).await?;
     let mut names: Vec<_> = program.cx.kinds.all().map(|kind| kind.name).collect();
@@ -1187,11 +1172,32 @@ fn env(app: &App) {
     say(&out);
 }
 
-/// Writes it out; one who reads only the beginning of it (`| head`) is no failure.
 fn say(text: &str) {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     let _ = out
         .write_all(text.as_bytes())
         .and_then(|()| out.write_all(b"\n"));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::and_goes;
+
+    #[test]
+    fn what_never_gives_way_does_not_hold_the_program_up() {
+        let works = tokio::runtime::Runtime::new().unwrap();
+        let (tells, told) = std::sync::mpsc::channel();
+        let before = Instant::now();
+        and_goes(works, async move {
+            tokio::spawn(async move {
+                tells.send(()).unwrap();
+                std::thread::sleep(Duration::from_secs(8));
+            });
+            told.recv().unwrap();
+        });
+        assert!(before.elapsed() < Duration::from_secs(4));
+    }
 }

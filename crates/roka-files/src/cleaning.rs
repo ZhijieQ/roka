@@ -1,5 +1,3 @@
-//! What nobody has a use for goes.
-
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -10,11 +8,8 @@ use uuid::Uuid;
 
 use crate::{Files, held, small, unfinished::KEPT};
 
-/// How many are taken away at once: each waits for the store.
 const AT_ONCE: usize = 4;
 
-/// What nothing has a day after it was sent goes, and what is still not whole some days after it was begun: all of it, and past one
-/// that cannot. So does the content of what had a virus long enough.
 pub(crate) async fn clean_up(due: Due) -> Result<()> {
     let cx = due.context();
     let files: Arc<Files> = cx.shared()?;
@@ -48,8 +43,6 @@ pub(crate) async fn clean_up(due: Due) -> Result<()> {
     Ok(())
 }
 
-/// First its row says that it goes: from then on nobody finds it or attaches it. Then its bytes go, while no connection is held;
-/// then its row. What could not be removed is found again by the next round.
 pub(crate) async fn remove(cx: &Context, files: &Files, id: Uuid) -> anyhow::Result<()> {
     let goes = "UPDATE roka_files.file SET goes = true, sent_at = '-infinity' WHERE id = $1 AND record_id IS NULL";
     if cx.write.get().await?.execute(goes, &[&id]).await? == 0 {
@@ -58,7 +51,6 @@ pub(crate) async fn remove(cx: &Context, files: &Files, id: Uuid) -> anyhow::Res
     gone(cx, files, id).await
 }
 
-/// Takes away one whose row says that it goes.
 pub(crate) async fn gone(cx: &Context, files: &Files, id: Uuid) -> anyhow::Result<()> {
     let row = {
         let sql = "SELECT cold IS NOT NULL, upload FROM roka_files.file WHERE id = $1 AND goes";
@@ -72,7 +64,6 @@ pub(crate) async fn gone(cx: &Context, files: &Files, id: Uuid) -> anyhow::Resul
     Ok(())
 }
 
-/// Takes the bytes of one away, wherever they are.
 pub(crate) async fn bytes_go(
     files: &Files,
     id: Uuid,

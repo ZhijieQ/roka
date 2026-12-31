@@ -1,11 +1,7 @@
-//! How a bucket is written in a setting, and what is known of the stores many use: some take the bucket only in the host, some only in
-//! the path.
-
 use anyhow::{anyhow, bail, ensure};
 use rusty_s3::{Bucket, Credentials, UrlStyle};
 use url::Url;
 
-/// One bucket, as its address says.
 pub(crate) struct Address {
     pub at: Bucket,
     pub name: String,
@@ -19,15 +15,11 @@ pub(crate) struct Address {
     pub parts_alike: bool,
 }
 
-/// A store many use, and what is known of it before it is asked.
 struct Known {
     name: &'static str,
-    /// The first that fits counts.
     hosts: &'static [Host],
     only_in_host: bool,
-    /// All parts of what goes in parts have to be of one size, the last aside.
     parts_alike: bool,
-    /// Where no two buckets have one name.
     once: Once,
 }
 
@@ -37,12 +29,9 @@ enum Once {
     InHost,
 }
 
-/// A host without the bucket. `{region}` is any name, and the region; `{account}` is any name.
 struct Host {
     is: &'static str,
-    /// The region, where the host does not say it.
     region: Option<&'static str>,
-    /// The one that speaks S3, where this one does not.
     instead: Option<&'static str>,
 }
 
@@ -182,11 +171,9 @@ const KNOWN: &[Known] = &[
     },
 ];
 
-/// A host of a store that is known, taken apart.
 struct Seen {
     store: &'static Known,
     bucket: Option<String>,
-    /// Without the bucket, and the one that speaks S3.
     host: String,
     region: Option<String>,
 }
@@ -194,7 +181,6 @@ struct Seen {
 const REGION: &str = "{region}";
 const ACCOUNT: &str = "{account}";
 
-/// The region this host says, where it is one of these; none within: it says none.
 fn fits(pattern: &str, host: &str) -> Option<Option<String>> {
     let (all, said) = (pattern.split('.'), host.split('.'));
     if all.clone().count() != said.clone().count() {
@@ -244,7 +230,6 @@ fn whole(said: &str) -> Option<String> {
     (!said.is_empty()).then(|| said.into_owned())
 }
 
-/// Reads one. What is wrong is told without what was written: a password stands in it.
 pub(crate) fn read(said: &str) -> anyhow::Result<Address> {
     let wrong = || {
         anyhow!(

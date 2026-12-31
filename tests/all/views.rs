@@ -1,5 +1,3 @@
-//! Some of a list under a name of their own (`?view=waiting`): what is in it and in which order the system says, whoever asks sees
-//! no more by it than he sees anyway, and a page of it is as quick among very many as among few.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -48,7 +46,6 @@ impl Resource for Ticket {
         owned().or(may(LOOK))
     }
     fn fields_seen() -> Vec<FieldRule<Self>> {
-        // Whoever may, and else when it is due, which some never are: of those nobody can say it.
         let shown = Ticket::due_at.is(Timestamp::UNIX_EPOCH);
         vec![hidden(Ticket::cost, may(COST).or(shown))]
     }
@@ -105,7 +102,6 @@ fn holding(listing: Listing<Ticket>) -> App {
 pub(crate) const NORTH: &str = "00000000-0000-4000-8000-000000000001";
 pub(crate) const SOUTH: &str = "00000000-0000-4000-8000-000000000002";
 
-/// Opened so many hours ago, and due so many hours from then on.
 pub(crate) async fn ticket(
     app: &TestApp,
     title: &str,
@@ -133,7 +129,6 @@ async fn there(who: &Client, asked: &str) -> String {
     titles(&page).join(" ")
 }
 
-/// Ann has two of her own, Cid sees all of the north, and Ben nothing.
 pub(crate) async fn some(app: &TestApp) -> [Client; 3] {
     let (ann, ben, cid) = (
         app.person("ann").await,
@@ -156,11 +151,9 @@ async fn it_is_what_its_rule_says_of_what_he_sees() {
     let [ann, ben, cid] = some(&app).await;
     assert_eq!(there(&cid, "view=waiting").await, "b e a");
     assert_eq!(there(&cid, "view=late").await, "e a");
-    // Another sees his own by the same name, and is told of no other, by their number neither.
     assert_eq!(there(&ann, "view=waiting").await, "c a");
     assert_eq!(there(&ann, "view=late").await, "a");
     assert_eq!(there(&ben, "view=waiting").await, "");
-    // With all else that is asked: narrowed, and in another order where he says one.
     assert_eq!(
         there(&cid, "view=waiting&sort=due_at&state=open").await,
         "a e b"
@@ -170,13 +163,11 @@ async fn it_is_what_its_rule_says_of_what_he_sees() {
         there(&ann, &format!("view=waiting&desk_id={SOUTH}")).await,
         "c"
     );
-    // Without an order of its own the newest come first, as always.
     let newest = app
         .sql::<String>("SELECT title FROM through.ticket ORDER BY id DESC", &[])
         .await;
     let his: Vec<_> = newest.into_iter().filter(|t| "bde".contains(t)).collect();
     assert_eq!(there(&cid, "view=mine").await, his.join(" "));
-    // On and on, one at a time, and the place found in one view is none in another.
     let (mut all, mut next) = (Vec::new(), String::new());
     loop {
         let page = cid
@@ -192,7 +183,6 @@ async fn it_is_what_its_rule_says_of_what_he_sees() {
         next = format!("&cursor={cursor}");
     }
     assert_eq!(all.join(" "), "b e a");
-    // As a file.
     let file = cid.copied().with_header("accept", "text/csv");
     let (_, file) = file.bytes("/api/tickets?view=late&columns=title").await;
     assert_eq!(String::from_utf8(file).unwrap().lines().count(), 3);
@@ -201,7 +191,6 @@ async fn it_is_what_its_rule_says_of_what_he_sees() {
     assert!(app.trips() - before <= 2, "{}", app.trips() - before);
 }
 
-/// What it does not know is refused, and so not taken for all there are.
 #[tokio::test]
 async fn a_name_it_does_not_have_is_refused() {
     let app = TestApp::start(holding(listing()), &[]).await;
@@ -226,7 +215,6 @@ async fn a_name_it_does_not_have_is_refused() {
     );
 }
 
-/// What comes into it, what goes, by another kind too, and a right that is taken away: whoever has it open sees it at once.
 #[tokio::test]
 async fn what_is_open_follows() {
     let app = TestApp::start(holding(listing()), &[]).await;
@@ -240,7 +228,6 @@ async fn what_is_open_follows() {
     app.sql::<i32>(sql, &[&cid.account().await]).await;
     let told = BTreeSet::from([roka::core::Topic::new("remark")]);
     app.context().events.tell(told);
-    // Of what he is asked about he sees that of his desk alone.
     assert_eq!(titles(&asked.next(soon).await.unwrap()), ["a"]);
     let boss = app.admin().await;
     let at = format!("/api/grants?account={}", cid.account().await);
@@ -252,7 +239,6 @@ async fn what_is_open_follows() {
     assert_eq!(there(&ben, "view=asked").await, "");
 }
 
-/// Oldest first of those that wait, an index in that order alone would go through all that are done.
 #[tokio::test]
 async fn without_an_index_that_finds_it_it_does_not_start() {
     let soon = Listing::new().view("soon", open(), [Ticket::due_at.up()]);
@@ -271,12 +257,57 @@ async fn without_an_index_that_finds_it_it_does_not_start() {
     .await;
 }
 
+#[tokio::test]
+async fn an_index_of_what_is_not_empty_finds_and_does_not_order() {
+    let of_those = |also: &str| {
+        format!(
+            "DROP INDEX through.ticket_cost; CREATE INDEX ON through.ticket (cost) WHERE cost IS NOT NULL{also}"
+        )
+    };
+    for (listing, also, wanting) in [
+        (Listing::new().filter(Ticket::cost), "", false),
+        (Listing::new().filter(Ticket::cost), " AND cost > 5", true),
+        (Listing::new().sort(Ticket::cost), "", true),
+    ] {
+        let app = TestApp::start(holding(listing), &[]).await;
+        let owner = app.owner_connection().await;
+        owner.batch_execute(&of_those(also)).await.unwrap();
+        let said = app.program.check_tables().await;
+        let said = said.map_or_else(|why| format!("{why:#}"), |_| String::new());
+        assert_eq!(said.contains("through.ticket.cost"), wanting, "{said}");
+    }
+}
+
+#[tokio::test]
+async fn nearly_all_needs_no_index_and_is_told_where_it_is_few() {
+    let most = |rule: Rule<Ticket>, by| Listing::new().view_of_most("there", rule, [by]);
+    let begun = || Ticket::opened_at.has_passed();
+    none_begins_with_a_database([(
+        holding(most(begun(), Ticket::opened_at.up())),
+        "through.ticket.opened_at (GET /api/tickets)",
+    )])
+    .await;
+    let app = TestApp::start(holding(most(begun(), Ticket::due_at.up())), &[]).await;
+    let ben = app.person("ben").await;
+    let sql = "INSERT INTO through.ticket (id, owner_id, desk_id, state, title, opened_at) SELECT gen_random_uuid(), $1::text::uuid, $2::text::uuid, 'open', 'a', now() - n * interval '1 day' FROM generate_series(1, 20000) n RETURNING 1";
+    app.sql::<i32>(sql, &[&ben.account().await, &NORTH]).await;
+    let owner = app.owner_connection().await;
+    owner.batch_execute("ANALYZE through.ticket").await.unwrap();
+    assert_eq!(app.program.check_tables().await.unwrap(), [""; 0]);
+    let turned = "UPDATE through.ticket SET opened_at = opened_at + interval '19900 days'; ANALYZE through.ticket";
+    owner.batch_execute(turned).await.unwrap();
+    let told = app.program.check_tables().await.unwrap().join("\n");
+    assert!(
+        told.contains("the view there is said to be nearly all of through.ticket, and is about "),
+        "{told}"
+    );
+}
+
 #[test]
 #[should_panic(expected = "does not say what its SQL looks at")]
 fn one_whose_sql_does_not_say_what_it_looks_at_is_none() {
     let _ = Listing::<Ticket>::new().view("odd", Rule::new(Vec::new(), |_| "1 = 1".to_owned()), []);
 }
-/// A field that only some see is empty to all others, by whatever they ask for it: narrowed, in an order, leafed through or in a view.
 #[tokio::test]
 async fn by_a_field_not_everybody_sees_each_finds_what_he_sees() {
     let dear = open().and(Ticket::cost.more_than(5));
@@ -289,11 +320,9 @@ async fn by_a_field_not_everybody_sees_each_finds_what_he_sees() {
     let [ann, _, cid] = some(&app).await;
     let cost = "UPDATE through.ticket SET cost = n FROM (VALUES ('a', 3), ('b', 8), ('c', 9), ('d', 4)) v (t, n) WHERE title = t RETURNING 1";
     app.sql::<i32>(cost, &[]).await;
-    // `e` costs seven, as it was put in. Cid sees what those of the north cost, and one of his own in the south he sees without that.
     app.grant(&cid.account().await, "auditor", Some(("desk", NORTH)))
         .await;
     ticket(&app, "f", (&cid, SOUTH, "open"), (1, None)).await;
-    // One of Ann's that is never due, and costs something as the others do.
     ticket(&app, "g", (&ann, SOUTH, "open"), (1, None)).await;
 
     assert_eq!(there(&cid, "cost=7").await, "e");
@@ -303,7 +332,6 @@ async fn by_a_field_not_everybody_sees_each_finds_what_he_sees() {
     assert_eq!(there(&cid, "cost=!&sort=cost").await, "a d e b");
     assert_eq!(there(&cid, "cost=!7&sort=cost").await, "a d b f");
     assert_eq!(there(&cid, "view=dear").await, "b e");
-    // Ann sees two and what neither costs: whatever she tries, she learns nothing of it.
     assert_eq!(there(&ann, "cost=3").await, "");
     assert_eq!(there(&ann, "cost=1..100").await, "");
     assert_eq!(there(&ann, "cost=!").await, "");
@@ -314,7 +342,6 @@ async fn by_a_field_not_everybody_sees_each_finds_what_he_sees() {
     let back: String = by_id.chars().rev().collect();
     assert_eq!(one_way, back, "without it they stand by their ids");
 
-    // One at a time from either end, over the place where he sees it no more.
     for (asked, all) in [("sort=cost", "a d e b f"), ("sort=-cost", "f b e d a")] {
         assert_eq!(there(&cid, asked).await, all);
         let (mut found, mut next) = (Vec::new(), String::new());
@@ -330,7 +357,6 @@ async fn by_a_field_not_everybody_sees_each_finds_what_he_sees() {
         assert_eq!(found.join(" "), all, "{asked}");
     }
 
-    // From a value of the first field on, where it is the second that not everybody sees.
     let by_both = "/api/tickets?sort=state,cost&limit=50";
     let all = cid.get(by_both).await.ok();
     let part = cid.get(&format!("{by_both}&around=open")).await.ok();

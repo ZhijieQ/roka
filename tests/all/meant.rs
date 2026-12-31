@@ -1,4 +1,3 @@
-//! What somebody has to mean each time: he shows for that one thing that it is he, and for no other.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -14,7 +13,6 @@ struct Seat {
 
 async fn take(tx: Tx, Json(seat): Json<Seat>) -> Result<()> {
     tx.confirmed_for_this().await?;
-    // Whatever this calls may want it too: it is one thing.
     tx.confirmed_for_this().await?;
     check(seat.nth > 0, "no_such_seat")?;
     let id: Id<Seat> = tx.new_id();
@@ -53,33 +51,27 @@ async fn what_he_showed_for_one_thing_is_good_for_no_other() {
     let app = started().await;
     let ann = app.person("ann").await;
     let take = async |nth: i32| ann.post("/api/seats", json!({"nth": nth})).await;
-    // That he has just signed in lets him do what asks for that, and is not meant for this.
     ann.post("/api/looks", json!({})).await.ok();
     take(1).await.refused(401, "confirmation_required");
     confirm(&ann).await;
-    // What is refused has not used it up.
     take(0).await.refused(422, "no_such_seat");
     take(1).await.ok();
     take(2).await.refused(401, "confirmation_required");
-    // The other kind goes on for its ten minutes.
     ann.post("/api/looks", json!({})).await.ok();
     let shown = "SELECT detail ->> 'roka.confirmed_for_this' IS NOT NULL FROM roka.audit WHERE action = 'seats.take' AND outcome = 'done'";
     assert_eq!(app.sql::<bool>(shown, &[]).await, [true]);
 
-    // Good for two minutes.
     confirm(&ann).await;
     app.away(SignedDuration::from_secs(121));
     ann.post("/api/looks", json!({})).await.ok();
     take(2).await.refused(401, "confirmation_required");
     confirm(&ann).await;
-    // Not of another of his sessions.
     let elsewhere = app.anyone().signed_in("ann", PASSWORD).await;
     let there = elsewhere.post("/api/seats", json!({"nth": 2})).await;
     there.refused(401, "confirmation_required");
     take(2).await.ok();
 }
 
-/// Two at once: one of them has it.
 #[tokio::test]
 async fn what_he_showed_is_used_by_one_of_two_that_come_at_once() {
     let app = started().await;

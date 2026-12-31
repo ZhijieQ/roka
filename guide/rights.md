@@ -9,9 +9,13 @@ pub const MANAGER: Role = Role::new("store_manager", "Store manager", &[REFUND])
 ```
 
 - `.in_places` names the kinds of places it can be held in beside over everything; `.in_any_place()` for what knows none itself.
-- The module says `.role(MANAGER)`, `.place(STORE)`; `.nested_place(SITE, "SELECT id, parent_id FROM sites")` where they are within
-  others. Whoever moves one asks `tx.may_lie_within(SITE.at(id), parent).await?` first and says `tx.places_moved()` in the same transaction: from the next request on
-  it counts, in every instance ([in memory](instances.md#what-counts-from-the-next-request-on)).
+- The module says `.role(MANAGER)`, `.place(STORE)`; `.nested_place(SITE, "SELECT id, parent_id FROM firm.site")` where they are within
+  others. Whoever moves one asks `tx.may_lie_within(SITE.at(id), parent).await?` first: from the next request on it counts, in every instance
+  ([in memory](instances.md#what-counts-from-the-next-request-on)). `insert`, `save` and `delete` of a record whose table that SQL names tell it by themselves, and so do its
+  parts; after SQL of your own: `tx.places_moved()` in the same transaction. That SQL reads the tables of records and of their parts alone, each named with its
+  schema: with a view, a function or another table in it nobody would hear that one moved, and the program does not start.
+- A role is brought by one module. Another puts what somebody of that post does with it: `.role_holds(&MANAGER, &[COUNT])`; the first does not know of it, and which
+  of the two is put in first says nothing. Of a role that nobody brings, the program does not start.
 - A permission in no role and at no route: `Module::permissions`. A role for programs: `.for_programs()`.
 - Who sees a record and who may do what stands with the record: `visible()`, `operations()` ([data](data.md), [interface](interface.md)); roles given and taken: [grants](grants.md).
 
@@ -25,6 +29,7 @@ pub const MANAGER: Role = Role::new("store_manager", "Store manager", &[REFUND])
 | who holds a permission or a role in a place, or over everything, where there is no record | `roka::permissions::who_holds(db, REFUND, STORE.at(store))`, `who_holds(db, &MANAGER, Scope::Everything)` |
 | which of these others may do it to a record, within a transaction that changed it | `tx.lets_each(&rule, id, &callers)`, in their order; the callers as in the next row |
 | what others hold | `callers(db, &accounts).await?` of the `Arc<Permissions>` that `db.shared()?` gives: a `Caller` each, `.reach(REFUND)`, `.held.has(MANAGER.name)` |
+| whether something is his by the post he has, and not only because he may do everything | `caller.held.as_given()`: what he holds without a role that may do everything, his own and that of those he stands in for. `None` is not nothing: he has no such role, and `caller.held` is to be asked as it is |
 | whether nobody is there who may do it | `nobody_holds(REFUND, [])` in a rule (below) |
 
 The tables and functions of the schemas `roka` and `roka_…` are no interface: another version has others. What is asked of them is asked by these;

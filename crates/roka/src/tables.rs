@@ -1,14 +1,10 @@
-//! Whether the tables are as the code has its records: looked at when it starts, all of it said at once. Otherwise the first who
-//! writes such a record finds out. And how a table for a record would be written, for whoever writes the migration.
-
 use std::collections::{BTreeSet, HashMap};
 
 use roka_core::{Kept, Kinds, Needs};
 use roka_database::Connection;
 
-use crate::indexes::Wanted;
+use crate::indexes::{Serials, Wanted, as_indexed, goes_by, in_order, indexed};
 
-/// What does not fit.
 #[derive(Default)]
 pub(crate) struct Unlike {
     /// It fails whenever such a record is written or read: the program does not start.
@@ -18,7 +14,6 @@ pub(crate) struct Unlike {
     pub loose: Vec<Loose>,
 }
 
-/// It fails with rows of one sort.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Loose {
     pub said: String,
@@ -26,17 +21,13 @@ pub(crate) struct Loose {
     pub of: (&'static str, String),
 }
 
-/// A table something keeps its rows in.
 struct Table {
     name: &'static str,
     kept: Vec<Kept>,
-    /// The columns of which no two rows have the same.
     key: Vec<&'static str>,
-    /// It is only read this way: what is written goes by another kind.
     shown_only: bool,
 }
 
-/// All the tables of a system, in order.
 fn tables(kinds: &Kinds) -> Vec<Table> {
     let whole = kinds.all().map(|kind| {
         let kept = (kind.kept)();
@@ -62,21 +53,30 @@ fn tables(kinds: &Kinds) -> Vec<Table> {
     all
 }
 
-/// The columns that are there: whether it is a table (of a view nobody knows what may be empty), and of each whether it has to be
-/// said, and whether something is put there where nothing is.
+pub(crate) fn serials(kinds: &Kinds) -> Serials {
+    let all = tables(kinds).into_iter();
+    all.flat_map(|table| {
+        let its = table.kept.into_iter().filter(|one| one.serial);
+        its.map(move |one| (table.name, one.column))
+    })
+    .collect()
+}
+
 const COLUMNS: &str = "SELECT nth, c.relkind IN ('r', 'p', 'f'), a.attname, a.attnotnull,
     a.atthasdef OR a.attidentity <> '' OR t.typdefault IS NOT NULL
   FROM unnest($1::text[]) WITH ORDINALITY AS wanted(name, nth) JOIN pg_class c ON c.oid = to_regclass(name)
   LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
   LEFT JOIN pg_type t ON t.oid = a.atttypid ORDER BY nth, a.attnum";
 
-/// Which sets of columns are of one row only.
-const KEYS: &str = "SELECT nth, ARRAY(SELECT a.attname::text FROM pg_attribute a
-      WHERE a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey[0:i.indnkeyatts - 1]))
+const KEYS: &str = concat!(
+    "SELECT nth, ARRAY(SELECT ",
+    goes_by!("at + 1"),
+    " FROM generate_series(0, i.indnkeyatts - 1) AS at
+      LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[at])
   FROM unnest($1::text[]) WITH ORDINALITY AS wanted(name, nth) JOIN pg_index i ON i.indrelid = to_regclass(name)
-  WHERE i.indisunique AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL";
+  WHERE i.indisunique AND i.indisvalid AND i.indpred IS NULL"
+);
 
-/// What is said of one column alone, as SQL that is true of what may stand there.
 const CHECKS: &str = "SELECT nth, a.attname, format_type(a.atttypid, NULL), string_agg('(' || pg_get_expr(k.conbin, k.conrelid) || ')', ' AND ')
   FROM unnest($1::text[]) WITH ORDINALITY AS wanted(name, nth)
   JOIN pg_constraint k ON k.conrelid = to_regclass(name) AND k.contype = 'c' AND cardinality(k.conkey) = 1
@@ -84,14 +84,11 @@ const CHECKS: &str = "SELECT nth, a.attname, format_type(a.atttypid, NULL), stri
 
 struct There {
     is_table: bool,
-    /// By name: whether it may not be empty, and whether it is filled where nothing is said.
     columns: HashMap<String, (bool, bool)>,
     keys: Vec<Vec<String>>,
-    /// By column: its type and what is said of it.
     checks: HashMap<String, (String, String)>,
 }
 
-/// What of the tables is not as the records have it.
 pub(crate) async fn unlike(db: &Connection, kinds: &Kinds) -> anyhow::Result<Unlike> {
     let tables = tables(kinds);
     let there = there(db, &tables).await?;
@@ -102,7 +99,6 @@ pub(crate) async fn unlike(db: &Connection, kinds: &Kinds) -> anyhow::Result<Unl
             Some(there) => compare(db, table, there, &mut unlike).await?,
         }
     }
-    // Two kinds may be looks at one table: what is wrong with it is said once.
     unlike.wrong = once(unlike.wrong);
     unlike.loose = once(unlike.loose);
     Ok(unlike)
@@ -165,7 +161,6 @@ async fn compare(
         unlike.wrong.push(wrong);
     }
     let columns: Vec<_> = here.iter().map(|c| format!("\"{}\"", c.column)).collect();
-    // The database says of a statement what types come out of it; a domain comes as what it is made of.
     let types = db
         .prepare(&format!("SELECT {} FROM {name}", columns.join(", ")))
         .await?;
@@ -216,8 +211,6 @@ async fn compare(
     Ok(())
 }
 
-/// Whether the words the code has are let in by what the table says of the column, and whether that lets in others: the database is
-/// asked, for it can be written in many ways.
 async fn words(
     db: &Connection,
     one: &Kept,
@@ -255,7 +248,6 @@ async fn words(
     Ok(())
 }
 
-/// The texts that stand in an expression of SQL: `state = ANY (ARRAY['a'::text, 'b'::text])`.
 fn texts_in(sql: &str) -> BTreeSet<String> {
     let mut all = BTreeSet::new();
     let mut rest = sql;
@@ -278,7 +270,6 @@ fn texts_in(sql: &str) -> BTreeSet<String> {
     all
 }
 
-/// The tables of a kind as a migration would make them: a draft, for who writes it to go through.
 pub(crate) fn draft(kinds: &Kinds, name: &str, wanted: &[Wanted]) -> Option<String> {
     let kind = kinds.get(name)?;
     let mut out = String::new();
@@ -287,16 +278,16 @@ pub(crate) fn draft(kinds: &Kinds, name: &str, wanted: &[Wanted]) -> Option<Stri
         (table.name == kind.table && table.shown_only == kind.shown_only)
             || kinds.parts().any(|p| p.of == name && p.table == table.name)
     };
+    let serials = serials(kinds);
     let mut its: Vec<_> = all.iter().filter(of_it).collect();
     its.sort_by_key(|table| table.name != kind.table);
     for table in its {
         let version = (table.name == kind.table).then_some(kind.version).flatten();
-        write(&mut out, table, version, wanted);
+        write(&mut out, table, version, wanted, &serials);
     }
     Some(out)
 }
 
-/// The fields an order is by, as its index is called after them.
 fn fields(table: &Table, order: &[(String, bool)]) -> String {
     let field = |(column, _): &(String, bool)| {
         let field = table.kept.iter().find(|one| one.column == *column);
@@ -307,7 +298,16 @@ fn fields(table: &Table, order: &[(String, bool)]) -> String {
     fields.join("_")
 }
 
-fn write(out: &mut String, table: &Table, version: Option<&str>, wanted: &[Wanted]) {
+fn write(
+    out: &mut String,
+    table: &Table,
+    version: Option<&str>,
+    wanted: &[Wanted],
+    serials: &Serials,
+) {
+    let by = |column: &str| as_indexed(serials, table.name, column);
+    let key: Vec<_> = table.key.iter().map(|column| by(column)).collect();
+    let is_plain = key == table.key;
     let mut lines: Vec<(String, &str)> = Vec::new();
     for one in &table.kept {
         let ty = one.usual().unwrap_or("?");
@@ -326,6 +326,7 @@ fn write(out: &mut String, table: &Table, version: Option<&str>, wanted: &[Wante
         }
         let points = ty == "uuid" && one.column != "id";
         let remark = match (points, one.hidden) {
+            _ if one.serial => " -- where no two have the same: a UNIQUE INDEX by roka.serial(it)",
             (true, false) => " -- REFERENCES what?",
             (true, true) => " -- REFERENCES what? NOT NULL?",
             (false, true) => " -- NOT NULL?",
@@ -333,7 +334,7 @@ fn write(out: &mut String, table: &Table, version: Option<&str>, wanted: &[Wante
         };
         lines.push((line, remark));
     }
-    if table.key.len() > 1 {
+    if is_plain && table.key.len() > 1 {
         lines.push((format!("PRIMARY KEY ({})", table.key.join(", ")), ""));
     }
     for (amount, with) in table.kept.iter().zip(table.kept.iter().skip(1)) {
@@ -350,38 +351,57 @@ fn write(out: &mut String, table: &Table, version: Option<&str>, wanted: &[Wante
     }
     out.push_str(");\n");
     let short = table.name.rsplit('.').next().unwrap_or(table.name);
+    if !is_plain {
+        out.push_str(&format!(
+            "CREATE UNIQUE INDEX {short}_key ON {} ({});\n",
+            table.name,
+            key.join(", ")
+        ));
+    }
     let mut indexes = BTreeSet::new();
     let index = |called: &str, by: &str| {
         format!("CREATE INDEX {short}_{called} ON {} ({by});\n", table.name)
     };
     for one in wanted.iter().filter(|one| one.table == table.name) {
         match &one.needs {
-            // The key has one of its own, which begins with its first column.
             Needs::Column(column) if table.key.first() == Some(&column.as_str()) => {}
             Needs::Column(column) => {
-                // An amount goes by its currency and then by itself.
                 let field = table.kept.iter().find(|one| one.column == *column);
                 let field = field.map_or(column.as_str(), |one| one.field);
-                let mut by = vec![column.as_str()];
+                let mut by = vec![by(column)];
                 if field != column {
-                    by.push(field);
+                    by.push(field.to_owned());
                 }
                 if table.key == ["id"] {
-                    by.push("id");
+                    by.push("id".to_owned());
                 }
                 indexes.insert(index(field, &by.join(", ")));
             }
             Needs::Order(each) => {
-                indexes.insert(index(&fields(table, each), &crate::indexes::in_order(each)));
+                let by = in_order(&indexed(serials, table.name, each));
+                indexes.insert(index(&fields(table, each), &by));
             }
             Needs::Held { held, by, .. } => {
                 let called = format!("{}_{}", held.join("_"), fields(table, by));
-                let by = format!("{}, {}", held.join(", "), crate::indexes::in_order(by));
-                indexes.insert(index(&called, &by));
+                let held: Vec<_> = held
+                    .iter()
+                    .map(|one| as_indexed(serials, table.name, one))
+                    .collect();
+                let by = in_order(&indexed(serials, table.name, by));
+                indexes.insert(index(&called, &format!("{}, {by}", held.join(", "))));
             }
-            // Which of them leaves the fewest, only who knows the data can say.
+            Needs::There { there, by, .. } => {
+                let called = format!("{}_{}", there[0], fields(table, by));
+                let by = in_order(&indexed(serials, table.name, by));
+                let where_it_is = format!(") WHERE {} IS NOT NULL;\n", there[0]);
+                indexes.insert(index(&called, &by).replace(");\n", &where_it_is));
+            }
+            Needs::Mostly(_) => {}
             Needs::OneOf(what, any) => {
-                let any: Vec<_> = any.iter().map(|(of, by)| format!("{of} ({by})")).collect();
+                let any: Vec<_> = any
+                    .iter()
+                    .map(|(of, by)| format!("{of} ({})", as_indexed(serials, of, by)))
+                    .collect();
                 indexes.insert(format!(
                     "-- For {what}, an index that begins with one of these: {}\n",
                     any.join(", ")

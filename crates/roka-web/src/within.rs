@@ -1,6 +1,3 @@
-//! A route asked from within, not over HTTP: by a handler for whoever asks it, and as a tool of an assistant. It goes through the
-//! same door and the same checks.
-
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderValue, header};
@@ -83,7 +80,6 @@ impl Another {
     }
 }
 
-/// A route as a tool for an assistant.
 impl Endpoint {
     /// Its name in the audit: `orders.list_order`.
     pub fn name(&self) -> &str {
@@ -177,7 +173,6 @@ impl Endpoint {
         })
     }
 
-    /// What it is asked by somebody within, as a request would bring it.
     pub(crate) async fn asked(
         self: &Arc<Self>,
         server: &Arc<Server>,

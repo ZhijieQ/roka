@@ -1,5 +1,3 @@
-//! What a system makes at its start of the settings of its deployment (`App::share_made`), and a token another system gives for a
-//! while (`roka::tokens`): got by one, used by all, got anew before it ends.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -26,7 +24,6 @@ const DESK_KEY: EnvSetting = EnvSetting::new("APP_TEST_DESK_KEY", "What the desk
     .secret()
     .optional();
 
-/// The other system, which gives tokens.
 #[derive(Default)]
 struct Desk {
     asked: AtomicU32,
@@ -53,7 +50,6 @@ impl Desk {
     }
 }
 
-/// Our client of it, made at the start.
 struct Client {
     key: String,
     desk: Arc<Desk>,
@@ -110,7 +106,6 @@ async fn a_token_is_got_by_one_and_used_by_all_until_shortly_before_it_ends() {
         let said = who.get("/api/token").await.ok();
         said["token"].as_str().unwrap().to_owned()
     };
-    // Both ask at once, and it takes a while: one gets it, the other waits for that one.
     *desk.takes.lock().unwrap() = Duration::from_millis(300);
     let (one, two) = tokio::join!(token(&ann), token(&bob));
     assert_eq!((&*one, &*two), ("our-key 1", "our-key 1"));
@@ -118,7 +113,6 @@ async fn a_token_is_got_by_one_and_used_by_all_until_shortly_before_it_ends() {
         .sql("SELECT encode(sealed, 'escape') FROM roka.token", &[])
         .await;
     assert!(!kept[0].contains("our-key"), "{}", kept[0]);
-    // Shortly before it ends one gets another; who comes meanwhile goes on with the old one, at once.
     later(100);
     let held = desk.held.lock().await;
     let (one, two) = tokio::join!(token(&ann), async {
@@ -131,7 +125,6 @@ async fn a_token_is_got_by_one_and_used_by_all_until_shortly_before_it_ends() {
         old.expect("he goes on with the old one")
     });
     assert_eq!((&*one, &*two), ("our-key 2", "our-key 1"));
-    // The other side does not answer: the old one is good for as long as it holds.
     *desk.takes.lock().unwrap() = Duration::ZERO;
     desk.shut.store(true, SeqCst);
     later(100);
@@ -148,7 +141,6 @@ struct Uses {}
 
 static USED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// The desk says of the token it gave that it is none any more.
 impl Task for Uses {
     const NAME: &'static str = "desk.uses";
     async fn run(self, job: Job) -> Result<()> {
@@ -157,7 +149,6 @@ impl Task for Uses {
         let first = token().await?;
         tokens::not_any_more(&job, "desk", &first).await?;
         let second = token().await?;
-        // Said late, of the one before: the one there is now stays.
         tokens::not_any_more(&job, "desk", &first).await?;
         let third = token().await?;
         USED.lock().unwrap().extend([first, second, third]);
@@ -188,7 +179,6 @@ async fn who_found_none_just_before_another_got_it_does_not_ask_again() {
     let settings = [("APP_TEST_DESK_KEY", "our-key")];
     let app = TestApp::start(app(&desk), &settings).await;
     let ann = app.person("ann").await;
-    // The other side answers at once: between looking for the one that is kept and asking, it was got by somebody else.
     for round in 1..=10 {
         let mut all = tokio::task::JoinSet::new();
         for _ in 0..8 {

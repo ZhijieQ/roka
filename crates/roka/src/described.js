@@ -7,7 +7,6 @@ const el = (tag, attributes = {}, ...inside) => {
 const last = (ref) => ref.split('/').at(-1);
 let all, schemas, operations;
 
-/** A schema as TypeScript would write it: pieces of text, and links where a type has a name. */
 function type(schema = {}, within = '') {
   if (schema.$ref) return [el('a', { href: `#type ${last(schema.$ref)}` }, last(schema.$ref))];
   if ('const' in schema) return [JSON.stringify(schema.const)];
@@ -26,7 +25,6 @@ function type(schema = {}, within = '') {
   }
   return [schema.type ?? 'unknown'];
 }
-/** What holds of it beside its type, and what is said of it. */
 function limits(one) {
   const inner = one.anyOf?.[0] ?? one;
   const held = ['format', 'pattern', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minLength', 'maxLength', 'minItems', 'maxItems', 'default', 'x-of'].filter((k) => inner[k] !== undefined && !(k === 'format' && inner[k].startsWith('int')));
@@ -73,7 +71,6 @@ function show() {
   main.replaceChildren(...parts);
 }
 
-/** Asks for real, as whoever is signed in in this browser. */
 function tryIt(o) {
   const given = {};
   const fields = (o.parameters ?? []).filter((p) => p.in !== 'header' || p.name === 'If-Match').map((p) => el('label', {}, p.name, (given[p.name] = el('input', {}))));
@@ -100,7 +97,6 @@ function tryIt(o) {
   };
   return [el('h3', {}, 'Ask it', el('span', { class: 'soft' }, ' for real, as whoever is signed in here')), ...fields, json, el('p', {}, el('button', { onclick: send }, `Send ${o.method}`)), answer];
 }
-/** What has to be there, with nothing in it. */
 function example(schema) {
   const of = (s = {}, deep = 0) => {
     if (s.$ref) return of(schemas[last(s.$ref)], deep + 1);

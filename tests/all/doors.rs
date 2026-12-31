@@ -1,5 +1,3 @@
-//! Who is let in is decided in one place: a route and a plain axum router say the same to whoever comes, and the tool of an
-//! assistant asks what they do.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -42,7 +40,6 @@ fn doors() -> App {
     App::new("doors", "0.1.0").module(module)
 }
 
-/// What somebody is told at an address: the status and the code, or whether he was taken for somebody.
 async fn told(who: &Client, method: Method, path: &str) -> String {
     let (answer, _) = who.raw(method, path, Body::empty(), "").await;
     match answer.status {
@@ -63,7 +60,6 @@ async fn a_route_and_a_router_say_the_same_to_whoever_comes() {
     let over = app.sign_up("over@example.com").await;
     let shown = over.copied();
     let laptop = roka_testing::Device::new("https://example.test");
-    // Another session with its second factor ends all others: what this one shows is over.
     let whole = app.anyone().signed_in("over@example.com", PASSWORD).await;
     crate::shop::passkey(&whole, &laptop, "laptop").await;
     let elsewhere = whole.copied().with_header("sec-fetch-site", "cross-site");
@@ -79,7 +75,6 @@ async fn a_route_and_a_router_say_the_same_to_whoever_comes() {
     let missing = "403 second_factor_missing";
     let tools = "403 not_allowed";
     let away = "401 not_signed_in";
-    // who, how: at what is for all, for whoever is signed in, for whoever holds the permission
     let table = [
         ("nobody", &nobody, &get, ["in, as nobody", away, away]),
         ("nobody", &nobody, &post, ["in, as nobody", away, away]),
@@ -143,7 +138,6 @@ async fn asks_plain(
     visit.reader().await?.require(HELD, HERE.at(at.here))?;
     Ok(axum::Json(true))
 }
-/// Reads and changes, and never says over what it may.
 async fn forgets(visit: Visit) -> Result<Json<bool>> {
     let work = |tx: Tx| async move { tx.scalar("SELECT true", &[]).await };
     Ok(Json(visit.transaction(work).await?))
@@ -155,7 +149,6 @@ async fn reads_only(_: Reader) -> Result<Json<bool>> {
     Ok(Json(true))
 }
 
-/// Handlers that work by themselves (a `Visit`, plain axum) and need a permission that is held in places.
 fn held() -> App {
     let router = |path: &str| Router::new().route(path, axum_get(plain));
     App::new("held", "0.1.0").module(
@@ -178,8 +171,6 @@ fn held() -> App {
     )
 }
 
-/// Who holds a permission in one place does nothing in the others because somebody forgot to look: whatever the handler takes, and
-/// whichever way it is there.
 #[tokio::test]
 async fn a_permission_held_in_one_place_is_not_held_in_all_because_nobody_asked() {
     let app = TestApp::start(held(), &[]).await;
@@ -206,7 +197,6 @@ async fn a_permission_held_in_one_place_is_not_held_in_all_because_nobody_asked(
         ann.get(&format!("{at}?here={hers}")).await.ok();
         admin.get(&format!("{at}?here={other}")).await.ok();
     }
-    // Who holds it over everything does as he likes: nothing is forgotten over him.
     for at in [
         "/reader/forgets",
         "/visit/whole",
@@ -215,6 +205,115 @@ async fn a_permission_held_in_one_place_is_not_held_in_all_because_nobody_asked(
     ] {
         admin.get(at).await.ok();
     }
+}
+
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Worker {
+    id: Id<Worker>,
+    branch: uuid::Uuid,
+    name: String,
+}
+impl Resource for Worker {
+    const NAME: &'static str = "worker";
+    const TABLE: &'static str = "through.worker";
+    fn places() -> Vec<PlaceColumn<Self>> {
+        vec![HERE.in_column(Worker::branch)]
+    }
+    fn visible() -> Rule<Self> {
+        anyone()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Job {
+    id: Id<Job>,
+    branch: uuid::Uuid,
+    title: String,
+    hours: i32,
+    worker: Id<Worker>,
+}
+impl Resource for Job {
+    const NAME: &'static str = "job";
+    const TABLE: &'static str = "through.job";
+    fn visible() -> Rule<Self> {
+        anyone()
+    }
+}
+
+async fn sets_down(tx: Tx, Json(at): Json<At>) -> Result<Json<Job>> {
+    tx.require(HELD, HERE.at(at.here))?;
+    let worker = Worker {
+        id: tx.new_id(),
+        branch: at.here,
+        name: "w".to_owned(),
+    };
+    tx.insert(&worker).await?;
+    let job = Job {
+        id: tx.new_id(),
+        branch: at.here,
+        title: "j".to_owned(),
+        hours: 1,
+        worker: worker.id,
+    };
+    tx.insert(&job).await?;
+    Ok(Json(job))
+}
+async fn by_the_worker(tx: Tx, Path(id): Path<Id<Job>>) -> Result<Json<i32>> {
+    longer(tx, id, along_only(Job::worker, may(HELD))).await
+}
+async fn by_any(tx: Tx, Path(id): Path<Id<Job>>) -> Result<Json<i32>> {
+    longer(tx, id, may_anywhere(HELD)).await
+}
+async fn by_its_title(tx: Tx, Path(id): Path<Id<Job>>) -> Result<Json<i32>> {
+    longer(tx, id, Job::title.is("j")).await
+}
+async fn longer(tx: Tx, id: Id<Job>, rule: Rule<Job>) -> Result<Json<i32>> {
+    let mut job: Job = tx.lock(id, rule).await?;
+    job.hours += 1;
+    tx.save(&mut job).await?;
+    Ok(Json(job.hours))
+}
+
+#[tokio::test]
+async fn it_is_asked_over_the_record_that_is_named_too() {
+    let app = App::new("named", "0.1.0")
+        .migrations(migrations!("through"))
+        .module(
+            Module::new("named")
+                .place(HERE)
+                .role(HOLDER)
+                .resource::<Worker>()
+                .resource::<Job>()
+                .routes([
+                    post("/jobs", HELD, sets_down),
+                    post("/jobs/{id}/by-the-worker", HELD, by_the_worker),
+                    post("/jobs/{id}/by-any", HELD, by_any),
+                    post("/jobs/{id}/by-its-title", HELD, by_its_title),
+                ]),
+        );
+    let app = TestApp::start(app, &[]).await;
+    let (ann, admin) = (app.person("ann").await, app.admin().await);
+    let [hers, other] = [(); 2].map(|()| uuid::Uuid::new_v4().to_string());
+    app.grant(&ann.account().await, "holder", Some(("here", &hers)))
+        .await;
+    let job = async |here: &str| {
+        let job = admin.post("/jobs", json!({"here": here})).await.ok();
+        format!("/jobs/{}", job["id"].as_str().unwrap())
+    };
+    let (hers, other) = (job(&hers).await, job(&other).await);
+    let by_the_worker = ann
+        .post(&format!("{hers}/by-the-worker"), json!({}))
+        .await
+        .ok();
+    assert_eq!(by_the_worker, 2);
+    let no = ann.post(&format!("{other}/by-the-worker"), json!({})).await;
+    no.refused(403, "not_allowed");
+    assert_eq!(no.body["reason"], "not_yours");
+    let by_any = ann.post(&format!("{other}/by-any"), json!({})).await.ok();
+    assert_eq!(by_any, 2);
+    let no = ann.post(&format!("{hers}/by-its-title"), json!({})).await;
+    no.refused(403, "not_allowed");
+    assert_eq!(no.body["reason"], "out_of_scope");
 }
 
 #[tokio::test]
@@ -228,7 +327,6 @@ async fn only_what_works_by_itself_says_that_it_asks_by_itself() {
     none_begins([(app, "scoped() is for what takes a Visit")]).await;
 }
 
-/// Goes on as something else than HTTP, and says goodbye when the program stops.
 async fn goes_on(visit: Visit, mut request: axum::extract::Request) -> axum::response::Response {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let on = hyper::upgrade::on(&mut request);
@@ -262,7 +360,7 @@ async fn a_connection_goes_on_as_another_until_the_program_stops() {
         longest,
         roka::web::Comes {
             direct: true,
-            http2: false,
+            ..Default::default()
         },
     ));
     let mut line = tokio::net::TcpStream::connect(at).await.unwrap();
@@ -304,7 +402,11 @@ async fn a_connection_on_which_nobody_said_a_word_does_not_hold_the_stop_up() {
         let (stop, stops) = tokio::sync::watch::channel(false);
         let longest = std::time::Duration::from_secs(20);
         let direct = true;
-        let comes = roka::web::Comes { direct, http2 };
+        let comes = roka::web::Comes {
+            direct,
+            http2,
+            ..Default::default()
+        };
         let served = tokio::spawn(roka::web::serve(
             listener,
             app.router(),
@@ -351,7 +453,6 @@ async fn a_method_that_an_address_has_not_is_refused_as_all_else_is() {
     }
 }
 
-/// The browser keeps the headers of "not modified" with the page it has.
 #[tokio::test]
 async fn a_page_that_is_as_it_was_is_kept_as_the_page_was() {
     let folder = std::env::temp_dir().join(format!("roka-doors-{}", uuid::Uuid::new_v4()));
@@ -372,7 +473,6 @@ async fn a_page_that_is_as_it_was_is_kept_as_the_page_was() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// One person has only so many answers sent live to him: one more ends the oldest, and the page is told so.
 #[tokio::test]
 async fn one_more_live_answer_than_he_may_have_ends_the_oldest() {
     let live = Module::new("live").routes([get("/live", SIGNED_IN, looks).live()]);
@@ -382,10 +482,7 @@ async fn one_more_live_answer_than_he_may_have_ends_the_oldest() {
     let mut bobs = bob.live("/live").await;
     let mut first = ann.live("/live").await;
     assert_eq!(first.next(soon).await, Some(json!(true)));
-    let mut others = Vec::new();
-    for _ in 0..40 {
-        others.push(ann.live("/live").await);
-    }
+    let mut others = futures_util::future::join_all((0..40).map(|_| ann.live("/live"))).await;
     assert_eq!(first.end(soon).await.unwrap()["code"], "too_many_live");
     assert_eq!(others[0].next(soon).await, Some(json!(true)));
     assert_eq!(bobs.next(soon).await, Some(json!(true)));
@@ -393,7 +490,6 @@ async fn one_more_live_answer_than_he_may_have_ends_the_oldest() {
     assert!(bobs.end(short).await.is_none(), "hers end none of his");
 }
 
-/// What breaks before anything of it was there is told; whoever has something keeps it, and is told nothing.
 #[tokio::test]
 async fn a_live_answer_that_breaks_at_first_ends_with_it() {
     async fn breaks(_: Reader) -> Result<Json<bool>> {
@@ -407,14 +503,41 @@ async fn a_live_answer_that_breaks_at_first_ends_with_it() {
     assert_eq!(end["status"], json!(500));
 }
 
-/// What proves nothing is counted before the database is asked about it; who was known lately goes on, though he is where it comes
-/// from.
+#[tokio::test]
+async fn a_live_answer_that_is_being_worked_out_is_let_go_as_the_program_stops() {
+    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+    struct LetGo(UnboundedSender<&'static str>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            let _ = self.0.send("let go");
+        }
+    }
+    let (says, mut said) = unbounded_channel();
+    let for_ever = move |_: Reader| {
+        let says = says.clone();
+        async move {
+            says.send("begun").unwrap();
+            let _let_go = LetGo(says);
+            std::future::pending::<Result<Json<bool>>>().await
+        }
+    };
+    let live = Module::new("live").routes([get("/live", SIGNED_IN, for_ever).live()]);
+    let app = TestApp::start(App::new("live", "0.1.0").module(live), &[]).await;
+    let ann = app.person("ann").await;
+    let asks = tokio::spawn(async move { ann.live("/live").await });
+    let soon = std::time::Duration::from_secs(5);
+    let mut next = async || tokio::time::timeout(soon, said.recv()).await;
+    assert_eq!(next().await, Ok(Some("begun")));
+    app.program.server.drain();
+    assert_eq!(next().await, Ok(Some("let go")));
+    asks.abort();
+}
+
 #[tokio::test]
 async fn what_proves_nothing_is_not_looked_up_for_ever() {
     let app = TestApp::start(doors(), &[("APP_RATE", "1"), ("APP_BURST", "2")]).await;
     let ann = app.person("ann").await;
     ann.get("/route/signed").await.ok();
-    // From where she is.
     let made_up = ann.clone().with_header("authorization", "Bearer nothing");
     let mut asked = 0;
     loop {
@@ -440,8 +563,6 @@ async fn what_proves_nothing_is_not_looked_up_for_ever() {
     ann.get("/route/signed").await.ok();
 }
 
-/// Whoever writes the system reads at once which statement the database did not take, and what broke; anybody else gets the number of
-/// the log.
 #[tokio::test]
 async fn what_went_wrong_is_told_to_whoever_writes_it() {
     async fn wrong(db: Reader) -> Result<Json<i64>> {

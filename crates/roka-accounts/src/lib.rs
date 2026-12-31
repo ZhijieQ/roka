@@ -152,14 +152,10 @@ impl Manage for Tx {
 pub struct Accounts {
     settings: Settings,
     deliver: Option<Arc<dyn Deliver>>,
-    /// Codes to sign in by go to telephone numbers: how far, and by what.
     texts: Option<(Reach, Arc<dyn Texts>)>,
-    /// The party passkeys are made for; none where they are off, or the address people open cannot have them (an address by number).
     #[cfg(feature = "passkeys")]
     passkeys: Option<webauthn::Site>,
-    /// Those elsewhere who vouch for people here, as the page where one comes in lists them.
     elsewhere: Vec<Elsewhere>,
-    /// The hash compared with when there is no such login.
     nobody: String,
     turns: Turns,
 }
@@ -196,7 +192,6 @@ impl Accounts {
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
-    /// Whether anybody can come in by a passkey here: those he added before they were turned off count for nothing.
     pub(crate) fn by_passkey(&self) -> bool {
         #[cfg(feature = "passkeys")]
         return self.passkeys.is_some();
@@ -248,7 +243,6 @@ pub const MIGRATIONS: roka_core::Set = roka_core::migrations!("migrations", "acc
 /// The columns that hold something sealed, for when the keys are changed.
 pub const SEALED: [roka_guard::Place; 3] = [factor::SECRET, factor::PENDING, factor::RECOVERY];
 
-/// What a passkey answers is no more than this: anybody may send it.
 #[cfg(feature = "passkeys")]
 const PASSKEY_LIMIT: usize = 128 << 10;
 
@@ -673,7 +667,6 @@ pub fn normal(login: &str) -> String {
     login.trim().to_lowercase()
 }
 
-/// Lets those who want the same thing go one after the other, without holding anything else meanwhile.
 #[derive(Default)]
 struct Turns(std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
 
@@ -684,7 +677,6 @@ impl Turns {
                 .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Those nobody uses any more are let go now and then.
             if all.len() > 1000 {
                 all.retain(|_, turn| Arc::strong_count(turn) > 1);
             }

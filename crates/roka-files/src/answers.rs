@@ -1,5 +1,3 @@
-//! What a store says when it does not do something, and what to change then.
-
 use jiff::Timestamp;
 use reqwest::{Method, StatusCode, header::HeaderMap};
 
@@ -7,14 +5,12 @@ use crate::address::Address;
 
 const OFF: i64 = 5 * 60;
 
-/// The text of the first element of this name, wherever it stands.
 pub(crate) fn within<'a>(said: &'a str, name: &str) -> Option<&'a str> {
     let (_, rest) = said.split_once(&format!("<{name}>"))?;
     let (text, _) = rest.split_once('<')?;
     (!text.trim().is_empty()).then(|| text.trim())
 }
 
-/// What a store answers, as rusty-s3 reads it: by the namespace of Amazon, which others leave out or write their own of.
 pub(crate) fn as_amazon(said: &str) -> String {
     let begins = said
         .match_indices('<')
@@ -38,14 +34,12 @@ pub(crate) fn as_amazon(said: &str) -> String {
     )
 }
 
-/// How many seconds the clock of this machine is ahead of the store's, by the time its answer has.
 fn ahead(headers: &HeaderMap, now: Timestamp) -> Option<i64> {
     let theirs = headers.get("date")?.to_str().ok()?;
     let theirs = jiff::fmt::rfc2822::parse(theirs).ok()?.timestamp();
     Some(now.as_second() - theirs.as_second())
 }
 
-/// The machine's own: what is signed for a store is signed by it.
 #[allow(
     clippy::disallowed_methods,
     reason = "it is this clock that is looked at"
@@ -54,7 +48,6 @@ fn now() -> Timestamp {
     Timestamp::now()
 }
 
-/// Why it was not done, for whoever looks after the system: what to change where that is known, and what the store said.
 pub(crate) fn refused(
     of: &Address,
     how: &Method,
@@ -153,7 +146,6 @@ fn change(
     })
 }
 
-/// Why the store was not reached, where that can be told.
 pub(crate) fn not_reached(of: &Address, said: String) -> String {
     let Address {
         host,
@@ -181,7 +173,6 @@ pub(crate) fn not_reached(of: &Address, said: String) -> String {
     format!("{change} ({said})")
 }
 
-/// What came instead of the names in the bucket.
 pub(crate) fn no_listing(of: &Address, said: &str) -> String {
     let Address {
         host,
@@ -281,7 +272,6 @@ mod tests {
         assert!(moved.contains("eu-west-1"), "{moved}");
     }
 
-    /// Some leave the namespace out, some write their own.
     #[test]
     fn the_names_in_a_bucket_are_read_whatever_the_store_calls_its_language() {
         for root in [

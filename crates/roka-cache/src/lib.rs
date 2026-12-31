@@ -1,7 +1,6 @@
 //! Values read too often from the database, kept in each instance: the same key asked for at once is read once and the others wait
 //! for it; changed, it is forgotten here at once and, once the change is committed, in every instance. It is not for what decides
 //! (may he, the price, the stock): that is read from the database as it is now, and so is who may see what.
-//!
 //! What is too much for the memory of one instance, or too dear for each to read by itself, is kept in a service beside them as
 //! well (APP_CACHE_URL, one that speaks as Redis does).
 
@@ -61,7 +60,6 @@ pub struct Caches {
     made: Mutex<HashMap<TypeId, Made>>,
 }
 
-/// One that was made, as it is asked for and as it is told what to forget.
 struct Made {
     asked: Arc<dyn Any + Send + Sync>,
     told: Arc<dyn Told>,
@@ -124,7 +122,6 @@ impl<C: Cached> Told for ValuesOf<C> {
     }
 }
 
-/// The values of one kind.
 struct ValuesOf<C: Cached> {
     kept: kept::Kept<C::Value>,
     far: Option<Far<C::Value>>,
@@ -132,7 +129,6 @@ struct ValuesOf<C: Cached> {
 
 impl<C: Cached> ValuesOf<C> {
     fn new(service: &Shared) -> Self {
-        // No older than this whatever becomes of a word: an instance killed right after a commit tells nobody.
         let oldest = C::SHARED_FOR.map_or(OLDEST, |keeps| keeps.min(OLDEST));
         Self {
             kept: kept::Kept::new(C::MOST, oldest),
@@ -144,12 +140,10 @@ impl<C: Cached> ValuesOf<C> {
         self.kept.forget(key);
         if let Some(far) = &self.far {
             far.forget(key).await;
-            // What was fetched from there meanwhile may be what was before.
             self.kept.forget(key);
         }
     }
 
-    /// What the service has of a key, else as read, which the service then has too.
     async fn fetch<F, Fut>(&self, key: &str, read: &F) -> Result<C::Value>
     where
         F: Fn() -> Fut,
@@ -169,7 +163,6 @@ impl<C: Cached> ValuesOf<C> {
         }
     }
 
-    /// `from`: since when the database is as who asks sees it ([`Reader::sees_from`]).
     async fn get<F, Fut>(&self, key: &str, from: Option<Instant>, read: F) -> Result<C::Value>
     where
         F: Fn() -> Fut,
@@ -183,12 +176,10 @@ impl<C: Cached> ValuesOf<C> {
     }
 }
 
-/// The topic by which instances tell each other what to forget: of one key, or all of a cache.
 fn topic(name: &str, key: &str) -> Topic {
     Topic::new(format!("cache.{name}/{key}"))
 }
 
-/// A key by what it is told as, which it is kept under: any text may be one.
 fn key_of(key: &str) -> Cow<'_, str> {
     Topic::part(key)
 }
@@ -211,7 +202,6 @@ impl Cache for Reader {
         F: Fn() -> Fut + Send + Sync,
         Fut: Future<Output = Result<C::Value>> + Send,
     {
-        // Changed in this very transaction, and said to be forgotten: what is kept is what was before.
         if self.has_changed(|| topic(C::NAME, key)) || self.has_changed(|| topic(C::NAME, "")) {
             return read().await;
         }

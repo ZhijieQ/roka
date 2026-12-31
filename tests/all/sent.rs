@@ -1,5 +1,3 @@
-//! What people send: taken as it comes, looked at before it is anybody's, tied to a record and taken off it, given by the
-//! record's rule.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -21,14 +19,12 @@ use crate::{
     until,
 };
 
-/// A PDF: what tells it is one, and then enough to be worth reading in parts.
 fn paper(size: usize) -> Vec<u8> {
     let mut all = b"%PDF-1.7\n".to_vec();
     all.extend((0..size.saturating_sub(all.len())).map(|n| (n % 251) as u8));
     all
 }
 
-/// Where the place does not answer the file is only away; where it answers and has none, it is lost.
 #[tokio::test]
 async fn a_file_that_cannot_be_read_is_away_or_lost() {
     let app = shop().await;
@@ -59,7 +55,6 @@ async fn a_file_that_cannot_be_read_is_away_or_lost() {
     .await;
 }
 
-/// A file comes as it is sent, and not more of it than one may send; who reads it may ask for a part.
 #[tokio::test]
 async fn a_file_is_taken_as_it_comes_and_given_in_parts() {
     let app = shop().await;
@@ -102,27 +97,23 @@ async fn a_file_is_taken_as_it_comes_and_given_in_parts() {
     );
     let (status, whole) = manager.bytes(&at).await;
     assert_eq!((status, whole == sent), (200, true));
-    // More than fifteen megabytes is not taken.
     manager
         .upload("huge.pdf", paper((15 << 20) + 1))
         .await
         .refused(413, "file_too_large");
 }
 
-/// Where the tests keep files as a store does; APP_TEST_S3_URL says another.
 fn bucket() -> String {
     std::env::var("APP_TEST_S3_URL")
         .unwrap_or_else(|_| "http://test:only-for-tests@127.0.0.1:57070/files".to_owned())
 }
 
-/// The same bucket, in the host: every machine knows what ends in `localhost` for itself.
 fn bucket_in_host() -> String {
     let at = bucket().replace("@127.0.0.1", "@files.localhost");
     let host = at.strip_suffix("/files").unwrap();
     format!("{host}?bucket=files")
 }
 
-/// All that is asked of a place, of a folder, and of a bucket however its address is written; nothing of it stays.
 #[tokio::test]
 async fn a_place_proves_itself_whichever_way_it_is_written() {
     let folder = tempfile::tempdir().unwrap();
@@ -141,7 +132,6 @@ async fn a_place_proves_itself_whichever_way_it_is_written() {
     }
 }
 
-/// A store lists no more than a thousand at once.
 #[tokio::test]
 async fn more_than_a_store_lists_at_once_are_all_listed() {
     const MANY: usize = 1100;
@@ -165,7 +155,6 @@ async fn more_than_a_store_lists_at_once_are_all_listed() {
     assert!(place.list(&begins).await.unwrap().is_empty());
 }
 
-/// What a store refuses is told with what to change, and never with the secret.
 #[tokio::test]
 async fn what_a_store_refuses_is_told_with_what_to_change() {
     let host = bucket_in_host();
@@ -201,7 +190,6 @@ async fn what_a_store_refuses_is_told_with_what_to_change() {
 
 const PART: usize = 8 << 20;
 
-/// One sent in parts, as a page does it.
 struct InParts<'a> {
     by: &'a roka_testing::Client,
     id: String,
@@ -242,13 +230,11 @@ async fn begun(by: &roka_testing::Client, mark: &str, size: usize) -> Answer {
     by.post("/api/files/unfinished", asked).await
 }
 
-/// A system that keeps files in a folder, and one that keeps them in a bucket.
 async fn each_place() -> [TestApp; 2] {
     let settings = [("APP_REGISTRATION", "open"), ("APP_FILES", &*bucket())];
     [shop().await, TestApp::start(shop::app(), &settings).await]
 }
 
-/// What is beside the files in the folder and not whole.
 fn still_coming(app: &TestApp) -> Vec<std::path::PathBuf> {
     let there = std::fs::read_dir(app.files().join(".coming"));
     there.map_or(Vec::new(), |all| {
@@ -256,7 +242,6 @@ fn still_coming(app: &TestApp) -> Vec<std::path::PathBuf> {
     })
 }
 
-/// The program ends in the middle, and another goes on with the same file: only what is not there yet is sent again.
 #[tokio::test]
 async fn a_large_file_goes_on_where_it_broke_off() {
     let all = paper(2 * PART + 1000);
@@ -294,7 +279,6 @@ async fn a_large_file_goes_on_where_it_broke_off() {
         assert_eq!(there[0]["mark"], "big 1");
         let same = InParts::begin(&ann, "big 1", &all).await;
         assert_eq!(same.id, one.id);
-        // The last that came of a part is the one that counts.
         same.put_as(2, vec![7; PART]).await.ok();
         same.put(2).await.ok();
         let bob = anew.sign_up("bob@example.com").await;
@@ -327,7 +311,6 @@ async fn a_large_file_goes_on_where_it_broke_off() {
     }
 }
 
-/// Two windows send the same file, and say at once that all is there: it is put together once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_sent_by_two_at_once_is_one_and_whole() {
     let all = paper(PART + 1000);
@@ -356,7 +339,6 @@ async fn changed(app: &TestApp, sql: &str) {
     assert!(db.execute(sql, &[]).await.unwrap() > 0, "{sql}");
 }
 
-/// Whoever was putting it together is gone: nobody comes in between for a while, and then it is done anew.
 #[tokio::test]
 async fn what_nobody_is_at_any_more_is_put_together_by_another() {
     let all = paper(PART + 1000);
@@ -382,7 +364,6 @@ async fn what_nobody_is_at_any_more_is_put_together_by_another() {
         app.later(roka_testing::SignedDuration::from_mins(3));
         one.sent().await.ok();
         one.is_kept().await;
-        // It was whole where it is kept, and the program ended before its row said so.
         let size = all.len();
         changed(&app, &format!("UPDATE roka_files.file SET said = {size}, mark = 'big', size = NULL, type = '', upload = 'gone'")).await;
         app.later(roka_testing::SignedDuration::from_mins(3));
@@ -392,7 +373,6 @@ async fn what_nobody_is_at_any_more_is_put_together_by_another() {
     }
 }
 
-/// The bucket let go of the parts, or it is another by now: the file is the same, and all of it is sent again.
 #[tokio::test]
 async fn parts_the_bucket_let_go_of_are_sent_again() {
     let all = paper(PART + 1000);
@@ -419,7 +399,6 @@ async fn parts_the_bucket_let_go_of_are_sent_again() {
     one.is_kept().await;
 }
 
-/// What may not be sent is said before all of it came, where that can be known.
 #[tokio::test]
 async fn what_may_not_be_sent_in_parts_is_said_early() {
     let settings = [
@@ -432,7 +411,6 @@ async fn what_may_not_be_sent_in_parts_is_said_early() {
     let no = begun(&ann, "a", (20 << 20) + 1).await;
     no.refused(413, "file_too_large");
     begun(&ann, "a", 0).await.refused(422, "input_invalid");
-    // What is still to come counts, as large as it is said to be.
     let first = begun(&ann, "a", 14 << 20).await.ok();
     begun(&ann, "b", 14 << 20).await.ok();
     let no = begun(&ann, "c", 14 << 20).await;
@@ -459,7 +437,6 @@ async fn what_may_not_be_sent_in_parts_is_said_early() {
     begun(&bob, "n0", 10).await.ok();
 }
 
-/// It is kept over a weekend, and leaves nothing behind when it goes.
 #[tokio::test]
 async fn what_is_never_finished_goes_after_some_days() {
     let app = shop().await;
@@ -477,7 +454,6 @@ async fn what_is_never_finished_goes_after_some_days() {
     app.later(roka_testing::SignedDuration::from_hours(25));
     app.rounds().await;
     assert_eq!(count().await, (0, 0));
-    // The same where he lets go of it himself.
     let ann = app.anyone();
     let ann = ann
         .signed_in("ann@example.com", roka_testing::PASSWORD)
@@ -489,7 +465,6 @@ async fn what_is_never_finished_goes_after_some_days() {
     assert_eq!(count().await, (0, 0));
 }
 
-/// Where browsers reach the bucket the parts go there past the program; what was looked at is what stays.
 #[tokio::test]
 async fn parts_put_into_the_bucket_by_the_sender_are_looked_at_before_the_file_is_kept() {
     let (at, all) = (bucket(), paper(PART + 1000));
@@ -520,7 +495,6 @@ async fn parts_put_into_the_bucket_by_the_sender_are_looked_at_before_the_file_i
     let one = InParts::begin(&ann, "big", &all).await;
     let to = addresses(&one, &[1, 2]).await;
     assert!(put(&to[0], one.part(1)).await);
-    // How much he puts there nobody can say before it is there.
     assert!(put(&to[1], paper(10)).await);
     let no = one.sent().await;
     no.refused(422, "parts_missing");
@@ -552,7 +526,6 @@ async fn parts_put_into_the_bucket_by_the_sender_are_looked_at_before_the_file_i
     no.refused(404, "not_found");
 }
 
-/// Whoever sends one hears that it is not kept, and that he may send it again.
 #[tokio::test]
 async fn a_file_the_store_does_not_take_is_said_not_to_be_kept() {
     let down = axum::Router::new().fallback(async || axum::http::StatusCode::SERVICE_UNAVAILABLE);
@@ -567,7 +540,6 @@ async fn a_file_the_store_does_not_take_is_said_not_to_be_kept() {
     assert!(sent.headers.contains_key("retry-after"), "{sent:?}");
 }
 
-/// Who sends slowly, or nothing at all behind the head, keeps nobody else out: signed in or not.
 #[tokio::test]
 async fn who_sends_slowly_holds_no_place() {
     let settings = [("APP_REGISTRATION", "open"), ("APP_MAX_REQUESTS", "2")];
@@ -586,7 +558,6 @@ async fn who_sends_slowly_holds_no_place() {
     let slow: Vec<_> = (0..40)
         .map(|n| slow(["/api/auth/login", "/api/files?name=a.pdf"][n % 2]))
         .collect();
-    // Each has its place until it is seen that nothing comes behind the head: once that is so of all, none is in her way.
     let from = Instant::now();
     let mut in_a_row = 0;
     while in_a_row < 20 {
@@ -600,7 +571,6 @@ async fn who_sends_slowly_holds_no_place() {
             done.ok();
         }
     }
-    // What comes in pieces comes whole.
     let pieces = paper(100_000)
         .chunks(10_000)
         .map(<[u8]>::to_vec)
@@ -619,7 +589,6 @@ async fn who_sends_slowly_holds_no_place() {
     slow.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
-/// How large a file is, read through the rule of its record.
 async fn how_large(db: Reader, Path(id): Path<Id<File>>) -> Result<Json<usize>> {
     let file = db.file(id).await?;
     let cx = db.context().clone();
@@ -633,7 +602,6 @@ async fn how_large(db: Reader, Path(id): Path<Id<File>>) -> Result<Json<usize>> 
     Ok(Json(size))
 }
 
-/// The names of the files a product has.
 async fn names(
     db: Reader,
     Path(id): Path<Id<shop::products::Product>>,
@@ -669,12 +637,10 @@ async fn a_file_is_read_by_the_rule_of_its_record_and_taken_off_it_is_loose_agai
     let at = format!("/api/products/{}", made["id"].as_str().unwrap());
     let names = format!("/api/looks/{}/names", made["id"].as_str().unwrap());
     let look = |n: usize| format!("/api/looks/{}", photos[n]);
-    // Not published: the one who edits it reads its picture, anyone else does not.
     assert!(manager.get(&look(0)).await.ok().as_u64().unwrap() > 0);
     anyone.get(&look(0)).await.refused(404, "not_found");
     assert_eq!(manager.get(&names).await.ok(), json!(["onepng.png"]));
     assert_eq!(anyone.get(&names).await.ok(), json!([]));
-    // Another in its place: the first is nobody's but his who sent it, and he may give it back.
     manager.put(&at, product(true, Some(&photos[1]))).await.ok();
     assert_eq!(anyone.get(&names).await.ok(), json!(["twopng.png"]));
     assert_eq!(anyone.get(&look(1)).await.status, 200);
@@ -682,7 +648,6 @@ async fn a_file_is_read_by_the_rule_of_its_record_and_taken_off_it_is_loose_agai
     assert_eq!(manager.get(&look(0)).await.status, 200);
     manager.put(&at, product(true, Some(&photos[0]))).await.ok();
     assert_eq!(anyone.get(&names).await.ok(), json!(["onepng.png"]));
-    // Whoever has it already is told so, and only as long as he may have it.
     let file = format!("/api/files/{}", photos[0]);
     let (answer, bytes) = anyone.raw(Method::GET, &file, Body::empty(), "").await;
     let print = answer.headers["etag"].to_str().unwrap().to_owned();
@@ -696,7 +661,6 @@ async fn a_file_is_read_by_the_rule_of_its_record_and_taken_off_it_is_loose_agai
         .ok();
     let (answer, _) = asks.raw(Method::GET, &file, Body::empty(), "").await;
     assert_eq!(answer.status, 404);
-    // Taken off, it goes a day later.
     manager.put(&at, product(false, None)).await.ok();
     app.later(roka_testing::SignedDuration::from_hours(25));
     app.rounds().await;
@@ -704,7 +668,6 @@ async fn a_file_is_read_by_the_rule_of_its_record_and_taken_off_it_is_loose_agai
     assert!(left.is_empty(), "{left:?}");
 }
 
-/// One person has only so much lying about that nothing uses, and so many on their way at once; what he does not want he lets go of.
 #[tokio::test]
 async fn one_person_does_not_fill_the_disk_nor_take_every_place() {
     let app = shop::app().files(|files| {
@@ -731,7 +694,6 @@ async fn one_person_does_not_fill_the_disk_nor_take_every_place() {
     let left: Vec<i64> = app.sql("SELECT count(*) FROM roka_files.file", &[]).await;
     assert_eq!(left, [2]);
     ann.upload("c.pdf", paper(10_000)).await.ok();
-    // On their way at once.
     let read = Arc::new(Semaphore::new(0));
     let never = || {
         let read = read.clone();
@@ -754,7 +716,6 @@ async fn one_person_does_not_fill_the_disk_nor_take_every_place() {
     slow.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
-/// The store takes its time: who waits for it holds no connection to the database, and all else goes on.
 #[tokio::test]
 async fn who_waits_for_the_store_holds_no_connection() {
     let settings = [

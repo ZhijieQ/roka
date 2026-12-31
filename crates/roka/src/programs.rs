@@ -49,9 +49,7 @@ impl Limits {
     }
 }
 
-/// How often it is looked how much a program takes.
 const LOOKED: Duration = Duration::from_millis(200);
-/// How much of what it says beside its answer is kept, the end of it.
 const SAID: usize = 4 << 10;
 
 /// One that runs. Where this goes, the program goes, with all it has begun.
@@ -115,7 +113,6 @@ pub fn run<'a>(
     command
         .args(args.into_iter().map(Into::into))
         .current_dir(folder.path())
-        // The secrets of this program are in its environment: of that it gets nothing but where programs are.
         .env_clear()
         .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
         .env("HOME", folder.path())
@@ -162,7 +159,6 @@ impl Running<'_> {
     /// is ([`Job::step`]).
     pub async fn line(&mut self) -> Result<Option<String>> {
         loop {
-            // A line half read is kept where the wait is given up.
             if let Ok(line) = tokio::time::timeout(LOOKED, self.lines.next_line()).await {
                 return Ok(line?);
             }
@@ -179,13 +175,11 @@ impl Running<'_> {
             }
             self.within_limits().await?;
         };
-        // What it began and left behind ends too: it would hold what it says beside open.
         drop(self.group.take());
         let said = match self.said.take() {
             Some(said) => said.await.unwrap_or_default(),
             None => Vec::new(),
         };
-        // Beyond what a file may have it is ended by the system, and beyond what it may hold it says so itself.
         self.fits(self.folder.size()?, self.folder.most(), "on the disk")?;
         Ok(Ended {
             name: self.name,
@@ -210,7 +204,6 @@ impl Running<'_> {
         Err(self.over(format!("it takes {takes} bytes {of}, and may take {most}")))
     }
 
-    /// The same work would take as much the next time: it waits for a person.
     fn over(&self, said: String) -> roka_core::Error {
         tracing::error!(program = self.name, said, "ended");
         Refusal::new(422, format!("{}_over_limits", self.name))
@@ -218,7 +211,6 @@ impl Running<'_> {
             .into()
     }
 
-    /// The memory all of its group use, in bytes.
     fn memory(&self) -> u64 {
         let Some(group) = &self.group else {
             return 0;

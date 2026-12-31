@@ -1,5 +1,3 @@
-//! A name is one thing in the whole system: two modules that give one name to two things do not start, and are both named.
-
 use crate::{none_begins, none_begins_with_a_database};
 use roka::prelude::*;
 
@@ -102,7 +100,6 @@ async fn two_of_one_name_do_not_start() {
         (
             both(
                 Module::new("sales").permissions(&[sales::VIEW]),
-                // Known by the route it stands at.
                 Module::new("buying").routes([get("/api/suppliers", buying::VIEW, nothing)]),
             ),
             "the permission contacts.view is there twice",
@@ -156,7 +153,6 @@ async fn what_can_be_held_nowhere_or_is_not_known_again_does_not_start() {
             both(crates().permissions(&[count]), Module::new("yards")),
             "crates.count can be held in a yard, which is no kind of place here",
         ),
-        // What works in several transactions cannot be known again by the key it comes with: it says that nothing is lost by it.
         (
             both(
                 Module::new("sales").routes([post("/api/letters", SIGNED_IN, sends)]),

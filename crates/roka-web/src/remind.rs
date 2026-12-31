@@ -1,10 +1,9 @@
-//! What somebody is reminded of for as long as it is so: a loan that waits for him to approve it. A notice says once that something
-//! happened; this says that something is still to be done, and nobody has to say that it is over.
-
 use std::{collections::BTreeSet, sync::Arc};
 
 use futures_util::future::BoxFuture;
-use roka_core::{Id, Needs, Operation, Params, Reader, Resource, Result, Rule, Ruled, nobody};
+use roka_core::{
+    HangsOn, Id, Needs, Operation, Params, Reader, Resource, Result, Rule, Ruled, WayTo, nobody,
+};
 use roka_tasks::Length;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -13,11 +12,9 @@ type Shows<T, V> = Arc<dyn Fn(&T) -> V + Send + Sync>;
 
 /// Whoever may do something is reminded of each record of this kind of which `holds` holds, for as long as it does and he may.
 /// [`crate::Module::reminder`] takes it; he has them all at `GET /api/me/reminders`.
-///
 /// It is worked out when he asks, by what he holds then: who took over sees it, who did it or may no more does not, and so nobody
 /// sees one of a record he does not see. The administrator holds all there is, and is reminded only of what he was given a role for, and of
 /// what nobody else holds: that is his to see to. `holds` may ask what time it is, and not who is calling.
-///
 /// ```ignore
 /// Module::new("orders").reminder(
 ///     Reminder::new("shop.order_unpaid", Order::status.is(Status::Placed), paying())
@@ -39,7 +36,7 @@ pub struct Reminder<T> {
 
 impl<T: Resource> Reminder<T> {
     /// `name` is the key of its words, and the sort of notice by which he chooses where else he is told. `who`: an operation, that he
-    /// could do it now, or a rule; it asks for a permission, or that the record is his own, or it would be for nobody in particular.
+    /// could do it now, or a rule; it asks for a permission, or that the record or a row of it names him, or it would be for nobody in particular.
     pub fn new(name: &'static str, holds: Rule<T>, who: impl Into<Operation<T>>) -> Self {
         Self {
             name,
@@ -79,7 +76,7 @@ impl<T: Resource> Reminder<T> {
 }
 
 /// What is asked of a record for a reminder, in SQL over a row of its kind.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Condition {
     /// It holds, whoever asks.
     Holds,
@@ -87,6 +84,10 @@ pub enum Condition {
     Who,
     /// It is for him once it has held for so long.
     Later,
+    /// He sees it.
+    Seen,
+    /// He sees all of its fields whole.
+    Whole,
 }
 
 /// One he is reminded of, as he sees it.
@@ -108,9 +109,25 @@ pub struct Reminding {
     pub again: Option<Length>,
     /// After how long it is for others too.
     pub after: Option<Length>,
-    /// By which permissions it is for somebody, and by which columns that say whose the record is.
+    /// By which permissions it is for somebody.
     pub permissions: Vec<&'static str>,
-    pub owners: Vec<&'static str>,
+    /// Of these, which are asked over the record itself; the others over another it goes through, or anywhere at all.
+    pub over_it: Vec<&'static str>,
+    pub elsewhere: Vec<&'static str>,
+    /// It begins or ends to hold by the clock alone.
+    pub is_timed: bool,
+    /// The fields of the record that not all who are reminded of it see whole.
+    pub covered: Vec<&'static str>,
+    /// And SQL for the accounts that the records `$1`, or rows that belong to them, name as those it is for.
+    pub named: Vec<String>,
+    /// What it hangs on that somebody is reminded of a record: of one that hangs on its row alone it could be kept beside the record.
+    pub hangs_on: HangsOn,
+    /// How the rows of other tables are found from a record that say whom it is for, and whether he sees it;
+    pub ways: Vec<WayTo>,
+    /// and those that say whether it holds.
+    pub holds_by: Vec<WayTo>,
+    /// and those that say whether he sees each of its fields whole, and so what is said of it to him.
+    pub whole_by: Vec<WayTo>,
     /// The settings that say after how many days.
     pub settings: Vec<&'static str>,
     /// What it wants an index for.
@@ -147,7 +164,7 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
         let all: Vec<&Rule<T>> = whose.iter().copied().chain([&holds]).collect();
         let broken = all.iter().find_map(|rule| rule.broken());
         let for_nobody = |rule: &&Rule<T>| {
-            rule.permissions().is_empty() && rule.via().is_empty() && rule.own().is_empty()
+            rule.permissions().is_empty() && rule.via().is_empty() && rule.named().is_empty()
         };
         let no_time = |long: &Length| match long {
             Length::Time(time) | Length::WorkingTime(time, _) => !time.is_positive(),
@@ -172,7 +189,11 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
             )
         } else if whose.iter().any(for_nobody) {
             Some(
-                "it is for whom a rule lets that asks for no permission and for nothing of his own: for nobody in particular",
+                "it is for whom a rule lets that asks for no permission and not that he is named: for nobody in particular",
+            )
+        } else if whose.iter().any(|rule| rule.is_by_right_and_name()) {
+            Some(
+                "it is for whoever holds a permission and is the one who is named besides: whether nobody else may, so that it falls to the administrator, cannot be told of the two together",
             )
         } else if again.iter().chain(&long).any(no_time) {
             Some(
@@ -186,11 +207,25 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
             None
         };
         let wrong = wrong.map(str::to_owned);
-        let permissions = whose
-            .iter()
-            .flat_map(|rule| rule.permissions().iter().chain(rule.via()));
-        let permissions: BTreeSet<_> = permissions.map(|one| one.name).collect();
-        let owners: BTreeSet<_> = whose.iter().flat_map(|rule| rule.own()).copied().collect();
+        let seen = T::visible();
+        let fields = T::fields_seen();
+        let whole_by = fields.iter().flat_map(|field| field.who().ways());
+        let whole_by: BTreeSet<_> = whole_by.cloned().collect();
+        let ways = whose.iter().copied().chain([&seen]);
+        let ways: BTreeSet<_> = ways.flat_map(|rule| rule.ways().iter().cloned()).collect();
+        let holds_by: BTreeSet<_> = holds.ways().iter().cloned().collect();
+        let hangs_on = if all.iter().any(|rule| rule.looks_beyond()) {
+            HangsOn::More
+        } else {
+            who.hangs_on()
+        };
+        let over_it = whose.iter().flat_map(|rule| rule.permissions());
+        let over_it: BTreeSet<_> = over_it.map(|one| one.name).collect();
+        let elsewhere = whose.iter().flat_map(|rule| rule.via());
+        let elsewhere: BTreeSet<_> = elsewhere.map(|one| one.name).collect();
+        let is_timed = holds.is_another_by_time();
+        let covered = fields.iter().map(|field| field.name()).collect();
+        let named: BTreeSet<_> = whose.iter().flat_map(|rule| rule.named()).collect();
         let what = format!("what {name} reminds of");
         let mut needs = vec![(T::TABLE, Needs::OneOf(what, holds.finds()))];
         let searched = all.iter().flat_map(|rule| rule.searched());
@@ -201,8 +236,16 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
             table: T::TABLE,
             again,
             after: long,
-            permissions: permissions.into_iter().collect(),
-            owners: owners.into_iter().collect(),
+            permissions: over_it.union(&elsewhere).copied().collect(),
+            over_it: over_it.into_iter().collect(),
+            elsewhere: elsewhere.into_iter().collect(),
+            is_timed,
+            covered,
+            named: named.into_iter().collect(),
+            hangs_on,
+            ways: ways.into_iter().collect(),
+            holds_by: holds_by.into_iter().collect(),
+            whole_by: whole_by.into_iter().collect(),
             settings,
             needs,
             wrong,
@@ -210,6 +253,13 @@ impl<T: Resource> From<Reminder<T>> for Reminding {
                 (Condition::Holds, _) => Ok(db.says(&holds, prefix, params)),
                 (Condition::Who, _) => db.falls_to(&who, prefix, params),
                 (Condition::Later, Some(up)) => db.falls_to(up, prefix, params),
+                (Condition::Seen, _) => Ok(db.says(&seen, prefix, params)),
+                (Condition::Whole, _) => {
+                    let whole = fields
+                        .iter()
+                        .map(|field| db.says(field.who(), prefix, params));
+                    Ok(Ruled::all(whole))
+                }
                 (Condition::Later, None) => Ok(db.says(&nobody::<T>(), prefix, params)),
             }),
             says: Arc::new(move |db, ids| {

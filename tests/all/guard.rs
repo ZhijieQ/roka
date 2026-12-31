@@ -1,4 +1,3 @@
-//! On a clock the tests move: nothing waits for real.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -15,7 +14,6 @@ use tokio::{
 
 const MS: Duration = Duration::from_millis(1);
 
-/// Enters and tells its name when it is in, keeping the place for `work`.
 fn come(
     gate: &Arc<Gate>,
     what: What,
@@ -46,6 +44,19 @@ async fn a_burst_waits_in_turn_and_all_of_it_gets_in() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn where_nobody_is_in_a_hurry_all_wait_in_turn_and_none_is_refused() {
+    let gate = Gate::unhurried(1);
+    let (told, mut heard) = mpsc::unbounded_channel();
+    for name in 0..200 {
+        come(&gate, What::Look, name, 1000 * MS, &told);
+        yield_now().await;
+    }
+    for name in 0..200 {
+        assert_eq!(heard.recv().await, Some((name, true)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn who_acts_goes_before_who_looks() {
     let gate = Gate::new(1, 100 * MS);
     let (told, mut heard) = mpsc::unbounded_channel();
@@ -60,14 +71,11 @@ async fn who_acts_goes_before_who_looks() {
     assert_eq!(order, [0, 2, 1]);
 }
 
-/// Twice as much as can be done, for ten seconds: those let in have hardly waited, the others hear so at once, and no
-/// place stands idle.
 #[tokio::test(start_paused = true)]
 async fn with_too_much_nobody_waits_long_for_a_yes_or_a_no() {
     let gate = Gate::new(10, 100 * MS);
     let (told, mut heard) = mpsc::unbounded_channel();
     let begun = Instant::now();
-    // Two come every millisecond, one can be done.
     for n in 0..20_000 {
         let (gate, told) = (gate.clone(), told.clone());
         tokio::spawn(async move {
@@ -120,7 +128,6 @@ async fn who_goes_away_leaves_the_line_and_loses_no_place() {
     assert_eq!(gate.waiting(), 0);
     drop(pass);
     let pass = gate.enter(What::Look).await.unwrap();
-    // Nobody leaves: he is told so when his patience is over.
     let begun = Instant::now();
     assert_eq!(gate.enter(What::Act).await.map(drop), Err(Busy));
     assert_eq!(begun.elapsed().as_millis() / 10, 10);
@@ -128,7 +135,6 @@ async fn who_goes_away_leaves_the_line_and_loses_no_place() {
     drop(gate.enter(What::Look).await.unwrap());
 }
 
-/// However they come, go and give up, every place is there at the end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_place_is_lost_among_many() {
     let gate = Gate::new(3, MS);
@@ -201,7 +207,6 @@ async fn a_fault_now_and_then_shuts_nothing() {
         side.done(i % 3 != 0);
         advance(10 * MS).await;
     }
-    // Five that fail in one moment are one fault, not five.
     for _ in 0..5 {
         side.done(false);
     }

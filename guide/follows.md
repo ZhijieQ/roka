@@ -37,6 +37,8 @@ impl Question for Ordered { type Answer = bool; const NAME: &'static str = "prod
 - To ask: `.asks::<Ordered>()` on its module and `db.ask(Ordered { product }).await?`; the other module `.answers(ordered)`, an
   `async fn(Reader, Arc<Ordered>) -> Result<bool>`. What no module answers does not start; what goes on without says `.asks_maybe::<Ordered>()`, and
   `db.ask_maybe(…).await?` is none then.
+- Where each knows a part (what is still open of it, which rows each brings to a page): `.asks_each::<Ordered>()`, and `db.ask_each(Ordered { product }).await?` gives the answers
+  of all who answer it, in the order of the modules; none where nobody does. One question is asked everywhere in one of the two ways.
 - To tell: a `Happening`, `.tells::<Received>()`, `tx.tell(Received { … }).await?`; the others `.hears(received)`, an `async fn(Tx, Arc<Received>) -> Result<()>`.
 - Whoever hears it may do what has the same told of another record, which holds back a third: then `fn about(&self) -> Option<Uuid> { Some(self.order.uuid()) }` of the `Happening`
   says of which it is told. Told again of one it is still being told of, or without `about` told within itself at all, it is refused as a mistake that names the way, and so is

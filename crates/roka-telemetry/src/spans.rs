@@ -234,7 +234,6 @@ impl Has {
         SpanContext::new(
             self.trace,
             self.span,
-            // Whether another program that we call sends its own spans somewhere is for it to say.
             TraceFlags::SAMPLED,
             false,
             TraceState::default(),

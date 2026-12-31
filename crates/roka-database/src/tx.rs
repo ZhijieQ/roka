@@ -46,27 +46,18 @@ pub struct Tx {
     mode: Mode,
     state: Mutex<State>,
     after: Mutex<Vec<After>>,
-    /// Statements sent at the same time go in the order they were asked for, all of each call together.
     order: tokio::sync::Mutex<()>,
-    /// How many of them are on their way.
     under_way: AtomicUsize,
 }
 
-/// How far a transaction is.
 struct State {
-    /// What it begins with, as long as that is not sent.
     begins: Option<Cow<'static, str>>,
-    /// How long one statement of it may take, where that is less than usual: said with each beginning.
     within: String,
-    /// It was said that it begins: it has to be ended.
     begun: bool,
     over: bool,
-    /// Something of it was not done, or nobody knows: what the database does not know of, for it would not let such a transaction
-    /// be committed.
     spoilt: Option<&'static str>,
 }
 
-/// Counts one as answered when it is.
 struct Back<'a>(&'a AtomicUsize);
 impl Drop for Back<'_> {
     fn drop(&mut self) {
@@ -81,11 +72,9 @@ pub struct Batch {
     after: Vec<After>,
 }
 
-/// What this program does once the transaction is through; what it begins there is waited for.
 type After = Box<dyn FnOnce() -> Option<BoxFuture<'static, ()>> + Send + Sync>;
 
 struct Statement {
-    /// For whoever reads the error.
     what: Cow<'static, str>,
     sql: Cow<'static, str>,
     with: Vec<Param>,
@@ -93,10 +82,8 @@ struct Statement {
 }
 
 enum Kind {
-    /// So many rows have to be changed by it, or any number.
     Change(Option<u64>),
     Read,
-    /// Words of the transaction itself, such as SAVEPOINT.
     Plain,
 }
 
@@ -233,17 +220,11 @@ impl Batch {
     }
 }
 
-/// How the statements sent in a transaction stand to it.
 struct Within<'a> {
     tx: &'a Tx,
-    /// The word that ends it goes behind them.
     ends: Option<&'static str>,
 }
 
-/// Sends statements on a connection, and waits for all of them: the first that went wrong is the error. `last` is one more behind
-/// them, whose parameters are only borrowed; what it gave comes last.
-///
-/// Written once for all who send something: a boxed future, which is little beside a trip to the database.
 fn run<'a>(
     db: &'a Db,
     all: Vec<Statement>,
@@ -251,8 +232,6 @@ fn run<'a>(
     within: Option<Within<'a>>,
 ) -> BoxFuture<'a, Result<Vec<Got>>> {
     Box::pin(async move {
-        // Held while they are prepared and sent, not while they are answered: whoever sends in the same transaction at the same
-        // time comes before or after all of these.
         let turn = match &within {
             Some(within) => Some(within.tx.order.lock().await),
             None => None,
@@ -263,8 +242,6 @@ fn run<'a>(
         };
         let looks = within.as_ref().is_some_and(|w| w.tx.mode == Mode::Look);
         let asking = db.asking();
-        // Prepared first, one after the other: a statement still to be prepared would be overtaken by those after it. After
-        // the first time on a connection this asks the database nothing.
         let ready = async {
             let mut ready = Vec::with_capacity(all.len());
             for s in &all {
@@ -293,7 +270,6 @@ fn run<'a>(
                 return Err(error);
             }
         };
-        // Each sends when it is first asked, and they are asked in this order.
         let mut sent: Vec<BoxFuture<'_, std::result::Result<Got, Error>>> = Vec::new();
         if let Some(begins) = &begins {
             sent.push(word(db, begins).boxed());
@@ -310,15 +286,12 @@ fn run<'a>(
         if let (Some(ask), Some(prepared)) = (&last, &last_ready) {
             sent.push(asked(db, ask.sql, prepared, ask.with.to_vec(), ask.rows).boxed());
         }
-        // Counted before they go: what is sent while an answer is still awaited on the same connection is waited for together
-        // with it.
         let under_way = within.as_ref().map(|within| &within.tx.under_way);
         if under_way.is_none_or(|n| n.fetch_add(1, Ordering::AcqRel) == 0) {
             db.trip();
         }
         let _back = under_way.map(Back);
         let mut sent: Vec<_> = sent.into_iter().map(maybe_done).collect();
-        // Asked once, each is on its way; one that is over at once was never sent, for what it was given cannot be written.
         let unsent = std::future::poll_fn(|cx| {
             let mut unsent = false;
             for one in &mut sent {
@@ -336,7 +309,6 @@ fn run<'a>(
                 state.begun = true;
             }
             if let Some(ends) = ends {
-                // What of the others was sent is done by now: only all of it is committed.
                 let ends = if unsent { "ROLLBACK" } else { *ends };
                 state.over = true;
                 let mut end = maybe_done(word(db, ends).boxed());
@@ -347,7 +319,6 @@ fn run<'a>(
                 .now_or_never();
                 sent.push(end);
             } else if tx.mode == Mode::Look {
-                // It changes nothing: what of it was not answered is missed by nobody.
             } else if unsent {
                 state.spoilt = Some("a statement before it was not sent");
             } else {
@@ -399,7 +370,6 @@ fn run<'a>(
     })
 }
 
-/// A word of the transaction itself.
 async fn word(db: &Db, sql: &str) -> std::result::Result<Got, Error> {
     let said = measured(db.whose, sql, code, db.batch_execute(sql));
     said.await.map(|()| Got::Changed(0))
@@ -414,7 +384,7 @@ async fn asked(
 ) -> std::result::Result<Got, Error> {
     let asked = async {
         if rows {
-            db.query(&prepared.statement, &with).await.map(Got::Rows)
+            db.read(sql, prepared, &with).await.map(Got::Rows)
         } else {
             db.execute(&prepared.statement, &with)
                 .await
@@ -424,8 +394,6 @@ async fn asked(
     known(db.whose, sql, Some(prepared.named), code, asked).await
 }
 
-/// Statements of a transaction that are sent: where nobody waits for their answers, nobody knows what came of them, and it is not
-/// committed.
 struct Spoils<'a>(&'a Tx);
 impl Spoils<'_> {
     fn not(self) {
@@ -447,7 +415,6 @@ pub struct Ask<'a> {
     pub rows: bool,
 }
 
-/// With the statement as it was sent, and nothing of what was given to it.
 fn failed(what: &str, sql: &str, source: Error) -> crate::Error {
     let doing = [what, sql].map(str::trim).into_iter();
     let doing: Vec<_> = doing.filter(|said| !said.is_empty()).collect();
@@ -457,13 +424,13 @@ fn failed(what: &str, sql: &str, source: Error) -> crate::Error {
     }
 }
 
-/// The same in a transaction: in one that only looks, that nothing may be written is a mistake of the code. Everywhere else it means
-/// that this database follows another now.
+#[doc(hidden)]
+pub const ONLY_LOOKED: &str = "something is written where only is looked";
+
 fn failed_in(looks: bool, what: &str, sql: &str, source: Error) -> crate::Error {
     let read_only = &tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION;
     if looks && source.code() == Some(read_only) {
-        let said = "something is written where only is looked";
-        return crate::Error::Wrong(format!("{what}: {said}: {sql}"));
+        return crate::Error::Wrong(format!("{what}: {ONLY_LOOKED}: {sql}"));
     }
     failed(what, sql, source)
 }
@@ -517,13 +484,11 @@ impl Tx {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether anything more may be sent, and what it begins with where nothing was yet.
     fn may_go_on(&self, all: &[Statement]) -> Result<Option<Cow<'static, str>>> {
         let mut state = self.state();
         if state.over {
             return Err(crate::Error::Wrong("the transaction is over".to_owned()));
         }
-        // What went wrong since the savepoint goes with what was done since.
         let back = all.first().is_some_and(|first| {
             matches!(first.kind, Kind::Plain) && first.sql.starts_with("ROLLBACK TO ")
         });
@@ -607,7 +572,6 @@ impl Drop for Tx {
     fn drop(&mut self) {
         let state = self.state();
         if state.begun && !state.over {
-            // Asked once it has been sent; what comes back is for nobody.
             let _ = self.db.batch_execute("ROLLBACK").now_or_never();
         }
     }

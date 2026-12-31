@@ -60,3 +60,27 @@ For that time the deputy may do beside his own what the other may by these roles
 - `tx.by_right(id).of` says after `lock` for whom this was done, none where by his own right. The audit and the history have it by themselves: `account_id` by whose right, `acting_id` who did it.
 - What must be his own right: `by_himself(rule)`, `db.caller().own_reach(REFUND)`.
 - Keys, webhooks, sources, assistants and who looks as another have nothing of it. It hands on nothing: no grant, no share, no standing in for him in turn.
+
+## Told to the modules
+
+What waits for somebody who may do it, and what a module keeps of who may do what, is looked at anew when it hears `RightsChanged`:
+
+```rust
+.hears(|tx: Tx, it: Arc<RightsChanged>| async move {
+    // what waits for one of `it.accounts`, in one of the places of `it.over`: whether `who_may(&tx, id, approving())` still finds somebody
+    Ok(())
+})
+```
+
+| Field | Says |
+| --- | --- |
+| `accounts` | whose: who holds it, then those who stand in for him now; none: everybody who has one of the `roles` |
+| `roles` | by which; none: all he has |
+| `over` | over what; none: wherever he has them |
+| `because` | `GrantBegan`, `GrantEnded`, `StandInBegan { whom }`, `StandInEnded { whom }`, `PauseBegan`, `PauseEnded`, `RoleChanged` |
+
+- It is told when all is written: `who_holds` and `who_may` answer by what is so from now on. It does not say whether anything is different in the end, for he may have the same by another grant.
+- What a person or the code does is told in the same transaction, and who refuses undoes it. What begins or ends by the clock is told at that moment by a task, which nobody can refuse: a refusal there waits for a
+  person, as of any [task](tasks.md). What is taken back before its time is told then, and not again.
+- A role that a new version of the program brings otherwise is told of by a task once it runs.
+- Not of these: an account that is shut out, let in or closed ([`Leaves`, `Returns`](accounts.md)), a record shared with somebody, a place that is now within another.

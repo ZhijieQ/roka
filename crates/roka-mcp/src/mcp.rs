@@ -1,8 +1,3 @@
-//! `POST /mcp`, as MCP's Streamable HTTP has it, with an answer in JSON to each message: the tools are the routes the system said
-//! an assistant may be given (`Route::for_assistants`), of those the person gave it. What only reads is done as him when it is
-//! asked; what changes something waits for him to confirm it in our pages, ten minutes at most, and the assistant is told where.
-//! What comes back is data written by people: it is marked as such, and so long at most.
-
 use std::sync::Arc;
 
 use axum::{
@@ -21,22 +16,16 @@ use uuid::Uuid;
 
 use crate::waiting::{self, Waiting};
 
-/// The versions of MCP it speaks, the newest first. Those before had several messages in one request, which it does not take.
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18"];
-/// How much of an answer an assistant is given.
 const MOST: usize = 100 << 10;
-/// How long a change waits for the person.
 pub(crate) const WAITS: SignedDuration = SignedDuration::from_mins(10);
-/// How many changes of one assistant wait for the person at once.
 const MOST_WAITING: i64 = 10;
-/// The tool that says what became of a change that waited.
 const OUTCOME: &str = "roka.outcome";
 
 pub(crate) fn router() -> Router {
     Router::new().route("/mcp", axum_post(message).get(no_stream).delete(no_stream))
 }
 
-/// For the description of the interface.
 pub(crate) fn described() -> Value {
     json!({
         "operationId": "assistants.mcp",
@@ -52,7 +41,6 @@ pub(crate) fn described() -> Value {
     })
 }
 
-/// No stream of messages from here: each answer comes with its question.
 async fn no_stream() -> Response {
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
 }
@@ -68,7 +56,6 @@ fn error(id: &Value, code: i64, message: &str) -> Response {
 
 async fn message(visit: Visit, body: Bytes) -> Response {
     if visit.caller().way != Way::Assistant {
-        // Nobody, or not an assistant: the door says with it where he finds how to be let in.
         return Problem::from(Refusal::not_signed_in()).into_response();
     }
     let Ok(said) = serde_json::from_slice::<Value>(&body) else {
@@ -80,7 +67,6 @@ async fn message(visit: Visit, body: Bytes) -> Response {
     ) else {
         return error(&Value::Null, -32600, "one JSON-RPC request at a time");
     };
-    // A notice expects no answer.
     let Some(id) = id else {
         return StatusCode::ACCEPTED.into_response();
     };
@@ -127,7 +113,6 @@ async fn message(visit: Visit, body: Bytes) -> Response {
     }
 }
 
-/// What went wrong with us is for our log: he is told the number it is found under there, as over HTTP.
 fn broken(id: &Value, e: Error) -> Response {
     let said = Problem(e).json();
     error(id, -32603, &String::from_utf8_lossy(&said))
@@ -140,7 +125,6 @@ fn server(visit: &Visit) -> Result<Arc<Server>> {
         .ok_or_else(|| anyhow::anyhow!("no interface"))?)
 }
 
-/// The tools it was given, of those there are.
 fn given<'a>(caller: &Caller, server: &'a Server) -> Vec<&'a Arc<Endpoint>> {
     let given = caller.tools.as_deref().unwrap_or_default();
     server
@@ -178,7 +162,6 @@ fn tools(visit: &Visit) -> Result<Vec<Value>> {
     Ok(all)
 }
 
-/// What came back, as text that says it is data, and as itself; cut where it is too long.
 pub(crate) fn data(status: u16, body: &[u8]) -> Value {
     let text = String::from_utf8_lossy(body);
     let (text, cut) = if text.len() > MOST {
@@ -248,7 +231,6 @@ async fn call(visit: &Visit, name: &str, arguments: Value) -> Result<Option<Valu
         let (status, body) = problem(error);
         return Ok(Some(data(status, &body)));
     }
-    // What changes something waits for the person; so many at once at most, so that an assistant does not fill his inbox.
     let (account, session) = (
         caller.account()?,
         caller.key.ok_or_else(Refusal::not_signed_in)?,
@@ -294,7 +276,6 @@ async fn call(visit: &Visit, name: &str, arguments: Value) -> Result<Option<Valu
     })))
 }
 
-/// A refusal as the interface says it.
 pub(crate) fn problem(error: roka_core::Error) -> (u16, Bytes) {
     match error.refusal() {
         Some(no) => (no.status, serde_json::to_vec(no).unwrap_or_default().into()),

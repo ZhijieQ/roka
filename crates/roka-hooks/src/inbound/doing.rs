@@ -1,5 +1,3 @@
-//! What was kept is done, and where that stops its module is told.
-
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
@@ -12,7 +10,6 @@ use uuid::Uuid;
 use super::{Received, Sources, Stopped, opened};
 use crate::STUCK;
 
-/// Does what came, as the source's account; where that is shut nothing is done in its name, and what came waits for a person.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Taking {
     pub(super) received: Uuid,
@@ -30,7 +27,6 @@ struct Kept {
     account_id: Option<Id<Account>>,
 }
 
-/// It is the same it stopped for, and whoever is told of it was told, so long ago.
 const TOLD: SignedDuration = SignedDuration::from_hours(24);
 
 impl Task for Taking {
@@ -57,7 +53,6 @@ impl Task for Taking {
         let caller = callers.0.caller(&cx, account).await?;
         let caller = Caller {
             way: Way::Program,
-            // Not what it has by standing in for another, no more than a key does.
             held: caller.held.clone().by_himself(),
             ..caller
         };
@@ -73,7 +68,6 @@ impl Task for Taking {
         let work = |tx: Tx| {
             let (take, received) = (take.clone(), received.clone());
             async move {
-                // Done once: whoever took it meanwhile has it.
                 let state: String = tx
                     .scalar(
                         "SELECT state FROM roka_hooks.received WHERE id = $1 FOR UPDATE",
@@ -100,7 +94,6 @@ impl Task for Taking {
         } else {
             cx.transaction(&caller, &action, work).await
         };
-        // Why it was not done, for the person who looks at what is stuck: what refused it, or the error.
         if let Err(error) = &done {
             let why: String = match error.refusal() {
                 Some(no) => no.to_string(),
@@ -126,7 +119,6 @@ impl Task for Taking {
         done
     }
 
-    /// It stands among what is stuck, from where it is taken again.
     const WAITS: bool = false;
 
     async fn gave_up(self, tx: Tx) -> Result<()> {
@@ -157,7 +149,6 @@ impl Task for Taking {
     }
 }
 
-/// One that stopped for something its module was not told of yet.
 #[derive(Record)]
 struct Anew {
     source: String,
@@ -165,7 +156,6 @@ struct Anew {
     sealed: Option<Vec<u8>>,
 }
 
-/// Tells the module whose message it is that it stopped.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Telling {
     received: Uuid,
@@ -188,7 +178,6 @@ impl Task for Telling {
     async fn run(self, job: Job) -> Result<()> {
         let id = self.received;
         job.transaction(|tx| async move {
-            // Done again meanwhile, or not wanted any more: there is nothing to tell.
             let stuck: Option<Stuck> = tx
                 .maybe(
                     "SELECT source, their_id, body, sealed, kept, at, refusal->>'code' AS code FROM roka_hooks.received WHERE id = $1 AND state = 'stuck' FOR SHARE",

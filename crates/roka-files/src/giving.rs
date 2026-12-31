@@ -1,5 +1,3 @@
-//! What is kept is given to whoever may see the record it belongs to.
-
 use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
@@ -18,8 +16,6 @@ use crate::{
     virus::{AsKept, Held, HeldAs, not_yet},
 };
 
-/// What a browser is given to show (`inline`); all else it is given to save (`attachment`), and never to guess at (`nosniff`, on
-/// every answer).
 const SHOWN: &[&str] = &[
     "image/jpeg",
     "image/png",
@@ -28,7 +24,6 @@ const SHOWN: &[&str] = &[
     "application/pdf",
 ];
 
-/// A file with who may have it.
 #[derive(Record)]
 struct Found {
     name: String,
@@ -46,8 +41,6 @@ struct Found {
     emptied_at: Option<Timestamp>,
 }
 
-/// The one who asks may have it: he sees the record the file belongs to, or, before it belongs to one, sent it himself. To all
-/// others it is not there.
 async fn found(db: &Reader, id: Id<File>) -> Result<(Found, Option<Held>)> {
     let sql = "SELECT name, type, size, width, height, small, sent_by, kind, record_id, coalesce(cold IN ('comes', 'there'), false) AS is_cold, held, held_by, emptied_at FROM roka_files.file WHERE id = $1 AND size IS NOT NULL AND NOT goes";
     let mut found: Found = db.one(sql, &[&id]).await?;
@@ -133,7 +126,6 @@ impl Kept for Reader {
     }
 }
 
-/// A file with the record that has it.
 #[derive(Record)]
 struct Of {
     record_id: Uuid,
@@ -153,11 +145,9 @@ pub(crate) struct Which {
     small: Option<String>,
 }
 
-/// What a file is answered with: what of it, as what.
 struct Given {
     name: String,
     kind: String,
-    /// Of the small one it is not known.
     size: Option<u64>,
     print: String,
     what: What,
@@ -166,13 +156,10 @@ struct Given {
 enum What {
     Whole(Coming),
     Part(Coming, u64, u64),
-    /// Begins after its end.
     Beyond,
-    /// He has it already.
     Same,
 }
 
-/// Gives the bytes to whoever may have the file ([`Kept::file`]).
 pub(crate) async fn download(
     visit: Visit,
     Path(id): Path<Id<File>>,
@@ -189,7 +176,7 @@ async fn give(visit: &Visit, id: Id<File>, which: Which, asked: &HeaderMap) -> R
     let said = |name| asked.get(name).and_then(|v: &HeaderValue| v.to_str().ok());
     let db = visit.reader().await?;
     let (found, held) = found(&db, id).await?;
-    drop(db); // the store may take its time
+    drop(db);
     if let Some(held) = held {
         return Err(held.refusal().into());
     }
@@ -214,7 +201,6 @@ async fn give(visit: &Visit, id: Id<File>, which: Which, asked: &HeaderMap) -> R
             )
         }
     };
-    // What is kept under a name never changes: the name says what it is.
     let print = format!("\"{at}\"");
     let has = said(header::IF_NONE_MATCH).is_some_and(|said| {
         said.split(',')
@@ -347,14 +333,10 @@ struct Known {
     emptied_at: Option<Timestamp>,
 }
 
-/// What part of a file is asked for (`Range: bytes=…`).
 #[derive(Debug, PartialEq, Eq)]
 enum Part {
-    /// Several parts, or what cannot be read: the whole is given, as a server may.
     Whole,
-    /// From and to, both in it.
     Some(u64, u64),
-    /// Begins after its end.
     Beyond,
 }
 

@@ -14,12 +14,12 @@ pub use migrate::{
     ran_as_in, tried, what_blocks,
 };
 pub use open::{
-    Elsewhere, OpenedElsewhere, listen, login_of, open, open_copy, open_elsewhere, single,
-    single_at,
+    Elsewhere, OpenedElsewhere, listen, login_of, open, open_alone, open_copy, open_elsewhere,
+    single, single_at,
 };
 pub use pool::{Connection, Pool, Status};
 pub use roles::make;
-pub use tx::{Ask, Batch, Got, Mode, Param, Tx, sure};
+pub use tx::{Ask, Batch, Got, Mode, ONLY_LOOKED, Param, Tx, sure};
 
 use std::time::Duration;
 
@@ -43,7 +43,6 @@ pub enum Error {
     Wrong(String),
 }
 
-/// What PostgreSQL says is wrong: its code and its words, but not the detail, in which are the values of the row.
 fn said(e: &tokio_postgres::Error) -> String {
     e.as_db_error().map_or_else(
         || e.to_string(),
@@ -94,7 +93,6 @@ pub fn is_away(error: &tokio_postgres::Error) -> bool {
     use std::error::Error as _;
     use tokio_postgres::error::SqlState;
     match error.code() {
-        // It is stopping, has crashed, is starting; or it is one that follows another now, and cannot be written.
         Some(code) => {
             [
                 SqlState::ADMIN_SHUTDOWN,
@@ -109,9 +107,7 @@ pub fn is_away(error: &tokio_postgres::Error) -> bool {
     }
 }
 
-/// A table is another than when the statement was prepared (an upgrade gave it a column): asked again it is prepared anew.
 pub(crate) fn is_another_table(error: &tokio_postgres::Error) -> bool {
-    // The same code says many other things.
     error.code() == Some(&tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED)
         && error
             .as_db_error()
@@ -120,7 +116,6 @@ pub(crate) fn is_another_table(error: &tokio_postgres::Error) -> bool {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Says what was being done when the database refused: its own words alone do not.
 pub(crate) trait Doing<T> {
     fn doing(self, what: impl FnOnce() -> String) -> Result<T>;
 }

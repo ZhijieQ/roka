@@ -1,6 +1,3 @@
-//! What everybody who speaks gRPC expects beside the calls themselves: whether the program is ready (`grpc.health.v1`), and what there
-//! is to call, for tools that ask the program itself (`grpc.reflection.v1`, and `v1alpha`, which many still ask by).
-
 use prost::{Message, Oneof};
 use prost_types::{
     DescriptorProto, FieldDescriptorProto, FileDescriptorProto, MethodDescriptorProto,
@@ -95,9 +92,7 @@ struct Wrong {
     said: String,
 }
 
-/// The descriptions a tool may ask for: the system's own file, and the two everybody has.
 pub(crate) struct Described {
-    /// Each by its name, with all the names it says.
     files: Vec<(String, Vec<String>, bytes::Bytes)>,
     services: Vec<String>,
 }
@@ -124,7 +119,6 @@ impl Described {
         }
     }
 
-    /// Whether there is such a service: the program is asked for its health, by its name.
     pub(crate) fn serves(&self, service: &str) -> bool {
         service.is_empty() || self.services.iter().any(|one| one == service)
     }
@@ -168,7 +162,6 @@ fn wrong(code: i32, said: &str) -> Told {
     })
 }
 
-/// All that a file says, by the whole name.
 fn names(file: &FileDescriptorProto) -> Vec<String> {
     let package = file.package();
     let mut all = Vec::new();
@@ -326,7 +319,6 @@ fn fields(
     into.field.push(named);
 }
 
-/// `grpc/health/v1/health.proto`, as far as it is answered here.
 fn health() -> FileDescriptorProto {
     let field = |name: &str, kind: Type, of: Option<&str>| {
         let mut one = FieldDescriptorProto {

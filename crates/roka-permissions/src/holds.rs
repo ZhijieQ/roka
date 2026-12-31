@@ -1,8 +1,6 @@
-//! Who holds something over a place, and that nobody does.
-
 use roka_core::{
-    Account, Asked, Id, NotHe, OwnerColumn, Permission, ReachedBy, Reader, Resource, Result, Role,
-    Rule, Scope,
+    Account, Asked, Grant, Id, NotHe, OwnerColumn, Permission, ReachedBy, Reader, Resource, Result,
+    Role, Rule, Scope, Sits,
 };
 
 /// What is held: a permission, by whichever role, or one role.
@@ -27,7 +25,6 @@ impl From<&Role> for Holds {
 /// runs a store. Every person whose account is active and who holds it by a role in use, or stands in for one who does; no program, which
 /// reads nothing it is told. By a permission the administrator is among them, who holds all; by a role, those who were given that role.
 /// Those who hold it over what is their own are only asked for by `Scope::Own`: without a record nobody can say what is theirs.
-///
 /// Where there is a record, [`crate::who_may`] judges it; that a rule goes by it, [`nobody_holds`]. Judged in the caller's own transaction,
 /// as they are.
 pub async fn who_holds(
@@ -36,9 +33,8 @@ pub async fn who_holds(
     over: impl Into<Scope>,
 ) -> Result<Vec<Id<Account>>> {
     let (what, over) = (what.into(), over.into());
-    let (scope, kind, at, around) = match &over {
-        Scope::Everything => (None, None, None, Vec::new()),
-        Scope::Own => (Some("own"), None, None, Vec::new()),
+    let around = match &over {
+        Scope::Everything | Scope::Own => Vec::new(),
         Scope::Place { kind, id, .. } => {
             let places = &db.context().places;
             let place = places.named(kind).ok_or_else(|| {
@@ -53,39 +49,27 @@ pub async fn who_holds(
                 )
                 .into());
             }
-            // As this transaction sees them: one that was made or moved in it is where it put it.
-            let around = places.read_in(db).await?.above(place.at(*id));
-            (None, Some(kind), Some(*id), around)
+            db.trees().await?.above(place.at(*id))
         }
     };
-    let (permission, role) = match what {
-        Holds::Permission(permission) => (Some(permission.name), None),
-        Holds::Role(role) => (None, Some(role)),
+    let rights = db.rights().await?;
+    let gives = |grant: &Grant| match what {
+        Holds::Permission(one) => grant.role.all || grant.role.permissions.contains(one.name),
+        Holds::Role(name) => grant.role.name == name,
     };
-    db.scalar(
-        "SELECT ARRAY(SELECT a.id FROM roka_accounts.account a
-         WHERE a.state = 'active' AND a.kind = 'person' AND a.id IN (
-           SELECT h.account_id FROM roka_permissions.held($1) h JOIN roka_permissions.role r ON r.name = h.role
-           WHERE r.disabled_at IS NULL AND (r.name = $2 OR r.everything AND $3::text IS NOT NULL OR $3 = ANY (r.permissions))
-             AND (h.scope = 'everything' OR h.scope = $4
-               OR h.place_kind = $5 AND (h.place_id = $6 OR h.below AND h.place_id = ANY ($7))))
-         ORDER BY a.id)",
-        &[&db.now(), &role, &permission, &scope, &kind, &at, &around],
-    )
-    .await
+    Ok(rights.who_holds(gives, &over, &around))
 }
 
 /// Nobody is there who holds this permission over the record, so that another may do what is his: `may(APPROVE)
 /// .or(may(APPROVE_INSTEAD).and(nobody_holds(APPROVE, [])))` lets a deputy approve where no store manager is, and only there. Whoever
 /// asks, the system too, hears the same.
-///
 /// Counted is every person whose account is active and who holds it by a role in use, over everything, over what is his own, in one of
 /// the record's places or around it, or because it was shared with him, and for whom it is not paused. Not counted are those named in
 /// `but`, columns of the record (`[Order::made_by.into()]`: who made it may not approve it, so he alone is as good as nobody); the
 /// administrator, who holds all and always is there; and who only stands in for one who holds it, for that one counts himself.
-///
-/// It is a condition as others are, for `visible()`, operations, lists and `who_may`. What it needs of the grants the database reads once
-/// for a statement, however many records there are. As somebody is given it or loses it, nothing is told of the records it was asked of.
+/// It is a condition as others are, for `visible()`, operations, lists and `who_may`. Who holds it where is worked out in memory, once for
+/// all that ask until somebody is given or loses something; the database is told the places it comes to. As somebody is given it or
+/// loses it, nothing is told of the records it was asked of.
 pub fn nobody_holds<T: Resource>(
     permission: Permission,
     but: impl IntoIterator<Item = OwnerColumn<T>>,
@@ -105,95 +89,91 @@ pub fn nobody_holds<T: Resource>(
     Rule::new(Vec::new(), says).looks_at(looks_at)
 }
 
-#[doc(hidden)]
 /// The same in SQL: of the record that stands there, or (`over`: none) of anything at all.
+#[doc(hidden)]
 pub fn nobody(
     permission: Permission,
     over: Option<&ReachedBy>,
     but: &[(String, NotHe)],
     asked: &mut Asked<'_>,
 ) -> String {
-    let (now, name) = (
-        asked.params.add(asked.now),
-        asked.params.add(permission.name),
-    );
-    let held = format!(
-        "SELECT h.* FROM roka_permissions.held({now}) h JOIN roka_permissions.role r ON r.name = h.role JOIN roka_accounts.account a ON a.id = h.account_id WHERE h.as_id IS NULL AND NOT r.everything AND r.disabled_at IS NULL AND {name} = ANY (r.permissions) AND a.state = 'active' AND a.kind = 'person'"
-    );
-    // Of those who hold it over the same, one more than may be left out are enough to know whether anybody is left.
-    let (mut left_out, mut enough) = (Vec::new(), format!("[1:{}]", but.len() + 1));
-    for (prefix, one) in but {
-        left_out.push(match one {
-            NotHe::Column(name) => format!("ARRAY[{prefix}{name}::text]"),
-            NotHe::Steps(kind, steps) => {
-                enough.clear();
-                let (kind, steps) = (asked.params.add(*kind), asked.params.add(steps.clone()));
-                format!("ARRAY(SELECT account_id::text FROM roka.step WHERE kind = {kind} AND record_id = {prefix}id AND step = ANY ({steps}))")
-            }
-        });
-    }
-    let left_out = match left_out.is_empty() {
-        true => "'{}'::text[]".to_owned(),
-        false => format!("({})", left_out.join(" || ")),
-    };
-    let Some(over) = over else {
-        // All who hold it are the same for every record, and are read once.
-        return format!(
-            "NOT EXISTS (SELECT FROM unnest(ARRAY(SELECT account_id::text FROM ({held}) h)) who WHERE who <> ALL (array_remove({left_out}, NULL)))"
-        );
+    let over = over.map(|over| {
+        let places = over.places.iter();
+        let places = places.filter(|(place, _)| permission.held_in(place.name));
+        (over, places.collect::<Vec<_>>())
+    });
+    let is_step = |(_, one): &(String, NotHe)| matches!(one, NotHe::Steps(..));
+    let enough = (!but.iter().any(is_step)).then_some(but.len() + 1);
+    let left_out = left_out(but, asked);
+    let is_left = |all: &str| format!("({all}) - {left_out} <> '[]'");
+    let Some((over, places)) = over else {
+        let all = asked.told_who(permission, Sits::Anywhere(enough));
+        return format!("({}) IS NOT TRUE", is_left(&format!("{all}::jsonb")));
     };
     let prefix = asked.prefix;
-    let all_of_it = format!(
-        "NOT EXISTS (SELECT FROM roka_permissions.pause p WHERE p.account_id = s.account_id AND p.role IS NULL AND p.ended_at IS NULL AND (p.until IS NULL OR p.until > {now}))"
-    );
-    // All who hold it anywhere, which hangs on no record: (who, over what, whose or where). Those in a place are in all within it.
-    let mut with = vec![format!("held AS ({held})")];
-    let mut each = vec![
-        "SELECT account_id, CASE scope WHEN 'own' THEN 'own:' || account_id ELSE scope END AS over FROM held WHERE scope <> 'place'"
-            .to_owned(),
-        "SELECT account_id, 'place:' || place_kind || ':' || place_id FROM held WHERE scope = 'place'"
-            .to_owned(),
-    ];
-    let mut there = vec!["'everything'".to_owned()];
+    let everywhere = asked.told_who(permission, Sits::Everywhere(enough));
+    let mut somebody = vec![is_left(&format!("{everywhere}::jsonb"))];
     if let Some(owner) = over.owner {
-        there.push(format!("'own:' || {prefix}{owner}"));
-    }
-    let mut kinds: Vec<&str> = Vec::new();
-    let places = over.places.iter();
-    for (place, column) in places.filter(|(place, _)| permission.held_in(place.name)) {
-        let kind = place.name;
-        there.push(format!("'place:{kind}:' || {prefix}{column}"));
-        if kinds.contains(&kind) {
-            continue;
-        }
-        kinds.push(kind);
-        if let Some(parents) = asked.parents(*place) {
-            let nth = kinds.len();
-            with.push(format!("up{nth} (id, up) AS ({parents})"));
-            with.push(format!(
-                "within{nth} (account_id, id) AS (SELECT account_id, place_id FROM held WHERE scope = 'place' AND place_kind = '{kind}' AND below UNION SELECT w.account_id, u.id FROM within{nth} w JOIN up{nth} u ON u.up = w.id)"
-            ));
-            each.push(format!(
-                "SELECT account_id, 'place:{kind}:' || id FROM within{nth}"
-            ));
-        }
-    }
-    // Looked up for each record by where it is, and not gone through: a list of what only he may do asks it of every record there is.
-    let somebody: Vec<_> = there
-        .iter()
-        .map(|over| format!("COALESCE((h.by -> ({over})) - {left_out}, '[]') <> '[]'"))
-        .collect();
-    let mut none = format!(
-        "NOT EXISTS (SELECT FROM (SELECT (WITH RECURSIVE {} SELECT jsonb_object_agg(over, who) FROM (SELECT over, to_jsonb((array_agg(DISTINCT account_id::text)){enough}) AS who FROM ({}) o GROUP BY over) o) AS by OFFSET 0) h WHERE {})",
-        with.join(", "),
-        each.join(" UNION ALL "),
-        somebody.join(" OR "),
-    );
-    if over.shareable {
-        let kind = asked.params.add(over.kind);
-        none.push_str(&format!(
-            " AND NOT EXISTS (SELECT FROM roka.share s JOIN roka_accounts.account a ON a.id = s.account_id WHERE s.kind = {kind} AND s.record_id = {prefix}id AND {name} = ANY (s.permissions) AND (s.until IS NULL OR s.until > {now}) AND a.state = 'active' AND a.kind = 'person' AND {all_of_it} AND s.account_id::text <> ALL (array_remove({left_out}, NULL)))"
+        let own = asked.told_who(permission, Sits::Own);
+        somebody.push(format!(
+            "{prefix}{owner} = ANY ({own}::uuid[]) AND {prefix}{owner}::text <> ALL (array_remove({left_out}, NULL))"
         ));
     }
-    none
+    for (place, column) in places {
+        if let Some(enough) = enough {
+            let there = asked.told_who(permission, Sits::Places(place.name, enough));
+            somebody.push(format!("{prefix}{column} = ANY ({there}::uuid[])"));
+        }
+        if !but.is_empty() {
+            let few = asked.told_who(permission, Sits::Few(place.name, enough));
+            let which = asked.told_who(permission, Sits::WhichFew(place.name, enough));
+            somebody.push(is_left(&format!(
+                "{few}::jsonb -> ({which}::jsonb ->> {prefix}{column}::text)::int"
+            )));
+        }
+    }
+    if over.shareable {
+        let (now, name) = (
+            asked.params.add(asked.now),
+            asked.params.add(permission.name),
+        );
+        let kind = asked.params.add(over.kind);
+        let is_stopped = is_stopped("s.account_id", &now);
+        somebody.push(format!(
+            "EXISTS (SELECT FROM roka.share s JOIN roka_accounts.account a ON a.id = s.account_id WHERE s.kind = {kind} AND s.record_id = {prefix}id AND {name} = ANY (s.permissions) AND (s.until IS NULL OR s.until > {now}) AND a.state = 'active' AND a.kind = 'person' AND NOT {is_stopped} AND s.account_id::text <> ALL (array_remove({left_out}, NULL)))"
+        ));
+    }
+    format!("({}) IS NOT TRUE", somebody.join(" OR "))
+}
+
+fn left_out(but: &[(String, NotHe)], asked: &mut Asked<'_>) -> String {
+    let each = but.iter().map(|(prefix, one)| match one {
+        NotHe::Column(name) => format!("ARRAY[{prefix}{name}::text]"),
+        NotHe::Steps(kind, steps) => {
+            let (kind, steps) = (asked.params.add(*kind), asked.params.add(steps.clone()));
+            format!("ARRAY(SELECT account_id::text FROM roka.step WHERE kind = {kind} AND record_id = {prefix}id AND step = ANY ({steps}))")
+        }
+    });
+    let each: Vec<_> = each.collect();
+    match each.is_empty() {
+        true => "'{}'::text[]".to_owned(),
+        false => format!("({})", each.join(" || ")),
+    }
+}
+
+/// In SQL that all that this account holds is paused at that moment.
+#[doc(hidden)]
+pub fn is_stopped(account: &str, now: &str) -> String {
+    format!(
+        "EXISTS (SELECT FROM roka_permissions.pause p WHERE p.account_id = {account} AND p.role IS NULL AND p.ended_at IS NULL AND (p.until IS NULL OR p.until > {now}))"
+    )
+}
+
+/// In SQL that whom this column names is there: a person whose account is active, and none of those who are left out.
+#[doc(hidden)]
+pub fn is_there(column: &str, but: &[(String, NotHe)], asked: &mut Asked<'_>) -> String {
+    let left_out = left_out(but, asked);
+    format!(
+        "EXISTS (SELECT FROM roka_accounts.account a WHERE a.id = {column} AND a.state = 'active' AND a.kind = 'person' AND a.id::text <> ALL (array_remove({left_out}, NULL)))"
+    )
 }

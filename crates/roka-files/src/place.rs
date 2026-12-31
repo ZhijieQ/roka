@@ -1,5 +1,3 @@
-//! Where the bytes are: a folder, or a bucket of a store that speaks as S3 does.
-
 use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -40,7 +38,6 @@ pub enum Place {
     Store(Box<Store>),
 }
 
-/// What lies in a place under a name; `as_is` is another once something else was written there.
 #[derive(Clone, Debug)]
 pub(crate) struct Lies {
     pub name: String,
@@ -64,29 +61,19 @@ impl Store {
     }
 }
 
-/// Where browsers reach the bucket.
 pub(crate) struct Browsers {
     pub(crate) at: Bucket,
-    /// What a page has to be let connect to.
     pub(crate) origin: String,
 }
 
-/// A file is sent on in parts of this size (the least a store takes is 5 MiB): no more of it is in memory at once.
+// https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html: a part is 5 MiB at least, and there are 10 000 at most
 pub(crate) const PART: usize = 8 << 20;
-/// After so many parts the next are twice as large, where the store does not want them alike: it takes ten thousand, and what does not
-/// fit in those of one size (80 GB) is a copy of a large database.
 const LARGER_AFTER: usize = 2000;
-/// What is not whole yet is in a folder of its own beside the others.
 pub(crate) const COMING: &str = ".coming";
-/// Says what a store is to copy, instead of being sent it.
 const COPY_SOURCE: &str = "x-amz-copy-source";
-/// How long an address made for one call is good.
 pub(crate) const GOOD: Duration = Duration::from_mins(5);
-/// How long a part may take to get there.
 const WITHIN: Duration = Duration::from_mins(1);
-/// How long a store may take to copy, or to put parts together: it does so by itself, some gigabytes at that.
 const BY_ITSELF: Duration = Duration::from_mins(10);
-/// What is not whole after so long comes no more. A file that is sent in parts has less time than that ([`crate::unfinished`]).
 const NEVER: Duration = Duration::from_hours(24);
 const NEVER_IN_PARTS: Duration = Duration::from_hours(5 * 24);
 
@@ -105,7 +92,6 @@ impl Place {
     /// is in the host. Of the stores many use, the region and what they do not take are known; of others `?region=` says it, and
     /// `?bucket=` which bucket it is where the host is the bucket's own.
     pub fn open(said: &str) -> anyhow::Result<Self> {
-        // What is no folder may be an address written wrongly, with a password in it: the error must not show it.
         if !said.contains("://") {
             let folder = PathBuf::from(said);
             if !folder.is_dir() {
@@ -148,7 +134,6 @@ impl Place {
     ) -> Result<()> {
         match self {
             Self::Folder(folder) => {
-                // Under a name of its own until it is whole; it goes if it never is.
                 let coming = coming_in(folder).await?;
                 let part = written(&coming, sent).await?;
                 part.persist(folder.join(name)).context("files: write")?;
@@ -276,8 +261,6 @@ impl Place {
             .map(|(_, size)| size))
     }
 
-    /// Of one that could not be read: this place answers, and does not have it whole. A store that has it and did not give it is only
-    /// busy.
     pub(crate) async fn has_lost(&self, name: &str) -> bool {
         match (self, self.size(name).await) {
             (Self::Folder(_), Ok(_)) => self.is_there(),
@@ -416,7 +399,6 @@ impl Place {
         Ok(())
     }
 
-    /// Whether nothing was ever put there.
     pub(crate) async fn is_empty(&self) -> anyhow::Result<bool> {
         match self {
             Self::Folder(_) => Ok(self.lying("", None).await?.is_empty()),
@@ -424,7 +406,6 @@ impl Place {
         }
     }
 
-    /// So many bytes fit in; none of a bucket, which does not say.
     pub(crate) fn has_room(&self) -> anyhow::Result<Option<u64>> {
         let Self::Folder(folder) = self else {
             return Ok(None);
@@ -462,7 +443,6 @@ impl Place {
     }
 }
 
-/// One folder that is mounted under two names.
 fn is_one(a: &std::path::Path, b: &std::path::Path) -> bool {
     let which = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
     which(a).is_some_and(|a| which(b) == Some(a))
@@ -502,7 +482,6 @@ impl Store {
         }
         let upload = &self.begin(name).await?;
         let done = self.parts(name, upload, first, sent).await;
-        // Where this fails too, the store lets go of it some time: it is set up so.
         if done.is_err()
             && let Err(error) = self.give_up(name, upload).await
         {
@@ -526,7 +505,6 @@ impl Store {
                 &headers,
             )
             .await?;
-        // It begins to answer before it is done, as where parts are put together.
         let said = done.text().await.context("files: copy")?;
         if !said.contains("<CopyObjectResult") {
             return Err(anyhow!("files: the store did not copy"));
@@ -570,7 +548,7 @@ impl Store {
                 &[],
             )
             .await?;
-        // It begins to answer before it is done, and may say only then that it came to nothing.
+        // https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html: an answer of 200 may still hold an error
         let said = done.text().await.context("files: end")?;
         if said.contains("<Error>") {
             return Err(anyhow!("files: the store did not put the parts together"));
@@ -623,7 +601,6 @@ impl Store {
                 asked = asked.header(*name, *value);
             }
             async {
-                // The address has what gives the right to it: not for a log.
                 let got = asked.send().await.map_err(|error| {
                     roka_calls::on_the_way(error).map(|said| answers::not_reached(&self.of, said))
                 })?;
@@ -657,14 +634,12 @@ impl Store {
     }
 }
 
-/// What a store sends. Its address was signed for this one call: no error shows it.
 fn coming(got: Response) -> Coming {
     let sent = got.bytes_stream();
     sent.map_err(|e| std::io::Error::other(e.without_url()))
         .boxed()
 }
 
-/// Writes what comes to the disk, beside the others and under a name of its own; it goes if it never comes to its end.
 pub(crate) async fn written(
     beside: &Path,
     mut sent: impl Stream<Item = Result<Bytes>> + Unpin,
@@ -678,7 +653,6 @@ pub(crate) async fn written(
     Ok(one)
 }
 
-/// As much as makes a part, less only at the end.
 pub(crate) async fn part(
     sent: &mut (impl Stream<Item = Result<Bytes>> + Unpin),
     size: usize,

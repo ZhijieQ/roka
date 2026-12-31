@@ -10,7 +10,6 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Files of the system go with a letter (roka-files).
 files = ["dep:roka-files"]
 
 [dependencies]

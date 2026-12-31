@@ -1,5 +1,3 @@
-//! Signed out: from another system one comes here to be signed out here too, and what ends here is told to the systems it was for.
-
 use std::{sync::Arc, time::Duration};
 
 use anyhow::anyhow;
@@ -30,15 +28,11 @@ use crate::{
 };
 
 pub const SERVICE: &str = "provider";
-/// Where the system has the page that asks whether he is to be signed out here too.
 const PAGE: &str = "/let-out";
-/// So long what is told is good, in seconds: the other side takes no older one.
 const GOOD: i64 = 120;
 const WITHIN: Duration = Duration::from_secs(10);
-/// So many are taken up in one go.
 const TOGETHER: i64 = 500;
 
-/// Where he is sent back to, where the system he comes from put that down.
 async fn back_to(
     db: &Reader,
     client: Option<Id<Client>>,
@@ -60,7 +54,6 @@ async fn back_to(
     }
 }
 
-/// Another system has his browser come, for he signed out there.
 pub(crate) async fn sign_out(visit: Visit, RawQuery(query): RawQuery) -> Response {
     match signing_out(&visit, query.as_deref().unwrap_or_default()).await {
         Ok(response) => response,
@@ -68,7 +61,6 @@ pub(crate) async fn sign_out(visit: Visit, RawQuery(query): RawQuery) -> Respons
     }
 }
 
-/// The same said by a form: the browser is had to look, as it does with what it knows of him.
 pub(crate) async fn sign_out_by_form(body: Bytes) -> Response {
     let query: String = form_urlencoded::Serializer::new(String::new())
         .extend_pairs(form_urlencoded::parse(&body))
@@ -99,7 +91,6 @@ async fn signing_out(visit: &Visit, query: &str) -> Result<Response> {
             hint.get(name)?.as_str()?.parse::<Uuid>().ok()
         };
         let named = said("client_id").and_then(|id| id.parse::<Uuid>().ok());
-        // One that names another than the token was for says nothing.
         let fits = said("client_id").is_none() || named == id("aud");
         let client = id("aud").filter(|_| fits).or(named).map(Id::<Client>::from);
         let here = match &visit.caller().session {
@@ -154,7 +145,6 @@ pub(crate) struct Left {
     redirect: Option<String>,
 }
 
-/// He is signed out, and his browser forgets the cookie.
 pub(crate) struct Out {
     left: Left,
     cookie: String,
@@ -170,7 +160,6 @@ impl Output for Out {
     }
 }
 
-/// He says that he is to be signed out here too.
 pub(crate) async fn yes(visit: Visit, Json(input): Json<Leaving>) -> Result<Out> {
     let redirect = {
         let db = visit.reader().await?;
@@ -194,7 +183,6 @@ struct Over {
     turn: Option<i64>,
 }
 
-/// Has each system told whose session ended. What came to its own end is over there too, or was never to be told.
 pub(crate) async fn tell(due: Due) -> Result<()> {
     loop {
         let waits: bool = {
@@ -224,7 +212,6 @@ pub(crate) async fn tell(due: Due) -> Result<()> {
     }
 }
 
-/// Tells one system that somebody is signed out (OpenID Connect Back-Channel Logout).
 #[derive(Serialize, Deserialize)]
 pub(crate) struct SignedOut {
     system: Uuid,

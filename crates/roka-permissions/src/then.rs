@@ -1,6 +1,3 @@
-//! What somebody could do at a moment that has passed: grants, those of whom he stood in for, what was paused, what was in the roles and
-//! when an account was shut are all kept, for as long as the audit is.
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -40,8 +37,6 @@ pub(crate) struct ThenSeen {
     permissions: Vec<String>,
 }
 
-/// What counted at a moment that has passed: his own, or, where the caller gives roles, what somebody held there. What was paused then,
-/// or of an account that was shut, is not in it.
 pub(crate) async fn then(
     db: Reader,
     Query(which): Query<WhichThen>,
@@ -93,7 +88,6 @@ impl Permissions {
                 place_kind: one.place_kind,
                 place_id: one.place_id,
                 below: one.below,
-                // It is what counted at one moment: nothing is done by it now.
                 until: None,
                 given_by: None,
             });

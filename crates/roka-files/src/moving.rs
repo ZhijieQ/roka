@@ -21,7 +21,6 @@ use crate::{
     place::Lies,
 };
 
-/// Lies in the place all goes to, with which move it is.
 const MARK: &str = "roka-moved";
 const AT_ONCE: usize = 4;
 const SAID_EVERY: Duration = Duration::from_secs(30);
@@ -59,7 +58,6 @@ fn goes(name: &str) -> bool {
     name != MARK
 }
 
-/// Whether the database says of every one that is so called that it is there: then one it does not know was taken away.
 fn is_told_of(name: &str) -> bool {
     let id = name.strip_prefix(PACK).or(name.strip_suffix(".small"));
     Uuid::try_parse(id.unwrap_or(name)).is_ok()
@@ -98,7 +96,6 @@ async fn noted(db: &Client, which: Uuid) -> Result<HashMap<String, Noted>> {
     Ok(all)
 }
 
-/// One at a time: a run whose terminal went away may still be at it.
 async fn alone(db: &Client, say: impl Fn(&str)) -> Result<()> {
     let sql = "SELECT pg_try_advisory_lock($1)";
     let mut said = false;
@@ -207,7 +204,6 @@ pub async fn copy(
                 let is_there = there.is_some_and(|t| t.size == one.size)
                     && print(from, &one.name).await? == print(to, &one.name).await?;
                 if !is_there && let Err(error) = copy_one(from, to, &one.name, None).await {
-                    // Whoever has no use for it any more took it away meanwhile.
                     if from.size(&one.name).await?.is_none() {
                         return Ok(());
                     }

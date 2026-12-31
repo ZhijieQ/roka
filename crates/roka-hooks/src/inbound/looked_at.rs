@@ -1,5 +1,3 @@
-//! What the people who run the system see and do of it: the sources as they are set, and what waits for a person.
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -16,13 +14,10 @@ use uuid::Uuid;
 use super::{SECRET, Sources, doing::Taking, name_id, opened};
 use crate::{MANAGE, STUCK};
 
-/// Why an account can do nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
 enum Unfit {
     AccountShut,
-    /// No role was given to it.
     HoldsNothing,
-    /// It holds something, but not all that what this source sends needs (`lacks`).
     Lacks,
 }
 
@@ -57,7 +52,6 @@ struct SourceRow {
     stuck_since: Option<Timestamp>,
 }
 
-/// The sources the program knows, as they are set.
 pub(crate) async fn sources(db: Reader) -> Result<Json<Vec<SourceSeen>>> {
     db.require_everywhere(MANAGE)?;
     let known: Arc<Sources> = db.shared()?;
@@ -71,7 +65,7 @@ pub(crate) async fn sources(db: Reader) -> Result<Json<Vec<SourceSeen>>> {
         .await?;
     let cx = db.context().clone();
     let callers: Arc<CallersOf> = db.shared()?;
-    drop(db); // whom each is done as is looked up by itself
+    drop(db);
     let mut seen = Vec::with_capacity(rows.len());
     for row in rows {
         let needs = known
@@ -117,7 +111,6 @@ pub(crate) struct NewSource {
     secret: String,
 }
 
-/// Says as whom what a source sends is done, and its secret.
 pub(crate) async fn set_source(
     tx: Tx,
     Path(name): Path<String>,
@@ -153,7 +146,6 @@ pub(crate) async fn set_source(
         before.map_or(Value::Null, named),
         named(input.account_id),
     )]);
-    // As with a secret field of a record: that it is another, never what it is.
     changes["secret"] = Value::Array(vec![Value::Null, Value::Null]);
     tx.note("source", name.as_str());
     tx.note("changes", changes);
@@ -168,7 +160,6 @@ struct There {
     by: Option<Id<Account>>,
 }
 
-/// The sources that are set, for whoever asks in whose hands they are.
 pub(crate) async fn there(tx: &Tx, asked: &Passes) -> Result<()> {
     let sql = "SELECT id, name, account_id, coalesce(vouched_by, set_by) AS by FROM roka_hooks.source WHERE $1::uuid IS NULL OR account_id = $1 ORDER BY name";
     let all: Vec<There> = tx.all(sql, &[&asked.of]).await?;
@@ -183,7 +174,6 @@ pub(crate) async fn there(tx: &Tx, asked: &Passes) -> Result<()> {
     Ok(())
 }
 
-/// How far it is with what came.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
 enum Stands {
     Waiting,
@@ -261,7 +251,6 @@ impl Seen {
     }
 }
 
-/// What could not be done and waits for a person, the newest first.
 pub(crate) async fn stuck(db: Reader, Query(part): Query<PartAsked>) -> Result<Json<Cut<Seen>>> {
     db.require_everywhere(MANAGE)?;
     db.watch(STUCK);
@@ -288,7 +277,6 @@ pub(crate) async fn stuck(db: Reader, Query(part): Query<PartAsked>) -> Result<J
     }))
 }
 
-/// One that came, and how it stands: whoever has it done again looks here what came of that.
 pub(crate) async fn received(db: Reader, Path(id): Path<Id<Seen>>) -> Result<Json<Seen>> {
     db.require_everywhere(MANAGE)?;
     let sql = "SELECT id, source, their_id, at, body, sealed, state, error, refusal, dropped FROM roka_hooks.received WHERE id = $1";
@@ -299,7 +287,6 @@ pub(crate) async fn received(db: Reader, Path(id): Path<Id<Seen>>) -> Result<Jso
     Ok(Json(Seen::new(db.context(), row, &known)?))
 }
 
-/// Does it again, once what was wrong is mended.
 pub(crate) async fn again(tx: Tx, Path(id): Path<Id<Seen>>) -> Result<()> {
     tx.require_everywhere(MANAGE)?;
     let changed = tx
@@ -325,7 +312,6 @@ pub(crate) struct Why {
     why: String,
 }
 
-/// It is not wanted any more: it waits for nobody, and is not done where the same comes again.
 pub(crate) async fn let_go(tx: Tx, Path(id): Path<Id<Seen>>, Json(input): Json<Why>) -> Result<()> {
     tx.require_everywhere(MANAGE)?;
     let source: Option<String> = tx

@@ -1,4 +1,3 @@
-//! The tables compared with the records of the code, and the draft of a table for a record.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -37,7 +36,6 @@ async fn all_that_does_not_fit_between_the_tables_and_the_code_is_said_at_once()
         ]
     );
 
-    // A later program has been here and changes the tables while this one still runs: it goes on, and tells of it.
     db.execute(
         "INSERT INTO roka_migrations.ran (part, name, hash) VALUES ('shop', '9999_later.sql', '')",
         &[],

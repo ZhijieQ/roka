@@ -1,5 +1,3 @@
-//! Every way in, by the same door: what a stranger can do to it, what is left behind of a letter, and what somebody may come in by who
-//! lost everything else.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -21,7 +19,6 @@ use crate::{
 
 const MINUTE: SignedDuration = SignedDuration::from_secs(61);
 
-/// The key signs him in later without a name typed first, and only one kept on the device does; and the server says so, not the page.
 #[tokio::test]
 async fn a_passkey_is_asked_for_so_that_it_signs_him_in_later() {
     let app = shop().await;
@@ -42,7 +39,6 @@ async fn a_passkey_is_asked_for_so_that_it_signs_him_in_later() {
     )
     .await
     .ok();
-    // Shown anew, his own keys are named: one that cannot tell which it holds finds itself.
     let asked = ann
         .post("/api/auth/confirm/passkey/begin", json!({}))
         .await
@@ -52,7 +48,6 @@ async fn a_passkey_is_asked_for_so_that_it_signs_him_in_later() {
     assert_eq!(asked["options"]["mediation"], Value::Null, "{asked}");
 }
 
-/// Who was put out while he still sent what he asks for adds nothing: neither where it is a way in, nor, sent slowly, anywhere.
 #[tokio::test]
 async fn who_is_put_out_while_he_sends_does_nothing_more() {
     let app = shop().await;
@@ -100,7 +95,6 @@ async fn who_is_put_out_while_he_sends_does_nothing_more() {
     language.refused(401, "not_signed_in");
 }
 
-/// Whoever comes in by his passkey alone keeps it: without it nobody would get in.
 #[tokio::test]
 async fn the_passkey_he_comes_in_by_alone_does_not_go() {
     let google = Company::called("google").await;
@@ -112,14 +106,12 @@ async fn the_passkey_he_comes_in_by_alone_does_not_go() {
     bob.delete("/api/me/logins/google").await.ok();
     let key = format!("/api/me/passkeys/{}", key["id"].as_str().unwrap());
     bob.delete(&key).await.refused(422, "last_way_in");
-    // Where he can set a password as well, it may go.
     bob.put("/api/me/password", json!({"password": PASSWORD}))
         .await
         .ok();
     bob.delete(&key).await.ok();
 }
 
-/// Whoever is not signed in and changes nothing leaves nothing behind: neither in the audit, which nobody can clear, nor elsewhere.
 #[tokio::test]
 async fn who_is_nobody_and_does_nothing_leaves_nothing_behind() {
     let app = shop().await;
@@ -145,7 +137,6 @@ async fn who_is_nobody_and_does_nothing_leaves_nothing_behind() {
     assert!(lines.is_empty(), "{lines:?}");
 }
 
-/// A program of an assistant sends all the standard has, and one place says it is a program only so often.
 #[tokio::test]
 async fn a_program_of_an_assistant_registers_with_all_the_standard_has() {
     let app = shop().await;
@@ -157,7 +148,6 @@ async fn a_program_of_an_assistant_registers_with_all_the_standard_has() {
     });
     let said = anyone.post("/api/oauth/register", whole).await.ok();
     assert_eq!(said["client_name"], "Claude");
-    // One that does not say its name is called by where it goes.
     let bare = json!({"redirect_uris": ["https://assistant.example/back"]});
     let said = anyone.post("/api/oauth/register", bare.clone()).await.ok();
     assert_eq!(said["client_name"], "assistant.example");
@@ -172,7 +162,6 @@ async fn a_program_of_an_assistant_registers_with_all_the_standard_has() {
     anyone.post("/api/oauth/register", bare).await.ok();
 }
 
-/// The link lets in whoever has it: it is in no table and no backup for others to read, neither is the code of a text.
 #[tokio::test]
 async fn a_letter_that_waits_does_not_show_its_link() {
     let app = shop().await;
@@ -202,7 +191,6 @@ async fn a_letter_that_waits_does_not_show_its_link() {
     assert_eq!(whose["logins"], json!(["ann@example.com"]));
 }
 
-/// Whoever knows an address can have letters sent there, and thereby keeps nobody else's from it, nor voids those that went before.
 #[tokio::test]
 async fn a_stranger_who_asks_for_letters_keeps_none_from_an_address() {
     let app = shop().await;
@@ -220,18 +208,15 @@ async fn a_stranger_who_asks_for_letters_keeps_none_from_an_address() {
     ask().await.ok();
     app.work().await;
     let his = app.link_to("ann@example.com");
-    // That to sign up by was the first of the ten.
     for _ in 0..8 {
         app.later(MINUTE);
         ask().await.ok();
     }
     app.later(MINUTE);
     let no = ask().await;
-    // A day after the first of the ten, not a day from now.
     let wait: i64 = no.headers["retry-after"].to_str().unwrap().parse().unwrap();
     assert!((86_400 - 620..86_400 - 600).contains(&wait), "{wait}");
     no.refused(429, "too_many_attempts");
-    // Who manages accounts reaches him all the same, and the first letter still opens.
     let id: Vec<uuid::Uuid> = app
         .sql(
             "SELECT account_id FROM roka_accounts.login WHERE value = 'ann@example.com'",
@@ -249,14 +234,12 @@ async fn a_stranger_who_asks_for_letters_keeps_none_from_an_address() {
         .post(&format!("/api/accounts/{}/link", id[0]), json!({}))
         .await
         .ok();
-    // What he is given is in the place of all he had: his mailbox may be another's.
     anyone
         .post("/api/auth/recover/complete", reset)
         .await
         .refused(422, "link_void");
 }
 
-/// One of the letters he asked for is used: the others open nothing any more.
 #[tokio::test]
 async fn one_link_used_voids_the_others() {
     let app = shop().await;
@@ -282,7 +265,6 @@ async fn one_link_used_voids_the_others() {
         .refused(422, "link_void");
 }
 
-/// Who may sign up by himself does not write to strangers in our name by saying that their addresses are to be his.
 #[tokio::test]
 async fn one_account_has_few_letters_sent_to_addresses_that_are_to_be_his() {
     let app = shop().await;
@@ -296,7 +278,6 @@ async fn one_account_has_few_letters_sent_to_addresses_that_are_to_be_his() {
         .refused(429, "too_many_attempts");
 }
 
-/// His mailbox is lost, or another's: who manages accounts hands him the link, and nothing goes to the address any more.
 #[tokio::test]
 async fn who_lost_his_mailbox_is_handed_the_link() {
     let app = shop().await;
@@ -331,13 +312,11 @@ async fn who_lost_his_mailbox_is_handed_the_link() {
         .anyone()
         .signed_in("bob@example.com", "another long password")
         .await;
-    // He gives an address he reads.
     bob.put("/api/me/email", json!({"email": "bob@elsewhere.example"}))
         .await
         .ok();
 }
 
-/// Who manages accounts does not shut out, open or let try again who holds more than he does.
 #[tokio::test]
 async fn who_manages_accounts_does_nothing_to_one_above_him() {
     let app = shop().await;
@@ -358,7 +337,6 @@ async fn who_manages_accounts_does_nothing_to_one_above_him() {
             .await;
         assert_eq!(no.body["reason"], "holds_more", "{what}: {}", no.body);
     }
-    // Nor makes his address, or his number, one that lets him in.
     for (what, to) in [
         ("username", json!({"username": "root"})),
         ("email", json!({"email": "desk@example.com"})),
@@ -368,7 +346,6 @@ async fn who_manages_accounts_does_nothing_to_one_above_him() {
         assert_eq!(no.body["reason"], "holds_more", "{what}: {}", no.body);
     }
     let ann = app.sign_up("ann@example.com").await.account().await;
-    // Whom he gave an address while she held less: she holds more by the time it is opened.
     let hers = format!("/api/accounts/{ann}/email");
     desk.put(&hers, json!({"email": "desk@example.com"}))
         .await
@@ -390,8 +367,6 @@ async fn who_manages_accounts_does_nothing_to_one_above_him() {
         .ok();
 }
 
-/// An address typed wrong is put right by who manages accounts: it is no way back in before it is shown to be his, he and the address
-/// before are told by whom, and what went to the wrong one opens nothing.
 #[tokio::test]
 async fn who_manages_accounts_puts_an_address_and_a_username_right() {
     let app = shop().await;
@@ -457,7 +432,6 @@ async fn who_manages_accounts_puts_an_address_and_a_username_right() {
         .await
         .refused(401, "login_failed");
 
-    // He is told of each, by whom; and it is known who did it to whom.
     app.work().await;
     let told = bob.get("/api/me/notices").await.ok();
     let told: Vec<_> = told["data"].as_array().unwrap().iter().collect();
@@ -476,7 +450,6 @@ async fn who_manages_accounts_puts_an_address_and_a_username_right() {
     assert_eq!(app.sql::<i64>(done, &[&by, &whom]).await, [3]);
 }
 
-/// The first letter went to a stranger: by the one that goes to the right address he sets his password, and by the other nobody does.
 #[tokio::test]
 async fn who_never_came_in_sets_his_password_by_the_address_put_right() {
     let app = shop().await;
@@ -500,7 +473,6 @@ async fn who_never_came_in_sets_his_password_by_the_address_put_right() {
     assert_eq!(bob.get("/api/me").await.ok()["email_verified"], true);
 }
 
-/// He was taken back out of the hands of who had his account while that one was still on his way in: he does not come in after all.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_comes_in_while_the_account_is_recovered_is_not_in_afterwards() {
     let company = Company::start().await;
@@ -515,7 +487,6 @@ async fn who_comes_in_while_the_account_is_recovered_is_not_in_afterwards() {
     let account: uuid::Uuid = bob.account().await.parse().unwrap();
     let laptop = Device::new("https://example.test");
     passkey(&bob, &laptop, "laptop").await;
-    // Somebody is changing how he signs in: both ways in wait for it, and find that what they came by is gone.
     let changes = app.program.cx.write.get().await.unwrap();
     changes.batch_execute("BEGIN").await.unwrap();
     changes
@@ -550,7 +521,6 @@ async fn who_comes_in_while_the_account_is_recovered_is_not_in_afterwards() {
     let _ = by_passkey(&app, &laptop, None).await;
 }
 
-/// What signing in answers is said as it is: a token for a device, nothing but a cookie for a browser.
 #[tokio::test]
 async fn the_description_says_what_signing_in_answers() {
     let app = shop().await;
@@ -570,7 +540,6 @@ async fn the_description_says_what_signing_in_answers() {
     assert!(made["content"].is_object(), "{made}");
 }
 
-/// Kept by another cost than new ones: his password is worked out anew as he comes in, and is the same.
 #[tokio::test]
 async fn a_password_kept_by_another_cost_is_kept_anew_as_he_comes_in() {
     let app = shop().await;
@@ -598,11 +567,9 @@ async fn a_password_kept_by_another_cost_is_kept_anew_as_he_comes_in() {
         .await;
     assert_ne!(kept[0], old);
     app.anyone().signed_in("ann@example.com", PASSWORD).await;
-    // His session began before, and goes on: it is the same password.
     ann.get("/api/me").await.ok();
 }
 
-/// A browser drops a cookie that is too large, and he would come back to nothing: a way back so long is let go of.
 #[tokio::test]
 async fn a_long_way_back_does_not_keep_him_from_coming_in() {
     let company = Company::start().await;
@@ -620,7 +587,6 @@ async fn a_long_way_back_does_not_keep_him_from_coming_in() {
     }
 }
 
-/// He shows anew that it is he: what his pages asked just before is still answered, and nothing is changed by the former number.
 #[tokio::test]
 async fn a_session_that_was_renewed_a_moment_ago_may_still_look() {
     let app = shop().await;
@@ -648,7 +614,6 @@ async fn by_mail() -> TestApp {
     .await
 }
 
-/// A link that went to his address lets him in, once, for a quarter of an hour; nobody learns by it who has an account.
 #[tokio::test]
 async fn a_link_in_his_mail_lets_him_in_once() {
     let app = by_mail().await;
@@ -668,7 +633,6 @@ async fn a_link_in_his_mail_lets_him_in_once() {
     let secret = json!({"secret": link});
     let whose = anyone.post("/api/auth/link", secret.clone()).await.ok();
     assert_eq!(whose, json!({"logins": ["ann@example.com"]}));
-    // It sets no password.
     let set = json!({"secret": link, "password": "another long password"});
     let set = anyone.post("/api/auth/recover/complete", set).await;
     set.refused(422, "link_void");
@@ -676,7 +640,6 @@ async fn a_link_in_his_mail_lets_him_in_once() {
     ann.post("/api/auth/mail/login", secret.clone()).await.ok();
     let me = ann.get("/api/me").await.ok();
     assert_eq!(me["email"], "ann@example.com");
-    // Who reads his mail is not yet he.
     ann.put(
         "/api/me/password",
         json!({"password": "another long password"}),
@@ -698,7 +661,6 @@ async fn a_link_in_his_mail_lets_him_in_once() {
     late.refused(422, "link_void");
 }
 
-/// Who has a second factor is asked for it, and the link is still good then; too many wrong ones end it.
 #[tokio::test]
 async fn a_link_in_his_mail_is_not_his_second_factor() {
     let app = by_mail().await;
@@ -768,7 +730,6 @@ async fn a_link_to_come_in_by_goes_to_nobody_who_is_shut_out_and_only_where_it_i
     assert!(app.mails().is_empty());
 }
 
-/// A script of his own does what he may, or a part of it, and nothing that asks that it is he; it ends with his password.
 #[tokio::test]
 async fn a_key_he_gives_a_script_of_his_own() {
     let on = [("APP_REGISTRATION", "open"), ("APP_OWN_KEYS", "on")];
@@ -781,7 +742,6 @@ async fn a_key_he_gives_a_script_of_his_own() {
         let body = json!({"name": name, "until": until, "permissions": permissions});
         ann.post("/api/me/keys", body).await
     };
-    // What a key may be held to is chosen from what he holds himself, with no right asked for; who gives roles sees all there are.
     let names = |seen: &Value| -> Vec<String> {
         let each = seen.as_array().unwrap().iter();
         each.map(|p| p["name"].as_str().unwrap().to_owned())
@@ -825,7 +785,6 @@ async fn a_key_he_gives_a_script_of_his_own() {
     whole_key.put(&to, dearer.clone()).await.ok();
     part_key.put(&to, dearer).await.refused(403, "not_allowed");
 
-    // What asks that it is he is done by nobody who only has the key; nor does it make another, nor show by his password that it is he.
     let until = app.now() + day;
     let more = json!({"name": "more", "until": until});
     whole_key
@@ -837,7 +796,6 @@ async fn a_key_he_gives_a_script_of_his_own() {
         .await
         .refused(401, "not_signed_in");
 
-    // What was done by it is his, and by which key.
     let account: uuid::Uuid = ann.account().await.parse().unwrap();
     let key: uuid::Uuid = whole["key"]["id"].as_str().unwrap().parse().unwrap();
     let by_it =
@@ -875,7 +833,6 @@ async fn a_key_he_gives_a_script_of_his_own() {
         .refused(403, "own_keys_off");
 }
 
-/// Whoever helps somebody sees what that one sees, for an hour, and changes nothing; both are written down, and the other is told.
 #[tokio::test]
 async fn somebody_looks_as_another_and_changes_nothing() {
     let app = shop().await;
@@ -887,7 +844,6 @@ async fn somebody_looks_as_another_and_changes_nothing() {
     let mine = admin.account().await;
     let look = format!("/api/accounts/{his}/look");
     let why = json!({"why": "She says her orders are gone"});
-    // It is given by name; and nobody looks as himself.
     let bob = app.sign_up("bob@example.com").await;
     bob.post(&look, why.clone())
         .await
@@ -911,7 +867,6 @@ async fn somebody_looks_as_another_and_changes_nothing() {
             "{path}"
         );
     }
-    // Not a thing is changed, what the looker may do himself included; nor is shown what she would have to confirm for.
     let to = format!("/api/products/{product}");
     for no in [
         admin.delete(&to).await,
@@ -941,7 +896,6 @@ async fn somebody_looks_as_another_and_changes_nothing() {
     assert_eq!(admin.account().await, mine.to_string());
     let over = admin.post("/api/auth/look/end", json!({})).await;
     over.refused(422, "not_looking");
-    // By itself after an hour; and at once where the account is shut.
     admin.post("/api/auth/confirm", confirm.clone()).await.ok();
     admin.post(&look, why.clone()).await.ok();
     app.later(SignedDuration::from_mins(61));
@@ -954,7 +908,6 @@ async fn somebody_looks_as_another_and_changes_nothing() {
     assert_eq!(admin.account().await, mine.to_string());
 }
 
-/// Where the deployment says nothing, and where it says that people are invited, nobody makes himself an account.
 #[tokio::test]
 async fn nobody_signs_up_by_himself_but_where_the_deployment_says_so() {
     for settings in [&[][..], &[("APP_REGISTRATION", "invited")]] {

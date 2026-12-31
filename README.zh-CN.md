@@ -500,6 +500,15 @@ Roka 还很新，隔几天就有改动，没有发布过版本：你的 `Cargo.l
 
 `cargo nextest run --workspace`。要有一个 PostgreSQL，地址写在 `APP_TEST_DATABASE_URL`（不写就是 `postgres://postgres:dev@127.0.0.1:54339/postgres`）；测到缓存与桶时，还要 `APP_TEST_CACHE_URL` 处的 Redis 或 Valkey、`APP_TEST_S3_URL` 处的 S3。
 
+要另一个程序才跑得了的、只为量快慢的，平常跳过，点名才跑，机器上不要同时跑别的：`cargo nextest run -p roka-tests --run-ignored only --no-capture -E 'test(brokers::)'`。
+
+| 哪一组 | 要什么 |
+| --- | --- |
+| `brokers::` | `APP_TEST_KAFKA_URL` 处的 Kafka，`APP_TEST_AMQP_URL` 处的 RabbitMQ |
+| `sources::` | `APP_TEST_MYSQL_URL` 处的 MySQL，`APP_TEST_MARIADB_URL` 处的 MariaDB |
+| `viruses::` | `APP_TEST_CLAMAV` 处的 ClamAV |
+| `load::`、`swift::` | 不要别的，加上 `--release`：HTTP 每秒几个请求；同样的事 HTTP 与 gRPC 各多快 |
+
 ## 许可证
 
 [Apache-2.0](LICENSE)

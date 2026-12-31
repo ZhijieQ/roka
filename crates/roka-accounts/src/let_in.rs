@@ -1,9 +1,3 @@
-//! What a program holds that somebody let in (OAuth 2.1): an AI assistant that does things for him by the tools he gave it, or another
-//! system he signed in to by his account here, which may ask who he is and nothing else. An access token is good for ten minutes, and
-//! a token to renew it by once, and for thirty days unused. Renewed, both are new; the one renewed by shown again means somebody else
-//! has it, and the whole of it ends. Ninety days after the person came in it ends whatever. In the one table of sessions, as every
-//! way in is: what ends his sessions ends these.
-
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{Account, Id, Reader, Record, Result, Tx};
 use uuid::Uuid;
@@ -154,7 +148,6 @@ pub async fn renew(tx: &Tx, refresh: &str, client: Uuid) -> Result<Option<Given>
             }))
         }
         None => {
-            // Renewed by already, however long ago: whoever shows it now has what he should not.
             let of = "SELECT (SELECT session_id FROM roka_accounts.renewed WHERE digest = $1)";
             let of: Option<Uuid> = tx.scalar(of, &[&digest(refresh)]).await?;
             if let Some(of) = of

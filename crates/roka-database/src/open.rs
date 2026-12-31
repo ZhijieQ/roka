@@ -11,13 +11,8 @@ use crate::{
     tls::Tls,
 };
 
-/// Nothing holds a lock or a transaction for long: what does is ended, and tried again by whoever asked. What a query finds by an
-/// index it may keep whole: where it does not fit, each row of a page is looked at again, which took a search among three million
-/// lists from a third of a second to twenty. Compiling a query costs more than it saves in any as short as ours.
 const LIMITS: &str = "-c work_mem=32MB -c jit=off -c lock_timeout=10s -c idle_in_transaction_session_timeout=60s -c TimeZone=UTC";
-/// How long one statement may take.
 pub(crate) const STATEMENT: Duration = Duration::from_secs(30);
-/// For a connection to be made, and for one to come free.
 const WAIT: Duration = Duration::from_secs(10);
 
 /// Connects with at most so many connections: all programs together keep below what the
@@ -31,13 +26,22 @@ pub fn open(url: &str, most: usize) -> Result<Pool> {
 pub fn open_copy(url: &str, most: usize) -> Result<Pool> {
     pool(url, most, COPY_WAIT)
 }
-/// How long a report waits for the copy before it reads the database itself.
+/// One connection beside those of [`open`], for what must never wait until one of them is free: whoever holds one waits for it. What it
+/// writes is not waited for until it is on the disk, so it is only for what nobody relies on before something written later is: that is
+/// kept only with all that was written before it.
+pub fn open_alone(url: &str) -> Result<Pool> {
+    pool_with(url, 1, WAIT, " -c synchronous_commit=off")
+}
 const COPY_WAIT: Duration = Duration::from_secs(2);
 
 fn pool(url: &str, most: usize, wait: Duration) -> Result<Pool> {
+    pool_with(url, most, wait, "")
+}
+
+fn pool_with(url: &str, most: usize, wait: Duration, also: &str) -> Result<Pool> {
     let mut config = parse(url)?;
     config.options(format!(
-        "{LIMITS} -c statement_timeout={}",
+        "{LIMITS} -c statement_timeout={}{also}",
         STATEMENT.as_millis()
     ));
     Ok(Pool::new(config, Tls::of_this_machine()?, OWN, most, wait))
@@ -95,7 +99,6 @@ pub async fn single(url: &str) -> Result<Client> {
 pub async fn single_at(at: &Config) -> Result<Client> {
     let connected = at.connect(Tls::of_this_machine()?).await;
     let (client, connection) = connected.doing(|| "database".to_owned())?;
-    // It ends with the client; what breaks it is told to whoever asks the client next.
     tokio::spawn(connection);
     Ok(client)
 }
@@ -105,16 +108,11 @@ pub fn login_of(url: &str) -> Option<String> {
     parse(url).ok()?.get_user().map(str::to_owned)
 }
 
-/// Each machine of an address that names several is given so long to answer, before the next is asked: well below [`WAIT`].
 const REACHED: Duration = Duration::from_secs(2);
-/// What was sent to a machine that is gone is answered by nobody, and the system would send it again for a quarter of an hour:
-/// after so long without a sign of it the connection is over. One where nothing is sent is looked after as often.
 const SILENT: Duration = Duration::from_secs(8);
 const LOOKED_AFTER: Duration = Duration::from_secs(4);
 
-/// The address, with how long a machine that does not answer is waited for; what the address says of that itself stands.
 pub(crate) fn parse(url: &str) -> Result<Config> {
-    // The address holds a password: the error must not show it.
     let mut config = url
         .parse::<Config>()
         .map_err(|_| Error::Wrong("database: not an address of PostgreSQL".to_owned()))?;

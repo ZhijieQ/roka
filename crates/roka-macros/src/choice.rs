@@ -98,7 +98,6 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
     })
 }
 
-/// `InTransit` is `in_transit`.
 fn snake(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
     for (i, letter) in name.chars().enumerate() {

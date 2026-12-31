@@ -1,6 +1,3 @@
-//! What a system watches of itself: whether something is as it should be, looked at again and again, so that who runs the system is told
-//! before the people who use it notice.
-
 use std::{future::Future, sync::Arc, time::Duration};
 
 use futures_util::future::BoxFuture;
@@ -17,7 +14,6 @@ pub const LOOK_AFTER_SYSTEM: Permission = Permission::new(
 type Look = Arc<dyn Fn(AtWork) -> BoxFuture<'static, Result<Found>> + Send + Sync>;
 
 /// One thing that is watched: `Module::looks_out` takes it.
-///
 /// All it says goes by keys of the words of the system (`App::words`). Under its name is what it is called. Under the key of each trouble
 /// is what is wrong, in one line; under `<key>.means` what that means for people, and under `<key>.first` what is to be done first.
 #[derive(Clone)]

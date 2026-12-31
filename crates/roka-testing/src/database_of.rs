@@ -1,13 +1,10 @@
-//! A database for each test: the migrations run once for all tests that have the same; each test gets a copy of what they made.
-
 use std::{cell::RefCell, thread::JoinHandle};
 
 use roka::{App, Tables, core::System};
 use sha2::{Digest, Sha256};
-use tokio_postgres::Client;
+use tokio_postgres::{Client, error::SqlState};
 use uuid::Uuid;
 
-/// The logins of the tests: one owns the tables, the other runs the system.
 pub(crate) const OWNS: &str = "roka_owner";
 pub(crate) const RUNS: &str = "roka_app";
 
@@ -17,7 +14,6 @@ pub fn server() -> String {
         .unwrap_or_else(|_| "postgres://postgres:dev@127.0.0.1:54339/postgres".to_owned())
 }
 
-/// A login's address of a database on the test server.
 pub(crate) fn address(login: &str, name: &str) -> String {
     let server = server();
     let host = server
@@ -33,12 +29,10 @@ async fn at_server() -> Client {
     })
 }
 
-/// A new database with all tables of the system.
 pub(crate) async fn new(app: &App, system: System) -> String {
-    copy(&pattern(&app.tables(), system).await).await
+    copy_of(&app.tables(), system).await
 }
 
-/// The same that stood before this file of a set was written, with what `filled` puts in, and was brought up to date since.
 pub(crate) async fn upgraded(
     app: &App,
     system: System,
@@ -57,7 +51,7 @@ pub(crate) async fn upgraded(
         files(&before) < files(&app.tables()),
         "there is no migration {set}/{file}"
     );
-    let name = copy(&pattern(&before, system).await).await;
+    let name = copy_of(&before, system).await;
     let (owner, runs) = (address(OWNS, &name), address(RUNS, &name));
     let db = roka_database::single(&owner).await.unwrap();
     db.batch_execute(filled).await.unwrap();
@@ -65,25 +59,82 @@ pub(crate) async fn upgraded(
     name
 }
 
-/// A new database with all that is in another, which nobody is on.
-pub(crate) async fn copy(of: &str) -> String {
-    let copy = format!("test_{}", Uuid::new_v4().simple());
-    let sql = format!("CREATE DATABASE {copy} TEMPLATE {of} OWNER {OWNS}");
-    at_server().await.batch_execute(&sql).await.unwrap();
-    copy
+async fn copy_of(tables: &Tables, system: System) -> String {
+    loop {
+        match copied(&pattern(tables, system).await).await {
+            Ok(copy) => return copy,
+            Err(e) if e.code() == Some(&SqlState::UNDEFINED_DATABASE) => {}
+            Err(e) => panic!("no copy of the tables: {e:?}"),
+        }
+    }
 }
 
-/// Nobody is on this database any more, and nobody comes to it: it is there to be copied.
+pub(crate) async fn copy(of: &str) -> String {
+    copied(of).await.unwrap()
+}
+
+async fn said_on(db: &Client, name: &str) -> Option<String> {
+    let sql = "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1";
+    let row = db.query_opt(sql, &[&name]).await.unwrap()?;
+    row.get(0)
+}
+
+pub(crate) async fn once<F>(name: &str, whose: &str, makes: impl FnOnce() -> F) -> (String, String)
+where
+    F: Future<Output = (Made, String)>,
+{
+    let db = at_server().await;
+    let mut makes = Some(makes);
+    loop {
+        if let Some(said) = said_on(&db, name).await {
+            match copied(name).await {
+                Ok(copy) => return (copy, said[whose.len()..].to_owned()),
+                Err(e) if e.code() == Some(&SqlState::UNDEFINED_DATABASE) => {}
+                Err(e) => panic!("no copy of what the tests begin with: {e:?}"),
+            }
+        }
+        let its = "SELECT pg_advisory_lock(hashtextextended($1, 0))";
+        db.execute(its, &[&name]).await.unwrap();
+        if said_on(&db, name).await.is_none() {
+            let makes = makes
+                .take()
+                .expect("what the tests begin with goes away as soon as it is made");
+            let (made, said) = makes().await;
+            let old = "SELECT datname::text FROM pg_database WHERE starts_with(shobj_description(oid, 'pg_database'), $1)";
+            for row in db.query(old, &[&whose]).await.unwrap() {
+                let old: String = row.get(0);
+                let _ = db
+                    .batch_execute(&format!("DROP DATABASE IF EXISTS {old}"))
+                    .await;
+            }
+            let said = format!("{whose}{said}").replace('\'', "''");
+            let named = format!(
+                "COMMENT ON DATABASE {0} IS '{said}'; ALTER DATABASE {0} RENAME TO {name}",
+                made.0
+            );
+            db.batch_execute(&named).await.unwrap();
+            swept(&db).await;
+        }
+        let its = "SELECT pg_advisory_unlock(hashtextextended($1, 0))";
+        db.execute(its, &[&name]).await.unwrap();
+    }
+}
+
+async fn copied(of: &str) -> Result<String, tokio_postgres::Error> {
+    let copy = format!("test_{}", Uuid::new_v4().simple());
+    let sql = format!("CREATE DATABASE {copy} TEMPLATE {of} OWNER {OWNS}");
+    at_server().await.batch_execute(&sql).await?;
+    Ok(copy)
+}
+
 pub(crate) async fn closed(name: &str) {
     let db = at_server().await;
     let shut = format!("ALTER DATABASE {name} WITH ALLOW_CONNECTIONS false");
     db.batch_execute(&shut).await.unwrap();
-    // PostgreSQL waits five seconds itself for those told to go before it says that somebody is still there.
     let sql = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1";
     db.execute(sql, &[&name]).await.unwrap();
 }
 
-/// A new database without any tables, owned by the login that owns tables.
 pub(crate) async fn blank() -> String {
     let name = format!("test_{}", Uuid::new_v4().simple());
     let sql = format!("CREATE DATABASE {name} OWNER {OWNS}");
@@ -105,23 +156,21 @@ pub async fn migrations_block_nobody(app: &App, released: &[&str]) {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// The database all copies are made of; it is called after all that is put into it.
 async fn pattern(tables: &Tables, system: System) -> String {
     let hash = Sha256::digest(tables.fingerprint(system));
     let name = format!("roka_{}", hex::encode(&hash[..8]));
     let db = at_server().await;
-    // Tests of several programs run side by side: one makes it, the others wait. The lock goes with the connection.
-    db.execute("SELECT pg_advisory_lock($1)", &[&720_261_216_i64])
-        .await
-        .unwrap();
-    let there = db
-        .query_opt("SELECT 1 FROM pg_database WHERE datname = $1", &[&name])
-        .await
-        .unwrap();
-    if there.is_some() {
+    if is_there(&db, &name).await {
         return name;
     }
-    let half = format!("{name}_half"); // what broke off is not taken for whole
+    let its = i64::from_be_bytes(hash[..8].try_into().unwrap());
+    db.execute("SELECT pg_advisory_lock($1)", &[&its])
+        .await
+        .unwrap();
+    if is_there(&db, &name).await {
+        return name;
+    }
+    let half = format!("{name}_half");
     db.batch_execute(&format!("DROP DATABASE IF EXISTS {half} WITH (FORCE)"))
         .await
         .unwrap();
@@ -134,7 +183,6 @@ async fn pattern(tables: &Tables, system: System) -> String {
     .await
     .unwrap();
     tables.migrate(&owner, &runs, system).await.unwrap();
-    // Whoever migrated has only just gone.
     db.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",
         &[&half],
@@ -148,19 +196,21 @@ async fn pattern(tables: &Tables, system: System) -> String {
     name
 }
 
-/// Throws away what nobody is on: patterns of two days ago and more, and what tests that were killed left a day ago and more.
+async fn is_there(db: &Client, name: &str) -> bool {
+    let sql = "SELECT 1 FROM pg_database WHERE datname = $1";
+    db.query_opt(sql, &[&name]).await.unwrap().is_some()
+}
+
 async fn swept(db: &Client) {
-    let sql = "SELECT datname FROM pg_database d WHERE datname ~ '^(roka_[0-9a-f]{16}(_half)?|test_[0-9a-f]{32})$' AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = d.datname) AND (pg_stat_file('base/' || oid || '/PG_VERSION', true)).modification < now() - CASE WHEN datname LIKE 'test%' THEN interval '1 day' ELSE interval '2 days' END";
+    let sql = "SELECT datname FROM (SELECT datname, made, made < now() - CASE WHEN datname LIKE 'test%' THEN interval '1 day' ELSE interval '2 days' END AS old, datname LIKE 'roka%' AND row_number() OVER (PARTITION BY left(datname, 4) ORDER BY made DESC) > 200 AS many FROM (SELECT d.oid, datname, (pg_stat_file('base/' || oid || '/PG_VERSION', true)).modification AS made FROM pg_database d WHERE datname ~ '^(roka_[0-9a-f]{16}(_half)?|test_[0-9a-f]{32})$') a) d WHERE (old OR many) AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = d.datname) ORDER BY made LIMIT 20";
     for row in db.query(sql, &[]).await.unwrap() {
         let name: String = row.get(0);
-        // Somebody may have just come to it: then it stays.
         let _ = db
             .batch_execute(&format!("DROP DATABASE IF EXISTS {name}"))
             .await;
     }
 }
 
-/// The database of a test and the folder of its files: they go with the last system on them, and where none ever started.
 pub(crate) struct Made(pub String);
 
 impl Made {
@@ -176,8 +226,6 @@ impl Drop for Made {
     }
 }
 
-/// The databases a test's thread has being dropped, and the folders of files that go: it waits for the ones and takes away the
-/// others when it ends, its runtime gone before. Until then a task may still write a file, which makes its folder anew.
 #[derive(Default)]
 struct Going {
     databases: RefCell<Vec<JoinHandle<()>>>,
@@ -199,9 +247,6 @@ thread_local! {
     static GOING: Going = Going::default();
 }
 
-/// Drops it, out of the way of the test that ends. It is not waited for here: to drop one, PostgreSQL waits for every connection
-/// of the server, and one that is being made by a task of this test would get no further while its runtime stands still, for the
-/// sixty seconds it is given to sign in.
 pub(crate) fn gone(name: String) {
     let dropped = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()

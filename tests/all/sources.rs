@@ -714,7 +714,10 @@ impl Firm {
     async fn is_only_looked_at(&self) {
         let admin = self.app.admin().await;
         let no = admin.get("/api/sneaks").await;
-        assert!(no.status >= 500, "{:?}", no.body);
+        assert_eq!(no.status, 500, "{:?}", no.body);
+        let why = no.body["cause"].as_str().unwrap();
+        let looked = "something is written where only is looked";
+        assert!(why.contains(looked), "{why}");
         let zero = "SELECT count(*) FROM goods WHERE price = 0";
         assert_eq!(self.lies.number(zero).await, 0);
     }
@@ -994,10 +997,12 @@ async fn in_a_system_for_trying_nothing_goes_to_the_real_one() {
     let admin = firm.app.admin().await;
     let sent = admin.get("/api/outside/stock/sent").await.ok();
     assert!(sent.to_string().contains("INSERT INTO"), "{sent}");
-    let how = "/api/outside/stock/answers";
-    for answers in ["refuses", "silent"] {
-        admin.put(how, json!({"answers": answers})).await.ok();
-        admin.get("/api/asks").await.refused(503, "source_away");
+    for (of, answers, at) in [("stock", "refuses", "asks"), ("slow", "silent", "long")] {
+        let how = format!("/api/outside/{of}/answers");
+        admin.put(&how, json!({"answers": answers})).await.ok();
+        let no = admin.get(&format!("/api/{at}")).await;
+        no.refused(503, "source_away");
+        assert_eq!(no.body["values"]["name"], of);
     }
     let is = json!({"simulated": false});
     let no = admin.put("/api/outside/stock", is.clone()).await;

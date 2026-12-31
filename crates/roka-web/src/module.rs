@@ -26,6 +26,8 @@ pub struct Brought {
     pub described: Vec<(&'static str, serde_json::Value)>,
     pub permissions: Vec<Permission>,
     pub roles: Vec<Role>,
+    /// What it puts into the roles of other modules.
+    pub in_roles: Vec<(&'static str, &'static [Permission])>,
     pub places: Vec<(Place, Option<&'static str>)>,
     /// SQL that gives the zone of the place an account belongs to.
     pub zone_by: Option<&'static str>,
@@ -190,8 +192,6 @@ pub type MayShare = fn(Tx, Uuid, Vec<Permission>, Option<Caller>) -> BoxFuture<'
 /// To share a record that is not one's own.
 pub const SHARE: Permission = Permission::new("records.share", "Share a record with somebody");
 
-/// Whoever it belongs to gives what lets somebody see it; anybody else needs the permission to share, and gives no more than he
-/// holds over it himself, nor for longer.
 fn may_share<T: Resource>(
     tx: Tx,
     id: Uuid,
@@ -200,7 +200,6 @@ fn may_share<T: Resource>(
 ) -> BoxFuture<'static, Result<()>> {
     Box::pin(async move {
         let id: Id<T> = id.into();
-        // What he has by standing in for another is not his to give to a third.
         let lasts = async |rule: Rule<T>, permission: Permission| -> Result<()> {
             let Some(he) = &till_then else { return Ok(()) };
             let still = tx.lets_each(&rule, id, std::slice::from_ref(he)).await?;
@@ -402,6 +401,14 @@ impl Module {
         self
     }
 
+    /// Whoever holds this role, which another module brings, holds these too: for what somebody does here by the post he has there. The
+    /// other module does not know of it.
+    #[must_use]
+    pub fn role_holds(mut self, role: &Role, permissions: &'static [Permission]) -> Self {
+        self.0.in_roles.push((role.name, permissions));
+        self
+    }
+
     /// It tells this to whoever hears it: `tx.tell(Received { … })`, in the transaction in which it happens.
     #[must_use]
     pub fn tells<H: Happening>(mut self) -> Self {
@@ -445,7 +452,15 @@ impl Module {
         self
     }
 
-    /// Answers what another module asks, in the transaction it asks in, as whoever is calling: it alone.
+    /// The same of what each knows a part of: `db.ask_each(StillOpen { unit }).await?` gives the answer of every module that answers it, in the
+    /// order of the modules, and none where no module does. What is asked so is asked so everywhere.
+    #[must_use]
+    pub fn asks_each<Q: Question>(mut self) -> Self {
+        self.0.meets.asks_each::<Q>();
+        self
+    }
+
+    /// Answers what another module asks, in the transaction it asks in, as whoever is calling: it alone, or its part of it where each is asked.
     #[must_use]
     pub fn answers<Q: Question, F, Fut>(mut self, answers: F) -> Self
     where
@@ -551,8 +566,9 @@ impl Module {
     }
 
     /// The same where places are within others; `parents` is SQL that gives each id and the one it is directly within
-    /// (`SELECT id, parent_id FROM sites`). A role held in one is held in all within it, and a setting not set in one is as in
-    /// the nearest it is within. Whoever moves one says so ([`roka_core::Tx::places_moved`]).
+    /// (`SELECT id, parent_id FROM firm.site`). It reads the tables of records and of their parts alone, each named with its schema:
+    /// of any other nobody would hear that one moved. A role held in one is held in all within it, and a setting not set in one is as
+    /// in the nearest it is within. Whoever moves one with SQL of his own says so ([`roka_core::Tx::places_moved`]).
     #[must_use]
     pub fn nested_place(mut self, place: Place, parents: &'static str) -> Self {
         self.0.places.push((place, Some(parents)));
@@ -654,7 +670,6 @@ impl Module {
             kind: T::NAME,
             may_share: may_share::<T>,
         });
-        // Else there is none to put into a role.
         self.0.permissions.push(SHARE);
         self.0.kinds.push(roka_core::Kind::of::<T>());
         self.0.permissions.extend(T::visible().permissions());
@@ -664,11 +679,13 @@ impl Module {
     /// Something the people who run the system may set while it runs: `tx.setting(&MOST, place)` reads it.
     #[must_use]
     pub fn setting(mut self, setting: &'static dyn roka_core::AnySetting) -> Self {
+        self.0.permissions.extend(setting.changed_by());
         self.0.settings.push(setting);
         self
     }
 
-    /// The settings of this module are changed by whoever holds this, where he holds it, and no longer by `settings.manage`.
+    /// The settings of this module are changed by whoever holds this, where he holds it, and no longer by `settings.manage`; but for one that
+    /// says by itself who changes it ([`roka_core::Setting::changed_by`]).
     #[must_use]
     pub fn settings_by(mut self, permission: Permission) -> Self {
         self.0.permissions.push(permission);

@@ -1,6 +1,3 @@
-//! What is done again and again: the system's own, and Roka's. Each stands in the database in one row, however often it fails: by
-//! that, one instance does it at a time, and whoever looks sees since when it has not gone well.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     panic::AssertUnwindSafe,
@@ -22,16 +19,11 @@ use tracing::{Instrument, field::Empty};
 
 use crate::clock::Timing;
 
-/// So many of the system's at once in an instance, and so many of Roka's own beside them: what a system has done at night does not keep
-/// back what sends webhooks and reminds. What takes long is put in as a task.
 const AT_ONCE: usize = 4;
 const OF_ROKA: usize = 2;
-/// One that takes longer than this is told of while it does: others wait for its place.
 const A_WHILE: Duration = Duration::from_mins(1);
 const WITHIN: Duration = Duration::from_mins(15);
-/// Until when one taken up is not for another instance.
 const LEASE: SignedDuration = SignedDuration::from_mins(16);
-/// When it is tried again after it failed, if its next time is not before that.
 const AGAIN: [SignedDuration; 5] = [
     SignedDuration::from_mins(1),
     SignedDuration::from_mins(5),
@@ -40,32 +32,23 @@ const AGAIN: [SignedDuration; 5] = [
     SignedDuration::from_hours(8),
 ];
 const LONGEST: SignedDuration = SignedDuration::from_hours(8);
-/// Taken up so often on end without a word of how it went, it is what ends the program: it is let be until its next time.
 const SILENT: i64 = 3;
-/// After so long in which one was due and nobody took it up, or did not go well, it is said.
 const LONG: SignedDuration = SignedDuration::from_mins(5);
-/// The next may be made known by a newer program, or left by an instance that ended.
 const LOOKED: Duration = Duration::from_secs(10);
 
 pub(crate) struct Rounds {
     pub all: Vec<Round>,
-    /// So many of them, the first, are Roka's own.
     own: usize,
-    /// Of which module each of the others is, by its name.
     whose: BTreeMap<&'static str, &'static str>,
 }
 
-/// One this instance does now.
 struct Taken {
     round: Round,
-    /// The first of its times that is not done.
     due: Timestamp,
-    /// By which it is known that it is still this instance's.
     until: Timestamp,
     tries: i64,
     silent: i64,
     turn: i64,
-    /// Since when it has not gone well.
     since: Option<Timestamp>,
 }
 
@@ -95,7 +78,6 @@ impl Rounds {
         module.is_some_and(|module| within.lets(module, round.always).is_err())
     }
 
-    /// Those of these that do not rest now.
     async fn awake(&self, rounds: &[Round], cx: &Context) -> Result<Vec<Round>> {
         let within = cx.within().await?;
         let awake = rounds.iter().filter(|round| !self.rests(round, &within));
@@ -153,7 +135,6 @@ impl Rounds {
     pub async fn work(&self, cx: &Context) -> Result<()> {
         self.known(cx).await?;
         loop {
-            // What was missed is made up for one after the other.
             let taken = take(&self.awake(&self.all, cx).await?, cx, self.all.len())
                 .await?
                 .0;
@@ -210,7 +191,6 @@ impl Rounds {
         each.collect()
     }
 
-    /// Does each of these when it is due, `most` at once.
     async fn keep_doing(
         &self,
         rounds: &[Round],
@@ -223,7 +203,7 @@ impl Rounds {
         }
         let (mut under_way, mut woken) = (JoinSet::new(), cx.woken.subscribe());
         while !*stop.borrow_and_update() {
-            woken.borrow_and_update(); // whoever has one done now wakes it again
+            woken.borrow_and_update();
             let free = most - under_way.len();
             let mut wait = LOOKED;
             if free > 0 {
@@ -257,7 +237,6 @@ fn names_of(rounds: &[Round]) -> Vec<&str> {
     rounds.iter().map(|job| job.name).collect()
 }
 
-/// Takes so many of what is due, and gives when the next is.
 async fn take(
     rounds: &[Round],
     cx: &Context,
@@ -272,7 +251,7 @@ async fn take(
     for row in &rows {
         let name: &str = row.try_get(0)?;
         let Some(round) = rounds.iter().find(|job| job.name == name) else {
-            continue; // it was asked for by name
+            continue;
         };
         let chosen: Option<Value> = row.try_get(4)?;
         taken.push(Taken {
@@ -290,7 +269,6 @@ async fn take(
     Ok((taken, next))
 }
 
-/// Tells of one that takes long while it still does, for by then others wait for it.
 async fn said_after<T>(round: &str, doing: impl Future<Output = T>) -> T {
     tokio::pin!(doing);
     if let Ok(done) = tokio::time::timeout(A_WHILE, &mut doing).await {
@@ -312,7 +290,6 @@ static TOOK: LazyLock<Histogram<f64>> = LazyLock::new(|| {
 });
 
 impl Taken {
-    /// Does it, and writes down how it went.
     async fn go(self, cx: &Context) {
         let begun = Instant::now();
         let span = tracing::info_span!(parent: None, "round", otel.name = format!("round {}", self.round.name), app.round.name = self.round.name, app.round.tries = self.tries, otel.status_code = Empty);
@@ -350,13 +327,10 @@ impl Taken {
         };
         let settled = settled.instrument(span).await;
         if let Err(error) = settled {
-            // It is taken up again when it is no longer this instance's.
             tracing::error!(%error, round = self.round.name, "how a round went is not written down");
         }
     }
 
-    /// For which of its times it is done, and how many before that one are left out: the first where each is made up for, else the
-    /// last.
     fn time(&self, now: Timestamp, zone: &jiff::tz::TimeZone) -> (Timestamp, usize) {
         let (times, over) = self.round.since(self.due, now, zone);
         if self.round.each_missed.is_some() {
@@ -371,7 +345,6 @@ impl Taken {
         let When::WorkingDays(_) = self.round.when else {
             return self.round.go(cx, time).await;
         };
-        // By the day it was due on: what is made up for on a day off was due on a day worked.
         let times = if self.round.each_missed.is_some() {
             vec![time]
         } else {
@@ -427,7 +400,6 @@ impl Taken {
             .and_then(|nth| AGAIN.get(nth));
         let next = self.round.after(now, &cx.zone);
         let (at, due, tried) = if self.round.each_missed.is_some() {
-            // It is not passed over: the times after it wait for it, and each of them has it tried once more.
             let wait = wait.filter(|_| self.silent <= SILENT).unwrap_or(&LONGEST);
             (next.min(now + *wait), time, true)
         } else {

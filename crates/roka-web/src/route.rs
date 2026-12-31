@@ -18,15 +18,11 @@ pub struct Route {
     pub(crate) method: Method,
     pub(crate) path: String,
     pub(crate) access: Access,
-    /// Within its module; `module.name` is the action in the audit and the operation in the OpenAPI description.
     pub(crate) name: String,
     pub(crate) options: Options,
     pub(crate) prepare: Box<dyn FnOnce(Described) -> Result<Prepared, String> + Send + Sync>,
-    /// What it needs an index for, by table.
     pub(crate) needs: Vec<(&'static str, Needs)>,
-    /// What has to be filled in for it is asked at its address with `/form` behind it.
     pub(crate) form: Option<form::Its>,
-    /// The kind of record it lists.
     pub(crate) lists: Option<&'static str>,
 }
 
@@ -53,6 +49,8 @@ pub(crate) struct Options {
     pub deprecated: Option<Old>,
     /// It is a tool an AI assistant may be given, and when to use it.
     pub assistants: Option<&'static str>,
+    /// The function that does it, by its whole name.
+    pub by: &'static str,
 }
 
 impl Default for Options {
@@ -76,14 +74,13 @@ impl Default for Options {
             does: Vec::new(),
             deprecated: None,
             assistants: None,
+            by: "",
         }
     }
 }
 
-/// Two megabytes.
 const BODY: usize = 2 << 20;
 
-/// What is worked out of a handler when the program starts.
 pub(crate) struct Prepared {
     pub described: Described,
     pub status: u16,
@@ -98,15 +95,8 @@ type Acts =
 
 #[derive(Clone)]
 pub(crate) enum Call {
-    /// `by_itself`: with a [`Visit`], in no one transaction.
-    Look {
-        by_itself: bool,
-        look: Arc<Looks>,
-    },
-    Act {
-        once: bool,
-        act: Arc<Acts>,
-    },
+    Look { by_itself: bool, look: Arc<Looks> },
+    Act { once: bool, act: Arc<Acts> },
 }
 
 impl Route {
@@ -138,6 +128,14 @@ impl Route {
     /// What it needs an index for, by table.
     pub fn needs(&self) -> &[(&'static str, Needs)] {
         &self.needs
+    }
+
+    /// Its handler lists by itself, and this is what it lists: the indexes that needs are looked for when the system starts, as those of
+    /// [`list`] are.
+    #[must_use]
+    pub fn looks_through<T: Resource>(mut self, listing: &Listing<T>) -> Self {
+        self.needs.extend(listing.needs());
+        self
     }
 
     /// Whether it is a tool an assistant may be given.
@@ -313,8 +311,6 @@ impl Route {
     }
 }
 
-/// What it is called where nothing else is said: by what the interface itself is, which does not change when the function is
-/// renamed. `POST /api/orders/{id}/cancel` is `post_orders_id_cancel`.
 fn name_of(method: &Method, path: &str) -> String {
     let parts = path
         .split('/')
@@ -381,7 +377,7 @@ fn act<S: Act, A, H: Handler<S, A>>(
     handler: H,
 ) -> Route {
     let name = name_of(&method, path);
-    Route::new(method, path, access, &name, |mut described| {
+    let mut route = Route::new(method, path, access, &name, |mut described| {
         let ready = handler.ready(&mut described)?;
         Ok(Prepared {
             described,
@@ -395,7 +391,9 @@ fn act<S: Act, A, H: Handler<S, A>>(
                 }),
             },
         })
-    })
+    });
+    route.options.by = std::any::type_name::<H>();
+    route
 }
 
 /// Does something. It is asked for with an `Idempotency-Key`: the same request sent again gets the same answer and does nothing.

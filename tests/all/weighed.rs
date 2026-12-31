@@ -1,4 +1,3 @@
-//! A field that is an exact decimal, one that is so much of a unit, and a record opened by another of its fields than its id.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -86,7 +85,6 @@ async fn a_decimal_is_kept_as_it_was_written() {
         let kept = admin.get(&format!("/api/sacks/by-code/{code}")).await.ok();
         assert_eq!(kept, made);
     }
-    // In the order of what they are, not of how they are written.
     let heavy = admin.get("/api/sacks?weight=1..&sort=weight").await.ok();
     let codes: Vec<_> = heavy["data"]
         .as_array()
@@ -95,7 +93,6 @@ async fn a_decimal_is_kept_as_it_was_written() {
         .map(|s| s["code"].clone())
         .collect();
     assert_eq!(codes, ["c", "b"]);
-    // A number of JSON may not be what was written any more.
     let inexact = json!({"code": "d", "weight": 0.1});
     admin
         .post("/api/sacks", inexact)
@@ -162,6 +159,5 @@ async fn one_is_opened_by_its_code_where_he_sees_it() {
             .refused(404, "not_found");
     }
     admin.get("/api/sacks/by-code/shut").await.ok();
-    // Two of one weight: which one he means is not to be guessed.
     assert_eq!(admin.get("/api/sacks/by-weight/1").await.status, 500);
 }

@@ -1,5 +1,3 @@
-//! What people send is looked at for viruses where a ClamAV is set (APP_FILES_CLAMAV), and nobody has it before: with one that stands
-//! in for it here and says what the test wants, and by hand with a real one.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -20,20 +18,13 @@ use tokio::{
 
 use crate::{kept::parcels, picture::PIXEL, shop::open_store};
 
-/// How the one that stands in for ClamAV is at the moment, and what came to it.
 struct Scanner {
-    /// It lets in nobody.
     away: bool,
-    /// It answers `OK` for what it did not look at.
     silent: bool,
-    /// It takes so long for a file.
-    takes: Duration,
-    /// It breaks off at every file but those it is tried with.
+    thinks: bool,
     breaks: bool,
-    /// What it says of every file but those: none, by what is in it.
     says: Option<&'static str>,
     signatures: &'static str,
-    /// The largest piece that came, and what came of each file.
     piece: usize,
     came: Vec<usize>,
 }
@@ -51,7 +42,7 @@ impl StandIn {
         let is = Arc::new(Mutex::new(Scanner {
             away: false,
             silent: false,
-            takes: Duration::ZERO,
+            thinks: false,
             breaks: false,
             says: None,
             signatures: "Sun Jan  3 10:00:00 2027",
@@ -114,12 +105,14 @@ async fn answers(mut there: TcpStream, is: Arc<Mutex<Scanner>>) -> std::io::Resu
             "Heuristics.Limits.Exceeded.MaxRecursion FOUND"
         }
     } else {
-        let (breaks, says, takes) = {
+        let (breaks, says) = {
             let mut is = is.lock().unwrap();
             is.came.push(all.len());
-            (is.breaks, is.says, is.takes)
+            (is.breaks, is.says)
         };
-        tokio::time::sleep(takes).await;
+        while is.lock().unwrap().thinks {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         match says {
             _ if breaks => return Ok(()),
             Some(says) => says,
@@ -145,7 +138,6 @@ async fn shop_with(scanner: &StandIn) -> TestApp {
     TestApp::start(shop::app(), &set).await
 }
 
-/// Asks while the tasks are done, as in a running system.
 async fn meanwhile(app: &TestApp, asks: impl Future<Output = Answer>) -> Answer {
     let mut asks = pin!(asks);
     loop {
@@ -162,7 +154,6 @@ async fn sends(app: &TestApp, who: &Client, bytes: Vec<u8>) -> Answer {
     meanwhile(app, who.upload("terms.pdf", bytes)).await
 }
 
-/// Sent, and nobody has looked at it.
 async fn waiting(scanner: &StandIn, who: &Client, bytes: Vec<u8>) -> String {
     scanner.is(|it| it.away = true);
     let file = who.upload("terms.pdf", bytes).await.ok();
@@ -200,7 +191,6 @@ async fn told(who: &Client) -> Vec<String> {
     ours.map(ToString::to_string).collect()
 }
 
-/// Where nothing is set nothing is asked for it: to send one and to have one costs what it did before there was any of this.
 #[tokio::test]
 async fn nothing_is_asked_where_no_scanner_is_set() {
     let app = crate::shop::shop().await;
@@ -217,7 +207,6 @@ async fn nothing_is_asked_where_no_scanner_is_set() {
         assert_eq!(ann.bytes(&at(&id_of(&file))).await.0, 200);
         costs.push((sent, app.trips() - before));
     }
-    // To send: who sends it, what he has that no record has, its row with the audit and the commit, that it is whole. To have: who asks, and the row.
     assert_eq!(costs[1], (4, 2), "{costs:?}");
     app.later(SignedDuration::from_mins(2));
     app.rounds().await;
@@ -248,25 +237,22 @@ async fn one_that_passes_is_had_at_once_and_one_with_a_virus_is_refused() {
         app.sql::<String>(line, &[]).await,
         ["termspdf.png Own.Virus"]
     );
-    // He saw it himself; those who look after files hear of it.
     assert!(told(&ann).await.is_empty());
     let to_admin = told(app.admin().await).await;
     assert_eq!(to_admin.len(), 1, "{to_admin:?}");
     assert!(to_admin[0].contains("Own.Virus"), "{to_admin:?}");
-    // Within an hour of the first no other is told of what he sends.
     sends(&app, &ann, paper("a virus"))
         .await
         .refused(422, "file_has_virus");
     assert_eq!(told(app.admin().await).await.len(), 1);
 }
 
-/// Who does not wait for it any more hears of it all the same, and so does the history of what it was put on.
 #[tokio::test]
 async fn one_found_afterwards_is_taken_from_the_record_it_is_on() {
     let scanner = StandIn::start().await;
     let app = shop_with(&scanner).await;
     let (ann, store, _) = open_store(&app, "ann@example.com", 1).await;
-    scanner.is(|it| it.takes = Duration::from_secs(4));
+    scanner.is(|it| it.thinks = true);
     let slow = async {
         let sent = ann.upload("a.png", PIXEL.to_vec()).await.ok();
         assert_eq!(sent["held"], json!({"is": "checking"}), "{sent}");
@@ -277,6 +263,7 @@ async fn one_found_afterwards_is_taken_from_the_record_it_is_on() {
         let product = json!({"name": "Tea", "price": {"amount": 900, "currency": "EUR"}, "stock": 3, "published": true, "photo_id": photo});
         let to = format!("/api/stores/{store}/products");
         let product = ann.post(&to, product).await.ok();
+        scanner.is(|it| it.thinks = false);
         (photo, id_of(&product))
     };
     scanner.is(|it| it.says = Some("Own.Late FOUND"));
@@ -301,7 +288,6 @@ async fn one_found_afterwards_is_taken_from_the_record_it_is_on() {
         to_ann.len() == 1 && to_ann[0].contains("Own.Late"),
         "{to_ann:?}"
     );
-    // Another cannot be made with it.
     let again = json!({"name": "Tea", "price": {"amount": 900, "currency": "EUR"}, "stock": 3, "published": true, "photo_id": photo});
     let no = ann
         .post(&format!("/api/stores/{store}/products"), again)
@@ -312,7 +298,6 @@ async fn one_found_afterwards_is_taken_from_the_record_it_is_on() {
         (&seen["kind"], &seen["record_id"], &seen["what"]),
         (&json!("product"), &json!(product), &json!("Own.Late"))
     );
-    // What is in it goes after some days; that it was there stays.
     days(&app, 31).await;
     assert!(!app.files().join(&photo).exists());
     ann.get(&at(&photo)).await.refused(409, "file_has_virus");
@@ -370,13 +355,11 @@ async fn one_sent_in_parts_is_looked_at_as_any_other() {
     assert!(piece <= 1 << 20, "{piece} bytes were in memory at once");
 }
 
-/// However many wait: three small ones at once, and one large one.
 #[tokio::test]
 async fn only_so_many_are_looked_at_at_once() {
     let scanner = StandIn::start().await;
     let app = shop_with(&scanner).await;
     let ann = app.sign_up("ann@example.com").await;
-    // Known to be away: nobody waits for it, and all of them do.
     scanner.is(|it| it.away = true);
     minutes(&app, 1).await;
     let mut large = paper("large");
@@ -396,7 +379,6 @@ async fn only_so_many_are_looked_at_at_once() {
     assert!(held(&app, "checking").await.is_empty());
 }
 
-/// Nobody waits where it is known to be away, people are told once, and it goes on by itself.
 #[tokio::test]
 async fn where_the_scanner_is_away_what_is_sent_waits_for_it() {
     let scanner = StandIn::start().await;
@@ -435,7 +417,6 @@ async fn where_the_scanner_is_away_what_is_sent_waits_for_it() {
     );
 }
 
-/// One that says of what it did not look at that all is well does not count, and neither do old signatures go unsaid.
 #[tokio::test]
 async fn a_scanner_that_is_not_set_up_right_does_not_count() {
     let scanner = StandIn::start().await;
@@ -481,7 +462,6 @@ async fn a_scanner_that_is_not_set_up_right_does_not_count() {
     tried.await.unwrap();
 }
 
-/// What cannot be looked at waits for a person, who says why he lets it through, has it looked at again or takes it away.
 #[tokio::test]
 async fn what_cannot_be_looked_at_is_for_a_person_to_say() {
     let scanner = StandIn::start().await;
@@ -515,7 +495,6 @@ async fn what_cannot_be_looked_at_is_for_a_person_to_say() {
     let rest = admin.get(&rest).await.ok();
     assert_eq!([&first["data"][0], &rest["data"][0]], [&all[0], &all[1]]);
     assert!(rest["next_cursor"].is_null(), "{rest}");
-    // Nobody else says anything of it.
     let chosen = |ids: &[&str]| json!({"files": ids, "why": "He called, it is his contract"});
     let give = "/api/files/held/give";
     ann.post(give, chosen(&[&locked]))
@@ -534,7 +513,6 @@ async fn what_cannot_be_looked_at_is_for_a_person_to_say() {
         "SELECT detail->>'why' FROM roka.audit WHERE action = 'files.give' AND outcome = 'done'";
     let why = app.sql::<String>(line, &[]).await;
     assert_eq!(why, ["He called, it is his contract"]);
-    // All of them once more: the scanner is well again.
     let again = "/api/files/held/check-again";
     admin
         .post(again, json!({"why": "It is well again"}))
@@ -542,7 +520,6 @@ async fn what_cannot_be_looked_at_is_for_a_person_to_say() {
         .ok();
     app.work().await;
     assert_eq!(ann.bytes(&at(&broke)).await.0, 200);
-    // One that was let through too.
     admin.post(again, chosen(&[&locked])).await.ok();
     app.work().await;
     ann.get(&at(&locked)).await.refused(409, "file_not_checked");
@@ -571,7 +548,6 @@ async fn what_cannot_be_looked_at_is_given_where_a_setting_says_so() {
     assert_eq!(ann.bytes(&at(&locked)).await.0, 200);
 }
 
-/// A virus that nobody knew yet as it came is found some days later, by newer signatures.
 #[tokio::test]
 async fn one_that_passed_is_looked_at_once_more_with_newer_signatures() {
     let scanner = StandIn::start().await;
@@ -585,7 +561,6 @@ async fn one_that_passed_is_looked_at_once_more_with_newer_signatures() {
         .await
         .ok();
     assert_eq!(scanner.came(), 1);
-    // The same signatures a day later: there is nothing to look for.
     days(&app, 1).await;
     assert_eq!(scanner.came(), 1);
     scanner.is(|it| {
@@ -602,7 +577,6 @@ async fn one_that_passed_is_looked_at_once_more_with_newer_signatures() {
     );
 }
 
-/// What was there before a scanner was set can be had until it is looked at; what was found before stays so where none is set any more.
 #[tokio::test]
 async fn what_was_there_before_is_looked_at_too_and_what_was_found_stays() {
     let app = crate::shop::shop().await;
@@ -635,7 +609,6 @@ async fn what_was_there_before_is_looked_at_too_and_what_was_found_stays() {
     no.refused(422, "scanner_not_set");
 }
 
-/// A letter waits for what it takes along, which is no try; with one nobody has it stops for a person.
 #[tokio::test]
 async fn a_letter_waits_until_what_it_takes_along_has_passed() {
     let scanner = StandIn::start().await;
@@ -680,7 +653,6 @@ async fn a_letter_waits_until_what_it_takes_along_has_passed() {
     );
 }
 
-/// What the system makes is nobody's to look at; what it fetched from elsewhere is.
 #[tokio::test]
 async fn what_the_system_fetched_is_looked_at_and_what_it_made_is_not() {
     let scanner = StandIn::start().await;
@@ -701,7 +673,6 @@ async fn what_the_system_fetched_is_looked_at_and_what_it_made_is_not() {
     assert!(format!("{no:?}").contains("file_held"), "{no:?}");
 }
 
-/// Against a real one, set up as the guide says, with the signature `44d88612fea8a8f36de82e1278abb02f:68:Own.Tried` in an .hdb and one of the test's own virus in an .ndb.
 #[tokio::test]
 #[ignore = "needs a ClamAV: APP_TEST_CLAMAV"]
 async fn a_real_one_finds_what_it_is_tried_with() {
@@ -709,7 +680,6 @@ async fn a_real_one_finds_what_it_is_tried_with() {
     let mut said = Vec::new();
     let tried = roka::files::prove_clamav(&at_it, 100 << 20, |line| said.push(line.to_owned()));
     let went = tried.await;
-    // It has no signatures but the one, and none of a day.
     let wrong = said.iter().filter(|line| line.starts_with("--")).count();
     assert!(went.is_err() && wrong == 1 && said.len() == 5, "{said:#?}");
     let set = [

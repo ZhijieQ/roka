@@ -275,7 +275,6 @@ impl Keeper {
         taken.saturating_add(beside.memory) <= self.machine.does().borrow().memory
     }
 
-    /// The room is the machine's, whichever of its runs has it: one that takes over, and the one before it, share it.
     fn waits(&self, beside: &Beside, runs: &[Run]) -> bool {
         let mine = runs.iter().find(|one| one.row.run == self.machine.run);
         let mine = mine.map(|one| (one.row.started_at, one.row.run));

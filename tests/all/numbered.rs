@@ -1,5 +1,3 @@
-//! Numbers: from a sequence that may skip (`tx.sequence_number`), and without gaps per segment (`tx.gapless_number`); and the
-//! parts of a record put anew with it (`tx.replace_parts`), in its audit.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -76,7 +74,6 @@ impl Part for Label {
     type Of = Owned;
 }
 
-/// One of his own, with one label.
 async fn own(tx: Tx) -> Result<Created<Owned>> {
     let it = Owned {
         id: tx.new_id(),
@@ -94,7 +91,6 @@ async fn own(tx: Tx) -> Result<Created<Owned>> {
     Ok(Created(it))
 }
 
-/// The same, three at most.
 async fn own_few(tx: Tx) -> Result<Created<Owned>> {
     let me = tx.account()?;
     tx.one_at_a_time(&format!("owned of {me}")).await?;
@@ -108,7 +104,6 @@ struct Texts {
     note: Option<String>,
 }
 
-/// Its labels, these now.
 async fn relabel(tx: Tx, Path(id): Path<Id<Owned>>, Json(input): Json<Texts>) -> Result<()> {
     let it: Owned = tx.lock(id, anyone()).await?;
     tx.unchanged(&it)?;
@@ -131,7 +126,6 @@ struct Other {
     other: Id<Owned>,
 }
 
-/// A label that says it belongs to another that is there.
 async fn stray(tx: Tx, Path(id): Path<Id<Owned>>, Json(input): Json<Other>) -> Result<()> {
     let it: Owned = tx.lock(id, anyone()).await?;
     tx.unchanged(&it)?;
@@ -176,10 +170,20 @@ struct Fails {
     fails: bool,
 }
 
-/// Takes the next number of the sequence; fails after it, when asked to.
 async fn number(tx: Tx, Json(input): Json<Fails>) -> Result<Json<i64>> {
     let n = tx.sequence_number("through.parcel_number").await?;
     check(!input.fails, "asked_to_fail")?;
+    Ok(Json(n))
+}
+
+struct Together(tokio::sync::Barrier);
+
+async fn running(tx: Tx, Json(input): Json<NumberNow>) -> Result<Json<i64>> {
+    let n = tx.running_number("owned.order", input.segment).await?;
+    if input.then == "together" {
+        tx.context().shared::<Together>()?.0.wait().await;
+    }
+    check(input.then != "fail", "asked_to_fail")?;
     Ok(Json(n))
 }
 
@@ -189,7 +193,6 @@ struct Numbered {
     fails: bool,
 }
 
-/// Makes one, numbered without gaps in the segment with the commit; fails after it, when asked to.
 async fn numbered(tx: Tx, Json(input): Json<Numbered>) -> Result<Created<Owned>> {
     let it = Owned {
         id: tx.new_id(),
@@ -202,7 +205,6 @@ async fn numbered(tx: Tx, Json(input): Json<Numbered>) -> Result<Created<Owned>>
     Ok(Created(it))
 }
 
-/// Numbers one that was there before, and says at once by what; fails after it, or hangs, when asked to.
 async fn number_now(
     tx: Tx,
     Path(id): Path<Id<Owned>>,
@@ -225,7 +227,6 @@ struct NumberNow {
     then: String,
 }
 
-/// Makes one that is numbered with the commit, after one that was numbered at once.
 async fn both_ways(tx: Tx, Path(id): Path<Id<Owned>>) -> Result<Json<i64>> {
     let mut it: Owned = tx.lock(id, anyone()).await?;
     let made = Owned {
@@ -241,14 +242,12 @@ async fn both_ways(tx: Tx, Path(id): Path<Id<Owned>>) -> Result<Json<i64>> {
     Ok(Json(n))
 }
 
-/// The same, of one this transaction did not make.
 async fn renumber(tx: Tx, Path(id): Path<Id<Owned>>) -> Result<()> {
     let it: Owned = tx.lock(id, anyone()).await?;
     tx.unchanged(&it)?;
     tx.gapless_number(it.id, Owned::number, "owned.number", "")
 }
 
-/// Made, numbered, and taken away again in one transaction: no number is used.
 async fn made_and_gone(tx: Tx) -> Result<()> {
     let it = Owned {
         id: tx.new_id(),
@@ -260,7 +259,6 @@ async fn made_and_gone(tx: Tx) -> Result<()> {
     tx.delete(&it).await
 }
 
-/// Made, numbered, and wiped by a statement of its own behind Roka's back: the commit fails, nothing is kept.
 async fn made_and_wiped(tx: Tx) -> Result<()> {
     let it = Owned {
         id: tx.new_id(),
@@ -275,7 +273,6 @@ async fn made_and_wiped(tx: Tx) -> Result<()> {
     Ok(())
 }
 
-/// Numbered twice in one transaction: a mistake of the code.
 async fn twice(tx: Tx) -> Result<()> {
     let it = Owned {
         id: tx.new_id(),
@@ -292,7 +289,6 @@ struct Depots {
     depots: Vec<Id<Parcel>>,
 }
 
-/// Puts one parcel in each depot named, in place of those it had.
 async fn repack(tx: Tx, Path(id): Path<Id<Consignment>>, Json(input): Json<Depots>) -> Result<()> {
     let it: Consignment = tx.lock(id, anyone()).await?;
     tx.unchanged(&it)?;
@@ -308,7 +304,6 @@ async fn repack(tx: Tx, Path(id): Path<Id<Consignment>>, Json(input): Json<Depot
     tx.replace_parts(it.id, &rows).await
 }
 
-/// The same, without locking it first.
 async fn repack_unlocked(tx: Tx, Path(id): Path<Id<Consignment>>) -> Result<()> {
     tx.replace_parts::<Parcel>(id, &[]).await
 }
@@ -318,7 +313,6 @@ struct More {
     how: String,
 }
 
-/// One label more: with its lock, without it, or past both as rows of any table.
 async fn one_more(tx: Tx, Path(id): Path<Id<Owned>>, Json(input): Json<More>) -> Result<()> {
     let row = [Label {
         owned_id: id,
@@ -360,6 +354,7 @@ fn parcels() -> App {
                     post("/api/owned/{id}/stray", SIGNED_IN, stray),
                     post("/api/owned/{id}/more", SIGNED_IN, one_more),
                     post("/api/number", SIGNED_IN, number).refuses(&["asked_to_fail"]),
+                    post("/api/running", SIGNED_IN, running).refuses(&["asked_to_fail"]),
                     post("/api/consignments/{id}/repack", SIGNED_IN, repack),
                     post(
                         "/api/consignments/{id}/repack-unlocked",
@@ -413,9 +408,7 @@ async fn gapless_numbers_run_on_per_segment_and_one_not_kept_comes_again() {
     let second = make("2026", false).await.ok();
     make("2027", false).await.ok();
     assert_eq!(numbers().await, [1, 2, 1]);
-    // made before the commit, the number is not in what was answered
     assert_eq!(second["number"], json!(null));
-    // a system that counted it itself goes on after its own last
     app.owner_connection()
         .await
         .batch_execute("SELECT roka.numbering_start('owned.number', '2026', 40)")
@@ -423,7 +416,6 @@ async fn gapless_numbers_run_on_per_segment_and_one_not_kept_comes_again() {
         .unwrap();
     make("2026", false).await.ok();
     assert_eq!(numbers().await, [1, 2, 1, 41]);
-    // only of a record this transaction made: else it would change unseen in the audit
     let id = second["id"].as_str().unwrap();
     assert_eq!(
         ann.post(&format!("/api/owned/{id}/renumber"), json!({}))
@@ -442,7 +434,6 @@ async fn a_gapless_number_of_one_taken_away_is_never_used_and_one_asked_twice_is
     assert_eq!(app.sql::<i64>(used, &[&"gone"]).await, [0]);
     assert_eq!(ann.post("/api/owned/twice", json!({})).await.status, 500);
     assert_eq!(app.sql::<i64>(used, &[&"twice"]).await, [0]);
-    // a record gone behind Roka's back fails the commit itself: no number is used, nothing is kept
     assert_eq!(
         ann.post("/api/owned/made-and-wiped", json!({}))
             .await
@@ -556,7 +547,6 @@ async fn only_the_parts_that_differ_are_written_and_audited_with_their_secrets_h
     };
     let a = where_a().await;
     bob.post(&labels, json!({"texts": ["a", "c"]})).await.ok();
-    // a stayed where it was: it was never taken away and put back
     assert_eq!(where_a().await, a);
     let audited: Vec<serde_json::Value> = app
         .sql(
@@ -571,7 +561,6 @@ async fn only_the_parts_that_differ_are_written_and_audited_with_their_secrets_h
             "added": [{"owned_id": id, "text": "c", "code": null}],
         })
     );
-    // the same again changes nothing, and says nothing
     bob.post(&labels, json!({"texts": ["c", "a"]})).await.ok();
     let again: Vec<i64> = app
         .sql(
@@ -580,7 +569,6 @@ async fn only_the_parts_that_differ_are_written_and_audited_with_their_secrets_h
         )
         .await;
     assert_eq!(again, [i64::try_from(audited.len()).unwrap()]);
-    // a value that serializes the same and is written another is a change: it is written
     bob.post(&labels, json!({"texts": ["c", "a"], "note": "changed"}))
         .await
         .ok();
@@ -588,7 +576,6 @@ async fn only_the_parts_that_differ_are_written_and_audited_with_their_secrets_h
         .sql("SELECT DISTINCT note FROM through.label", &[])
         .await;
     assert_eq!(notes, ["changed"]);
-    // a label that says it belongs to another that is there is a mistake of the code, and the other's labels stay
     let other = bob.post("/api/owned", json!({})).await.ok()["id"]
         .as_str()
         .unwrap()
@@ -624,7 +611,6 @@ async fn what_the_parts_say_of_him_goes_with_his_account_from_them_and_from_the_
     )
     .await
     .ok();
-    // shown before he goes, and given to him when he asks, as the records are
     let preview = bob.get("/api/me/close").await.ok();
     assert_eq!(
         preview["emptied"],
@@ -651,7 +637,6 @@ async fn what_the_parts_say_of_him_goes_with_his_account_from_them_and_from_the_
     assert_eq!(kept, [false]);
 }
 
-/// Nothing is put into a record that somebody else may be changing, and nothing without a trace.
 #[tokio::test]
 async fn parts_put_in_need_the_lock_and_stand_in_the_audit() {
     let app = TestApp::start(parcels(), &[]).await;
@@ -678,7 +663,6 @@ async fn parts_put_in_need_the_lock_and_stand_in_the_audit() {
     assert_eq!(said, [json!("more")]);
 }
 
-/// Numbers, at once, one of this somebody.
 async fn now(who: &roka_testing::Client, segment: &str, then: &str) -> roka_testing::Answer {
     let it = who.post("/api/owned", json!({})).await.ok();
     let at = format!("/api/owned/{}/number-now", it["id"].as_str().unwrap());
@@ -694,7 +678,6 @@ async fn a_gapless_number_had_at_once_is_the_next_and_one_not_kept_comes_again()
     now(&ann, "a", "fail").await.refused(422, "asked_to_fail");
     assert_eq!(now(&ann, "a", "").await.ok(), json!(2));
     assert_eq!(now(&ann, "b", "").await.ok(), json!(1));
-    // With one that is numbered by the commit: this one is had first, the other goes on after it.
     let it = ann.post("/api/owned", json!({})).await.ok();
     let at = format!("/api/owned/{}/both-ways", it["id"].as_str().unwrap());
     assert_eq!(ann.post(&at, json!({})).await.ok(), json!(1));
@@ -729,7 +712,6 @@ async fn a_gapless_number_whose_transaction_is_cut_off_comes_again() {
         let ann = ann.clone();
         async move { now(&ann, "cut", "hang").await.status }
     });
-    // Whoever numbers in the same segment waits for it, and in another does not.
     let had = "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.oid = 'through.owned'::regclass AND l.mode = 'RowExclusiveLock'";
     until::holds("one that has a number and hangs", async || {
         app.sql::<i64>(had, &[]).await == [1]
@@ -747,4 +729,79 @@ async fn a_gapless_number_whose_transaction_is_cut_off_comes_again() {
     drop(db);
     assert_eq!(waits.await.unwrap(), json!(1));
     hangs.abort();
+}
+
+async fn runs(who: &roka_testing::Client, segment: &str, then: &str) -> roka_testing::Answer {
+    who.post("/api/running", json!({"segment": segment, "then": then}))
+        .await
+}
+
+#[tokio::test]
+async fn a_running_number_is_the_next_of_its_segment_and_one_not_kept_is_gone() {
+    let app = TestApp::start(parcels(), &[]).await;
+    let ann = app.person("ann").await;
+    assert_eq!(runs(&ann, "a/2026-12", "").await.ok(), json!(1));
+    runs(&ann, "a/2026-12", "fail")
+        .await
+        .refused(422, "asked_to_fail");
+    assert_eq!(runs(&ann, "a/2026-12", "").await.ok(), json!(3));
+    assert_eq!(runs(&ann, "a/2027-01", "").await.ok(), json!(1));
+    let db = app.owner_connection().await;
+    for (last, next) in [(40, 41), (7, 42)] {
+        let start = format!("SELECT roka.running_start('owned.order', 'a/2026-12', {last})");
+        db.batch_execute(&start).await.unwrap();
+        assert_eq!(runs(&ann, "a/2026-12", "").await.ok(), json!(next));
+    }
+}
+
+#[tokio::test]
+async fn who_holds_a_running_number_keeps_nobody_waiting() {
+    let held = 5;
+    let app = parcels().share(Together(tokio::sync::Barrier::new(held)));
+    let app = TestApp::start(app, &[("APP_DB_MAX_CONNS", "5")]).await;
+    let ann = app.person("ann").await;
+    let all = (0..held).map(|_| runs(&ann, "busy", "together"));
+    let all = futures_util::future::join_all(all);
+    let all = tokio::time::timeout(std::time::Duration::from_secs(20), all);
+    let mut said: Vec<_> = all.await.unwrap().into_iter().map(|a| a.ok()).collect();
+    said.sort_by_key(|n| n.as_i64());
+    assert_eq!(json!(said), json!([1, 2, 3, 4, 5]));
+}
+
+#[tokio::test]
+async fn running_numbers_taken_at_once_by_two_instances_are_each_one() {
+    let many = [("APP_MAX_REQUESTS", "100")];
+    let app = TestApp::start(parcels(), &many).await;
+    let other = app.again(parcels(), &many).await;
+    let ann = app.person("ann").await;
+    let there = other
+        .anyone()
+        .signed_in("ann", roka_testing::PASSWORD)
+        .await;
+    let all = (0..100).map(|n| {
+        let (who, segment) = (
+            if n % 2 == 0 { &ann } else { &there },
+            ["x", "y"][n / 2 % 2],
+        );
+        async move { (segment, runs(who, segment, "").await.ok()) }
+    });
+    let mut said = futures_util::future::join_all(all).await;
+    said.sort_by_key(|(segment, n)| (*segment, n.as_i64()));
+    let each = |of| (1..=50).map(move |n| (of, json!(n)));
+    assert_eq!(said, each("x").chain(each("y")).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn a_running_number_that_cannot_be_had_says_why_to_each_and_the_next_comes_again() {
+    let app = TestApp::start(parcels(), &[]).await;
+    let ann = app.person("ann").await;
+    assert_eq!(runs(&ann, "a", "").await.ok(), json!(1));
+    let db = app.owner_connection().await;
+    let away = "ALTER TABLE roka.running RENAME TO elsewhere";
+    db.batch_execute(away).await.unwrap();
+    let (one, two) = tokio::join!(runs(&ann, "a", ""), runs(&ann, "b", ""));
+    assert_eq!([one.status, two.status], [500, 500]);
+    let back = "ALTER TABLE roka.elsewhere RENAME TO running";
+    db.batch_execute(back).await.unwrap();
+    assert_eq!(runs(&ann, "a", "").await.ok(), json!(2));
 }

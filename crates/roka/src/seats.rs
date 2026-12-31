@@ -1,7 +1,3 @@
-//! Sitting in the seat of somebody who is made up, in a system for trying: what takes several people is gone through by one from beginning
-//! to end. His session is of the other until he leaves the seat, with his own number beside it wherever something is written down. What
-//! stays when the system is reset he does not change by it.
-
 use roka_accounts::{Kind, State};
 use roka_core::{
     Account, Id, Permission, Reader, Record, Refusal, Result, Schema, Tx, check, refuse, rights_of,
@@ -16,7 +12,6 @@ pub const TRY_OUT: Permission = Permission::new(
     "Try what is new, and sit in the seats of people who are made up",
 );
 
-/// Only a system for trying has it.
 pub(crate) fn module() -> Module {
     Module::new("seats").permissions(&[TRY_OUT]).routes([
         get("/api/seats", TRY_OUT, seats).as_himself(),
@@ -49,7 +44,6 @@ struct Seat {
     roles: Vec<String>,
 }
 
-/// What those are called who are made up.
 pub(crate) struct Called(pub Option<&'static str>);
 
 #[derive(Record)]
@@ -174,7 +168,6 @@ async fn leave(tx: Tx) -> Result<()> {
     seated(&tx, None).await
 }
 
-/// Only in this session, which is his own by a browser or a device: a key and an assistant sit nowhere.
 async fn seated(tx: &Tx, whose: Option<Id<Account>>) -> Result<()> {
     let me = tx.account()?;
     let session = tx.caller().session.clone();
@@ -182,7 +175,6 @@ async fn seated(tx: &Tx, whose: Option<Id<Account>>) -> Result<()> {
     if tx.execute(sql, &[&session, &whose, &me]).await? == 0 && whose.is_some() {
         return Err(refuse("not_a_session"));
     }
-    // Whatever else is open in this browser is another's now.
     tx.changed(rights_of(me));
     Ok(())
 }

@@ -1,12 +1,8 @@
-//! Statements of one's own keep away from the tables of a [`Resource`](crate::Resource) and of its parts, which are read and
-//! changed by what keeps to who may see them.
-
 use anyhow::anyhow;
 
 use crate::{Kind, Kinds, Reader, Result};
 
 impl Reader {
-    /// A statement of one's own names no table of a [`Resource`](crate::Resource), but the one it is about (`all_visible`).
     pub(super) fn over_none(&self, sql: &str, but: &[&str]) -> Result<()> {
         let kinds = &self.context().kinds;
         match tables(sql)
@@ -23,25 +19,23 @@ impl Reader {
 }
 
 impl Kinds {
-    /// The tables of kinds and of their parts that a statement names.
     pub(crate) fn tables_in(&self, sql: &str) -> Vec<String> {
         tables(sql).filter(|table| self.has_table(table)).collect()
     }
-    /// The kinds whose tables, or tables of whose parts, a statement names.
     pub(super) fn kinds_in(&self, sql: &str) -> Vec<&'static str> {
         let of = |table: String| {
             let part = self.parts().find(|part| part.table == table);
             let its =
                 |kind: &&Kind| kind.table == table || part.is_some_and(|part| part.of == kind.name);
-            self.all().find(its).map(|kind| kind.name)
+            let its = self.all().filter(its);
+            its.min_by_key(|kind| (kind.shown_only, kind.name))
+                .map(|kind| kind.name)
         };
         tables(sql).filter_map(of).collect()
     }
 }
 
-/// What in a statement can be a table with its schema, as the database reads it: in capitals or not, in quotes or not, with
-/// room around the point. What stands in a text or in a remark is taken for one too.
-fn tables(sql: &str) -> impl Iterator<Item = String> {
+pub(crate) fn tables(sql: &str) -> impl Iterator<Item = String> {
     let mut rest = sql;
     let mut before: Option<String> = None;
     std::iter::from_fn(move || {
@@ -66,7 +60,16 @@ fn tables(sql: &str) -> impl Iterator<Item = String> {
     })
 }
 
-/// The name a statement goes on with, and what comes after it.
+pub(crate) fn names(sql: &str) -> impl Iterator<Item = String> {
+    let mut rest = sql;
+    std::iter::from_fn(move || {
+        rest = &rest[rest.find(|c| c == '"' || is_word(c))?..];
+        let (name, after) = name(rest);
+        rest = after;
+        Some(name)
+    })
+}
+
 fn name(sql: &str) -> (String, &str) {
     if let Some((name, after)) = sql.strip_prefix('"').and_then(|s| s.split_once('"')) {
         return (name.to_owned(), after);
@@ -82,7 +85,7 @@ fn is_word(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::tables;
+    use super::{names, tables};
 
     #[test]
     fn a_table_is_found_however_it_is_written() {
@@ -102,5 +105,14 @@ mod tests {
         ] {
             assert_eq!(tables(sql).any(|t| t == "shop.orders"), there, "{sql}");
         }
+    }
+
+    #[test]
+    fn a_name_is_as_the_database_reads_it() {
+        let all: Vec<_> = names(r#"SELECT o.Shop_ID,"In" FROM Shop.orders"#).collect();
+        assert_eq!(
+            all,
+            ["select", "o", "shop_id", "In", "from", "shop", "orders"]
+        );
     }
 }

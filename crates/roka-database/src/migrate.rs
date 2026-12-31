@@ -22,8 +22,6 @@ pub struct Set {
     pub files: &'static [File],
 }
 
-/// The first line of a file whose statements cannot run in a transaction (an index made CONCURRENTLY). It has one
-/// statement and is written so that it can be run again: breaking off in it leaves no record that it ran.
 const ALONE: &str = "-- no transaction";
 
 /// What a file does that keeps others waiting for as long as a table is large.
@@ -94,10 +92,8 @@ pub trait Watches: Sync {
     ) -> BoxFuture<'a, Result<()>>;
 }
 
-/// The oldest PostgreSQL the statements of Roka are written for.
 const OLDEST: i32 = 16;
 
-/// Refuses a database that is too old: otherwise the first statement it does not know would say it, in the middle of something.
 pub(crate) async fn new_enough(db: &impl GenericClient) -> Result<()> {
     let sql =
         "SELECT current_setting('server_version_num')::integer, current_setting('server_version')";
@@ -190,11 +186,8 @@ pub async fn tried(url: &str, sets: &[Set], watches: Option<&dyn Watches>) -> Re
 
 #[derive(Default)]
 struct Watch<'a> {
-    /// Of each set the last file that is installed somewhere; none: all that runs is looked at.
     released: Option<HashMap<&'a str, usize>>,
-    /// The files the program before has.
     had: HashSet<String>,
-    /// What that program finds in the database.
     knows: HashSet<String>,
     found: Tried,
 }
@@ -249,10 +242,8 @@ impl Watch<'_> {
     }
 }
 
-/// So a file says what of it nobody sees in the tables: the same column means something else from now on.
 const NOT_BESIDE: &str = "-- not beside the program before:";
 
-/// `-- let go shop.stores.code since shop/0004_paid.sql`
 fn let_go<'a>(file: &str, sql: &'a str) -> Result<Vec<(&'a str, &'a str)>> {
     let lines = sql.lines().filter_map(|l| l.strip_prefix("-- let go "));
     let said = |line: &'a str| {
@@ -266,7 +257,6 @@ fn let_go<'a>(file: &str, sql: &'a str) -> Result<Vec<(&'a str, &'a str)>> {
     lines.map(said).collect()
 }
 
-/// By what SQL calls it: what it is, and whether nothing may be put in without it.
 type Structure = BTreeMap<String, (String, bool)>;
 
 async fn structure(
@@ -296,7 +286,6 @@ async fn structure(
     rows.iter().map(one).collect()
 }
 
-/// What of the things the program before knows is not as it was.
 fn apart(
     before: &Structure,
     after: &Structure,
@@ -346,8 +335,6 @@ async fn all_through(
     db.batch_execute("SET roka.old = 'migrates'")
         .await
         .doing(doing)?;
-    // The lock goes with the connection. Asked for again and again: one who waits for it within a statement is himself waited for by
-    // an index made CONCURRENTLY, which is of whom he waits for.
     let turn = "SELECT pg_try_advisory_lock($1)";
     while !db
         .query_one(turn, &[&720_261_214_i64])
@@ -392,7 +379,6 @@ async fn all_through(
             }
         }
     }
-    // The running program reads how far the migrations are before it serves (behind), and changes nothing of them.
     for role in runs {
         let grant = "SELECT format('GRANT USAGE ON SCHEMA roka_migrations TO %1$I; GRANT SELECT ON roka_migrations.ran TO %1$I', $1::text)";
         let grant: String = db
@@ -405,8 +391,6 @@ async fn all_through(
     Ok(())
 }
 
-/// An index made CONCURRENTLY that broke off is there and serves nobody, and `IF NOT EXISTS` would leave it so: those the file names
-/// are taken away before it runs.
 async fn without_broken(
     db: &impl GenericClient,
     file: &File,
@@ -424,15 +408,11 @@ async fn without_broken(
     Ok(())
 }
 
-/// So long between two times it is asked whether the other program has done migrating.
 const TURNS: Duration = Duration::from_millis(200);
-/// So long one file waits for a table somebody works with: whoever comes after it waits behind it.
 const WAITS: &str = "SET LOCAL lock_timeout = '3s'";
-/// So long the others have the table before it asks again.
 const BETWEEN: Duration = Duration::from_secs(1);
 const GIVEN_UP: Duration = Duration::from_mins(5);
 
-/// Runs a file and writes down that it ran, both or neither: false where a table it changes was in use.
 async fn ran_through(
     db: &mut tokio_postgres::Client,
     set: &Set,
@@ -517,8 +497,6 @@ pub async fn ahead(db: &impl GenericClient, sets: &[Set]) -> Result<Vec<String>>
     Ok(there.filter(ours).collect())
 }
 
-/// What has not run, in order. A file that ran and reads differently now is an error: deployments would come to differ
-/// without anybody knowing.
 async fn pending<'a>(db: &impl GenericClient, sets: &'a [Set]) -> Result<Vec<(&'a Set, &'a File)>> {
     let there: bool = db
         .query_one("SELECT to_regclass('roka_migrations.ran') IS NOT NULL", &[])
@@ -557,7 +535,6 @@ async fn pending<'a>(db: &impl GenericClient, sets: &'a [Set]) -> Result<Vec<(&'
     Ok(pending)
 }
 
-/// How a table stands: where it lies, how often this connection has read it whole, and whether it keeps others from writing to it.
 struct Stands {
     name: String,
     lies: u32,
@@ -565,7 +542,6 @@ struct Stands {
     held: bool,
 }
 
-/// All tables, by what the database knows them by.
 async fn tables(
     db: &impl GenericClient,
 ) -> std::result::Result<HashMap<u32, Stands>, tokio_postgres::Error> {
@@ -587,7 +563,6 @@ async fn tables(
     rows.iter().map(one).collect()
 }
 
-/// Whether a file says of a table that it may be locked, and why.
 fn lets_be(sql: &str, table: &str) -> bool {
     let mut lines = sql.lines().filter_map(|l| l.strip_prefix("-- may lock "));
     lines.any(|l| {
@@ -596,7 +571,6 @@ fn lets_be(sql: &str, table: &str) -> bool {
     })
 }
 
-/// What of the tables that were there before a file would hold others up for as long as they are large.
 fn holds(file: &str, before: &HashMap<u32, Stands>, after: &HashMap<u32, Stands>) -> Vec<Holds> {
     let mut there: Vec<_> = before
         .iter()

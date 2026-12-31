@@ -30,7 +30,6 @@ pub async fn make(
         if nth == 0 {
             owner_role = role.to_owned();
         } else if role == owner_role {
-            // The same login runs the program as owns it: there is nothing to make for it.
             continue;
         }
         passwords.push((role.to_owned(), password.to_owned(), reads_all));
@@ -47,13 +46,10 @@ pub async fn make(
     let db = open::single(admin).await?;
     crate::migrate::new_enough(&db).await?;
     let doing = || "prepare".to_owned();
-    // Tests and the programs on a developer's machine share one server and prepare at once: they take turns. The lock
-    // goes with the connection.
     db.execute("SELECT pg_advisory_lock($1)", &[&720_261_215_i64])
         .await
         .doing(doing)?;
     for (role, password, reads_all) in &passwords {
-        // Where the database writes its statements down, it does not write the password down.
         let password = postgres_protocol::password::scram_sha_256(password.as_bytes());
         let there = db
             .query_opt("SELECT 1 FROM pg_roles WHERE rolname = $1", &[role])
@@ -91,7 +87,6 @@ pub async fn make(
         )
         .await;
         match made {
-            // Made by another program at the same moment.
             Err(e) if e.code() == Some(&SqlState::DUPLICATE_DATABASE) => {}
             made => made.doing(|| format!("prepare {name}"))?,
         }
@@ -120,8 +115,6 @@ pub async fn make(
     Ok(())
 }
 
-/// Builds a statement with the names and words quoted by the server, which then runs it: statements that make roles and
-/// databases take no parameters.
 async fn quoted(
     db: &Client,
     build: &str,

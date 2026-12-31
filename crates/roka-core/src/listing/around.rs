@@ -1,5 +1,3 @@
-//! What stands on both sides of a place in a list.
-
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
@@ -8,8 +6,6 @@ use super::{
     Resource, Result, Side, Wanted, among::Dated, take,
 };
 
-/// So many of what comes before a place, the nearest first, and of what is there and behind it: half of them before, more where
-/// there are not enough on the other side.
 pub(crate) struct Both<R> {
     pub all: Vec<R>,
     /// Which of them is at the place.
@@ -35,7 +31,6 @@ impl<R> Both<R> {
     }
 }
 
-/// Below the id of all that was made behind the millisecond of this moment.
 pub(crate) fn behind(moment: &str) -> Option<Uuid> {
     let at: Timestamp = moment.parse().ok()?;
     let next = at.checked_add(SignedDuration::from_millis(1)).ok()?;
@@ -43,13 +38,11 @@ pub(crate) fn behind(moment: &str) -> Option<Uuid> {
 }
 
 impl Order<'_> {
-    /// What comes from this value of the first field on, or only behind it, as conditions no two of which hold of the same. Of an order
-    /// by nothing it is the moment one was made, or an id. `his`: that he sees that field.
     pub(super) fn from(
         &self,
         said: &str,
         with_it: bool,
-        his: Option<&str>,
+        (his, optional): (Option<String>, bool),
         params: &mut Params,
     ) -> Option<Vec<String>> {
         let Some(key) = self.by.first() else {
@@ -60,7 +53,7 @@ impl Order<'_> {
             };
             return Some(vec![format!("id {how} {}", params.add(id))]);
         };
-        let columns = key.columns.iter().map(|column| match his {
+        let columns = key.columns.iter().map(|column| match &his {
             Some(his) => format!("CASE WHEN {his} THEN {column} END"),
             None => column.clone(),
         });
@@ -74,7 +67,7 @@ impl Order<'_> {
         };
         let there = (key.said)(said, params)?.join(", ");
         let mut ways = vec![format!("({}) {how} ({there})", columns.join(", "))];
-        if key.optional && !down {
+        if optional && !down {
             ways.push(format!("{} IS NULL", columns.first()?));
         }
         Some(ways)
@@ -101,7 +94,7 @@ impl Reader {
             Ok(id) => {
                 let row = self.one_listed(how, &asked, &side, id).await?;
                 is_old = row.try_get("is old").unwrap_or(false);
-                let there = self.place_of(&asked.order, &list, Some(&T::read(&row)?))?;
+                let there = self.place_of::<T>(&asked.order, &list, Some(&row))?;
                 one.push(row);
                 [Place::At(there.clone()), Place::At(there)]
             }
@@ -135,18 +128,19 @@ impl Reader {
         let mut data: Vec<T> = Vec::new();
         take(&both.all, size, &mut data, &mut old)?;
         let [stopped_before, stopped_behind] = stopped;
-        let (first, last) = (data.first(), data.last());
+        let (first, last) = (both.all.first(), both.all.last());
         let mut next_cursor = None;
         let prev_cursor = match among {
             true => {
                 let behind = (last.filter(|_| both.more_behind), stopped_behind);
-                next_cursor = self.lent_among(&asked.order, &list, false, behind)?;
+                next_cursor = self.lent_among::<T>(&asked.order, &list, false, behind)?;
                 let before = (first.filter(|_| both.more_before), stopped_before);
-                self.lent_among(&asked.order, &list, true, before)?
+                self.lent_among::<T>(&asked.order, &list, true, before)?
             }
             false => {
                 if both.more_behind {
-                    next_cursor = Some(self.lent(&self.place_of(&asked.order, &list, last)?)?);
+                    next_cursor =
+                        Some(self.lent(&self.place_of::<T>(&asked.order, &list, last)?)?);
                 } else if let Some(next) = self.next_blocks::<T>(&side, None, 1).await?.first() {
                     old.reached = Some(next.until);
                     next_cursor = Some(self.lent(&Cursor {
@@ -155,7 +149,7 @@ impl Reader {
                     })?);
                 }
                 let first = first.filter(|_| both.more_before);
-                let place = first.map(|first| self.place_of(&asked.order, &list, Some(first)));
+                let place = first.map(|first| self.place_of::<T>(&asked.order, &list, Some(first)));
                 let place = place.transpose()?;
                 place
                     .map(|place| {
@@ -176,7 +170,6 @@ impl Reader {
         })
     }
 
-    /// The row of this id, wherever it lies, where it is on the list as he asked for it; 404 where it is not, whyever.
     async fn one_listed<T: Resource>(
         &self,
         how: &Listing<T>,
@@ -194,7 +187,10 @@ impl Reader {
         let wanted = self.wanted(how, asked, &mut params)?;
         let columns = side.columns::<T>(crate::field::select::<T>(self, &mut params, false, false));
         let wanted = side.narrowed::<T>(wanted, Look::Among(vec![id]), &mut params);
-        let sql = format!("SELECT {columns} FROM {} WHERE {wanted}", side.from::<T>());
+        let (from, columns) = asked
+            .order
+            .beside::<T>(self, side.from::<T>(), columns, &mut params);
+        let sql = format!("SELECT {columns} FROM {from} WHERE {wanted}");
         let with: Vec<_> = params.refs().collect();
         let mut rows = self.rows_of(&sql, &with).await?;
         let row = rows.pop();

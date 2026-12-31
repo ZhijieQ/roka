@@ -1,4 +1,3 @@
--- Papers that wait for those whose turn it is (waiting.rs).
 CREATE TABLE through.paper (
   id       uuid PRIMARY KEY,
   owner_id uuid NOT NULL,
@@ -14,7 +13,6 @@ CREATE TABLE through.turn (
 );
 CREATE INDEX ON through.turn (paper_id);
 CREATE INDEX ON through.turn (account_id, over);
--- Who takes the turns of whom, for a while.
 CREATE TABLE through.deputy (
   for_id uuid NOT NULL,
   by_id  uuid NOT NULL,

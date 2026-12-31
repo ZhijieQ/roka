@@ -1,8 +1,3 @@
-//! The connections of a program, kept open and lent out one after the other, each with the statements it has prepared.
-//!
-//! What asks the database is written once, behind functions that give a boxed future: an `async` function is compiled anew in each
-//! place that waits for it, and connecting and preparing are large.
-
 use std::{
     collections::HashMap,
     ops::Deref,
@@ -10,7 +5,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::future::BoxFuture;
@@ -19,7 +14,7 @@ use tokio::{
     task::JoinHandle,
     time::timeout,
 };
-use tokio_postgres::{Client, Config, Statement};
+use tokio_postgres::{Client, Config, Row, Statement, types::ToSql};
 
 use crate::{
     Error,
@@ -27,9 +22,8 @@ use crate::{
     tls::Tls,
 };
 
-/// So many statements stay prepared on a connection. How many different ones there are has no bound: a list narrowed by any of
-/// its fields is another statement for each choice of them, and what the database keeps of each is some hundred KB.
 const KEPT: usize = 500;
+const RESTS: Duration = Duration::from_mins(10);
 
 /// Connections that are lent out: no more at once than it was made for. It is one, however often it is cloned.
 #[derive(Clone)]
@@ -39,13 +33,11 @@ struct Connections {
     config: Config,
     tls: Tls,
     whose: Whose,
-    /// How long is waited for one to come free, and for one to be made.
     wait: Duration,
     most: usize,
-    /// Who has one of these may have a connection.
     places: Arc<Semaphore>,
-    /// Open and lent to nobody: the one used last goes first, for it has the most prepared, and what it needs is at hand.
-    idle: Mutex<Vec<Arc<Db>>>,
+    idle: Mutex<Vec<(Instant, Arc<Db>)>>,
+    rests: Mutex<Duration>,
     waiting: AtomicUsize,
 }
 
@@ -60,12 +52,10 @@ pub struct Status {
 
 impl std::fmt::Debug for Pool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Its address holds a password.
         self.status().fmt(f)
     }
 }
 
-/// Counts one more for as long as it is there: whoever waits may give up.
 struct Counted<'a>(&'a AtomicUsize);
 impl<'a> Counted<'a> {
     fn on(it: &'a AtomicUsize) -> Self {
@@ -89,6 +79,7 @@ impl Pool {
             most,
             places: Arc::new(Semaphore::new(most)),
             idle: Mutex::default(),
+            rests: Mutex::new(RESTS),
             waiting: AtomicUsize::new(0),
         }))
     }
@@ -101,7 +92,7 @@ impl Pool {
             idle: self
                 .idle()
                 .iter()
-                .filter(|db| !db.client.is_closed())
+                .filter(|(_, db)| !db.client.is_closed())
                 .count(),
             waiting: all.waiting.load(Ordering::Acquire),
         }
@@ -124,7 +115,6 @@ impl Pool {
 
     fn at_once(&self) -> Option<Connection> {
         let place = self.0.places.clone().try_acquire_owned().ok()?;
-        // One without a connection is given back, and asked for again by who makes one.
         self.idle_one().map(|db| self.lend(db, place))
     }
 
@@ -158,8 +148,7 @@ impl Pool {
 
     fn idle_one(&self) -> Option<Arc<Db>> {
         let mut idle = self.idle();
-        // One that was cut off meanwhile goes.
-        while let Some(db) = idle.pop() {
+        while let Some((_, db)) = idle.pop() {
             if !db.client.is_closed() {
                 return Some(db);
             }
@@ -170,11 +159,25 @@ impl Pool {
     fn back(&self, db: Arc<Db>) {
         let mut idle = self.idle();
         if !self.0.places.is_closed() {
-            idle.push(db);
+            idle.push((Instant::now(), db));
         }
+        let rests = *self.rests();
+        let old = idle.partition_point(|(since, _)| since.elapsed() >= rests);
+        let old: Vec<_> = idle.drain(..old).collect();
+        drop(idle);
+        drop(old);
     }
 
-    fn idle(&self) -> MutexGuard<'_, Vec<Arc<Db>>> {
+    /// Another time than ten minutes after which one that nobody needs is closed.
+    #[doc(hidden)]
+    pub fn rests_for(&self, long: Duration) {
+        *self.rests() = long;
+    }
+    fn rests(&self) -> MutexGuard<'_, Duration> {
+        self.0.rests.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn idle(&self) -> MutexGuard<'_, Vec<(Instant, Arc<Db>)>> {
         self.0.idle.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -208,9 +211,7 @@ impl Deref for Connection {
     }
 }
 
-/// What somebody asked and did not wait for is given so long to be answered, before the database is told to leave it.
 const SOON: Duration = Duration::from_millis(100);
-/// How long the database may take to leave it.
 const LEAVES: Duration = Duration::from_secs(5);
 
 impl Drop for Connection {
@@ -218,14 +219,11 @@ impl Drop for Connection {
         if self.taken || self.db.client.is_closed() {
             return;
         }
-        // Its place is free only after this.
         let db = self.db.clone();
         if !db.left.swap(false, Ordering::AcqRel) {
             self.pool.back(db);
             return;
         }
-        // Whoever asked last went away before he was answered, and the database is still at it: whoever had this connection next
-        // would wait for that. Its place stays taken meanwhile.
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -242,7 +240,6 @@ impl Drop for Connection {
             let leave = db.client.cancel_token();
             let _ = timeout(LEAVES, leave.cancel_query(pool.0.tls.clone())).await;
             let _ = timeout(LEAVES, answered).await;
-            // It is not lent out again: that it should leave what it is at is not answered, and might yet reach it at the next.
         });
     }
 }
@@ -253,14 +250,12 @@ pub struct Db {
     pub(crate) whose: Whose,
     task: JoinHandle<()>,
     prepared: Mutex<Prepared>,
-    /// Something was asked on it, and whoever asked went away before the answer.
     left: AtomicBool,
 }
 
 impl Db {
     async fn open(config: &Config, tls: &Tls, whose: Whose) -> Result<Self, tokio_postgres::Error> {
         let (client, connection) = config.connect(tls.clone()).await?;
-        // What breaks it is told to whoever asks the client next.
         let task = tokio::spawn(async move {
             let _ = connection.await;
         });
@@ -273,7 +268,6 @@ impl Db {
         })
     }
 
-    /// The statement for this text: prepared the first time on a connection, and again once so many others were used since.
     pub(crate) async fn prepared(&self, sql: &str) -> Result<Ready, tokio_postgres::Error> {
         if let Some(there) = self.kept().get(sql) {
             return Ok(there);
@@ -281,12 +275,26 @@ impl Db {
         let new = Ready {
             statement: self.client.prepare(sql).await?,
             named: Named::of(sql),
+            planned_anew: sql.contains(TYPED),
         };
         self.kept().put(sql, &new);
         Ok(new)
     }
 
-    /// Whether a statement went wrong because a table is another than when it was prepared: it is prepared anew the next time.
+    pub(crate) async fn read(
+        &self,
+        sql: &str,
+        ready: &Ready,
+        with: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Row>, tokio_postgres::Error> {
+        if !ready.planned_anew {
+            return self.client.query(&ready.statement, with).await;
+        }
+        let types = ready.statement.params().iter().cloned();
+        let with: Vec<_> = with.iter().copied().zip(types).collect();
+        self.client.query_typed(sql, &with).await
+    }
+
     pub(crate) fn went_wrong(&self, sql: &str, error: &tokio_postgres::Error) {
         if crate::is_another_table(error) {
             self.kept().all.remove(sql);
@@ -299,7 +307,6 @@ impl Db {
         }
     }
 
-    /// For as long as something is asked and not answered.
     pub(crate) fn asking(&self) -> Asking<'_> {
         Asking {
             db: self,
@@ -312,7 +319,6 @@ impl Db {
     }
 }
 
-/// Dropped before it is told that the answer came, it marks the connection.
 pub(crate) struct Asking<'a> {
     db: &'a Db,
     answered: bool,
@@ -345,7 +351,6 @@ impl Deref for Db {
 
 impl Drop for Db {
     fn drop(&mut self) {
-        // It would otherwise stay until what it was asked last is answered.
         self.task.abort();
     }
 }
@@ -354,9 +359,11 @@ impl Drop for Db {
 pub(crate) struct Ready {
     pub statement: Statement,
     pub named: Named,
+    pub planned_anew: bool,
 }
 
-/// Statements by their text, with when each was used last.
+const TYPED: &str = "roka.wanted_pairs(";
+
 #[derive(Default)]
 struct Prepared {
     all: HashMap<String, (Ready, u64)>,
@@ -371,7 +378,6 @@ impl Prepared {
         Some(there.clone())
     }
 
-    /// The one that was not used for longest makes room: the database is told so once nobody uses it any more.
     fn put(&mut self, sql: &str, new: &Ready) {
         if self.all.len() >= KEPT
             && let Some(oldest) = self.all.iter().min_by_key(|(_, (_, used))| *used)

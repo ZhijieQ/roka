@@ -1,4 +1,3 @@
-//! The shop as its customers and those who run it use it, over HTTP, against a database of its own.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -7,7 +6,7 @@
 
 use roka_testing::{Client, Device, Method, SignedDuration, TestApp, Value, json};
 
-pub(crate) use crate::open_shop::{open_store, order, shop};
+pub(crate) use crate::open_shop::{begun_store, open_store, order, shop};
 use crate::picture::PIXEL;
 
 #[tokio::test]
@@ -20,12 +19,10 @@ async fn somebody_signs_up_by_the_link_in_his_mail_and_nobody_learns_who_has_an_
         .ok();
     app.work().await;
     let link = app.link_to("ann@example.com");
-    // Too soon after it none goes out, and that is said.
     anyone
         .post("/api/auth/register", json!({"email": "ann@example.com"}))
         .await
         .refused(429, "letter_just_sent");
-    // One asked for again does not void the one before: anybody may ask for it. One used voids all.
     app.later(SignedDuration::from_mins(2));
     anyone
         .post("/api/auth/register", json!({"email": "ann@example.com"}))
@@ -34,7 +31,6 @@ async fn somebody_signs_up_by_the_link_in_his_mail_and_nobody_learns_who_has_an_
     app.work().await;
     let newer = app.link_to("ann@example.com");
     let complete = |secret: &str| json!({"secret": secret, "password": "a long one, really"});
-    // Whose it is he reads before he thinks up a password.
     let whose = async |secret: &str| {
         anyone
             .post("/api/auth/link", json!({"secret": secret}))
@@ -49,7 +45,6 @@ async fn somebody_signs_up_by_the_link_in_his_mail_and_nobody_learns_who_has_an_
         .await
         .ok();
     assert_eq!(anyone.get("/api/me").await.ok()["id"], made["account_id"]);
-    // Good once.
     for link in [&link, &newer] {
         whose(link).await.refused(422, "link_void");
         app.anyone()
@@ -57,7 +52,6 @@ async fn somebody_signs_up_by_the_link_in_his_mail_and_nobody_learns_who_has_an_
             .await
             .refused(422, "link_void");
     }
-    // Whoever tries her address again is answered as anybody, and she is told.
     app.later(SignedDuration::from_mins(2));
     let again = app
         .anyone()
@@ -72,7 +66,6 @@ async fn somebody_signs_up_by_the_link_in_his_mail_and_nobody_learns_who_has_an_
             .any(|m| m.to == "ann@example.com" && m.subject.contains("already")),
         "{mails:?}"
     );
-    // Asked for an address nobody has, or one that has an account, the answer is the same and only the owner gets mail.
     app.later(SignedDuration::from_mins(2));
     let nobody = app
         .anyone()
@@ -101,7 +94,6 @@ async fn somebody_signs_up_by_the_link_in_his_mail_and_nobody_learns_who_has_an_
 async fn a_password_link_is_void_once_the_address_is_another() {
     let app = shop().await;
     let ann = app.sign_up("ann@example.com").await;
-    // One letter a minute goes to an address, whoever asks.
     app.later(SignedDuration::from_mins(2));
     app.anyone()
         .post("/api/auth/recover", json!({"email": "ann@example.com"}))
@@ -161,7 +153,6 @@ async fn wrong_passwords_wait_and_say_nothing_of_who_is_there() {
     try_once("ann@example.com")
         .await
         .refused(429, "too_many_attempts");
-    // Even the right one waits; until an administrator, who knows it was not she, ends the wait.
     let right = json!({"login": "ann@example.com", "password": roka_testing::PASSWORD});
     app.anyone()
         .post("/api/auth/login", right.clone())
@@ -170,7 +161,6 @@ async fn wrong_passwords_wait_and_say_nothing_of_who_is_there() {
     let admin = app.admin().await;
     let found = admin.get("/api/accounts?search=ann@example.com").await.ok();
     let id = found["data"][0]["id"].as_str().unwrap().to_owned();
-    // He sees who waits; an account nobody guessed at does not.
     assert_eq!(found["data"][0]["waits"], true);
     let own = admin.account().await;
     let own = admin.get(&format!("/api/accounts/{own}")).await.ok();
@@ -186,8 +176,7 @@ async fn wrong_passwords_wait_and_say_nothing_of_who_is_there() {
 
 #[tokio::test]
 async fn the_same_order_sent_twice_is_placed_once() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 5).await;
+    let (app, _, store, product) = begun_store(5).await;
     let bob = app.sign_up("bob@example.com").await;
     let first = bob
         .post_with_key("/api/orders", order(&store, &product, 2), "order-1")
@@ -202,7 +191,6 @@ async fn the_same_order_sent_twice_is_placed_once() {
         .post_with_key("/api/orders", order(&store, &product, 1), "order-1")
         .await;
     other.refused(409, "idempotency_conflict");
-    // Sent again before the first was answered: a second click, or a line that broke.
     let at_once = || bob.post_with_key("/api/orders", order(&store, &product, 1), "order-2");
     let (one, two) = tokio::join!(at_once(), at_once());
     assert_eq!((one.status, two.status), (201, 201), "{}", two.body);
@@ -227,8 +215,7 @@ async fn the_same_order_sent_twice_is_placed_once() {
 
 #[tokio::test]
 async fn the_last_one_is_sold_once() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 1).await;
+    let (app, _, store, product) = begun_store(1).await;
     let (bob, cid) = (
         app.sign_up("bob@example.com").await,
         app.sign_up("cid@example.com").await,
@@ -245,8 +232,7 @@ async fn the_last_one_is_sold_once() {
 
 #[tokio::test]
 async fn each_sees_and_does_only_what_is_his_to() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, manager, store, product) = begun_store(10).await;
     let (other_manager, other_store, _) = open_store(&app, "other@example.com", 10).await;
     let bob = app.sign_up("bob@example.com").await;
     let cid = app.sign_up("cid@example.com").await;
@@ -256,7 +242,6 @@ async fn each_sees_and_does_only_what_is_his_to() {
         .ok();
     let id = placed["order"]["id"].as_str().unwrap().to_owned();
     let at = |what: &str| format!("/api/orders/{id}{what}");
-    // Another customer, and the manager of another store, do not see it: it is not there for them.
     cid.get(&at("")).await.refused(404, "not_found");
     other_manager.get(&at("")).await.refused(404, "not_found");
     cid.post(&at("/cancel"), json!({}))
@@ -266,17 +251,14 @@ async fn each_sees_and_does_only_what_is_his_to() {
         .post(&at("/payment"), json!({}))
         .await
         .refused(404, "not_found");
-    // He sees it, and cannot say it was paid: that is for the store.
     assert_eq!(bob.get(&at("")).await.ok()["order"]["status"], "placed");
     bob.post(&at("/payment"), json!({}))
         .await
         .refused(403, "not_allowed");
-    // The manager takes on a clerk, who may take the payment and not give the money back.
     let clerk = app.sign_up("clerk@example.com").await;
     let clerk_id = clerk.account().await;
     let grant = json!({"account_id": clerk_id, "role": "store_clerk", "scope": "place", "place_kind": "store", "place_id": store});
     manager.post("/api/grants", grant.clone()).await.ok();
-    // Not in another store, and nothing he does not hold himself.
     let elsewhere = json!({"account_id": clerk_id, "role": "store_clerk", "scope": "place", "place_kind": "store", "place_id": other_store});
     manager
         .post("/api/grants", elsewhere)
@@ -293,7 +275,6 @@ async fn each_sees_and_does_only_what_is_his_to() {
     let no = clerk.post(&at("/refund"), json!({})).await;
     no.refused(403, "not_allowed");
     assert_eq!(no.body["permission"], "orders.refund");
-    // Paid: he cannot cancel it any more; the manager gives the money back, and the goods are on the shelf again.
     bob.post(&at("/cancel"), json!({}))
         .await
         .refused(422, "order_not_open");
@@ -308,14 +289,12 @@ async fn each_sees_and_does_only_what_is_his_to() {
         .ok()["stock"]
         .clone();
     assert_eq!(stock, 10);
-    // The receipt went to him once the payment was committed.
     app.work().await;
     assert!(
         app.mails()
             .iter()
             .any(|m| m.to == "bob@example.com" && m.subject == "Your receipt")
     );
-    // Lists show the same as what can be opened.
     let listed = |who: &Client| {
         let who = who.clone();
         async move {
@@ -332,11 +311,9 @@ async fn each_sees_and_does_only_what_is_his_to() {
     assert_eq!(listed(&clerk).await, std::slice::from_ref(&id));
     assert!(listed(&cid).await.is_empty());
     assert!(listed(&other_manager).await.is_empty());
-    // Of an order whose money he took himself he does not give it back, and his page says so.
     let placed = bob.post("/api/orders", order(&store, &product, 1)).await;
     let id = placed.ok()["order"]["id"].as_str().unwrap().to_owned();
     let own = |what: &str| format!("/api/orders/{id}{what}");
-    // Until it is paid, whoever takes payments in its store is reminded of it.
     let reminded = async |who: &Client| {
         let all = who.get("/api/me/reminders").await.ok();
         all["data"].as_array().unwrap().len()
@@ -361,8 +338,7 @@ async fn each_sees_and_does_only_what_is_his_to() {
 
 #[tokio::test]
 async fn what_is_not_published_is_seen_by_those_who_edit_it() {
-    let app = shop().await;
-    let (manager, store, _) = open_store(&app, "manager@example.com", 1).await;
+    let (app, manager, store, _) = begun_store(1).await;
     let hidden = json!({"name": "Black tea", "price": {"amount": 900, "currency": "EUR"}, "stock": 3, "published": false});
     let hidden = manager
         .post(&format!("/api/stores/{store}/products"), hidden)
@@ -381,7 +357,6 @@ async fn what_is_not_published_is_seen_by_those_who_edit_it() {
         .await
         .ok();
     assert_eq!(found["data"][0]["name"], "Black tea");
-    // The database makes small letters of large ones by its own rules, for the index and for what is looked for.
     let sent = json!({"name": "İzmir figs", "price": {"amount": 300, "currency": "EUR"}, "stock": 1, "published": true});
     let products = format!("/api/stores/{store}/products");
     manager.post(&products, sent).await.ok();
@@ -392,7 +367,6 @@ async fn what_is_not_published_is_seen_by_those_who_edit_it() {
         .get("/api/products?colour=green")
         .await
         .refused(400, "query_invalid");
-    // What is sent wrong is told field by field.
     let wrong = json!({"name": "", "price": {"amount": 900, "currency": "eur"}, "stock": -1, "published": true, "colour": 1});
     let answer = manager
         .post(&format!("/api/stores/{store}/products"), wrong)
@@ -423,8 +397,7 @@ async fn what_is_not_published_is_seen_by_those_who_edit_it() {
 
 #[tokio::test]
 async fn a_role_changed_counts_from_the_next_request() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 5).await;
+    let (app, manager, store, product) = begun_store(5).await;
     let bob = app.sign_up("bob@example.com").await;
     let placed = bob
         .post("/api/orders", order(&store, &product, 1))
@@ -457,7 +430,6 @@ async fn a_role_changed_counts_from_the_next_request() {
         .get(&format!("/api/orders/{id}"))
         .await
         .refused(404, "not_found");
-    // Nobody puts what he does not hold into a role, and the administrator stays.
     manager
         .put(
             "/api/roles/store_manager",
@@ -472,7 +444,6 @@ async fn a_role_changed_counts_from_the_next_request() {
         )
         .await
         .refused(422, "administrator_stays");
-    // A role made while the system runs holds from the next request too.
     admin
         .post(
             "/api/roles",
@@ -489,12 +460,9 @@ async fn a_role_changed_counts_from_the_next_request() {
     carl.get(&format!("/api/orders/{id}")).await.ok();
 }
 
-/// A role whose permissions are over everything or not at all does nothing in a store: it is not given there, and one given
-/// before they were told apart holds nothing, so that no page offers what he then may not do.
 #[tokio::test]
 async fn a_role_is_given_only_where_it_does_something() {
-    let app = shop().await;
-    let (_, store, _) = open_store(&app, "manager@example.com", 10).await;
+    let (app, _, store, _) = begun_store(10).await;
     let admin = app.admin().await;
     let role = |name: &str, permissions: &[&str]| json!({"name": name, "title": name, "permissions": permissions});
     for one in [
@@ -512,7 +480,6 @@ async fn a_role_is_given_only_where_it_does_something() {
         )
     };
     assert_eq!(places("caretaker"), (json!([]), json!([])));
-    // A store has none within it: nobody is asked whether those count too.
     assert_eq!(places("both"), (json!(["store"]), json!([])));
     let carl = app.sign_up("carl@example.com").await;
     let id = carl.account().await;
@@ -530,10 +497,8 @@ async fn a_role_is_given_only_where_it_does_something() {
         .map(|p| p["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["orders.view"]);
-    // Where: which of the places said beside, each of which is said once.
     assert_eq!(held["permissions"][0]["places"], 0);
     assert_eq!(held["places"], json!([{"store": [store]}]));
-    // Those of several are asked for at once.
     let of = admin
         .get(&format!("/api/grants?accounts={id},{id}"))
         .await
@@ -547,8 +512,7 @@ async fn a_role_is_given_only_where_it_does_something() {
 
 #[tokio::test]
 async fn whoever_closes_his_account_cannot_sign_in_and_the_last_administrator_cannot() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, _, store, product) = begun_store(10).await;
     let bob = app.sign_up("bob@example.com").await;
     let bob_id = bob.account().await;
     bob.put(
@@ -563,7 +527,6 @@ async fn whoever_closes_his_account_cannot_sign_in_and_the_last_administrator_ca
         .ok();
     bob.post("/api/me/close", json!({})).await.ok();
     app.work().await;
-    // Nothing is left of where he came from, where things went to him, or how to call him; what he did stays.
     let addresses: Vec<i64> = app
         .sql("SELECT count(*) FROM roka.audit WHERE account_id = $1::text::uuid AND (address IS NOT NULL OR agent <> '')", &[&bob_id])
         .await;
@@ -589,7 +552,6 @@ async fn whoever_closes_his_account_cannot_sign_in_and_the_last_administrator_ca
         .post("/api/auth/login", again)
         .await
         .refused(401, "login_failed");
-    // The address can sign up anew: it is his to show again.
     app.later(SignedDuration::from_mins(2));
     app.sign_up("bob@example.com").await;
     let admin = app.admin().await;
@@ -624,7 +586,6 @@ async fn the_interface_describes_itself() {
     assert!(
         all["components"]["schemas"]["orders.Order"]["properties"]["status"]["enum"].is_array()
     );
-    // How a list is asked is said as it has to be written: of a moment that is no day.
     let asked = |name: &str| {
         let all = paths["/api/orders"]["get"]["parameters"]
             .as_array()
@@ -690,7 +651,6 @@ async fn an_order_and_a_list_cost_few_trips_to_the_database_however_much_there_i
         .ok();
     let mut costs = Vec::new();
     for _ in 0..2 {
-        // What is told of the one before goes out a moment after it, in the background.
         app.hears(&app).await;
         let before = app.trips();
         bob.post("/api/orders", order(&store, &product, 1))
@@ -701,10 +661,6 @@ async fn an_order_and_a_list_cost_few_trips_to_the_database_however_much_there_i
         manager.get("/api/orders?page_size=50").await.ok();
         costs.push((placed, app.trips() - before));
     }
-    // Counted for the whole process: nextest runs each test in one of its own.
-    // Who is calling (1); the beginning, the key and what the form lets be chosen (1); the goods, locked (1); their stock, each in its history (1); the order and
-    // its lines, sent together (1, or 2 where the first is answered before the second goes out: on a busy machine);
-    // what the goods are called (1); the audit, the answer and the commit (1). A list: who is calling, and count and page together.
     for (placed, listed) in costs {
         assert!(
             (7..=8).contains(&placed) && listed == 2,
@@ -713,11 +669,9 @@ async fn an_order_and_a_list_cost_few_trips_to_the_database_however_much_there_i
     }
 }
 
-/// Twenty things in an order are locked, taken from the stock and put in as one is, and come back so.
 #[tokio::test]
 async fn an_order_of_many_lines_costs_no_more_trips_than_one_of_two() {
-    let app = shop().await;
-    let (manager, store, _) = open_store(&app, "manager@example.com", 1).await;
+    let (app, manager, store, _) = begun_store(1).await;
     let mut lines = Vec::new();
     for n in 0..20 {
         let product = json!({"name": format!("Tea {n}"), "price": {"amount": 100, "currency": "EUR"}, "stock": 5, "published": true});
@@ -727,13 +681,11 @@ async fn an_order_of_many_lines_costs_no_more_trips_than_one_of_two() {
     }
     let bob = app.sign_up("bob@example.com").await;
     let mut costs = Vec::new();
-    // The first reads what is kept from then on.
     for lines in [&lines[..2], &lines[..2], &lines[..]] {
         app.hears(&app).await;
         let before = app.trips();
         let order = json!({"store_id": store, "lines": lines, "address": "1 High Street"});
         let order = bob.post("/api/orders", order).await.ok();
-        // The order and its lines go out together, in one trip or two; what all the products are called comes in one more.
         let placed = (app.trips() - before).max(8);
         app.hears(&app).await;
         let before = app.trips();
@@ -749,8 +701,6 @@ async fn an_order_of_many_lines_costs_no_more_trips_than_one_of_two() {
     assert_eq!(app.sql::<i64>(stock, &[]).await, [20]);
 }
 
-/// People with roles in some stores, everywhere or nowhere, and orders of several customers in several stores: what each opens one by
-/// one, what his list has, and what the roles say he may see are the same.
 #[tokio::test]
 async fn what_is_opened_one_by_one_and_what_is_listed_is_the_same_for_anybody() {
     let app = shop().await;
@@ -765,7 +715,6 @@ async fn what_is_opened_one_by_one_and_what_is_listed_is_the_same_for_anybody() 
             .wrapping_add(1_442_695_040_888_963_407);
         usize::try_from(seed >> 33).unwrap() % below
     };
-    // Each one is a customer, and holds a role in some stores, everywhere, or none.
     let mut people = Vec::new();
     for n in 0..6 {
         let who = app.sign_up(&format!("person{n}@example.com")).await;
@@ -843,11 +792,9 @@ async fn what_is_opened_one_by_one_and_what_is_listed_is_the_same_for_anybody() 
 
 #[tokio::test]
 async fn a_picture_of_a_product_is_seen_by_whoever_sees_the_product() {
-    let app = shop().await;
-    let (manager, store, _) = open_store(&app, "manager@example.com", 1).await;
+    let (app, manager, store, _) = begun_store(1).await;
     let sent = manager.upload("tea.png", PIXEL.to_vec()).await.ok();
     let photo = sent["id"].as_str().unwrap().to_owned();
-    // Until it belongs to a product, only who sent it has it; and nobody else can attach it.
     assert_eq!(manager.bytes(&format!("/api/files/{photo}")).await.0, 200);
     assert_eq!(
         app.anyone().bytes(&format!("/api/files/{photo}")).await.0,
@@ -872,7 +819,6 @@ async fn a_picture_of_a_product_is_seen_by_whoever_sees_the_product() {
         .await
         .ok();
     let id = product["id"].as_str().unwrap();
-    // Not published: only those who edit it see its picture; published, everybody.
     assert_eq!(
         app.anyone().bytes(&format!("/api/files/{photo}")).await.0,
         404
@@ -895,7 +841,6 @@ async fn a_picture_of_a_product_is_seen_by_whoever_sees_the_product() {
             .0,
         200
     );
-    // What is no picture is not taken for one.
     manager
         .upload("notes.png", b"just words".to_vec())
         .await
@@ -904,8 +849,7 @@ async fn a_picture_of_a_product_is_seen_by_whoever_sees_the_product() {
 
 #[tokio::test]
 async fn a_store_sets_how_much_one_order_may_have() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 100).await;
+    let (app, manager, store, product) = begun_store(100).await;
     let (_, other_store, other_product) = open_store(&app, "other@example.com", 100).await;
     let bob = app.sign_up("bob@example.com").await;
     bob.post("/api/orders", order(&store, &product, 3))
@@ -914,7 +858,6 @@ async fn a_store_sets_how_much_one_order_may_have() {
     let most = "/api/settings/orders.most_items";
     let here = format!("{most}?place_kind=store&place_id={store}");
     manager.put(&here, json!({"value": 2})).await.ok();
-    // One line alone is more than its form offers; two together are more than the whole order may have.
     let no = bob.post("/api/orders", order(&store, &product, 3)).await;
     no.refused(422, "input_invalid");
     let most_of_it =
@@ -929,7 +872,6 @@ async fn a_store_sets_how_much_one_order_may_have() {
     bob.post("/api/orders", order(&other_store, &other_product, 3))
         .await
         .ok();
-    // Not elsewhere, not for everything, not what does not fit.
     let elsewhere = format!("{most}?place_kind=store&place_id={other_store}");
     manager
         .put(&elsewhere, json!({"value": 1}))
@@ -963,8 +905,7 @@ async fn a_store_sets_how_much_one_order_may_have() {
 
 #[tokio::test]
 async fn a_module_says_who_changes_its_settings_and_who_did_is_told() {
-    let app = shop().await;
-    let (manager, store, _) = open_store(&app, "manager@example.com", 1).await;
+    let (app, manager, store, _) = begun_store(1).await;
     let (_, other, _) = open_store(&app, "other@example.com", 1).await;
     let admin = app.admin().await;
     let most = "/api/settings/orders.most_items";
@@ -977,7 +918,6 @@ async fn a_module_says_who_changes_its_settings_and_who_did_is_told() {
     manager.delete(&at(&store)).await.ok();
     manager.put(&at(&store), json!({"value": 10})).await.ok();
 
-    // Those of the module alone, and of what is set his own store and what counts for all.
     let seen = manager.get("/api/settings").await.ok();
     let seen = seen.as_array().unwrap();
     assert!(seen.iter().all(|s| s["module"] == "orders"));
@@ -1006,7 +946,6 @@ async fn a_module_says_who_changes_its_settings_and_who_did_is_told() {
     expected.insert(4, json!([[], [30]]));
     assert_eq!(told(admin).await, expected);
 
-    // What is not of his module is not his, and who changes none is told so.
     for other in ["audit.warm_after_days", "work_days.week"] {
         let there = format!("/api/settings/{other}/changes");
         manager.get(&there).await.refused(403, "not_allowed");
@@ -1023,8 +962,7 @@ async fn a_module_says_who_changes_its_settings_and_who_did_is_told() {
 
 #[tokio::test]
 async fn whoever_paid_is_told_in_his_inbox_and_by_mail_where_he_chose_it() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, manager, store, product) = begun_store(10).await;
     let (bob, cid) = (
         app.sign_up("bob@example.com").await,
         app.sign_up("cid@example.com").await,
@@ -1047,7 +985,6 @@ async fn whoever_paid_is_told_in_his_inbox_and_by_mail_where_he_chose_it() {
         (json!(1), json!("shop.order_paid"))
     );
     assert_eq!(cid.get("/api/me/notices").await.ok()["unread"], 0);
-    // Fifty at a time, and no page after the last.
     let copy = "INSERT INTO roka_notices.notice (id, account_id, kind, said, link, at, shown)
         SELECT gen_random_uuid(), account_id, kind, said, link, at, shown FROM roka_notices.notice, generate_series(1, 50) WHERE account_id = $1::text::uuid RETURNING 1";
     let copied: Vec<i32> = app.sql(copy, &[&bob.account().await]).await;
@@ -1063,7 +1000,6 @@ async fn whoever_paid_is_told_in_his_inbox_and_by_mail_where_he_chose_it() {
         (last["data"].as_array().unwrap().len(), &last["next_cursor"]),
         (1, &Value::Null)
     );
-    // Not by mail before he chose it.
     assert!(
         !app.mails()
             .iter()
@@ -1098,8 +1034,7 @@ async fn whoever_paid_is_told_in_his_inbox_and_by_mail_where_he_chose_it() {
 
 #[tokio::test]
 async fn what_not_everybody_sees_whole_stays_whole_for_who_does() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, manager, store, product) = begun_store(10).await;
     let clerk = app.sign_up("clerk@example.com").await;
     let grant = json!({"account_id": clerk.account().await, "role": "store_clerk", "scope": "place", "place_kind": "store", "place_id": store});
     manager.post("/api/grants", grant).await.ok();
@@ -1109,7 +1044,6 @@ async fn what_not_everybody_sees_whole_stays_whole_for_who_does() {
         .await
         .ok();
     let id = placed["order"]["id"].as_str().unwrap().to_owned();
-    // The phone is sealed in the database, and covered in every answer.
     assert_eq!(placed["order"]["phone"], "••••");
     let kept: Vec<Vec<u8>> = app
         .sql(
@@ -1118,7 +1052,6 @@ async fn what_not_everybody_sees_whole_stays_whole_for_who_does() {
         )
         .await;
     assert!(!String::from_utf8_lossy(&kept[0]).contains("7946"));
-    // The address: whole for him and the manager, covered for the clerk, also in a list.
     let at = format!("/api/orders/{id}");
     assert_eq!(bob.get(&at).await.ok()["order"]["address"], "1 High Street");
     assert_eq!(
@@ -1130,13 +1063,11 @@ async fn what_not_everybody_sees_whole_stays_whole_for_who_does() {
         clerk.get("/api/orders").await.ok()["data"][0]["address"],
         "1••••"
     );
-    // What the clerk changes leaves what he did not see as it was.
     clerk.post(&format!("{at}/payment"), json!({})).await.ok();
     assert_eq!(
         manager.get(&at).await.ok()["order"]["address"],
         "1 High Street"
     );
-    // The whole phone for who may, in the audit; not for the clerk.
     assert_eq!(
         bob.get(&format!("{at}/phone")).await.ok()["phone"],
         "+44 20 7946 0000"
@@ -1151,7 +1082,6 @@ async fn what_not_everybody_sees_whole_stays_whole_for_who_does() {
         .refused(403, "not_allowed");
     let seen: Vec<i64> = app.sql("SELECT count(*) FROM roka.audit WHERE action = 'reveal' AND record_id = $1::text::uuid", &[&id]).await;
     assert_eq!(seen[0], 2);
-    // What a product cost the store is for those who edit it.
     let cost = json!({"name": "Black tea", "price": {"amount": 900, "currency": "EUR"}, "cost": {"amount": 400, "currency": "EUR"}, "stock": 3, "published": true});
     let made = manager
         .post(&format!("/api/stores/{store}/products"), cost)
@@ -1179,7 +1109,6 @@ async fn what_an_old_key_sealed_is_sealed_anew_by_the_new_one() {
         .as_str()
         .unwrap()
         .to_owned();
-    // What Roka keeps itself as well: the secrets of a webhook and of a source.
     let admin = app.admin().await;
     let (_, program) = app.program("payments").await;
     let program = program.to_string();
@@ -1200,7 +1129,6 @@ async fn what_an_old_key_sealed_is_sealed_anew_by_the_new_one() {
         assert_eq!((done.rows, done.shut.len()), (1, 0), "{place:?}");
     }
     assert_eq!(program.sealed_by_older().await.unwrap(), (0, 0));
-    // The old key can go now: the new one alone opens it.
     let new_only = format!("new:{}", "ef".repeat(32));
     let later = changed.again(shop::app(), &[("APP_KEYS", &new_only)]).await;
     let bob = later
@@ -1213,7 +1141,6 @@ async fn what_an_old_key_sealed_is_sealed_anew_by_the_new_one() {
     );
 }
 
-/// What his telephone would show now.
 pub(crate) fn code_of(app: &TestApp, secret: &str) -> String {
     let secret = totp_rs::Secret::try_from_base32(secret).unwrap();
     let codes = totp_rs::Builder::new().with_secret(secret).build().unwrap();
@@ -1253,7 +1180,6 @@ async fn where_a_second_factor_is_wanted_nothing_else_is_done_before_it() {
         .ok();
     assert_eq!(codes["recovery_codes"].as_array().unwrap().len(), 10);
     bob.get("/api/orders").await.ok();
-    // Signing in again: the password alone is not enough, a code used once is not good twice, one written down is.
     let password = roka_testing::PASSWORD;
     let anyone = app.anyone();
     anyone
@@ -1292,8 +1218,6 @@ async fn where_a_second_factor_is_wanted_nothing_else_is_done_before_it() {
     again.get("/api/orders").await.ok();
 }
 
-/// A report reads the copy that follows the database where it answers; where it does not, the database itself, and the program
-/// is ready all the same.
 #[tokio::test]
 async fn a_report_reads_the_database_itself_where_its_copy_does_not_answer() {
     let app = TestApp::start(
@@ -1321,13 +1245,10 @@ async fn a_report_reads_the_database_itself_where_its_copy_does_not_answer() {
 
 #[tokio::test]
 async fn what_is_kept_of_a_store_is_another_as_soon_as_a_product_is() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 1).await;
-    // That its product was added is heard a moment later, and has what is kept of the store forgotten: before it is kept.
+    let (app, manager, store, product) = begun_store(1).await;
     app.hears(&app).await;
     let page = format!("/api/stores/{store}");
     assert_eq!(app.anyone().get(&page).await.ok()["products"], 1);
-    // Kept: the database is not asked again.
     let before = app.trips();
     app.anyone().get(&page).await.ok();
     let asked = app.trips() - before;
@@ -1343,11 +1264,9 @@ async fn what_is_kept_of_a_store_is_another_as_soon_as_a_product_is() {
         .await
         .ok();
     assert_eq!(app.anyone().get(&page).await.ok()["products"], 1);
-    // The store itself (one trip, nobody signed in), and nothing for the count.
     assert_eq!(asked, 1);
 }
 
-/// The way to a service on which the first answer to each new connection comes later than who asks would wait for it.
 async fn late_at_first(url: &str) -> String {
     let (service, database) = url
         .strip_prefix("redis://")
@@ -1375,7 +1294,6 @@ async fn late_at_first(url: &str) -> String {
     here
 }
 
-/// Two instances with a service beside them: what one has read the other need not, and what one forgets both do.
 #[tokio::test]
 async fn two_instances_share_what_is_kept_and_forget_it_together() {
     let cache = std::env::var("APP_TEST_CACHE_URL")
@@ -1388,7 +1306,6 @@ async fn two_instances_share_what_is_kept_and_forget_it_together() {
     let one = TestApp::start(shop::app(), &settings).await;
     let two = one.again(shop::app(), &[]).await;
     let (manager, store, _) = open_store(&one, "manager@example.com", 1).await;
-    // That its product was added is heard a moment later, and has what is kept of the store forgotten: before it is kept.
     one.hears(&one).await;
     two.hears(&one).await;
     let page = format!("/api/stores/{store}");
@@ -1405,13 +1322,11 @@ async fn two_instances_share_what_is_kept_and_forget_it_together() {
         .post(&format!("/api/stores/{store}/products"), more)
         .await
         .ok();
-    // Whoever changed it sees it at once, the other instance as soon as it has heard.
     assert_eq!(one.anyone().get(&page).await.ok()["products"], 2);
     two.hears(&one).await;
     assert_eq!(two.anyone().get(&page).await.ok()["products"], 2);
 }
 
-/// Asks the device for a passkey, as the page does, and keeps it.
 pub(crate) async fn passkey(client: &Client, device: &Device, name: &str) -> Value {
     let asked = client
         .post("/api/me/passkeys/begin", json!({"name": name}))
@@ -1426,7 +1341,6 @@ pub(crate) async fn passkey(client: &Client, device: &Device, name: &str) -> Val
         .ok()
 }
 
-/// Signs in by whichever passkey the device offers; `as_user`: saying it is of another account.
 pub(crate) async fn by_passkey(
     app: &TestApp,
     device: &Device,
@@ -1456,27 +1370,22 @@ async fn a_passkey_signs_in_here_once_for_what_was_asked_and_only_for_its_own() 
     let laptop = Device::new("https://example.test");
     let made = passkey(&bob, &laptop, "laptop").await;
     assert_eq!(made["name"], "laptop");
-    // It is his second factor: he may go on.
     bob.get("/api/orders").await.ok();
     let (browser, answer, done) = by_passkey(&app, &laptop, None).await;
     done.ok();
     assert_eq!(browser.account().await, bob.account().await);
     browser.get("/api/orders").await.ok();
-    // What it signed once is no good twice.
     app.anyone()
         .post("/api/auth/passkey", answer)
         .await
         .refused(422, "passkey_not_asked");
-    // Signed on another site, for what this one asked: as a site that looks like it would forward it.
     let (_, _, done) = by_passkey(&app, &laptop.at("https://example-test.example"), None).await;
     done.refused(401, "login_failed");
-    // Ann's passkey, saying it is Bob's.
     let ann = app.sign_up("ann@example.com").await;
     let hers = Device::new("https://example.test");
     passkey(&ann, &hers, "phone").await;
     let (_, _, done) = by_passkey(&app, &hers, Some(&laptop.user())).await;
     done.refused(401, "login_failed");
-    // Nor does hers show anew that Bob is Bob.
     let asked = bob
         .post("/api/auth/confirm/passkey/begin", json!({}))
         .await
@@ -1502,7 +1411,6 @@ async fn whoever_shows_anew_that_it_is_he_goes_on_under_a_new_session_and_keeps_
     let bob = app.sign_up("bob@example.com").await;
     let laptop = Device::new("https://example.test");
     let first = passkey(&bob, &laptop, "laptop").await;
-    // Showing it anew by his passkey: a session stolen before is no good after.
     let stolen = bob.copied();
     stolen.get("/api/orders").await.ok();
     let asked = bob
@@ -1525,7 +1433,6 @@ async fn whoever_shows_anew_that_it_is_he_goes_on_under_a_new_session_and_keeps_
         .get("/api/orders")
         .await
         .refused(401, "not_signed_in");
-    // By his password as well.
     let stolen = bob.copied();
     bob.post(
         "/api/auth/confirm",
@@ -1538,7 +1445,6 @@ async fn whoever_shows_anew_that_it_is_he_goes_on_under_a_new_session_and_keeps_
         .get("/api/orders")
         .await
         .refused(401, "not_signed_in");
-    // The one he has he keeps; with another, either may go, and he is signed out elsewhere.
     let (elsewhere, _, done) = by_passkey(&app, &laptop, None).await;
     done.ok();
     let id = first["id"].as_str().unwrap();
@@ -1563,7 +1469,6 @@ async fn whoever_shows_anew_that_it_is_he_goes_on_under_a_new_session_and_keeps_
     let (_, _, done) = by_passkey(&app, &laptop, None).await;
     done.refused(401, "login_failed");
     by_passkey(&app, &phone, None).await.2.ok();
-    // With the code of his telephone, the last passkey may go; then the code may not.
     let begun = bob.post("/api/me/factor", json!({})).await.ok();
     let secret = begun["secret"].as_str().unwrap().to_owned();
     bob.post(
@@ -1579,7 +1484,6 @@ async fn whoever_shows_anew_that_it_is_he_goes_on_under_a_new_session_and_keeps_
         .refused(422, "last_second_factor");
 }
 
-/// Opened by a number, as in an office without names: no passkeys, for a passkey is made for a name; all else as ever.
 #[tokio::test]
 async fn where_it_is_opened_by_a_number_there_are_no_passkeys() {
     let app = TestApp::start(
@@ -1601,7 +1505,6 @@ async fn where_it_is_opened_by_a_number_there_are_no_passkeys() {
         .refused(503, "passkeys_unavailable");
 }
 
-/// Behind a proxy what it adds last counts, and all whose address cannot be told are one: none goes uncounted.
 #[tokio::test]
 async fn behind_a_proxy_the_address_it_adds_counts_and_an_unknown_one_is_one() {
     let app = TestApp::start(
@@ -1613,7 +1516,6 @@ async fn behind_a_proxy_the_address_it_adds_counts_and_an_unknown_one_is_one() {
         ],
     )
     .await;
-    // What the client writes before the proxy's own is not taken.
     let one = app
         .anyone()
         .with_header("x-forwarded-for", "10.0.0.1, 192.0.2.9");
@@ -1628,7 +1530,6 @@ async fn behind_a_proxy_the_address_it_adds_counts_and_an_unknown_one_is_one() {
     }
     assert_eq!(other.get("/api/stores").await.status, 429);
     assert_eq!(elsewhere.get("/api/stores").await.status, 200);
-    // Without the header: nobody knows from where, and all of those are counted together.
     let (a, b) = (app.anyone(), app.anyone());
     for _ in 0..8 {
         a.get("/api/stores").await;
@@ -1636,11 +1537,9 @@ async fn behind_a_proxy_the_address_it_adds_counts_and_an_unknown_one_is_one() {
     assert_eq!(b.get("/api/stores").await.status, 429);
 }
 
-/// What he changed of his own personal data is in the audit until his account goes: then what it was and became go with it.
 #[tokio::test]
 async fn the_audit_forgets_his_address_with_his_account() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 5).await;
+    let (app, _, store, product) = begun_store(5).await;
     let bob = app.sign_up("bob@example.com").await;
     let placed = bob
         .post("/api/orders", order(&store, &product, 1))
@@ -1655,7 +1554,6 @@ async fn the_audit_forgets_his_address_with_his_account() {
     .ok();
     let kept = "SELECT count(*) FROM roka.audit WHERE changes ? 'address' AND personal_of IS NOT NULL AND credential = 'session'";
     assert_eq!(app.sql::<i64>(kept, &[]).await[0], 1);
-    // One who did much, and to whose records much was done: more than is cleared at once.
     app.sql::<i32>(
         "INSERT INTO roka.audit (id, at, action, outcome, codes, way, cause, kind, record_id, op, agent, address, account_id, changes, personal_of, personal)
          SELECT gen_random_uuid(), at, action, outcome, codes, way, cause, kind, record_id, op, agent, '10.1.2.3', account_id, changes, personal_of, personal
@@ -1664,7 +1562,6 @@ async fn the_audit_forgets_his_address_with_his_account() {
     )
     .await;
     let me = bob.account().await;
-    // Of nobody who is still there, and only by the function that looks.
     let runs = app.context().write.get().await.unwrap();
     for (forgets, no) in [
         ("roka_accounts.forget", "only of an account that is closed"),
@@ -1689,11 +1586,9 @@ async fn the_audit_forgets_his_address_with_his_account() {
     assert!(app.sql::<i64>(said, &[&me]).await[0] > 4200);
 }
 
-/// Somebody to whom an order and a product not yet out are nothing asks every route about them: each refuses, and says nothing.
 #[tokio::test]
 async fn a_stranger_asking_every_route_about_others_records_learns_nothing() {
-    let app = shop().await;
-    let (manager, store, _) = open_store(&app, "manager@example.com", 5).await;
+    let (app, manager, store, _) = begun_store(5).await;
     let hidden = json!({"name": "Hidden tea", "price": {"amount": 900, "currency": "EUR"}, "stock": 3, "published": false});
     let hidden = manager
         .post(&format!("/api/stores/{store}/products"), hidden)
@@ -1722,14 +1617,12 @@ async fn a_stranger_asking_every_route_about_others_records_learns_nothing() {
             &["1 High Street", "Hidden tea"],
         )
         .await;
-    // Everybody sees the stores, and buys there; nobody but its manager puts anything in.
     let everybodys = ["GET /api/stores/{id} 200", "POST /api/orders 201"];
     assert_eq!(found.let_in, everybodys);
     assert!(found.not_reached.is_empty(), "{:?}", found.not_reached);
     assert!(found.not_given.is_empty(), "{:?}", found.not_given);
 }
 
-/// Signed in on a device: a token instead of a cookie, listed with his browsers, ended from any of them.
 #[tokio::test]
 async fn a_device_signs_in_by_a_token_that_its_owner_can_end_from_anywhere() {
     let app = shop().await;
@@ -1754,7 +1647,6 @@ async fn a_device_signs_in_by_a_token_that_its_owner_can_end_from_anywhere() {
         )
         .await
         .ok();
-    // Shown anew on the telephone, it goes on under a new token.
     let again = phone
         .post(
             "/api/auth/confirm",
@@ -1763,7 +1655,6 @@ async fn a_device_signs_in_by_a_token_that_its_owner_can_end_from_anywhere() {
         .await
         .ok();
     let renewed = again["token"].as_str().unwrap().to_owned();
-    // What it did is known in the audit to be done by a token.
     let by = "SELECT credential FROM roka.audit WHERE action = 'accounts.confirm'";
     assert_eq!(
         app.sql::<Option<String>>(by, &[]).await,
@@ -1773,14 +1664,12 @@ async fn a_device_signs_in_by_a_token_that_its_owner_can_end_from_anywhere() {
     let phone = app
         .anyone()
         .with_header("authorization", &format!("Bearer {renewed}"));
-    // The former one changes nothing from now on, and is good for looking only a moment longer.
     old.put("/api/me/language", json!({"language": "zh"}))
         .await
         .refused(401, "not_signed_in");
     app.later(SignedDuration::from_secs(31));
     old.get("/api/me").await.refused(401, "not_signed_in");
     phone.get("/api/me").await.ok();
-    // Her browser sees it, and ends it.
     let all = ann.get("/api/me/sessions").await.ok();
     let all = all.as_array().unwrap();
     let device = all.iter().find(|s| s["kind"] == "device").unwrap();
@@ -1799,7 +1688,6 @@ async fn a_device_signs_in_by_a_token_that_its_owner_can_end_from_anywhere() {
     .await
     .ok();
     phone.get("/api/me").await.refused(401, "not_signed_in");
-    // Nobody else ends hers.
     let browser = all.iter().find(|s| s["kind"] == "browser").unwrap();
     let eve = app.sign_up("eve@example.com").await;
     eve.delete(&format!(
@@ -1811,7 +1699,6 @@ async fn a_device_signs_in_by_a_token_that_its_owner_can_end_from_anywhere() {
     ann.get("/api/me").await.ok();
 }
 
-/// Pages of a site that is listed may call with a token; of another, not. No cookie is ever taken from them.
 #[tokio::test]
 async fn only_the_sites_listed_may_call_from_their_pages() {
     let app = TestApp::start(
@@ -1838,7 +1725,6 @@ async fn only_the_sites_listed_may_call_from_their_pages() {
         before.headers["access-control-allow-origin"],
         "https://app.example.org"
     );
-    // Whoever edits a record says which version of it he saw.
     let headers = before.headers["access-control-allow-headers"]
         .to_str()
         .unwrap();
@@ -1857,7 +1743,6 @@ async fn only_the_sites_listed_may_call_from_their_pages() {
         listed.headers["access-control-allow-origin"],
         "https://app.example.org"
     );
-    // A page reads only the headers it is told it may.
     let may = listed.headers["access-control-expose-headers"].to_str();
     assert!(may.unwrap().contains("retry-after"));
     let token = listed.ok()["token"].as_str().unwrap().to_owned();
@@ -1886,13 +1771,11 @@ async fn only_the_sites_listed_may_call_from_their_pages() {
         .ok();
 }
 
-/// What shows nothing true counts against where it comes from as much as anything else: a flood of made-up tokens is held back.
 #[tokio::test]
 async fn made_up_tokens_count_against_where_they_come_from() {
     let app = TestApp::start(shop::app(), &[("APP_RATE", "1"), ("APP_BURST", "3")]).await;
     let mut said = Vec::new();
     let from = app.anyone();
-    // Somebody not signed in has fifteen at once, as the limits are counted.
     for n in 0..20 {
         let guess = from
             .clone()
@@ -1903,12 +1786,9 @@ async fn made_up_tokens_count_against_where_they_come_from() {
     assert_eq!(said[16..], [429; 4]);
 }
 
-/// What is sealed is shown only once that it was seen is written down; what came out of the audit is kept as it was; the half
-/// year goes by the database's clock, not the program's.
 #[tokio::test]
 async fn the_audit_cannot_be_got_round() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 5).await;
+    let (app, _, store, product) = begun_store(5).await;
     let bob = app.sign_up("bob@example.com").await;
     let placed = bob
         .post("/api/orders", order(&store, &product, 1))
@@ -1919,14 +1799,13 @@ async fn the_audit_cannot_be_got_round() {
         placed["order"]["id"].as_str().unwrap()
     );
     let runs = app.context().write.get().await.unwrap();
-    // The program cannot change or take out what was taken out of the audit.
-    assert!(
-        runs.execute("UPDATE roka.removal SET rows = 0", &[])
-            .await
-            .is_err()
-    );
-    assert!(runs.execute("DELETE FROM roka.removal", &[]).await.is_err());
-    // Where it cannot be written down, the phone is not shown.
+    for sql in [
+        "UPDATE roka.removal SET rows = 0",
+        "DELETE FROM roka.removal",
+    ] {
+        let no = runs.execute(sql, &[]).await.unwrap_err();
+        assert_eq!(no.code().unwrap().code(), "42501", "{sql}: {no}");
+    }
     app.sql::<i32>("REVOKE INSERT ON roka.audit FROM roka_app", &[])
         .await;
     let shown = bob.get(&at).await;
@@ -1934,11 +1813,9 @@ async fn the_audit_cannot_be_got_round() {
     assert!(!shown.body.to_string().contains("7946"));
 }
 
-/// The audit says what became of a record, and what one that went was.
 #[tokio::test]
 async fn the_audit_says_what_became_of_a_record_and_what_a_gone_one_was() {
-    let app = shop().await;
-    let (manager, store, _) = open_store(&app, "manager@example.com", 5).await;
+    let (app, manager, store, _) = begun_store(5).await;
     let added = manager
         .post(
             &format!("/api/stores/{store}/products"),
@@ -1968,7 +1845,6 @@ async fn the_audit_says_what_became_of_a_record_and_what_a_gone_one_was() {
     let changes: Vec<Value> = app
         .sql("SELECT changes FROM roka.audit WHERE action = 'products.put_products_id' AND record_id = $1::text::uuid", &[&id])
         .await;
-    // Only what changed. A product has a version, which went up with it.
     let price = |amount: i64| json!({"amount": amount, "currency": "EUR"});
     assert_eq!(
         changes,
@@ -1984,11 +1860,9 @@ async fn the_audit_says_what_became_of_a_record_and_what_a_gone_one_was() {
     assert_eq!(was[0]["stock"], json!([2, null]));
 }
 
-/// Leafing through, how many there are is counted on the first page, and on another only where it is asked for.
 #[tokio::test]
 async fn a_list_counts_on_its_first_page_or_when_asked() {
-    let app = shop().await;
-    let (manager, store, _) = open_store(&app, "manager@example.com", 5).await;
+    let (app, manager, store, _) = begun_store(5).await;
     for n in 0..3 {
         let product = json!({"name": format!("Tea {n}"), "price": {"amount": 100, "currency": "EUR"}, "stock": 1, "published": true});
         manager
@@ -2005,14 +1879,12 @@ async fn a_list_counts_on_its_first_page_or_when_asked() {
     assert_eq!(asked["total"], 4);
 }
 
-/// By what right this was done to a record the last time, as the audit has it.
 async fn done_by(app: &TestApp, action: &str) -> Value {
     let at = format!("/api/audit?action={action}&outcome=done&kind=order");
     let lines = app.admin().await.get(&at).await.ok();
     lines["data"][0]["by"].clone()
 }
 
-/// A program that takes payments in a store, as the shop's admin sets it up.
 pub(crate) async fn payer(app: &TestApp, store: &str) -> String {
     let (_, account) = app.program("payments").await;
     let account = account.to_string();
@@ -2036,7 +1908,6 @@ async fn another_system_is_told_what_became_of_orders_it_sees_signed_and_nothing
     let (_, elsewhere, far) = open_store(&app, "far@example.com", 10).await;
     let admin = app.admin().await;
     let eyes = payer(&app, &store).await;
-    // Only to the open internet, or to what the deployment names.
     for url in [
         "https://127.0.0.1/hook",
         "http://hooks.example.com/",
@@ -2081,7 +1952,6 @@ async fn another_system_is_told_what_became_of_orders_it_sees_signed_and_nothing
         .ok();
     app.round_until("hooks.tail", || other.waiting() >= 2).await;
     let got = other.take();
-    // Placed and paid, of the store it sees; nothing of the other store's.
     assert_eq!(got.len(), 2, "{got:?}");
     let told: Vec<Value> = got
         .iter()
@@ -2095,7 +1965,6 @@ async fn another_system_is_told_what_became_of_orders_it_sees_signed_and_nothing
             .iter()
             .any(|t| t["data"]["id"] == theirs["order"]["id"])
     );
-    // Only which one: what is in it is fetched with the other's own key.
     assert!(told[1]["data"].get("address").is_none() && told[1]["data"].get("total").is_none());
     for one in &got {
         let header = |n: &str| one.headers.get(n).unwrap().to_str().unwrap().to_owned();
@@ -2106,7 +1975,6 @@ async fn another_system_is_told_what_became_of_orders_it_sees_signed_and_nothing
         );
         assert_eq!(one.path, "/in");
     }
-    // A new secret: both sign for a day.
     let hook = made["hook"]["id"].as_str().unwrap();
     let newer = admin
         .post(&format!("/api/hooks/{hook}/secret"), json!({}))
@@ -2115,7 +1983,6 @@ async fn another_system_is_told_what_became_of_orders_it_sees_signed_and_nothing
     bob.post(&format!("/api/orders/{id}/cancel"), json!({}))
         .await
         .refused(422, "order_not_open");
-    // Not by who took the payment.
     admin
         .post(&format!("/api/orders/{id}/refund"), json!({}))
         .await
@@ -2209,16 +2076,13 @@ async fn a_hook_that_fails_is_tried_again_stopped_after_three_days_and_given_wha
         .ok();
     app.round_until("hooks.tail", || other.waiting() >= 1).await;
     assert_eq!(other.take().len(), 1);
-    // Tried again for about a day; then it waits for a person, who can send it again.
     for _ in 0..24 {
         app.later(SignedDuration::from_hours(2));
-        app.rounds().await;
         app.work().await;
     }
     let tried = other.take().len();
     assert_eq!(tried, 6, "six times again, over a day and a half at most");
     assert_eq!(admin.get("/api/hooks").await.ok()[0]["active"], true);
-    // What fails on after three days on end stops it.
     bob.post("/api/orders", order(&store, &product, 1))
         .await
         .ok();
@@ -2240,12 +2104,10 @@ async fn a_hook_that_fails_is_tried_again_stopped_after_three_days_and_given_wha
             .all(|n| n["kind"] != "roka.hooks.stopped")
     );
     let mine = admin.get("/api/me/notices").await.ok();
-    // He made it and looks after the system too: he is told as that, and not twice.
     let all = mine["data"].as_array().unwrap().iter();
     let of_it = all.filter(|n| n["text"].as_str().unwrap().contains("stopped"));
     let kinds: Vec<&Value> = of_it.map(|n| &n["kind"]).collect();
     assert_eq!(kinds, ["roka.watch"], "{mine}");
-    // While it is off what changes waits; on again, it goes.
     bob.post("/api/orders", order(&store, &product, 1))
         .await
         .ok();
@@ -2283,7 +2145,6 @@ async fn a_hook_that_fails_is_tried_again_stopped_after_three_days_and_given_wha
         .await
         .ok();
     app.work().await;
-    // The one that was failing when it stopped, and the one made while it was off.
     assert_eq!(other.take().len(), 2);
     let failed = admin
         .get(&format!("/api/hooks/{hook}/deliveries"))
@@ -2327,7 +2188,6 @@ async fn a_hook_is_not_led_inward_by_a_redirect() {
         )
         .await
         .ok();
-    // It answers: go to the metadata of the cloud machine. That is no answer that went through, and it is not followed.
     other.answers(307);
     app.sign_up("bob@example.com")
         .await
@@ -2376,8 +2236,7 @@ pub(crate) async fn sent_in(app: &TestApp, headers: &[(String, String)], body: V
 
 #[tokio::test]
 async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, _, store, product) = begun_store(10).await;
     let account = payer(&app, &store).await;
     let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
     let bob = app.sign_up("bob@example.com").await;
@@ -2388,7 +2247,6 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
     let id = placed["order"]["id"].as_str().unwrap().to_owned();
     let now = app.now().as_second();
     let (headers, body) = signed(secret, "msg_1", now, &json!({"order": id}));
-    // Nobody said as whom it is done: nobody is let in.
     assert_eq!(sent_in(&app, &headers, body.clone()).await, 401);
     app.admin()
         .await
@@ -2398,7 +2256,6 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
         )
         .await
         .ok();
-    // A byte changed, an old one, another secret: refused, and kept nowhere.
     let mut changed = body.clone();
     changed.push(b' ');
     assert_eq!(sent_in(&app, &headers, changed).await, 401);
@@ -2411,14 +2268,12 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
         &json!({"order": id}),
     );
     assert_eq!(sent_in(&app, &other, other_body).await, 401);
-    // Three times the same: done once.
     for _ in 0..3 {
         assert_eq!(sent_in(&app, &headers, body.clone()).await, 204);
     }
     app.work().await;
     let seen = bob.get(&format!("/api/orders/{id}")).await.ok();
     assert_eq!(seen["order"]["status"], "paid");
-    // By the grant of the account it is taken as.
     let by = done_by(&app, "payments.inbound").await;
     assert_eq!(by["grants"][0]["role"], "store_clerk");
     assert_eq!(by["grants"][0]["account_id"], json!(account));
@@ -2428,13 +2283,11 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
             &[],
         )
         .await;
-    // One line of the audit a minute, however many came.
     assert_eq!(refused, [1]);
     let kept: Vec<i64> = app
         .sql("SELECT count(*) FROM roka_hooks.received", &[])
         .await;
     assert_eq!(kept, [1]);
-    // The same said again in another message is nothing new, and nobody has to look at it.
     let (again, again_body) = signed(secret, "msg_0", now, &json!({"order": id}));
     assert_eq!(sent_in(&app, &again, again_body).await, 204);
     app.work().await;
@@ -2443,7 +2296,6 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
     let receipts =
         "SELECT count(*) FROM roka.audit WHERE action = 'payments.inbound' AND op = 'update'";
     assert_eq!(app.sql::<i64>(receipts, &[]).await, [1]);
-    // What cannot be done waits for a person, and is done again when asked: it was cancelled before.
     let cancelled = async || {
         let placed = bob.post("/api/orders", order(&store, &product, 1)).await;
         let id = placed.ok()["order"]["id"].as_str().unwrap().to_owned();
@@ -2462,7 +2314,6 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
         stuck[0]["refusal"],
         json!({"status": 422, "code": "order_not_open"})
     );
-    // Whoever has it done again sees what came of it.
     let admin = app.admin().await;
     let at = format!("/api/inbound/received/{}", stuck[0]["id"].as_str().unwrap());
     admin.post(&format!("{at}/again"), json!({})).await.ok();
@@ -2489,7 +2340,6 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
         (&seen["state"], &seen["error"]),
         (&json!("done"), &json!(null))
     );
-    // One nobody wants any more waits for nobody: it is known again, not done, and who let it go said why.
     let id = cancelled().await;
     let (twice, twice_body) = signed(secret, "msg_5", now, &json!({"order": id}));
     assert_eq!(sent_in(&app, &twice, twice_body.clone()).await, 204);
@@ -2533,9 +2383,7 @@ async fn what_the_payment_provider_sends_is_taken_once_when_it_is_signed_and_new
 
 #[tokio::test]
 async fn whoever_reads_in_chinese_is_told_in_chinese_and_the_rest_in_english() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 10).await;
-    // Signing up asks in Chinese: the letter is in Chinese, with HTML beside it.
+    let (app, manager, store, product) = begun_store(10).await;
     let ann = app
         .anyone()
         .with_header("accept-language", "zh-CN,zh;q=0.9,en;q=0.5");
@@ -2598,8 +2446,7 @@ async fn whoever_reads_in_chinese_is_told_in_chinese_and_the_rest_in_english() {
 
 #[tokio::test]
 async fn quiet_hours_hold_what_goes_out_and_ten_minutes_gather_the_rest() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, manager, store, product) = begun_store(20).await;
     let bob = app.sign_up("bob@example.com").await;
     app.mails();
     bob.put(
@@ -2608,7 +2455,6 @@ async fn quiet_hours_hold_what_goes_out_and_ten_minutes_gather_the_rest() {
     )
     .await
     .ok();
-    // The clock stands at 09:00 UTC: quiet from 08:00 to 10:00 there.
     bob.put(
         "/api/me/notices/quiet",
         json!({"starts": "08:00", "ends": "10:00", "zone": "UTC"}),
@@ -2646,7 +2492,6 @@ async fn quiet_hours_hold_what_goes_out_and_ten_minutes_gather_the_rest() {
     app.later(SignedDuration::from_hours(1));
     app.work().await;
     assert_eq!(paid(app.mails()).len(), 1);
-    // Two more within ten minutes go together at the end of them.
     pay(bob
         .post("/api/orders", order(&store, &product, 1))
         .await
@@ -2670,12 +2515,9 @@ async fn quiet_hours_hold_what_goes_out_and_ten_minutes_gather_the_rest() {
     );
 }
 
-/// What is told of changes waits only for transactions of this database: one left open in another database of the same server
-/// (another system's, or another test's) holds nothing back.
 #[tokio::test]
 async fn a_transaction_open_in_another_database_of_the_server_holds_no_change_back() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, manager, store, product) = begun_store(10).await;
     let after = manager.get("/api/changes?kinds=order").await.ok()["after"]
         .as_str()
         .unwrap()
@@ -2709,8 +2551,7 @@ async fn a_transaction_open_in_another_database_of_the_server_holds_no_change_ba
 
 #[tokio::test]
 async fn whoever_fetches_the_changes_learns_only_of_what_he_sees_gone_ones_too() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, manager, store, product) = begun_store(10).await;
     let (bob, cid) = (
         app.sign_up("bob@example.com").await,
         app.sign_up("cid@example.com").await,
@@ -2742,8 +2583,6 @@ async fn whoever_fetches_the_changes_learns_only_of_what_he_sees_gone_ones_too()
         .delete(&format!("/api/products/{hidden}"))
         .await
         .ok();
-    // Until the transactions of others on the same server are over, nothing more is known: asked again until it is. "From now
-    // on" begins at the oldest transaction still under way on the server, so a change from just before may come too.
     let fetch = |c: Client, after: String, done: fn(&[Value], &str) -> bool, hidden: String| async move {
         for _ in 0..100 {
             let got = c
@@ -2779,7 +2618,6 @@ async fn whoever_fetches_the_changes_learns_only_of_what_he_sees_gone_ones_too()
         !data.iter().any(|c| c["id"] == hidden.as_str()),
         "not what only editors saw: {bobs}"
     );
-    // Two orders, and the product that is gone: its making is told no more, for it is not there to be seen.
     let managers = fetch(
         manager.clone(),
         from_manager,
@@ -2799,7 +2637,6 @@ async fn whoever_fetches_the_changes_learns_only_of_what_he_sees_gone_ones_too()
             .any(|c| c["id"] == hidden.as_str() && c["op"] == "insert"),
         "{managers}"
     );
-    // Asked again from where it ended, nothing more.
     let after = managers["after"].as_str().unwrap();
     let again = manager
         .get(&format!("/api/changes?kinds=order,product&after={after}"))
@@ -2813,8 +2650,7 @@ async fn whoever_fetches_the_changes_learns_only_of_what_he_sees_gone_ones_too()
 
 #[tokio::test]
 async fn mail_that_comes_back_stops_going_there_and_he_is_told_to_give_another_address() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, manager, store, product) = begun_store(10).await;
     let bob = app.sign_up("bob@example.com").await;
     bob.put(
         "/api/me/notices/choices",
@@ -2856,7 +2692,6 @@ async fn mail_that_comes_back_stops_going_there_and_he_is_told_to_give_another_a
         .await;
     assert_eq!(answer.status, 204);
     app.work().await;
-    // Once may be the other side's mistake.
     assert_eq!(bob.get("/api/me").await.ok()["email_bounced"], false);
     let again = serde_json::to_vec(&json!({"id": "r2", "address": "bob@example.com"})).unwrap();
     let (answer, _) = app
@@ -2889,7 +2724,6 @@ async fn mail_that_comes_back_stops_going_there_and_he_is_told_to_give_another_a
         !app.mails().iter().any(|m| m.to == "bob@example.com"),
         "nothing goes there any more"
     );
-    // Who manages accounts says it takes mail again.
     let bobs = bob.account().await;
     app.admin()
         .await
@@ -2897,7 +2731,6 @@ async fn mail_that_comes_back_stops_going_there_and_he_is_told_to_give_another_a
         .await
         .ok();
     assert_eq!(bob.get("/api/me").await.ok()["email_bounced"], false);
-    // It bounces twice again, and he verifies the same address anew.
     for nth in ["r3", "r4"] {
         let report = serde_json::to_vec(&json!({"id": nth, "address": "bob@example.com"})).unwrap();
         let (answer, _) = app
@@ -2921,7 +2754,6 @@ async fn mail_that_comes_back_stops_going_there_and_he_is_told_to_give_another_a
     .await
     .ok();
     app.mails();
-    // One letter a minute goes to an address.
     app.later(SignedDuration::from_mins(2));
     bob.put("/api/me/email", json!({"email": "bob@example.com"}))
         .await
@@ -2938,9 +2770,7 @@ async fn mail_that_comes_back_stops_going_there_and_he_is_told_to_give_another_a
 #[tokio::test]
 async fn what_is_the_same_for_all_is_known_again_by_its_print_and_packed_and_what_is_for_one_only_for_our_pages()
  {
-    let app = shop().await;
-    let (manager, store, _) = open_store(&app, "manager@example.com", 10).await;
-    // Enough of them that packing pays.
+    let (app, manager, store, _) = begun_store(10).await;
     for n in 0..20 {
         let product = json!({"name": format!("Tea number {n}"), "price": {"amount": 1250, "currency": "EUR"}, "stock": 1, "published": true});
         manager
@@ -2978,14 +2808,12 @@ async fn what_is_the_same_for_all_is_known_again_by_its_print_and_packed_and_wha
         small.len(),
         bytes.len()
     );
-    // Another print once something changed.
     manager
         .post(&format!("/api/stores/{store}/products"), json!({"name": "One more", "price": {"amount": 100, "currency": "EUR"}, "stock": 1, "published": true}))
         .await
         .ok();
     let (changed, _) = ask(app.anyone(), vec![("if-none-match", print.clone())]).await;
     assert_eq!(changed.status, 200);
-    // Who is somebody may see more than others: his answer has no print, is not kept, is not packed for whoever had it asked.
     let (his, _) = ask(
         manager.clone(),
         vec![
@@ -2997,7 +2825,6 @@ async fn what_is_the_same_for_all_is_known_again_by_its_print_and_packed_and_wha
     assert_eq!(his.status, 200);
     assert!(his.headers.get("etag").is_none() && his.headers.get("content-encoding").is_none());
     assert_eq!(his.headers["cache-control"], "no-store");
-    // But where one of our own pages asked for it: no other site has his browser do that.
     for (from, packed) in [("same-origin", true), ("cross-site", false)] {
         let headers = vec![
             ("accept-encoding", "gzip".to_owned()),
@@ -3016,8 +2843,7 @@ async fn what_is_the_same_for_all_is_known_again_by_its_print_and_packed_and_wha
 
 #[tokio::test]
 async fn two_who_edit_a_product_at_once_the_second_is_told_it_changed_meanwhile() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, manager, store, product) = begun_store(10).await;
     let clerk = app.sign_up("clerk@example.com").await;
     app.grant(
         &clerk.account().await,
@@ -3029,7 +2855,6 @@ async fn two_who_edit_a_product_at_once_the_second_is_told_it_changed_meanwhile(
     assert_eq!(seen["version"], 1);
     let edit = |name: &str| json!({"name": name, "price": {"amount": 1300, "currency": "EUR"}, "stock": 10, "published": true});
     let path = format!("/api/products/{product}");
-    // Both saw the first version; the first to save makes it the second.
     let first = manager
         .clone()
         .with_header("if-match", "\"1\"")
@@ -3044,7 +2869,6 @@ async fn two_who_edit_a_product_at_once_the_second_is_told_it_changed_meanwhile(
         .await
         .refused(409, "changed_meanwhile");
     assert_eq!(manager.get(&path).await.ok()["name"], "Green tea, new");
-    // He looks again and saves what he saw.
     let again = clerk
         .clone()
         .with_header("if-match", "2")
@@ -3052,7 +2876,6 @@ async fn two_who_edit_a_product_at_once_the_second_is_told_it_changed_meanwhile(
         .await
         .ok();
     assert_eq!(again["version"], 3);
-    // Who says nothing saves over it, as before.
     assert_eq!(
         manager.put(&path, edit("Green tea")).await.ok()["version"],
         4
@@ -3063,7 +2886,6 @@ async fn two_who_edit_a_product_at_once_the_second_is_told_it_changed_meanwhile(
         .put(&path, edit("x"))
         .await
         .refused(400, "if_match_invalid");
-    // What the audit kept says the version, and so does what others are told.
     let changes: Vec<serde_json::Value> = app
         .sql(
             "SELECT changes FROM roka.audit WHERE kind = 'product' AND op = 'update' ORDER BY id",
@@ -3075,8 +2897,7 @@ async fn two_who_edit_a_product_at_once_the_second_is_told_it_changed_meanwhile(
 
 #[tokio::test]
 async fn who_is_about_to_go_is_shown_what_goes_and_may_take_all_that_is_known_of_him() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, manager, store, product) = begun_store(10).await;
     let bob = app.sign_up("bob@example.com").await;
     bob.put(
         "/api/me/customer",
@@ -3116,7 +2937,6 @@ async fn who_is_about_to_go_is_shown_what_goes_and_may_take_all_that_is_known_of
     );
     assert_eq!(known["records"]["order"][0]["id"], id.as_str());
     assert_eq!(known["records"]["order"][0]["address"], "1 High Street");
-    // What the store put on it is no data of his: only what the order says of him.
     let fields: Vec<_> = known["records"]["order"][0]
         .as_object()
         .unwrap()
@@ -3131,7 +2951,6 @@ async fn who_is_about_to_go_is_shown_what_goes_and_may_take_all_that_is_known_of
             .iter()
             .any(|l| l["action"] == "orders.post_orders")
     );
-    // That he asked is in the audit; what was given is not kept as an answer.
     let asked: Vec<i64> = app
         .sql(
             "SELECT count(*) FROM roka.audit WHERE action = 'known.export_mine'",
@@ -3143,7 +2962,6 @@ async fn who_is_about_to_go_is_shown_what_goes_and_may_take_all_that_is_known_of
         .sql("SELECT count(*) FROM roka.request WHERE action = 'known.export_mine' AND kept ? 'body'", &[])
         .await;
     assert_eq!(kept, [0]);
-    // Whoever manages accounts may look for another who holds no more than he; a store's manager may not.
     let bobs = bob.account().await;
     app.admin()
         .await
@@ -3154,7 +2972,6 @@ async fn who_is_about_to_go_is_shown_what_goes_and_may_take_all_that_is_known_of
         .get(&format!("/api/accounts/{bobs}/close"))
         .await
         .refused(403, "not_allowed");
-    // He goes: his order stays with the store, without where it went or how to call him.
     bob.post("/api/me/close", json!({})).await.ok();
     app.work().await;
     let seen = manager.get(&format!("/api/orders/{id}")).await.ok();
@@ -3167,7 +2984,6 @@ async fn who_is_about_to_go_is_shown_what_goes_and_may_take_all_that_is_known_of
     );
 }
 
-/// What an assistant's program sends, as it would: form-encoded to the token endpoint, JSON-RPC to /mcp.
 async fn form(app: &TestApp, body: &str) -> Value {
     let (answer, _) = app
         .anyone()
@@ -3206,8 +3022,7 @@ async fn mcp(
 #[tokio::test]
 async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only_what_he_confirms()
 {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, _, store, product) = begun_store(10).await;
     let bob = app.sign_up("bob@example.com").await;
     let placed = bob
         .post("/api/orders", order(&store, &product, 1))
@@ -3230,7 +3045,7 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
         )
         .await
         .refused(422, "input_invalid");
-    // RFC 7636's example.
+    // RFC 7636, appendix B
     let (verifier, challenge) = (
         "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
@@ -3283,7 +3098,6 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
             "grant_type=authorization_code&code={code}&redirect_uri=https://assistant.example/cb&client_id={client}&code_verifier={verifier}"
         )
     };
-    // Without the secret only the assistant had, nothing; and the code is gone with that try.
     assert_eq!(
         form(&app, &exchange("x".repeat(43).as_str())).await["error"],
         "invalid_grant"
@@ -3314,7 +3128,6 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
     );
     let tokens = form(&app, &exchange).await;
     assert_eq!(tokens["token_type"], "Bearer", "{tokens}");
-    // A code shown again is refused, and ends what it was taken for: that is another test.
     let access = tokens["access_token"].as_str().unwrap().to_owned();
     let (status, init, _) = mcp(
         &app,
@@ -3343,7 +3156,6 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
             "roka.outcome"
         ]
     );
-    // Reading is done as him: his order, marked as data.
     let (_, read, _) = mcp(
         &app,
         &access,
@@ -3360,7 +3172,6 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
         read["result"]["structuredContent"]["data"][0]["id"],
         id.as_str()
     );
-    // A tool not given is none.
     let (_, other, _) = mcp(
         &app,
         &access,
@@ -3369,7 +3180,6 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
     )
     .await;
     assert_eq!(other["error"]["code"], -32602);
-    // By its token alone the assistant reaches nothing else.
     let (answer, _) = app
         .anyone()
         .with_header("authorization", &format!("Bearer {access}"))
@@ -3379,7 +3189,6 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
         (answer.status, answer.body["reason"].clone()),
         (403, json!("assistants_use_tools"))
     );
-    // What a change is asked with goes with it: it waits for him, and is done as it was asked.
     let args = json!({"name": "orders.put_orders_id_address", "arguments": {"path": {"id": id}, "body": {"address": "2 Low Street"}}});
     let (_, waits, _) = mcp(&app, &access, "tools/call", args).await;
     let moves = waits["result"]["structuredContent"]["waiting"]
@@ -3391,7 +3200,6 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
     assert_eq!(done["status"], 200, "{done}");
     let order = bob.get(&format!("/api/orders/{id}")).await.ok();
     assert_eq!(order["order"]["address"], "2 Low Street");
-    // A change waits for him.
     let (_, waits, _) = mcp(
         &app,
         &access,
@@ -3436,8 +3244,6 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
     )
     .await
     .refused(422, "not_waiting");
-    // The system is another version by the time he looks, which has no such route or gives it to assistants no more: he is told,
-    // nothing is done, and the assistant hears how it ended. Or he takes it off.
     let ask = async || {
         let args = json!({"name": "orders.order.cancel", "arguments": {"path": {"id": id}}});
         let (_, waits, _) = mcp(&app, &access, "tools/call", args).await;
@@ -3482,7 +3288,6 @@ async fn an_assistant_is_let_in_to_the_tools_given_reads_as_him_and_changes_only
     assert_eq!(by_assistant, ["assistant"]);
     let by = done_by(&app, "orders.order.cancel").await;
     assert_eq!((&by["key"], &by["grants"]), (&json!("Helper"), &json!([])));
-    // Renewed, both tokens are new; the old one to renew by, shown again, ends it all.
     let refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
     let renew = |r: &str| format!("grant_type=refresh_token&refresh_token={r}&client_id={client}");
     let renewed = form(&app, &renew(&refresh)).await;
@@ -3550,7 +3355,6 @@ async fn an_assistant_s_access_lasts_ten_minutes_and_ends_with_his_sessions() {
         .clone();
     app.later(SignedDuration::from_mins(11));
     assert_eq!(mcp(&app, &access, "ping", json!({})).await.0, 401);
-    // Renewed it goes on; he ends it from his list.
     let refresh = tokens["refresh_token"].as_str().unwrap();
     let renewed = form(
         &app,
@@ -3571,7 +3375,6 @@ async fn an_assistant_s_access_lasts_ten_minutes_and_ends_with_his_sessions() {
     assert_eq!(mcp(&app, &access, "ping", json!({})).await.0, 401);
 }
 
-/// A line of the audit for an order, as a transaction of its own would write it.
 fn audit_line(order: &str) -> String {
     format!(
         "INSERT INTO roka.audit (id, at, action, outcome, codes, way, cause, kind, record_id, op, agent) VALUES (gen_random_uuid(), '2030-01-01T00:00:00Z', 'test.change', 'done', '{{}}', 'system', 'test', 'order', '{order}', 'update', '')"
@@ -3608,7 +3411,6 @@ async fn a_transaction_that_commits_while_a_round_reads_is_told_all_the_same() {
     let id = placed["order"]["id"].as_str().unwrap().to_owned();
     app.round_until("hooks.tail", || other.waiting() >= 1).await;
     other.take();
-    // A transaction under way while the round takes how far it may read, which commits before the round goes on.
     let late = app.owner_connection().await;
     late.batch_execute(&format!("BEGIN; {};", audit_line(&id)))
         .await
@@ -3621,7 +3423,6 @@ async fn a_transaction_that_commits_while_a_round_reads_is_told_all_the_same() {
         .await
         .unwrap();
     app.work().await;
-    // The next round has it: it was not passed by.
     app.round_until("hooks.tail", || other.waiting() >= 1).await;
     assert_eq!(other.take().len(), 1);
 }
@@ -3657,7 +3458,6 @@ async fn put_back_into_another_cluster_the_changes_go_on_being_told() {
         .as_str()
         .unwrap()
         .to_owned();
-    // As a copy put back into a cluster that has counted far fewer transactions: what is there, and the cursors, are ahead.
     let far = "9000000000000000000";
     let owner = app.owner_connection().await;
     owner
@@ -3700,11 +3500,9 @@ async fn put_back_into_another_cluster_the_changes_go_on_being_told() {
 #[tokio::test]
 async fn what_came_keeps_no_signature_and_what_is_stuck_says_why_and_shows_bytes_that_are_no_text()
 {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, _, store, product) = begun_store(10).await;
     let account = payer(&app, &store).await;
     let admin = app.admin().await;
-    // A secret Standard Webhooks cannot sign with is refused when it is given, not at every message.
     admin
         .put(
             "/api/inbound/sources/payments",
@@ -3731,7 +3529,6 @@ async fn what_came_keeps_no_signature_and_what_is_stuck_says_why_and_shows_bytes
     let now = app.now().as_second();
     let (headers, body) = signed(secret, "m2", now, &json!({"order": id}));
     assert_eq!(sent_in(&app, &headers, body).await, 204);
-    // Bytes that are no text, signed as they are.
     let bytes = vec![0xff, 0xfe, 0x00, 0x7b];
     let headers = vec![
         ("webhook-id".to_owned(), "m3".to_owned()),
@@ -3797,7 +3594,6 @@ async fn a_hook_opened_again_is_not_stopped_by_its_first_failure_nor_by_two_days
     let hook = made["hook"]["id"].as_str().unwrap().to_owned();
     let bob = app.sign_up("bob@example.com").await;
     other.answers(500);
-    // Two failures four days apart are no hook that is down.
     bob.post("/api/orders", order(&store, &product, 1))
         .await
         .ok();
@@ -3808,7 +3604,6 @@ async fn a_hook_opened_again_is_not_stopped_by_its_first_failure_nor_by_two_days
         .ok();
     app.round_until("hooks.tail", || other.waiting() >= 2).await;
     assert_eq!(admin.get("/api/hooks").await.ok()[0]["active"], true);
-    // Stopped by hand while failing, and opened again: one more failure does not stop it.
     admin
         .post(
             "/api/auth/confirm",
@@ -3829,7 +3624,6 @@ async fn a_hook_opened_again_is_not_stopped_by_its_first_failure_nor_by_two_days
     bob.post("/api/orders", order(&store, &product, 1))
         .await
         .ok();
-    // Retries of the orders before come too: wait for a failure after it was opened again, not for a count.
     let mut hooks = admin.get("/api/hooks").await.ok();
     for _ in 0..100 {
         if hooks[0]["failing_since"].is_string() {
@@ -3851,8 +3645,7 @@ async fn a_hook_opened_again_is_not_stopped_by_its_first_failure_nor_by_two_days
 
 #[tokio::test]
 async fn what_waited_to_go_together_goes_with_the_next_when_its_gathering_gave_up() {
-    let app = shop().await;
-    let (manager, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, manager, store, product) = begun_store(20).await;
     let bob = app.sign_up("bob@example.com").await;
     bob.put(
         "/api/me/notices/choices",
@@ -3883,7 +3676,6 @@ async fn what_waited_to_go_together_goes_with_the_next_when_its_gathering_gave_u
         .ok())
     .await;
     app.work().await;
-    // The task that would have sent it together gave up, as one does after its last try.
     let owner = app.owner_connection().await;
     owner
         .batch_execute("UPDATE roka_tasks.task SET stopped = true, failed = 'no way out' WHERE name = 'notices.gather'")
@@ -3910,7 +3702,6 @@ async fn what_waited_to_go_together_goes_with_the_next_when_its_gathering_gave_u
     );
 }
 
-/// Helper is let in by Bob, to the tools given: its tokens, and the code it took them by.
 pub(crate) async fn let_in(app: &TestApp, bob: &Client, tools: Value) -> (Value, String, String) {
     let client = app
         .anyone()
@@ -3950,7 +3741,6 @@ async fn a_token_renewed_by_long_ago_or_a_code_shown_again_ends_the_assistant_an
  {
     let app = TestApp::start(shop::app(), &[("APP_REGISTRATION", "open")]).await;
     let bob = app.sign_up("bob@example.com").await;
-    // Renewed twice: the first token shown again still ends it.
     let (tokens, client, _) = let_in(&app, &bob, json!([])).await;
     let renew = |r: &str| format!("grant_type=refresh_token&refresh_token={r}&client_id={client}");
     let first = tokens["refresh_token"].as_str().unwrap().to_owned();
@@ -3964,12 +3754,10 @@ async fn a_token_renewed_by_long_ago_or_a_code_shown_again_ends_the_assistant_an
         401,
         "renewed twice and the first shown again: it ends"
     );
-    // The code shown again ends what it was taken for.
     let (tokens, _, exchange) = let_in(&app, &bob, json!([])).await;
     let access = tokens["access_token"].as_str().unwrap().to_owned();
     assert_eq!(form(&app, &exchange).await["error"], "invalid_grant");
     assert_eq!(mcp(&app, &access, "ping", json!({})).await.0, 401);
-    // Renewed every few weeks, it lasts ninety days.
     let (tokens, client, _) = let_in(&app, &bob, json!([])).await;
     let renew = |r: &str| format!("grant_type=refresh_token&refresh_token={r}&client_id={client}");
     let mut refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
@@ -3984,8 +3772,7 @@ async fn a_token_renewed_by_long_ago_or_a_code_shown_again_ends_the_assistant_an
 
 #[tokio::test]
 async fn the_person_is_shown_where_a_code_goes_and_an_assistant_waits_for_ten_at_most() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 20).await;
+    let (app, _, store, product) = begun_store(20).await;
     let bob = app.sign_up("bob@example.com").await;
     let client = app
         .anyone()
@@ -4034,7 +3821,6 @@ async fn if_match_is_compared_once_a_record_never_on_a_read_and_refused_where_no
 {
     use roka::prelude::*;
     use shop::products::{EDIT, Product};
-    // Opened, saved and opened again in one go: what it saved itself is no change of somebody else's.
     async fn twice(tx: Tx, Path(id): Path<Id<Product>>) -> Result<Json<Product>> {
         let mut product = tx.lock(id, may(EDIT)).await?;
         product.stock += 1;
@@ -4044,7 +3830,6 @@ async fn if_match_is_compared_once_a_record_never_on_a_read_and_refused_where_no
         tx.save(&mut product).await?;
         Ok(Json(product))
     }
-    // Reads it and does what it does without locking it: nothing compares a version.
     async fn blind(tx: Tx, Path(id): Path<Id<Product>>) -> Result<()> {
         let product = tx.find(id).await?;
         tx.require(EDIT, shop::stores::STORE.at(product.store_id))?;
@@ -4067,7 +3852,6 @@ async fn if_match_is_compared_once_a_record_never_on_a_read_and_refused_where_no
         (saved["stock"].clone(), saved["version"].clone()),
         (json!(12), json!(3))
     );
-    // A read answers what there is, whatever is said.
     assert_eq!(
         manager
             .clone()
@@ -4077,7 +3861,6 @@ async fn if_match_is_compared_once_a_record_never_on_a_read_and_refused_where_no
             .ok()["version"],
         3
     );
-    // * asks only that it is there.
     manager
         .clone()
         .with_header("if-match", "*")
@@ -4097,12 +3880,9 @@ async fn if_match_is_compared_once_a_record_never_on_a_read_and_refused_where_no
     );
 }
 
-/// Whoever listens without having said from where on is told what is new since his first answer, each time it is sent again: not from
-/// that later moment on, or he would never be told anything.
 #[tokio::test]
 async fn whoever_listens_from_now_on_is_told_what_comes() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, _, store, product) = begun_store(10).await;
     let bob = app.sign_up("bob@example.com").await;
     let mut open = bob.live("/api/changes?kinds=order").await;
     let soon = std::time::Duration::from_secs(8);
@@ -4125,12 +3905,9 @@ async fn whoever_listens_from_now_on_is_told_what_comes() {
     }
 }
 
-/// A change is told only once every transaction begun before it is over. Where that one changed nothing he listens to, nobody says when: he is
-/// told all the same, and not only once somebody does another thing.
 #[tokio::test]
 async fn what_was_held_back_is_told_once_nothing_holds_it_any_more() {
-    let app = shop().await;
-    let (_, store, product) = open_store(&app, "manager@example.com", 10).await;
+    let (app, _, store, product) = begun_store(10).await;
     let bob = app.sign_up("bob@example.com").await;
     let mut open = bob.live("/api/changes?kinds=order").await;
     let soon = std::time::Duration::from_secs(8);
@@ -4143,8 +3920,7 @@ async fn what_was_held_back_is_told_once_nothing_holds_it_any_more() {
         .post("/api/orders", order(&store, &product, 1))
         .await
         .ok();
-    // It is heard of, asked for, and not there yet.
-    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     long.batch_execute("COMMIT").await.unwrap();
     let told = async {
         loop {
@@ -4156,4 +3932,33 @@ async fn what_was_held_back_is_told_once_nothing_holds_it_any_more() {
         }
     };
     tokio::time::timeout(soon, told).await.unwrap();
+}
+
+#[tokio::test]
+async fn nobody_who_listens_is_asked_for_another_kind_than_his() {
+    let (app, manager, store, _) = begun_store(10).await;
+    let (soon, passes) = (
+        std::time::Duration::from_secs(8),
+        std::time::Duration::from_millis(600),
+    );
+    let made = async || {
+        let new = json!({"name": "Tea", "price": {"amount": 100, "currency": "EUR"}, "stock": 1, "published": false});
+        let before = app.trips();
+        manager
+            .post(&format!("/api/stores/{store}/products"), new)
+            .await
+            .ok();
+        tokio::time::sleep(passes).await;
+        app.trips() - before
+    };
+    made().await;
+    let alone = made().await;
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        let mut one = manager.live("/api/changes?kinds=order").await;
+        one.next(soon).await.unwrap();
+        open.push(one);
+    }
+    tokio::time::sleep(passes).await;
+    assert_eq!(made().await, alone);
 }

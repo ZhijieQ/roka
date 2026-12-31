@@ -1,6 +1,3 @@
-//! What is planned is asked: each address once for all the records that something is wanted of, those that do not wait for each other side
-//! by side. What came is put together out of the bytes of the answers.
-
 use std::{
     collections::HashMap,
     sync::{
@@ -24,22 +21,18 @@ use crate::{
     plan::{AT_ONCE, Chosen, Does, Plan, Takes},
 };
 
-/// What was asked for beside what an answer holds, for each picked of it.
 type Fills = Vec<Fill>;
 
 enum Fill {
-    /// Nothing had to be.
     None,
     Inner(Fills),
     Came(Records),
     Failed(Value),
 }
 
-/// The records an address gave for others.
 struct Records {
     json: Bytes,
     each: Vec<Cut>,
-    /// Which of them is that of an id.
     by: HashMap<Uuid, usize>,
     fills: Fills,
 }
@@ -47,7 +40,6 @@ struct Records {
 pub struct Asking<'a> {
     parts: &'a InParts,
     limits: &'a Limits,
-    /// Whether he is told what there is to ask for.
     told: Result<()>,
     places: Semaphore,
     asks: AtomicUsize,
@@ -135,7 +127,6 @@ impl<'a> Asking<'a> {
         Ok((json, cut, fills))
     }
 
-    /// Asks for what is wanted beside these objects, and for what is wanted beside that.
     fn fills<'s>(
         &'s self,
         json: &'s [u8],
@@ -175,7 +166,6 @@ impl<'a> Asking<'a> {
         }
     }
 
-    /// The records of these ids, in as many parts as an address gives them in.
     async fn records(&self, takes: &Takes, inner: &Chosen, ids: &[Uuid]) -> Result<Records> {
         let (at_once, each, within) = match takes {
             Takes::Many { each, .. } => (AT_ONCE / each, *each, Some("groups")),
@@ -210,7 +200,6 @@ impl<'a> Asking<'a> {
         })
     }
 
-    /// The answer about so many as an address takes at once.
     async fn some(&self, takes: &Takes, ids: &[Uuid]) -> Result<Bytes> {
         let named: Vec<_> = ids.iter().map(Uuid::to_string).collect();
         let named = Value::from(named.join(","));
@@ -251,7 +240,6 @@ impl<'a> Asking<'a> {
         self.parts.part(at, asked).instrument(span).await
     }
 
-    /// Counts one address more, and waits until it may be asked beside the others.
     async fn place(&self) -> Result<SemaphorePermit<'_>> {
         let asks = self.asks.fetch_add(1, Ordering::Relaxed) + 1;
         keeps_to("asks", asks, self.limits.asks)?;
@@ -260,7 +248,6 @@ impl<'a> Asking<'a> {
     }
 }
 
-/// How many an answer holds that is no list by pages is known only once it is there: it may make the question larger than was reckoned.
 fn keeps_to(what: &'static str, is: usize, most: usize) -> Result<()> {
     if is <= most {
         return Ok(());
@@ -276,7 +263,6 @@ fn keeps_to(what: &'static str, is: usize, most: usize) -> Result<()> {
     Err(no.into())
 }
 
-/// All of them in one, and where each begins.
 fn one_after_the_other(mut came: Vec<Bytes>) -> (Bytes, Vec<usize>) {
     if came.len() == 1
         && let Some(one) = came.pop()
@@ -292,14 +278,12 @@ fn one_after_the_other(mut came: Vec<Bytes>) -> (Bytes, Vec<usize>) {
     (all.freeze(), begins)
 }
 
-/// The id that stands there.
 fn id(json: &[u8], cut: &Cut) -> Option<Uuid> {
     let Cut::Is(span) = cut else { return None };
     let text = json.get(span.start + 1..span.end.checked_sub(1)?)?;
     Uuid::try_parse_ascii(text).ok()
 }
 
-/// The objects among these, those in lists too.
 fn objects<'c>(all: impl IntoIterator<Item = &'c Cut>) -> Vec<&'c [Cut]> {
     let mut there = Vec::new();
     for one in all {
@@ -324,7 +308,6 @@ struct Writing<'a> {
 }
 
 impl<'a> Writing<'a> {
-    /// Nothing stands here, and why is among the errors.
     fn fails(&mut self, problem: &Value) {
         self.out.put_slice(b"null");
         let path = self.path.iter().map(|at| match at {
@@ -417,7 +400,6 @@ impl<'a> Writing<'a> {
         }
     }
 
-    /// Of a record that nothing names there is no group.
     fn none_of(&mut self, chosen: &Chosen) {
         self.out.put_u8(b'{');
         let mut before = "";

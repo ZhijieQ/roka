@@ -1,5 +1,3 @@
-//! Who else has the same record open (`/api/present`): told at once, on another instance too, to those who see the record alone; gone when
-//! he goes and, where he goes without a word, a moment later.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -15,7 +13,6 @@ use crate::stand_in::{NORTH, app, claim};
 
 const SOON: Duration = Duration::from_secs(8);
 
-/// One page of somebody.
 struct Page<'a>(&'a Client, Uuid);
 
 impl<'a> Page<'a> {
@@ -33,7 +30,6 @@ fn at(claim: &str, field: Option<&str>) -> Value {
 fn address(claim: &str) -> String {
     format!("/api/present?at=claim:{claim}")
 }
-/// The others at the one record that was asked for, and the field each is at.
 fn others(said: &Value) -> Vec<(String, Option<String>)> {
     let Some(at) = said["data"].get(0) else {
         return Vec::new();
@@ -62,10 +58,8 @@ async fn who_has_the_same_open_is_seen_by_who_sees_it() {
     let far = there.anyone().signed_in("ben", PASSWORD).await;
     let mut hears = ann.live(&address(&one)).await;
     assert_eq!(others(&hears.next(SOON).await.unwrap()), []);
-    // He himself is not told of, however many pages he has.
     Page::of(&ann).has(at(&one, None)).await;
     assert_eq!(others(&ann.get(&address(&one)).await.ok()), []);
-    // Ben, by another instance; and where he is.
     let page = Page::of(&far);
     page.has(at(&one, None)).await;
     let is = |field: Option<&str>| vec![(b.clone(), field.map(str::to_owned))];
@@ -76,17 +70,13 @@ async fn who_has_the_same_open_is_seen_by_who_sees_it() {
         others(&far.get(&address(&one)).await.ok()),
         [(a.clone(), None)]
     );
-    // What is no field of it is not passed on.
     page.has(at(&one, Some("You are fired"))).await;
     assert_eq!(others(&hears.next(SOON).await.unwrap()), is(None));
-    // Whoever does not see the record is not at it, and hears of nobody.
     Page::of(&cid).has(at(&one, None)).await;
     assert_eq!(others(&cid.get(&address(&one)).await.ok()), []);
     assert_eq!(others(&ann.get(&address(&one)).await.ok()), is(None));
-    // He goes.
     page.has(json!([])).await;
     assert_eq!(others(&hears.next(SOON).await.unwrap()), []);
-    // He comes again, and is gone without a word: nothing is said then, and it is seen all the same.
     page.has(at(&one, None)).await;
     assert_eq!(others(&hears.next(SOON).await.unwrap()), is(None));
     app.sql::<i32>(
@@ -96,18 +86,16 @@ async fn who_has_the_same_open_is_seen_by_who_sees_it() {
     .await;
     let record = Topic::of("claim", one.parse().unwrap());
     app.context().events.tell([record]);
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     for one in [&app, &there] {
         one.later(SignedDuration::from_secs(3));
     }
     assert_eq!(others(&hears.next(SOON).await.unwrap()), []);
-    // His right to see it is taken: he hears of nobody there any more, and is no more there himself.
     page.has(at(&one, None)).await;
     assert_eq!(others(&hears.next(SOON).await.unwrap()), is(None));
     app.revoke(&a, "auditor").await;
     assert_eq!(others(&hears.next(SOON).await.unwrap()), []);
     assert_eq!(others(&ann.get(&address(&one)).await.ok()), []);
-    // What is no record, or of no kind that is known, is not one that somebody has open: nothing is refused for it.
     let odd = json!([{"kind": "claim", "id": "7"}, {"kind": "moon", "id": one}]);
     page.has(odd).await;
     let none = ben.get("/api/present?at=claim:7,moon,:").await.ok();
@@ -115,7 +103,6 @@ async fn who_has_the_same_open_is_seen_by_who_sees_it() {
     let many = vec![format!("claim:{one}"); 21].join(",");
     let many = ben.get(&format!("/api/present?at={many}")).await;
     many.refused(422, "input_invalid");
-    // Nothing of it is written down.
     let sql = "SELECT count(*) FROM roka.audit WHERE action LIKE 'present.%'";
     assert_eq!(app.sql::<i64>(sql, &[]).await, [0]);
 }
@@ -138,7 +125,6 @@ async fn of_very_many_the_first_are_told_and_whoever_looks_as_another_is_nowhere
     let first: Vec<_> = all[..8].iter().map(|(_, id)| (id.clone(), None)).collect();
     assert_eq!(others(&said), first);
     assert_eq!(said["data"][0]["more"], json!(true));
-    // One of the first is told of the others among them; one who came later of all of these.
     let told = |said: Value| others(&said).len();
     assert_eq!(told(all[0].0.get(&address(&one)).await.ok()), 7);
     assert_eq!(told(all[9].0.get(&address(&one)).await.ok()), 8);

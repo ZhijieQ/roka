@@ -9,9 +9,9 @@
 Each instance has in its memory what is set, the working days that were filled in, which place is within which, what a role lets one do, and
 what the system as a whole may be used for. What is altered of it counts from the next request on, in every instance, whether the word above
 has reached it or not: each has a mark in the database that becomes another in the same transaction, and a request reads the marks in the
-statement that says who asks, before anything is answered from memory. There is nothing to do for it but to say `tx.places_moved()`, and
-`tx.changed(Topic::new(BOUNDS_CHANGED))` where the system has a `Bounds`. What is altered with SQL beside the program counts after five minutes
-at the latest; a migration that moves places says `SELECT roka.places_moved()`.
+statement that says who asks, before anything is answered from memory. There is nothing to do for it but to say `tx.places_moved()` after
+SQL of your own that moved places, and `tx.changed(Topic::new(BOUNDS_CHANGED))` where the system has a `Bounds`. What is altered with SQL beside the program counts after five minutes
+at the latest, but for the roles and who holds what: the database has the mark of those become another by itself. A migration that moves places says `SELECT roka.places_moved()`.
 
 `db.trees().await?` is which place is within which: `within("site", id)`, `above(SITE.at(id))`; in a transaction with what it moved itself. What a `Bounds` found
 and shows on a page of its own it finds by `db.mark_of(Memory::Bounds).await?`, the mark this request goes by.

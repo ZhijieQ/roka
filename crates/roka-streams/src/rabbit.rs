@@ -1,6 +1,3 @@
-//! RabbitMQ: a topic is an exchange that gives everything to every queue, a group is a queue of it. What was taken in is told it
-//! only then; what comes twice, because we stopped in between, is known by its mark.
-
 use std::{collections::HashMap, time::Duration};
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -27,21 +24,16 @@ use crate::{Ear, Message, Other, Out, Running, WITHIN};
 
 pub(crate) struct Rabbit {
     url: String,
-    /// By which is said; made anew when it has broken.
     says: Mutex<Option<Says>>,
 }
 
-/// Each topic has a channel of its own: a slow one holds up no other, nor does one that is refused.
 struct Says {
     connection: Connection,
     channels: HashMap<String, Channel>,
 }
-/// So many channels at most: they are closed and opened anew where there are more topics.
 const CHANNELS: usize = 200;
 
-/// What comes within so long is taken in together.
 const TOGETHER: Duration = Duration::from_millis(50);
-/// The most bytes of a routing key, or of a name, in AMQP.
 const LONGEST_KEY: usize = 255;
 
 impl Rabbit {
@@ -64,7 +56,6 @@ impl Rabbit {
         made.context("RabbitMQ does not answer")?
     }
 
-    /// The channel of a topic, which is there on the other side.
     async fn channel(&self, topic: &str) -> Result<Channel, No<anyhow::Error>> {
         let mut says = self.says.lock().await;
         if says
@@ -104,7 +95,6 @@ impl Rabbit {
         Ok(channel)
     }
 
-    /// Says these to one topic: refused where RabbitMQ answers that it takes no such thing.
     async fn publish(&self, topic: &str, all: &[Out]) -> Result<(), No<anyhow::Error>> {
         if let Some(long) = all.iter().find(|out| out.key.len() > LONGEST_KEY) {
             return Err(No::Refused(anyhow!(
@@ -124,7 +114,7 @@ impl Rabbit {
                 let about = BasicProperties::default()
                     .with_message_id(out.mark.to_string().into())
                     .with_content_type("application/json".into())
-                    .with_delivery_mode(2); // kept on its disk
+                    .with_delivery_mode(2);
                 let one = channel.basic_publish(
                     topic.into(),
                     out.key.as_str().into(),
@@ -156,12 +146,10 @@ impl Rabbit {
         let channel = connection.create_channel().await?;
         exchange(&channel, ear.topic).await?;
         let queue = format!("{}.{}", ear.topic, ear.group);
-        // On several machines at once, where there are several.
         let kind = AMQPValue::LongString("quorum".into());
         let mut how = FieldTable::default();
         how.insert("x-queue-type".into(), kind);
-        // However often it was given and not taken in: what is wrong with one is ours to say, and nothing is thrown away. By itself
-        // it would let one go after twenty times.
+        // SAFETY: https://www.rabbitmq.com/docs/quorum-queues: where this is not said, a message goes after 20 deliveries
         how.insert("x-delivery-limit".into(), AMQPValue::LongInt(-1));
         let lasts = QueueDeclareOptions {
             durable: true,
@@ -214,14 +202,11 @@ impl Rabbit {
                 last.acker.ack(to_here).await?;
             }
         }
-        // What was sent and not told is given to another.
         let _ = timeout(Duration::from_secs(2), connection.close(200, "".into())).await;
         Ok(())
     }
 }
 
-/// How it says that it does not take one, which is then no better later: it is too large. That we may not say anything there,
-/// or that the topic is gone, is said in the same way, and is no fault of the message.
 fn no(error: lapin::Error) -> No<anyhow::Error> {
     let refused = matches!(
         error.kind(),

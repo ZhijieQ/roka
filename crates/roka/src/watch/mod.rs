@@ -1,6 +1,3 @@
-//! The system watches itself: once a minute one instance looks whether all is as it should be. Whoever looks after the system is told
-//! when something is not, once a day at most, and once more when it is well again; and a site outside hears that the program lives.
-
 mod seen;
 mod sign;
 mod things;
@@ -31,22 +28,16 @@ use weigh::{Kept, Plan, Seen, Tell};
 
 const ROUND: &str = "watch.look";
 const NOTICE: &str = "roka.watch";
-/// Told once a round is over, and when something is wrong that was not, or is no more.
 const LOOKED: &str = "roka.watch.looked";
 const WRONG: &str = "roka.watch.wrong";
 /// The heap the settings of what is watched stand in; those of a lookout of your own go there too.
 pub const WATCHING: SettingGroup = SettingGroup::new("watch", "Watching the system")
     .always("who runs the system is told what is wrong whatever may be done to it");
 const MINUTE: Duration = Duration::from_mins(1);
-/// A look that takes longer is broken off.
 const WITHIN: Duration = Duration::from_secs(10);
-/// So many looks at once: each holds a connection.
 const AT_ONCE: usize = 3;
-/// What cannot be looked at for so long is told as if it were wrong.
 const BLIND: Duration = Duration::from_mins(5);
-/// The word by which it is known among the troubles of a thing that it cannot be looked at.
 const UNSEEN: &str = "?";
-/// How often each instance writes down how many requests it answered.
 const COUNTED: Duration = Duration::from_secs(20);
 
 pub const DISK_LEFT: Setting<i64> = Setting::new(
@@ -143,11 +134,9 @@ pub const SIGN_TO: Setting<Option<String>> = Setting::new(
 .for_all()
 .in_group(WATCHING);
 
-/// All that is watched, in the order it is shown, each with its module.
 pub(crate) struct Watching(pub Vec<(&'static str, Lookout)>);
 
 impl Watching {
-    /// Those of the modules that are not closed.
     async fn open(&self, cx: &Context) -> Result<Vec<Lookout>> {
         let within = cx.within().await?;
         let open = self.0.iter();
@@ -156,7 +145,6 @@ impl Watching {
     }
 }
 
-/// Where the pages of the system show how it is, and where they show more of some of what is watched ([`crate::App::troubles_at`]).
 #[derive(Clone, Default)]
 pub(crate) struct Shown {
     pub at: Option<String>,
@@ -195,12 +183,10 @@ pub(crate) fn module() -> Module {
     things::all().into_iter().fold(module, Module::looks_out)
 }
 
-/// Whoever looks after the system is told by mail too, where the system does not say otherwise.
 pub(crate) fn by_mail(defaults: &mut roka_notices::Defaults) {
     defaults.ways.entry(NOTICE).or_insert_with(|| vec!["mail"]);
 }
 
-/// What the words lack of what is watched: its name, and of each trouble what is wrong, what that means and what is to be done first.
 pub(crate) fn wordless(watching: &Watching, words: &Words) -> Vec<String> {
     let mut wrong = Vec::new();
     let mut names = BTreeSet::new();
@@ -234,7 +220,6 @@ pub(crate) fn wordless(watching: &Watching, words: &Words) -> Vec<String> {
 const MEANS: &str = ".means";
 const FIRST: &str = ".first";
 
-/// The text beside that of a trouble: what it means, or what is to be done first.
 fn beside(says: &Text, part: &str) -> Text {
     match says {
         Text::Words { key, with } => Text::Words {
@@ -249,7 +234,6 @@ fn text(said: &Said) -> Text {
     Text::words(said.key, said.with.clone())
 }
 
-/// A look at one thing, that came to this or was not to be had.
 struct Looked {
     lookout: Lookout,
     found: std::result::Result<Found, String>,
@@ -301,7 +285,6 @@ async fn round(due: Due) -> Result<()> {
     gave
 }
 
-/// How one thing was when it was last looked at.
 struct LastLook {
     at: Timestamp,
     unseen: bool,
@@ -347,7 +330,6 @@ async fn write_looks(cx: &Context, looked: &[Looked]) -> Result<()> {
     Ok(())
 }
 
-/// Writes down what is wrong and what is so no more, and tells of it.
 async fn settle(due: &Due, looked: &Arc<Vec<Looked>>) -> Result<()> {
     let cx = due.context();
     let plan = planned(&due.read().await?, looked, cx.now()).await?;
@@ -382,7 +364,6 @@ async fn settle(due: &Due, looked: &Arc<Vec<Looked>>) -> Result<()> {
     Ok(())
 }
 
-/// Should two instances look at once, the later finds what the earlier has told already.
 async fn tell(tx: Tx, looked: Arc<Vec<Looked>>) -> Result<()> {
     tx.one_at_a_time(ROUND).await?;
     let plan = planned(&tx, &looked, tx.now()).await?;
@@ -447,7 +428,6 @@ async fn troubles(db: &Reader) -> Result<Vec<Kept>> {
     db.all(sql, &[]).await
 }
 
-/// What becomes of the troubles that are known, by what was seen now.
 async fn planned(db: &Reader, looked: &[Looked], now: Timestamp) -> Result<Plan> {
     let known = troubles(db).await?;
     let mut plan = Plan::default();
@@ -461,7 +441,6 @@ async fn planned(db: &Reader, looked: &[Looked], now: Timestamp) -> Result<Plan>
                 let all: Vec<Seen> = all.iter().map(seen_now).collect::<Result<_>>()?;
                 plan.weigh(name, its, &all, now);
             }
-            // What was wrong before stays as it was: nothing is known of it.
             Err(why) => {
                 let unseen = Trouble::new("roka.watch.unseen")
                     .which(UNSEEN)
@@ -502,7 +481,6 @@ pub(crate) async fn told_anew(tx: &Tx, service: &str) -> Result<()> {
     Ok(())
 }
 
-/// What is watched no more, since another version runs or its module is closed, leaves nothing behind.
 async fn forget(cx: &Context, watching: &[Lookout]) -> Result<()> {
     let names: Vec<&str> = watching.iter().map(|one| one.name).collect();
     let db = cx.write.get().await?;
@@ -513,7 +491,6 @@ async fn forget(cx: &Context, watching: &[Lookout]) -> Result<()> {
     Ok(())
 }
 
-/// Writes down how many requests this instance answered since it did so last.
 async fn count(cx: &Context) -> Result<()> {
     let (all, failed) = cx.shared::<Answered>()?.take();
     if all > 0 {
@@ -525,7 +502,6 @@ async fn count(cx: &Context) -> Result<()> {
     Ok(())
 }
 
-/// Every instance writes down what it answered, whichever of them looks.
 pub(crate) async fn counts(cx: Context) {
     loop {
         tokio::time::sleep(COUNTED).await;

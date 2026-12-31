@@ -1,5 +1,3 @@
-//! What was due and nobody does: said in the log and as a metric, by every instance.
-
 use std::{
     collections::BTreeMap,
     sync::Arc,
@@ -11,17 +9,14 @@ use roka_tasks::{Late, Queue};
 
 use crate::rounds::Rounds;
 
-/// How often it is looked how much waits, for the metrics.
 const MEASURED_EVERY: Duration = Duration::from_secs(15);
 
-/// Looks for what nobody does.
 pub(crate) struct Lates {
     pub cx: Context,
     pub queue: Arc<Queue>,
     pub rounds: Arc<Rounds>,
 }
 
-/// The same is said again in the log no sooner than after this.
 const SAID_AGAIN: Duration = Duration::from_mins(10);
 
 impl Lates {
@@ -38,7 +33,6 @@ impl Lates {
     /// Looks now and then, in every instance, for one that does it may be the one that is missing.
     pub async fn said(self) {
         let mut said = BTreeMap::<String, Instant>::new();
-        // The rounds are known from here on, though no instance does any.
         if let Err(error) = self.rounds.known(&self.cx).await {
             tracing::warn!(%error, "rounds");
         }

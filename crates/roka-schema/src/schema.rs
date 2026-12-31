@@ -1,5 +1,3 @@
-//! What things look like as JSON, once for the check of what comes in and for what is said of it outside.
-
 use jiff::{
     Timestamp,
     civil::{Date, DateTime, Time},
@@ -68,7 +66,6 @@ pub fn limit(schema: &mut Json, key: &str, value: Json) {
         all.insert(key.to_owned(), value);
         return;
     }
-    // Money is described once, wherever it stands: this is said beside it.
     let amount = all.entry(AMOUNT).or_insert_with(|| json!({}));
     if let Some(amount) = amount.as_object_mut() {
         amount.insert(key.to_owned(), value);
@@ -76,7 +73,6 @@ pub fn limit(schema: &mut Json, key: &str, value: Json) {
 }
 /// Of money: the limits of its amount, kept beside what money is until each stands by itself ([`in_place`]).
 pub const AMOUNT: &str = "x-amount";
-/// Puts the limits of its amount into what is said of money.
 fn amount_in_place(all: &mut Map<String, Json>) {
     let limits = all.remove(AMOUNT);
     let amount = all.get_mut("properties").and_then(|p| p.get_mut("amount"));
@@ -206,6 +202,11 @@ impl Schema for roka_values::Decimal {
         json!({"type": "string", "title": "Decimal", "format": "decimal", "description": "A decimal of at most 28 digits, exactly as it is written: 12.50."})
     }
 }
+impl Schema for roka_values::Serial {
+    fn schema() -> Json {
+        json!({"type": "string", "title": "Serial", "format": "serial", "description": "The number of a bill, a contract, a lot. It is given as it was written, and is the same one in other letters: \"f-1\" and \"F-1\", \"PO 12\" and \"po12\"."})
+    }
+}
 impl Schema for roka_values::Rate {
     fn schema() -> Json {
         json!({"type": "string", "title": "Rate", "format": "rate", "description": "How much one whole unit of a currency is worth in another, as a decimal: 0.9234."})
@@ -258,6 +259,8 @@ pub enum Format {
     Decimal,
     /// A decimal above zero ([`roka_values::Rate`]).
     Rate,
+    /// The number of a bill or a contract, however it is written ([`roka_values::Serial`]).
+    Serial,
     /// An address mail can be sent to: something, an @ and a domain, without blanks. Whether it is there only a letter tells.
     Email,
 }
@@ -274,6 +277,7 @@ impl Format {
             "unit" => Self::Unit,
             "decimal" => Self::Decimal,
             "rate" => Self::Rate,
+            "serial" => Self::Serial,
             "email" => Self::Email,
             _ => return None,
         })
@@ -289,6 +293,7 @@ impl Format {
             Self::Unit => roka_values::is_unit(text),
             Self::Decimal => text.parse::<roka_values::Decimal>().is_ok(),
             Self::Rate => text.parse::<roka_values::Rate>().is_ok(),
+            Self::Serial => text.parse::<roka_values::Serial>().is_ok(),
             Self::Email => {
                 let plain = !text
                     .chars()
@@ -307,7 +312,6 @@ impl Format {
     }
 }
 
-/// Leaves six digits of a second at the most.
 fn cut_time(text: &mut String) {
     const KEPT: usize = 6;
     let Some(point) = text.find(['.', ',']) else {
@@ -364,7 +368,6 @@ pub struct Member {
 impl Shape {
     /// What it does not understand is a mistake of who wrote the schema, told when the program starts.
     pub fn new(schema: &Json) -> Result<Self, String> {
-        // What is only said to who reads it, and what is looked at below.
         const TELL: [&str; 10] = [
             "title",
             "description",
@@ -499,7 +502,6 @@ impl Shape {
     }
 
     fn look(&self, value: &Json, at: &mut String, faults: &mut Vec<Fault>) {
-        /// One that sends a thousand things wrong needs no thousand answers.
         const MOST: usize = 50;
         if faults.len() >= MOST {
             return;
@@ -517,7 +519,6 @@ impl Shape {
             | (Self::Bool, Json::Bool(_)) => {}
             (Self::Maybe(inner), _) => inner.look(value, at, faults),
             (Self::Integer { least, most }, Json::Number(n)) => match n.as_i64() {
-                // Above what an i64 holds it is for a u64, whose limits are its own.
                 None if n.is_u64() && most.is_none() => {}
                 None => wrong("invalid", None),
                 Some(n) => match (least, most) {
@@ -554,11 +555,10 @@ impl Shape {
                 if text.contains('\0') || (!one_of.is_empty() && !one_of.contains(text)) {
                     wrong("invalid", None);
                 } else if *least > 0 && text.trim().is_empty() {
-                    wrong("required", None); // blanks say nothing
+                    wrong("required", None);
                 } else if format.is_some_and(|format| !format.fits(text)) {
                     wrong("invalid", None);
                 } else {
-                    // Bytes first: most texts are told by them alone.
                     let long = |most: &usize| text.len() > *most && text.chars().count() > *most;
                     if let Some(most) = most.filter(long) {
                         wrong("too_long", Some(("most", most.into())));
@@ -602,7 +602,6 @@ impl Shape {
                         None => {}
                     });
                 }
-                // Mostly all that were sent are known: then their number says so.
                 if !open && all.len() > members.iter().filter(|m| all.contains_key(&m.name)).count()
                 {
                     for name in all

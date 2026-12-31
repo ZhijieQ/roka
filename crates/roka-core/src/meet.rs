@@ -1,8 +1,3 @@
-//! How modules meet that do not know each other. One that is below others tells what happens in it, in the transaction in which it
-//! does, and whoever is above hears it there: he adds his part, or refuses, and then none of it was. And it asks what only one
-//! above it knows. Both are said by a type of the module that tells or asks. What nobody tells but somebody hears, and what is
-//! asked and nobody answers, does not start. A module that knows another calls its functions: that needs none of this.
-
 use std::{
     any::{Any, TypeId, type_name},
     collections::HashMap,
@@ -58,7 +53,6 @@ pub struct OneGroup {
 
 impl Question for WhoTheyAre {
     const NAME: &'static str = "accounts.who_they_are";
-    /// Who is not known has none.
     type Answer = HashMap<Id<Account>, Known>;
 }
 
@@ -129,6 +123,7 @@ enum Part {
     Hears(Hears),
     Asks,
     AsksMaybe,
+    AsksEach,
     Answers(Answers),
 }
 
@@ -153,6 +148,9 @@ impl Meets {
     }
     pub fn asks_maybe<Q: Question>(&mut self) {
         self.0.push((TypeId::of::<Q>(), Q::NAME, Part::AsksMaybe));
+    }
+    pub fn asks_each<Q: Question>(&mut self) {
+        self.0.push((TypeId::of::<Q>(), Q::NAME, Part::AsksEach));
     }
     pub fn answers<Q: Question, F, Fut>(&mut self, answers: F)
     where
@@ -189,8 +187,9 @@ struct Told {
 struct Asked {
     name: &'static str,
     asks: Vec<&'static str>,
-    /// The first that does not go on without an answer.
     needs: Option<&'static str>,
+    of_each: Option<&'static str>,
+    of_one: Option<&'static str>,
     answers: Vec<(&'static str, Answers)>,
 }
 
@@ -204,8 +203,18 @@ impl Meetings {
                     let asked = self.asked_of(id, name);
                     asked.asks.push(module);
                     asked.needs.get_or_insert(module);
+                    asked.of_one.get_or_insert(module);
                 }
-                Part::AsksMaybe => self.asked_of(id, name).asks.push(module),
+                Part::AsksMaybe => {
+                    let asked = self.asked_of(id, name);
+                    asked.asks.push(module);
+                    asked.of_one.get_or_insert(module);
+                }
+                Part::AsksEach => {
+                    let asked = self.asked_of(id, name);
+                    asked.asks.push(module);
+                    asked.of_each.get_or_insert(module);
+                }
                 Part::Answers(answers) => self.asked_of(id, name).answers.push((module, answers)),
             }
         }
@@ -223,6 +232,16 @@ impl Meetings {
         asked
     }
 
+    fn asked_so<Q: Question>(
+        &self,
+        so: impl Fn(&Asked) -> Option<&'static str>,
+        how: &str,
+    ) -> Result<&Asked> {
+        let asked = self.asked.get(&TypeId::of::<Q>());
+        let asked = asked.filter(|asked| so(asked).is_some());
+        asked.ok_or_else(|| anyhow!("{} is asked, and no module says so: {how}", Q::NAME).into())
+    }
+
     /// What does not meet, each in a line.
     pub fn wrong(&self) -> Vec<String> {
         let mut wrong = Vec::new();
@@ -234,6 +253,15 @@ impl Meetings {
             ));
         }
         for asked in self.asked.values() {
+            if let Some(each) = asked.of_each {
+                wrong.extend(asked.of_one.map(|one| {
+                    format!(
+                        "{} is asked of each who knows by the module {each}, and of one alone by the module {one}: Module::asks_each in both",
+                        asked.name
+                    )
+                }));
+                continue;
+            }
             match asked.answers.as_slice() {
                 [] => wrong.extend(asked.needs.map(|who| {
                     format!(
@@ -243,7 +271,7 @@ impl Meetings {
                 })),
                 [_] => {}
                 [(one, _), (other, _), ..] => wrong.push(format!(
-                    "{} is answered twice: in the module {one} and in the module {other}",
+                    "{} is answered twice: in the module {one} and in the module {other}; where each knows a part, Module::asks_each",
                     asked.name
                 )),
             }
@@ -271,14 +299,11 @@ impl Meetings {
 }
 
 tokio::task_local! {
-    /// What is being told, one within the other, and of which record.
     static TELLING: Vec<(&'static str, Option<Uuid>)>;
 }
 
-/// Told so deep within each other, one record after the other, they are more than one transaction is to hold.
 const DEEPEST: usize = 16;
 
-/// The way there, for whoever has to find where it goes round: `orders.held 0195… → orders.held 0196…`.
 fn way(telling: &[(&'static str, Option<Uuid>)]) -> String {
     let each = telling.iter().map(|(name, about)| match about {
         Some(id) => format!("{name} {id}"),
@@ -287,7 +312,6 @@ fn way(telling: &[(&'static str, Option<Uuid>)]) -> String {
     each.collect::<Vec<_>>().join(" → ")
 }
 
-/// Whether this is what a module does when it hears what another tells.
 pub(crate) fn is_telling() -> bool {
     TELLING
         .try_with(|telling| !telling.is_empty())
@@ -305,7 +329,6 @@ impl Tx {
             .ok_or_else(|| anyhow!("{} is told, and no module says so: Module::tells", H::NAME))?;
         let mut telling = TELLING.try_with(Clone::clone).unwrap_or_default();
         let about = it.about();
-        // Told again while it is still being told, it would go round for ever; of another record it goes on.
         let mut same = telling.iter().filter(|(name, _)| *name == H::NAME);
         let again = same.any(|(_, one)| *one == about || one.is_none() || about.is_none());
         let deep = telling.len() >= DEEPEST;
@@ -339,6 +362,13 @@ impl Tx {
     }
 }
 
+async fn answer<Q: Question>(db: &Reader, answers: &Answers, question: It) -> Result<Q::Answer> {
+    let answer = answers(db.clone(), question).await?;
+    let answer = answer.downcast::<Q::Answer>();
+    let answer = answer.map_err(|_| anyhow!("{} is answered by something else", Q::NAME))?;
+    Ok(*answer)
+}
+
 impl Reader {
     /// Asks what another module knows ([`Meets`]), here and now: it looks in the same transaction, as whoever is calling.
     pub async fn ask<Q: Question>(&self, question: Q) -> Result<Q::Answer> {
@@ -355,17 +385,24 @@ impl Reader {
     /// better known, and does without where the module that knows it is not among them.
     pub async fn ask_maybe<Q: Question>(&self, question: Q) -> Result<Option<Q::Answer>> {
         let meetings: Arc<Meetings> = self.shared()?;
-        let asked = meetings.asked.get(&TypeId::of::<Q>());
-        let asked = asked
-            .filter(|asked| !asked.asks.is_empty())
-            .ok_or_else(|| anyhow!("{} is asked, and no module says so: Module::asks", Q::NAME))?;
-        let Some((_, answers)) = asked.answers.first() else {
-            return Ok(None);
-        };
-        let answer = answers(self.clone(), Arc::new(question)).await?;
-        let answer = answer
-            .downcast::<Q::Answer>()
-            .map_err(|_| anyhow!("{} is answered by something else", Q::NAME))?;
-        Ok(Some(*answer))
+        let asked = meetings.asked_so::<Q>(|asked| asked.of_one, "Module::asks")?;
+        match asked.answers.first() {
+            Some((_, answers)) => answer::<Q>(self, answers, Arc::new(question))
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+    /// The same of each module that knows a part of it, which its module says that it asks by `Module::asks_each`: their answers, in the order
+    /// of the modules.
+    pub async fn ask_each<Q: Question>(&self, question: Q) -> Result<Vec<Q::Answer>> {
+        let meetings: Arc<Meetings> = self.shared()?;
+        let asked = meetings.asked_so::<Q>(|asked| asked.of_each, "Module::asks_each")?;
+        let question: It = Arc::new(question);
+        let mut all = Vec::with_capacity(asked.answers.len());
+        for (_, answers) in &asked.answers {
+            all.push(answer::<Q>(self, answers, question.clone()).await?);
+        }
+        Ok(all)
     }
 }

@@ -1,5 +1,3 @@
-//! For him to see: which systems have his account, and to take it back.
-
 use jiff::Timestamp;
 use roka_core::{Account, Departure, Id, Leaves, Reader, Record, Refusal, Result, Schema, Tx};
 use roka_web::{Json, Path};
@@ -39,7 +37,6 @@ pub(crate) async fn all(db: Reader) -> Result<Json<Vec<MySystem>>> {
     Ok(Json(of(&db, me).await?))
 }
 
-/// He is signed out of it, and it is told; what he said yes to is forgotten.
 pub(crate) async fn take_back(tx: Tx, Path(id): Path<Id<Client>>) -> Result<()> {
     let me = tx.account()?;
     let sql = "DELETE FROM roka_oauth.signed_in WHERE account_id = $1 AND client_id = $2";
@@ -56,7 +53,6 @@ pub(crate) async fn take_back(tx: Tx, Path(id): Path<Id<Client>>) -> Result<()> 
     Ok(())
 }
 
-/// His account is closed: nothing says any more where he was.
 pub(crate) async fn leaves(tx: &Tx, left: &Leaves) -> Result<()> {
     if left.how == Departure::Closed {
         let sql = "DELETE FROM roka_oauth.signed_in WHERE account_id = $1";
@@ -65,7 +61,6 @@ pub(crate) async fn leaves(tx: &Tx, left: &Leaves) -> Result<()> {
     Ok(())
 }
 
-/// What is known of him here, for what he may take away with him.
 pub(crate) async fn known(db: Reader, account: Id<Account>) -> Result<Value> {
     let all = of(&db, account).await?;
     let all = all.iter().map(|one| {

@@ -21,7 +21,6 @@ pub fn record(input: TokenStream) -> TokenStream {
 }
 
 /// What something looks like as JSON: it is checked by it when it comes in, and described by it in the OpenAPI description.
-///
 /// `#[check(length = 1..=80)]` limits a text, `range` a number, `items` a list, `format = "email"` says what a text has to be.
 /// The names are those serde gives: `rename`, `rename_all`, `default` and `skip` are read from `#[serde(...)]`.
 #[proc_macro_derive(Schema, attributes(check, form, serde, schema))]

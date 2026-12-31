@@ -1,5 +1,3 @@
-//! Another program run by a task (`roka::programs`): in a folder of its own, without our secrets, its lines heard as they come, and
-//! ended with all it began where it takes too much, too long, or the task is over.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -22,7 +20,6 @@ struct Runs {
     script: String,
 }
 
-/// What it said, line by line, how it ended, and what it left in its folder.
 static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn heard() -> Vec<String> {
@@ -70,7 +67,6 @@ async fn with_shell() -> TestApp {
     TestApp::start(app, &[("APP_TEST_SHELL", "/bin/sh")]).await
 }
 
-/// Runs it, and says what became of the task: empty where it was done.
 async fn runs(app: &TestApp, script: &str) -> String {
     let admin = app.admin().await;
     admin
@@ -87,7 +83,6 @@ async fn runs(app: &TestApp, script: &str) -> String {
     failed.into_iter().next_back().unwrap_or_default()
 }
 
-/// Whether a program with this among its arguments is there still.
 fn is_there(said: &str) -> bool {
     let all = std::fs::read_dir("/proc").unwrap();
     all.filter_map(|one| std::fs::read(one.ok()?.path().join("cmdline")).ok())
@@ -123,7 +118,6 @@ async fn one_that_did_not_go_well_says_why() {
 async fn one_that_takes_too_much_is_ended_with_all_it_began() {
     let app = with_shell().await;
     for (script, why) in [
-        // Of another that it began, and says nothing more.
         ("sleep 61.25 & wait", "longer than"),
         (
             "echo x; sleep 61.25 & head -c 3000000 /dev/zero >a & wait",

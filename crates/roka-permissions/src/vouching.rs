@@ -1,7 +1,3 @@
-//! When an account gets more, whoever has a key of it in his hands would have it too: so each that is in other hands ([`Passes`]) is
-//! weighed then, by what he who stands for it holds himself. One that he does not reach is made anew first, or whoever gives the account
-//! more says that he knows of it, and stands for it himself from then on.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -20,13 +16,11 @@ use crate::{
     store::{Part, ROWS, Roles, Row, Shared, held_with},
 };
 
-/// Those in other hands, and what the account held before it got more.
 pub(crate) struct InOtherHands {
     passes: Vec<Pass>,
     had: Vec<Part>,
 }
 
-/// What an account gets, till then (none: for good), and what it held for as long before.
 struct More {
     account: Id<Account>,
     until: Option<Timestamp>,
@@ -35,7 +29,6 @@ struct More {
 }
 
 impl InOtherHands {
-    /// Before the account is given something: nobody makes another key of it until this is done.
     pub(crate) async fn of(tx: &Tx, account: Id<Account>) -> Result<Self> {
         Permissions::holds_no_more_meanwhile(tx, account).await?;
         let passes = Passes::in_other_hands(tx, Some(account)).await?;
@@ -47,7 +40,6 @@ impl InOtherHands {
         Ok(Self { passes, had })
     }
 
-    /// Refuses where one is in the hands of somebody who does not hold what this gives.
     pub(crate) async fn weigh(self, tx: &Tx, given: &GrantRow, vouches_for: &[Uuid]) -> Result<()> {
         if self.passes.is_empty() {
             return Ok(());
@@ -65,7 +57,6 @@ impl InOtherHands {
     }
 }
 
-/// The same of all who have a role into which this was put, once it is in it.
 pub(crate) async fn weigh_role(
     tx: &Tx,
     role: &str,
@@ -108,7 +99,6 @@ pub(crate) async fn weigh_role(
             each.push(More {
                 account: account_id,
                 until: part.until,
-                // Without what he has by standing in for others: no key of his has it.
                 more: held_with(
                     &only_new,
                     places.clone(),
@@ -135,7 +125,6 @@ struct His {
     grants: Json<Vec<Row>>,
 }
 
-/// What of it counts for as long as that.
 fn held_as_long(
     roles: &Roles,
     places: &Arc<Trees>,
@@ -156,13 +145,11 @@ async fn weigh(
     each: &[More],
     vouches_for: &[Uuid],
 ) -> Result<()> {
-    // What the code gives, it has decided.
     let Some(me) = tx.caller().account else {
         return Ok(());
     };
     let by: BTreeSet<Id<Account>> = passes.iter().filter_map(|pass| pass.by).collect();
     let by: Vec<_> = by.into_iter().collect();
-    // Of his own, as it is now. Whoever is shut out reaches nothing, and may still have the key.
     let sql = format!(
         "SELECT account_id, until, {ROWS} AS grants
          FROM roka_permissions.held($2) JOIN roka_accounts.account a ON a.id = account_id AND a.state = 'active'

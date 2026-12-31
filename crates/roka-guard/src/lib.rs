@@ -44,7 +44,6 @@ pub fn id_of_print(print: &[u8; 32]) -> uuid::Uuid {
     uuid::Uuid::from_bytes(bytes)
 }
 
-/// What is kept under these locks is whole after every statement, so one who panicked holding it leaves nothing half done.
 fn lock<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(PoisonError::into_inner)
 }

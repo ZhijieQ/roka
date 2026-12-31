@@ -1,17 +1,15 @@
-//! One stands in for another for a time (`/api/stand-ins`, `tx.stand_in`): he may do what the other may by those roles, as the other,
-//! and nothing more; grants that begin later; what is open hears of it at the moment; and those who hold a role are told by its
-//! name (`tx.notify_role`).
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
 )]
 
 use roka::{
-    core::Grant,
+    core::{Grant, Held, RoleNow, Scope, StandsFor},
     permissions::{InPlaceOf, StandIn, who_may},
     prelude::*,
 };
 use roka_testing::{Client, PASSWORD, TestApp};
+use std::sync::Arc;
 use uuid::Uuid;
 
 pub(crate) const OFFICE: Place = Place::new("office");
@@ -68,7 +66,6 @@ impl Resource for Claim {
     }
 }
 
-/// Nobody approves his own.
 fn approving() -> Operation<Claim> {
     Operation::new("approve", may(APPROVE).and(not(owned())))
         .when(Claim::state.is(State::Waiting), "claim_not_waiting")
@@ -102,7 +99,6 @@ struct FileOne {
     office_id: Uuid,
 }
 
-/// Files one for somebody else: nothing is locked here that says by whose right.
 async fn file(tx: Tx, Json(input): Json<FileOne>) -> Result<Created<Claim>> {
     tx.require(FILE, OFFICE.at(input.office_id))?;
     let it = Claim {
@@ -124,7 +120,6 @@ struct Move {
     office_id: Uuid,
 }
 
-/// It is another office's from now on.
 async fn hand_on(tx: Tx, Path(id): Path<Id<Claim>>, Json(input): Json<Move>) -> Result<()> {
     let mut it = tx.lock(id, may(FILE)).await?;
     tx.require(FILE, OFFICE.at(input.office_id))?;
@@ -132,7 +127,6 @@ async fn hand_on(tx: Tx, Path(id): Path<Id<Claim>>, Json(input): Json<Move>) -> 
     tx.save(&mut it).await
 }
 
-/// Tells the chiefs: of one claim, of an office, or all of them.
 async fn tell(tx: Tx, Json(input): Json<Tell>) -> Result<Json<i64>> {
     let notice = Notice::words("claims.told", json!({}));
     let told = match (input.claim, input.office) {
@@ -155,7 +149,6 @@ struct Leave {
     until: Timestamp,
 }
 
-/// A system that has its own rules for who stands in: here, whoever is named.
 async fn on_leave(tx: Tx, Json(input): Json<Leave>) -> Result<Json<Id<StandIn>>> {
     let who = InPlaceOf {
         by: input.by,
@@ -214,7 +207,6 @@ pub(crate) async fn claim(app: &TestApp, owner: &Client, office: &str) -> String
     app.sql::<String>(sql, &[&owner, &office]).await.remove(0)
 }
 
-/// Ann is the chief of the north and stands in for nobody; Ben stands in for her for a day.
 pub(crate) async fn away(app: &TestApp) -> (Client, Client, String) {
     let (ann, ben) = (app.person("ann").await, app.person("ben").await);
     app.grant(&ann.account().await, "chief", Some(("office", NORTH)))
@@ -266,7 +258,6 @@ async fn he_does_what_the_other_may_as_the_other_and_neither_approves_his_own() 
         claim(&app, &ben, NORTH).await,
     );
     let south = claim(&app, &cid, SOUTH).await;
-    // What he sees, what waits for him, what he can do with it and who may are one.
     assert_eq!(waiting(&ben).await, [one.as_str()]);
     let open = |id: &str| format!("/api/claims/{id}");
     assert_eq!(can(&ben.get(&open(&one)).await.ok()), ["approve"]);
@@ -278,13 +269,11 @@ async fn he_does_what_the_other_may_as_the_other_and_neither_approves_his_own() 
     let mut both = vec![ann.account().await, ben.account().await, admin];
     both.sort_unstable();
     assert_eq!(may, json!(both));
-    // He is not the other: his turn is not the other's own.
     approves(&ben, &anns).await.refused(403, "not_allowed");
     approves(&ben, &bens).await.refused(403, "not_allowed");
     approves(&ben, &south).await.refused(404, "not_found");
     approves(&ben, &one).await.ok();
     approves(&ben, &one).await.refused(422, "claim_not_waiting");
-    // By her right, and he did it: in the record, in its history and in the audit.
     let (a, b) = (ann.account().await, ben.account().await);
     let now = ann.get(&open(&one)).await.ok();
     assert_eq!(now["approved_by"], json!(b));
@@ -297,7 +286,6 @@ async fn he_does_what_the_other_may_as_the_other_and_neither_approves_his_own() 
     assert_eq!(story["data"][0]["acting_id"], json!(b));
     let sql = "SELECT account_id::text || ' ' || coalesce(acting_id::text, '-') FROM roka.audit WHERE action = 'claims.post_claims_id_approve' AND outcome = 'done'";
     assert_eq!(app.sql::<String>(sql, &[]).await, [format!("{a} {b}")]);
-    // What no record says by whose right it was goes by the first that was asked for.
     let new = json!({"owner_id": cid.account().await, "office_id": NORTH});
     ben.post("/api/claims", new.clone()).await.ok();
     let sql = "SELECT account_id::text || ' ' || coalesce(acting_id::text, '-') FROM roka.audit WHERE action = 'claims.post_claims'";
@@ -309,7 +297,6 @@ async fn what_he_may_do_himself_he_does_himself_and_no_two_rights_are_put_togeth
     let app = TestApp::start(app(), &[]).await;
     let (ann, ben, _) = away(&app).await;
     let (cid, b) = (app.person("cid").await, ben.account().await);
-    // Himself a chief in the south, and an auditor in the north.
     app.grant(&b, "chief", Some(("office", SOUTH))).await;
     app.grant(&b, "auditor", Some(("office", NORTH))).await;
     let (north, south) = (
@@ -322,7 +309,6 @@ async fn what_he_may_do_himself_he_does_himself_and_no_two_rights_are_put_togeth
     assert_eq!(app.sql::<String>(sql, &[&south]).await, ["himself"]);
     let sql = "SELECT count(*) FROM roka.audit WHERE action = 'claims.post_claims_id_approve' AND acting_id IS NOT NULL";
     assert_eq!(app.sql::<i64>(sql, &[]).await, [0]);
-    // She may approve and exempts nobody; he may exempt and not approve there.
     let opened = ben.get(&format!("/api/claims/{north}")).await.ok();
     assert_eq!(
         opened["can"],
@@ -333,10 +319,8 @@ async fn what_he_may_do_himself_he_does_himself_and_no_two_rights_are_put_togeth
     no.refused(403, "not_allowed");
     assert_eq!(no.body["reason"], "field_not_yours");
     approves(&ben, &north).await.ok();
-    // His own in the south is his own; that he stands in for her changes nothing of it.
     let his = claim(&app, &ben, SOUTH).await;
     approves(&ben, &his).await.refused(403, "not_allowed");
-    // What a page draws its menu by has both.
     let held = ben.get("/api/me/permissions").await.ok();
     let of = |name: &str| {
         let all = held["permissions"].as_array().unwrap().iter();
@@ -367,7 +351,6 @@ async fn it_begins_and_ends_when_it_says_and_nothing_is_copied() {
     app.later(SignedDuration::from_mins(60));
     assert_eq!(waiting(&ben).await, nothing);
     approves(&ben, &one).await.refused(404, "not_found");
-    // What is over is there only for who asks for it.
     assert_eq!(ann.get("/api/stand-ins").await.ok()["data"], json!([]));
     let past = ann.get("/api/stand-ins?over=true").await.ok();
     assert_eq!(past["data"].as_array().unwrap().len(), 1);
@@ -382,7 +365,6 @@ async fn what_the_other_loses_he_has_no_more_at_the_next_request() {
     let one = claim(&app, &cid, NORTH).await;
     let nothing: [String; 0] = [];
     assert_eq!(waiting(&ben).await, [one.as_str()]);
-    // Taken back by either of the two, and once only; whoever is neither knows nothing of it.
     let gone = format!("/api/stand-ins/{it}");
     cid.delete(&gone).await.refused(404, "not_found");
     ben.delete(&gone).await.ok();
@@ -390,27 +372,23 @@ async fn what_the_other_loses_he_has_no_more_at_the_next_request() {
     ann.delete(&gone).await.refused(404, "not_found");
     let until = json!({"until": day(&app, 1)});
     stands_in(&ann, &ben, &["chief"], until.clone()).await;
-    // The role itself, for all who hold it.
     let role = json!({"title": "Chief", "permissions": ["claims.look"], "disabled": false});
     let all = json!({"title": "Chief", "permissions": ["claims.look", "claims.approve"], "disabled": false});
     boss.put("/api/roles/chief", role).await.ok();
     assert_eq!(waiting(&ben).await, nothing);
     boss.put("/api/roles/chief", all).await.ok();
     assert_eq!(waiting(&ben).await, [one.as_str()]);
-    // Her account: shut out she is stood in for by nobody, and is again once she is back.
     let account = |does: &str| format!("/api/accounts/{a}/{does}");
     boss.post(&account("disable"), json!({})).await.ok();
     assert_eq!(waiting(&ben).await, nothing);
     boss.post(&account("enable"), json!({})).await.ok();
     let ann = app.anyone().signed_in("ann", PASSWORD).await;
     assert_eq!(waiting(&ben).await, [one.as_str()]);
-    // Her grant.
     let grants = boss.get(&format!("/api/grants?account={a}")).await.ok();
     let grant = grants["data"][0]["id"].as_str().unwrap();
     boss.delete(&format!("/api/grants/{grant}")).await.ok();
     assert_eq!(waiting(&ben).await, nothing);
     approves(&ben, &one).await.refused(404, "not_found");
-    // Given again, he has it again; what the system says is over is over.
     app.grant(&a, "chief", Some(("office", NORTH))).await;
     assert_eq!(waiting(&ben).await, [one.as_str()]);
     let all = "SELECT id::text FROM roka_permissions.stand_in WHERE ended_at IS NULL";
@@ -419,7 +397,6 @@ async fn what_the_other_loses_he_has_no_more_at_the_next_request() {
     ann.post(&back, json!({})).await.ok();
     ann.post(&back, json!({})).await.ok();
     assert_eq!(waiting(&ben).await, nothing);
-    // Her account is closed: nothing is left of it.
     let leave = json!({"by": ben.account().await, "until": day(&app, 1)});
     ann.post("/api/leave", leave).await.ok();
     ann.post("/api/me/close", json!({})).await.ok();
@@ -444,7 +421,6 @@ async fn what_he_has_by_standing_in_he_hands_to_nobody() {
     stands_in(&ann, &ben, &["giver"], until.clone()).await;
     let one = claim(&app, &ann, NORTH).await;
     ben.get(&format!("/api/claims/{one}")).await.ok();
-    // Not to be stood in for in turn, nor a grant, nor a share: each would outlive it.
     let next = json!({"by_id": c, "roles": ["giver"], "until": day(&app, 1)});
     ben.post("/api/stand-ins", next.clone())
         .await
@@ -464,7 +440,6 @@ async fn what_he_has_by_standing_in_he_hands_to_nobody() {
         .await
         .refused(403, "not_allowed");
     ann.post("/api/shares", share).await.ok();
-    // What was shared with her is hers alone, and what she has by standing in for another too.
     let bens = claim(&app, &ben, SOUTH).await;
     ben.post("/api/shares", json!({"account_id": c, "kind": "claim", "record_id": bens, "permissions": ["claims.look"]})).await.ok();
     let dan = app.person("dan").await;
@@ -478,7 +453,6 @@ async fn what_he_has_by_standing_in_he_hands_to_nobody() {
     dan.post("/api/stand-ins", no)
         .await
         .refused(422, "role_not_held");
-    // Whoever gives roles everywhere says it for one who is ill, not for one who holds more than he does.
     let ill = json!({"for_id": c, "by_id": b, "roles": ["auditor"], "until": day(&app, 1)});
     ann.post("/api/stand-ins", ill.clone())
         .await
@@ -528,7 +502,6 @@ async fn what_cannot_be_is_refused_and_who_looks_as_him_has_not_the_other_as_wel
     refused(&boss, admin, "role_not_to_stand_in").await;
     let nobody = json!({"by_id": Uuid::from_u128(7), "roles": ["chief"], "until": until});
     refused(&ann, nobody, "account_unknown").await;
-    // Whoever looks as Ben sees what is Ben's: of three nobody could say who let it be done.
     let cid = app.person("cid").await;
     let one = claim(&app, &cid, NORTH).await;
     ben.get(&format!("/api/claims/{one}")).await.ok();
@@ -541,8 +514,6 @@ async fn what_cannot_be_is_refused_and_who_looks_as_him_has_not_the_other_as_wel
         .refused(404, "not_found");
 }
 
-/// A page can say before he chooses in which roles he may be stood in for, of himself and, for who gives roles everywhere, of another;
-/// whoever stands in reads what they are called. What does not fit is told at its field.
 #[tokio::test]
 async fn it_is_told_in_which_roles_and_where_it_does_not_fit() {
     let app = TestApp::start(app(), &[]).await;
@@ -551,7 +522,6 @@ async fn it_is_told_in_which_roles_and_where_it_does_not_fit() {
     let (a, b) = (ann.account().await, ben.account().await);
     let chief = json!([{"name": "chief", "title": "Chief", "renamed": false}]);
     assert_eq!(ann.get("/api/stand-ins/roles").await.ok(), chief);
-    // By standing in he has the role, and it is not his to pass on; the administrator's is nobody's to stand in for.
     assert_eq!(ben.get("/api/stand-ins/roles").await.ok(), json!([]));
     assert_eq!(boss.get("/api/stand-ins/roles").await.ok(), json!([]));
     let of_ann = format!("/api/stand-ins/roles?account={a}");
@@ -595,11 +565,9 @@ async fn a_grant_may_begin_later() {
     assert_eq!(given["begins_at"], json!(begins));
     let nothing: [String; 0] = [];
     assert_eq!(waiting(&ann).await, nothing);
-    // The administrator may always.
     let may = format!("/api/claims/{one}/who");
     let who = async || cid.get(&may).await.ok().as_array().unwrap().len();
     assert_eq!(who().await, 1);
-    // Given anew it begins at once. What is to begin later would then take what he has now.
     boss.post("/api/grants", give(None, Some(until))).await.ok();
     assert_eq!(waiting(&ann).await, [one.as_str()]);
     boss.post("/api/grants", give(Some(begins), None))
@@ -618,7 +586,6 @@ async fn a_grant_may_begin_later() {
     assert_eq!(waiting(&ann).await, nothing);
 }
 
-/// Who holds a role is told by its name, wherever he holds it, and who stands in for him.
 #[tokio::test]
 async fn those_who_hold_a_role_are_told_by_its_name() {
     let app = TestApp::start(app(), &[]).await;
@@ -628,7 +595,6 @@ async fn those_who_hold_a_role_are_told_by_its_name() {
     app.grant(&all.account().await, "chief", None).await;
     app.grant(&cid.account().await, "chief", Some(("office", SOUTH)))
         .await;
-    // He sees the north, and by another role.
     app.grant(&dan.account().await, "auditor", None).await;
     app.grant(&cid.account().await, "auditor", None).await;
     let (program, _) = app.program("robot").await;
@@ -651,7 +617,6 @@ async fn those_who_hold_a_role_are_told_by_its_name() {
         told(&dan).await,
     ];
     assert_eq!(each, [3, 3, 2, 4, 0]);
-    // Nobody: it is said how many, and whoever says it decides.
     app.sql::<i64>(
         "WITH gone AS (UPDATE roka_permissions.grant SET ended_at = now() WHERE role = 'chief' RETURNING 1) SELECT count(*) FROM gone",
         &[],
@@ -661,7 +626,6 @@ async fn those_who_hold_a_role_are_told_by_its_name() {
     drop(program);
 }
 
-/// Taken back while he does it: whoever comes first is right, and nothing is done after it by a right that is gone.
 #[tokio::test]
 async fn at_once_and_after_a_restart_it_is_as_it_was_said() {
     let app = TestApp::start(app(), &[]).await;
@@ -672,7 +636,6 @@ async fn at_once_and_after_a_restart_it_is_as_it_was_said() {
     for _ in 0..8 {
         ids.push(claim(&app, &cid, NORTH).await);
     }
-    // Another instance, as after a restart: nothing of it is in memory only.
     let other = app.again(self::app(), &[]).await;
     let there = other.anyone().signed_in("ben", PASSWORD).await;
     assert_eq!(waiting(&there).await.len(), 8);
@@ -692,7 +655,6 @@ async fn at_once_and_after_a_restart_it_is_as_it_was_said() {
     assert_eq!(waiting(&there).await, nothing);
 }
 
-/// He approves all of them, on either instance, while she takes it back.
 async fn at_once(ann: &Client, ben: [&Client; 2], it: &str, claims: &[String]) -> Vec<u16> {
     let mut all = tokio::task::JoinSet::new();
     for (claim, ben) in claims.iter().zip(ben.into_iter().cycle()) {
@@ -701,4 +663,57 @@ async fn at_once(ann: &Client, ben: [&Client; 2], it: &str, claims: &[String]) -
     }
     ann.delete(&format!("/api/stand-ins/{it}")).await.ok();
     all.join_all().await
+}
+
+#[test]
+fn what_was_given_by_name_is_told_from_the_role_that_may_do_everything() {
+    let role = |name: &str, all: bool, permissions: &[Permission]| RoleNow {
+        name: name.to_owned(),
+        title: name.to_owned(),
+        all,
+        permissions: permissions.iter().map(|one| one.name.to_owned()).collect(),
+    };
+    let north: Uuid = NORTH.parse().unwrap();
+    let grant = |role: RoleNow, scope: Scope| Grant {
+        id: Id::from(Uuid::new_v4()),
+        role: Arc::new(role),
+        scope,
+        until: None,
+        given_by: None,
+    };
+    let everything = || grant(role("admin", true, &[]), Scope::Everything);
+    let chief = || {
+        grant(
+            role("chief", false, &[APPROVE]),
+            Scope::from(OFFICE.at(north)),
+        )
+    };
+    let holds = |grants: Vec<Grant>| Held::new(grants, Arc::default());
+    let for_whom = |held: Held| StandsFor {
+        account: Id::from(Uuid::new_v4()),
+        held,
+    };
+    let only_as_chief = |held: &Held| {
+        let reach = held.reach(APPROVE.name);
+        assert!(!reach.everything && reach.covers(OFFICE.at(north)));
+        assert!(!held.has(EXEMPT.name));
+    };
+
+    let both = holds(vec![everything(), chief()]);
+    assert!(both.reach(APPROVE.name).everything && both.has(EXEMPT.name));
+    only_as_chief(&both.as_given().unwrap());
+
+    let stands = holds(vec![chief()]).standing_for(vec![for_whom(both.clone())]);
+    let given = stands.as_given().unwrap();
+    only_as_chief(&given);
+    assert_eq!(given.stands_for().len(), 1);
+    assert_eq!(
+        given.stands_for()[0].account,
+        stands.stands_for()[0].account
+    );
+    only_as_chief(&given.stands_for()[0].held);
+
+    let nothing_beside = holds(vec![everything()]).as_given().unwrap();
+    assert!(!nothing_beside.has(APPROVE.name));
+    assert!(holds(vec![chief()]).as_given().is_none());
 }

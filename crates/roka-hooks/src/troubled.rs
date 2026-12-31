@@ -1,5 +1,3 @@
-//! What does not go well between this system and others, for whoever watches over it.
-
 use jiff::Timestamp;
 use roka_core::{
     Reader, Record, Result, Schema, Tx,

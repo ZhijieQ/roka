@@ -1,4 +1,3 @@
-//! What a route says of itself: the codes it refuses with, which record it changes, and that it is to go.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -45,7 +44,6 @@ async fn the_description_says_the_codes_and_the_record() {
         let no = &all["paths"][path][method]["responses"]["default"]["content"]["application/problem+json"];
         no["schema"]["allOf"][1]["properties"]["code"]["anyOf"][1]["enum"].clone()
     };
-    // Those of the operation come by themselves.
     assert_eq!(
         codes("/api/orders/{id}/refund", "post"),
         json!(["done_by_the_same", "order_not_paid"])
@@ -67,7 +65,6 @@ async fn the_description_says_the_codes_and_the_record() {
     assert!(!compared("/api/products/{id}", "get"));
     assert!(!compared("/api/stores", "post"));
 
-    // What an answer may say `null` of is there in any case; what is left out never says it.
     let of = |name: &str| &all["components"]["schemas"][name];
     let there = |name: &str, field: &str| {
         let required = of(name)["required"].as_array().unwrap();
@@ -81,7 +78,6 @@ async fn the_description_says_the_codes_and_the_record() {
         (&json!("string"), false)
     );
 
-    // Of which record an id is; of one that is none of the system's nothing is said, nor how the code calls it.
     let product = &all["components"]["schemas"]["products.Product"]["properties"];
     assert_eq!(product["store_id"]["x-of"], "store");
     assert!(!all.to_string().contains("::"), "a name of the code");
@@ -105,16 +101,21 @@ async fn an_address_that_is_to_go_says_when_and_what_is_there_instead() {
     let said = app.program.server.describe("old", "1");
     assert_eq!(said["paths"]["/api/old/{name}"]["get"]["deprecated"], true);
 
-    for (goes, instead) in [("June", "/api/new"), ("2027-06-01", "the new one")] {
-        let start =
-            tokio::spawn(async move { drop(TestApp::start(old(goes, instead), &[]).await) });
-        assert!(start.await.is_err(), "{goes} {instead}");
-    }
+    crate::none_begins([
+        (
+            old("June", "/api/new"),
+            "it goes on \"June\", which is no day",
+        ),
+        (
+            old("2027-06-01", "the new one"),
+            "deprecated(…) says which address is there instead",
+        ),
+    ])
+    .await;
 }
 
 #[tokio::test]
 async fn a_page_gets_the_interface_with_its_types() {
-    // Put together only to be described, it asks for no setting and no database.
     let program = roka::Program::described(shop::app()).await.unwrap();
     let client = program.client().unwrap();
     let refund = client.split("'POST /api/orders/{id}/refund': {").nth(1);
@@ -253,12 +254,10 @@ async fn two_types_of_one_name_are_told_apart_by_whoever_wrote_them() {
         roka::Program::described(app).await?.client()
     };
     let no = client(get("/api/goes", PUBLIC, goes)).await.unwrap_err();
-    // The program does not start with them.
     let said = "GET /api/goes: there is another type called Seen, which is not the same";
     assert!(no.to_string().contains(said), "{no}");
     let all = client(get("/api/goes", PUBLIC, named)).await.unwrap();
     assert!(all.contains("export type Seen = ") && all.contains("export type SeenGoing = "));
-    // What a field is for stands at the field, and makes no other type of it.
     let all = client(get("/api/both", PUBLIC, both)).await.unwrap();
     assert!(
         all.contains("/** The one that came first. */ first: Seen;"),
@@ -291,16 +290,13 @@ async fn the_description_is_read_where_it_runs_by_whom_the_system_says() {
         .refused(401, "not_signed_in");
 }
 
-/// Whoever calls the interface finds each code it says in the guide: those Roka's own routes refuse with.
 #[tokio::test]
 async fn every_code_the_description_says_is_in_the_guide() {
     let own = roka::Program::described(App::new("own", "0.1.0")).await;
     let all = own.unwrap().server.describe("own", "1");
-    // Those any address may say, and those each says of its own.
     let mut lists = vec![&all["components"]["schemas"]["AnyCode"]];
     let mut left = vec![&all["paths"]];
     while let Some(one) = left.pop() {
-        // A glance has a code too, which is no refusal: only that of a problem goes on from the codes any address may say.
         if one.pointer("/properties/code/anyOf/0/$ref").is_some() {
             lists.extend(one.pointer("/properties/code/anyOf/1"));
         }

@@ -1,4 +1,4 @@
-//! What is told before anybody signs in: where everything is, by the names the standards have (OpenID Connect Discovery, RFC 8414).
+// RFC 8414, and https://openid.net/specs/openid-connect-discovery-1_0.html
 
 use axum::{
     http::{StatusCode, header},
@@ -10,7 +10,6 @@ use serde_json::{Map, Value, json};
 
 use crate::{asking::base, clients::any_system, keys, who::SCOPES};
 
-/// What serves assistants alone, where no system is there yet; and all of it.
 async fn server(visit: &Visit, assistants: bool) -> Result<Option<Value>> {
     let systems = {
         let db = visit.reader().await?;
@@ -73,7 +72,6 @@ fn said(answer: Result<Option<Value>>, fresh: u32) -> Response {
     }
 }
 
-/// So long where everything is may be kept, in seconds.
 const FRESH: u32 = 300;
 
 pub(crate) async fn configuration(visit: Visit) -> Response {
@@ -95,7 +93,6 @@ pub(crate) async fn jwks(visit: Visit) -> Response {
     said(answer.await, keys::FRESH)
 }
 
-/// For the description of the interface, of what the standards themselves say how it looks.
 pub(crate) fn described(name: &str, about: &str, form: &[&str]) -> Value {
     let answer = json!({"description": "As the standard has it.", "content": {"application/json": {"schema": {"type": "object"}}}});
     let mut all = json!({
@@ -119,14 +116,12 @@ pub(crate) fn described(name: &str, about: &str, form: &[&str]) -> Value {
     all
 }
 
-/// The same of what a form brings: it goes on with what an address goes on with, and alters nothing by itself.
 pub(crate) fn described_as_a_form(name: &str) -> Value {
     let mut all = described_as_a_way(name, "The same by a form.", &[]);
     all["x-always"] = true.into();
     all
 }
 
-/// The same of an address that a browser is sent to.
 pub(crate) fn described_as_a_way(name: &str, about: &str, query: &[&str]) -> Value {
     let query = query.iter().map(
         |one| json!({"name": one, "in": "query", "required": false, "schema": {"type": "string"}}),

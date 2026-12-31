@@ -19,9 +19,7 @@ pub struct Incoming {
     pub query: Vec<(String, String)>,
     pub headers: HeaderMap,
     pub body: Bytes,
-    /// The body as it comes, where the route takes it so ([`Upload`]): it is not read into memory first.
     pub(crate) stream: Arc<Mutex<Option<Body>>>,
-    /// The answer has something secret in it.
     pub(crate) shown_once: bool,
 }
 
@@ -58,13 +56,11 @@ fn read<T: DeserializeOwned>(shape: &Shape, mut value: Value) -> Result<T> {
     }
     shape.cut_times(&mut value);
     serde_json::from_value(value).map_err(|error| {
-        // Only a type that reads itself more strictly than its schema says.
         tracing::debug!(%error, "input");
         Refusal::invalid(vec![Fault::new("", "invalid")]).into()
     })
 }
 
-/// The body.
 impl<T: DeserializeOwned + Schema + Send + 'static> Argument for Json<T> {
     type Plan = Shape;
 
@@ -91,7 +87,6 @@ impl<T: DeserializeOwned + Schema + Send + 'static> Argument for Json<T> {
     }
 }
 
-/// The parameters behind the question mark, each by its name.
 impl<T: DeserializeOwned + Schema + Send + 'static> Argument for Query<T> {
     type Plan = Shape;
 
@@ -114,7 +109,6 @@ impl<T: DeserializeOwned + Schema + Send + 'static> Argument for Query<T> {
     }
 }
 
-/// What stands in the address: one value, or a struct with a field for each.
 impl<T: DeserializeOwned + Schema + Send + 'static> Argument for Path<T> {
     type Plan = Shape;
 
@@ -149,7 +143,6 @@ impl<T: DeserializeOwned + Schema + Send + 'static> Argument for Path<T> {
             (_, [(_, word)]) => shape.from_word(word),
             (_, _) => Value::Null,
         };
-        // An address that cannot be is one that is not there.
         read(shape, value)
             .map(Self)
             .map_err(|_| Refusal::not_found().into())
@@ -210,7 +203,6 @@ impl Argument for Upload {
     }
 }
 
-/// Whether he asks for a file for a spreadsheet.
 pub(crate) struct AsFile(pub bool);
 
 impl Argument for AsFile {
@@ -231,7 +223,6 @@ impl Argument for AsFile {
     }
 }
 
-/// For a handler that lists by itself: `db.list(&listing, &query)`.
 impl Argument for ListQuery {
     type Plan = ();
     fn plan(described: &mut Described) -> Result<(), String> {

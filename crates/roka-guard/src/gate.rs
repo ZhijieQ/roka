@@ -12,12 +12,11 @@ use crate::lock;
 /// long as `patience`: a burst gets in. Once somebody waited that long for nothing, more comes than can be done, and
 /// waiting only makes everyone late: until nobody has been refused for as long as `patience`, one waits only `SHORT`, and
 /// the newest goes first, whose caller is the likeliest still there. Who does something goes before who only looks.
-///
 /// After CoDel with adaptive LIFO, as at Facebook, which takes the line having been empty for the end of it: places that
 /// come free together empty it for a moment, and it goes back and forth between the two.
 #[derive(Debug)]
 pub struct Gate {
-    patience: Duration,
+    patience: Option<Duration>,
     state: Mutex<State>,
 }
 
@@ -28,7 +27,6 @@ struct State {
     free: usize,
     acting: VecDeque<Waiter>,
     looking: VecDeque<Waiter>,
-    /// When somebody waited for nothing last.
     refused: Option<Instant>,
     next: u64,
 }
@@ -57,6 +55,15 @@ pub struct Busy;
 
 impl Gate {
     pub fn new(places: usize, patience: Duration) -> Arc<Self> {
+        Self::of(places, Some(patience))
+    }
+
+    /// For what nobody waits for: all of it gets in, in turn, however long that takes, and `Busy` is never said.
+    pub fn unhurried(places: usize) -> Arc<Self> {
+        Self::of(places, None)
+    }
+
+    fn of(places: usize, patience: Option<Duration>) -> Arc<Self> {
         Arc::new(Self {
             patience,
             state: Mutex::new(State {
@@ -78,11 +85,13 @@ impl Gate {
                 return Ok(Pass(Some(self.clone())));
             }
             let now = Instant::now();
-            let wait = if s.crowded(now, self.patience) {
-                SHORT
-            } else {
-                self.patience
-            };
+            let wait = self.patience.map(|patience| {
+                if s.crowded(now, patience) {
+                    SHORT
+                } else {
+                    patience
+                }
+            });
             let (go, gone) = oneshot::channel();
             let id = s.next;
             s.next += 1;
@@ -98,13 +107,16 @@ impl Gate {
                 wait,
             )
         };
-        match tokio::time::timeout(wait, &mut waiting.gone).await {
-            Ok(Ok(pass)) => {
+        let came = match wait {
+            Some(wait) => tokio::time::timeout(wait, &mut waiting.gone).await.ok(),
+            None => Some((&mut waiting.gone).await),
+        };
+        match came {
+            Some(Ok(pass)) => {
                 waiting.through = true;
                 Ok(pass)
             }
-            // A place may have been given at this very moment; it comes back by itself otherwise.
-            Ok(Err(_)) | Err(_) => waiting.gone.try_recv().map_err(|_| {
+            Some(Err(_)) | None => waiting.gone.try_recv().map_err(|_| {
                 lock(&self.state).refused = Some(Instant::now());
                 Busy
             }),
@@ -122,7 +134,7 @@ impl Gate {
             let next = {
                 let mut s = lock(&self.state);
                 let now = Instant::now();
-                let newest = s.crowded(now, self.patience);
+                let newest = (self.patience).is_some_and(|patience| s.crowded(now, patience));
                 let line = if s.acting.is_empty() {
                     &mut s.looking
                 } else {
@@ -141,7 +153,6 @@ impl Gate {
             let Some(waiter) = next else { return };
             match waiter.go.send(Pass(Some(self.clone()))) {
                 Ok(()) => return,
-                // He went away meanwhile: the place is for the next. Dropped here, it would come back to this function.
                 Err(mut pass) => pass.0 = None,
             }
         }
@@ -169,13 +180,11 @@ impl Drop for Pass {
     }
 }
 
-/// One in the line, out of it when he stops waiting.
 struct Waiting<'a> {
     gate: &'a Gate,
     what: What,
     id: u64,
     gone: oneshot::Receiver<Pass>,
-    /// He has his place, and is in the line no more.
     through: bool,
 }
 
@@ -185,7 +194,6 @@ impl Drop for Waiting<'_> {
             return;
         }
         let mut s = lock(&self.gate.state);
-        // They stand by their numbers, so nobody walks the line to find himself: thousands give up at once.
         let line = s.line(self.what);
         if let Ok(at) = line.binary_search_by_key(&self.id, |w| w.id) {
             line.remove(at);

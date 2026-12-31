@@ -1,5 +1,3 @@
-//! A setting of money with a value for each currency (`Setting<Each>`, `setting_in`): weighed in the currency of the money, set
-//! at run time, and refused where the currency has no value.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -41,7 +39,6 @@ fn app() -> App {
     )
 }
 
-/// The system says what a setting is where nobody set it (`App::usual`): that counts, and shows, until who runs it sets another.
 #[tokio::test]
 async fn what_the_system_says_a_setting_is_counts_until_somebody_sets_it() {
     let ours = app().usual(&LEAST, Each(vec![Money::new(700, "EUR")]));
@@ -118,7 +115,6 @@ async fn money_is_weighed_with_the_value_of_its_own_currency() {
     )
     .await
     .refused(422, "currency_not_configured");
-    // Set while it runs, a value for each currency.
     app.admin()
         .await
         .put("/api/settings/orders.least", json!({"value": [{"amount": 500, "currency": "EUR"}, {"amount": 8000, "currency": "CNY"}]}))

@@ -1,5 +1,3 @@
-//! How a table that is pressed looks, edition after edition: a block is read as it was written, and becomes what the table is now.
-
 use std::collections::BTreeMap;
 
 use anyhow::Context as _;
@@ -11,10 +9,8 @@ use tokio_postgres::{GenericClient, Row};
 use super::block::Block;
 use crate::{Reader, Result};
 
-/// A name, the type, and the number the database has it by: that stays when it gets another name.
 type Column = (String, String, i16);
 
-/// How a table looked.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Shape {
     pub columns: Vec<Column>,
@@ -22,7 +18,6 @@ pub(crate) struct Shape {
     pub made: BTreeMap<String, String>,
 }
 
-/// An edition of it, and what its columns are made from as the one before had them (`old`).
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Edition {
     pub table: String,
@@ -31,7 +26,6 @@ pub(crate) struct Edition {
     pub shape: Shape,
     #[serde(default)]
     pub becomes: BTreeMap<String, String>,
-    /// Why it is not known what the rows of the one before became.
     #[serde(default)]
     lost: Option<String>,
 }
@@ -69,7 +63,6 @@ impl Shape {
 }
 
 impl Edition {
-    /// The statement by which rows of the edition before, `$1` as JSON, are those of this one.
     fn step(&self, before: &Shape) -> String {
         let listed = |with_type: bool| {
             let each = before
@@ -93,14 +86,11 @@ impl Edition {
     }
 }
 
-/// The one text of each row.
 pub(crate) fn one_text(rows: &[Row]) -> Result<Vec<String>> {
     let all = rows.iter().map(|row| row.try_get(0));
     Ok(all.collect::<std::result::Result<_, _>>()?)
 }
 
-/// Each step a block has still to go that was written with its tables as `shapes` says, by the table and which of its places in the block
-/// it is.
 fn steps(block: &Block, shapes: &Json, editions: &[Edition]) -> Vec<(String, usize, Vec<String>)> {
     let mut all = Vec::new();
     for (table, nth) in block.places_of_tables() {
@@ -116,7 +106,6 @@ fn steps(block: &Block, shapes: &Json, editions: &[Edition]) -> Vec<(String, usi
     all
 }
 
-/// The first table whose rows, written as `shapes` says, are not known to be anything it is made of now.
 pub(crate) fn lost(row: &Row, shapes: &Json) -> Result<Option<String>> {
     let editions: Option<Json> = row.try_get("steps")?;
     let editions: Vec<Edition> = serde_json::from_value(editions.unwrap_or_else(|| json!([])))?;
@@ -128,7 +117,6 @@ pub(crate) fn lost(row: &Row, shapes: &Json) -> Result<Option<String>> {
 }
 
 impl Reader {
-    /// The rows of a block become what their tables are now.
     pub(crate) async fn as_the_tables_are(
         &self,
         row: &Row,
@@ -148,7 +136,6 @@ impl Reader {
         }
         Ok(())
     }
-    /// How a table that is pressed looks now.
     pub(super) async fn shape_of(&self, table: &str) -> Result<Shape> {
         let sql =
             "SELECT jsonb_build_object('columns', columns, 'made', made) FROM roka.cold_shape($1)";
@@ -160,7 +147,6 @@ impl Reader {
     }
 }
 
-/// What a file did to a table.
 #[derive(Default)]
 struct Seen {
     told: Option<BTreeMap<String, String>>,
@@ -169,7 +155,6 @@ struct Seen {
     written: bool,
 }
 
-/// What the columns of a table are made from as they were before a migration; none where nothing is another. Or why that cannot be known.
 fn becomes(
     before: &Shape,
     now: &Shape,
@@ -219,7 +204,6 @@ fn becomes(
     Ok(Some(all))
 }
 
-/// Whether a migration changes rows of a table, by its words.
 fn writes_to(sql: &str, table: &str) -> bool {
     let plain = sql
         .lines()
@@ -254,7 +238,6 @@ type Did<T = ()> = std::result::Result<T, roka_database::Error>;
 impl roka_database::Watches for Reshapes {
     fn before<'a>(&'a self, db: &'a tokio_postgres::Client) -> BoxFuture<'a, Did> {
         Box::pin(async move {
-            // Put back from a copy, the numbers of columns are others: their names are the same.
             let sql = "UPDATE roka_cold.shape o SET columns = (SELECT coalesce(jsonb_agg(jsonb_build_array(w.c->0, w.c->1, coalesce(n.c->2, '0')) ORDER BY w.nth), '[]')
                 FROM jsonb_array_elements(o.columns) WITH ORDINALITY AS w (c, nth) LEFT JOIN jsonb_array_elements((SELECT s.columns FROM roka.cold_shape(o.\"table\") s)) AS n (c) ON n.c->0 = w.c->0)";
             if is_there(db).await? {
@@ -299,7 +282,6 @@ const LATEST: &str = "SELECT s.\"table\", s.edition, jsonb_build_object('columns
     FROM (SELECT DISTINCT ON (o.\"table\") o.* FROM roka_cold.shape o ORDER BY o.\"table\", o.edition DESC) s
     LEFT JOIN roka_cold.told t ON t.\"table\" = s.\"table\", LATERAL roka.cold_shape(s.\"table\") n ORDER BY 1";
 
-/// Writes down how the tables look now, before the file is committed; it is not where nobody knows what the rows in blocks become.
 async fn reshaped(db: &impl GenericClient, sql: &str) -> Did {
     for row in db.query(LATEST, &[]).await.map_err(doing)? {
         let table: String = row.try_get("table").map_err(doing)?;
@@ -335,7 +317,6 @@ async fn reshaped_one(db: &impl GenericClient, sql: &str, table: &str, row: &Row
     let now: Shape = serde_json::from_value(read("now")?).map_err(wrong)?;
     let (columns, made) = (json!(now.columns), json!(now.made));
     if !used && !deleted {
-        // Nothing is pressed yet: how it was does not matter to anybody.
         if before != now {
             let sql = "UPDATE roka_cold.shape SET columns = $2, made = $3 WHERE \"table\" = $1";
             db.execute(sql, &[&table, &columns, &made])
@@ -364,7 +345,6 @@ async fn reshaped_one(db: &impl GenericClient, sql: &str, table: &str, row: &Row
         }
         Err(why) => (BTreeMap::new(), Some(why)),
     };
-    // While a block is written nobody says that it is written otherwise from here on.
     let turn = "SELECT pg_advisory_xact_lock(hashtextextended('roka.old', 0))";
     db.query(turn, &[]).await.map_err(doing)?;
     let edition: i32 = row.try_get("edition").map_err(doing)?;
@@ -386,7 +366,6 @@ async fn reshaped_one(db: &impl GenericClient, sql: &str, table: &str, row: &Row
     tried(db, table).await
 }
 
-/// What stays of a pressed record beside its block, its id and what no two may have, has the columns of the table.
 async fn fit_beside(db: &impl GenericClient, table: &str, before: &Shape, now: &Shape) -> Did {
     let sql = "SELECT c.side, ARRAY(SELECT a.attname::text FROM pg_attribute a WHERE a.attrelid = to_regclass(c.side) AND a.attnum > 0 AND NOT a.attisdropped AND a.attname NOT IN ('roka_moment', 'roka_block')) AS has,
           ARRAY(SELECT s.name FROM roka.cold_stays($1) s) AS wants, ARRAY(SELECT s.type FROM roka.cold_stays($1) s) AS types
@@ -443,7 +422,6 @@ async fn fit_beside(db: &impl GenericClient, table: &str, before: &Shape, now: &
     db.batch_execute(&does.join("; ")).await.map_err(doing)
 }
 
-/// It is made anew when something is pressed, where nothing is; else the file does not run.
 async fn none_or(db: &impl GenericClient, side: &str, why: &str) -> Did {
     let sql = format!("SELECT EXISTS (SELECT FROM {side})");
     let row = db.query_one(&sql, &[]).await.map_err(doing)?;
@@ -456,8 +434,6 @@ async fn none_or(db: &impl GenericClient, side: &str, why: &str) -> Did {
     db.batch_execute(&sql).await.map_err(doing)
 }
 
-/// The first and the last block of each edition of a table become what it is now, or the file does not run; of those that lie in packs no
-/// migration can read one: that the words fit the columns is seen by no rows at all.
 async fn tried(db: &impl GenericClient, table: &str) -> Did {
     let sql = "SELECT jsonb_agg(to_jsonb(s) ORDER BY s.edition) FROM roka_cold.shape s WHERE s.\"table\" = $1";
     let row = db.query_one(sql, &[&table]).await.map_err(doing)?;
@@ -531,7 +507,6 @@ mod tests {
         ]);
         let nothing = Seen::default();
         assert_eq!(becomes(&before, &before, &nothing), Ok(None));
-        // Another name, one more, one less.
         let now = shape(&[
             ("id", "uuid", 1),
             ("called", "text", 2),
@@ -540,7 +515,6 @@ mod tests {
         let how = becomes(&before, &now, &nothing).unwrap().unwrap();
         assert_eq!(how["called"], "old.\"name\"");
         assert_eq!(how["note"], "NULL");
-        // One that has to be something: what the rows have in it is known only where it is one and the same.
         let mut seen = Seen {
             needs: vec!["note".to_owned()],
             ..Seen::default()
@@ -549,7 +523,6 @@ mod tests {
         seen.fills.insert("note".to_owned(), "'none'".into());
         let how = becomes(&before, &now, &seen).unwrap().unwrap();
         assert_eq!(how["note"], "'none'");
-        // Another type.
         let now = shape(&[
             ("id", "uuid", 1),
             ("name", "text", 2),
@@ -562,7 +535,6 @@ mod tests {
             ..Seen::default()
         };
         assert_eq!(becomes(&before, &now, &seen), Ok(Some(told)));
-        // Rows that are changed.
         let mut seen = Seen {
             written: true,
             ..Seen::default()

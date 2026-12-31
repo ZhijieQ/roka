@@ -1,7 +1,3 @@
-//! What Roka says itself, in the two languages it brings. A system puts its own words in their place under the same keys, and
-//! adds other languages ([`crate::Words::add`]). `{system}` is what the system is called, `{link}` where one goes on.
-
-/// What every letter looks like that has HTML: `{body}` is where its own goes, `{subject}` and `{system}` may stand in it too.
 const LETTER: &str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body style=\"margin:0;padding:24px;font:16px/1.6 sans-serif;color:#1f2328\"><div style=\"max-width:560px\">{body}</div></body></html>";
 
 pub(crate) const ENGLISH: &[(&str, &str)] = &[

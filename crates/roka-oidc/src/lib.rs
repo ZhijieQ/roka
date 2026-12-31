@@ -19,7 +19,6 @@ use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 use url::{Url, form_urlencoded};
 
-/// Those with a pair of keys: a signature by a secret that both have is worth nothing here.
 const SIGNED_BY: [Algorithm; 6] = [
     Algorithm::RS256,
     Algorithm::PS256,
@@ -28,15 +27,10 @@ const SIGNED_BY: [Algorithm; 6] = [
     Algorithm::EdDSA,
     Algorithm::RS512,
 ];
-/// What is known of the other side is asked anew after so long, while everybody goes on by what it said before; and when a key turns
-/// up that is not known, though no more often than that.
 const KNOWN_FOR: Duration = Duration::from_hours(1);
 const NOT_AGAIN_FOR: Duration = Duration::from_secs(10);
-/// What it said so long ago is not gone by any more, though it does not answer.
 const GOOD_FOR: Duration = Duration::from_hours(24);
-/// Where it did not answer, whoever comes within so long is told so at once: they do not wait for it one after the other.
 const AWAY_FOR: Duration = Duration::from_secs(5);
-/// Two clocks are never the same.
 const APART: u64 = 60;
 
 /// How to reach the one who vouches.
@@ -55,17 +49,14 @@ pub struct Oidc {
     known: Arc<Known>,
 }
 
-/// What is known of the other side, and how it is asked.
 struct Known {
     issuer: String,
     http: reqwest::Client,
     side: Side,
-    /// Whoever asks it what it is: one at a time.
     asking: Arc<tokio::sync::Mutex<()>>,
     said: Mutex<(Option<(Instant, Arc<Other>)>, Option<(Instant, String)>)>,
 }
 
-/// What the other side says of itself.
 struct Other {
     said: Said,
     keys: JwkSet,
@@ -85,11 +76,9 @@ struct Said {
 /// What is asked, kept by us until he comes back.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Asked {
-    /// The address of ours he is sent back to.
     back: String,
     nonce: String,
     proof: String,
-    /// He is to show anew who he is, though he is logged in there; since when, in seconds.
     anew: Option<u64>,
 }
 
@@ -145,7 +134,6 @@ impl Oidc {
 
     /// Whether it can say that he showed anew who he is: it gives the time he did, unless what it says of itself leaves that out.
     pub async fn shows_anew(&self) -> bool {
-        // Where it does not answer that is told to whoever goes there.
         self.known.other().await.map_or(true, |other| {
             let claims = other.said.claims_supported.as_ref();
             claims.is_none_or(|all| all.iter().any(|claim| claim == "auth_time"))
@@ -221,7 +209,6 @@ impl Oidc {
             .and_then(Json::as_str)
             .unwrap_or_default();
         ensure!(!login.is_empty(), "the token has no {claim}");
-        // Where it says nothing of it, nobody has seen to it.
         let verified =
             claim == "email" && claims.more.get("email_verified") == Some(&Json::Bool(true));
         Ok(Who {
@@ -234,7 +221,6 @@ impl Oidc {
     fn read(&self, token: &str, key: &Jwk) -> Result<Claims> {
         let by = decode_header(token).context("the token")?.alg;
         ensure!(SIGNED_BY.contains(&by), "the token is signed by {by:?}");
-        // Of a key that says what it is for nothing else is taken.
         let for_it = key
             .common
             .key_algorithm
@@ -274,7 +260,6 @@ impl Oidc {
             }
             form.finish()
         };
-        // Once: a code is good for one time only.
         let known = &self.known;
         let given: Given = known
             .ask(1, || {
@@ -300,14 +285,12 @@ impl Known {
         self.said.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What it said, if that is younger than so.
     fn younger(&self, than: Duration) -> Option<Arc<Other>> {
         let said = self.said();
         let (at, other) = said.0.as_ref()?;
         (at.elapsed() < than).then(|| other.clone())
     }
 
-    /// What it says of itself. Only who comes before it was ever asked waits for it.
     async fn other(self: &Arc<Self>) -> Result<Arc<Other>> {
         if let Some(other) = self.younger(KNOWN_FOR) {
             return Ok(other);
@@ -332,14 +315,12 @@ impl Known {
         Ok(other)
     }
 
-    /// Why it did not answer just now.
     fn away(&self) -> Option<String> {
         let said = self.said();
         let (at, why) = said.1.as_ref()?;
         (at.elapsed() < AWAY_FOR).then(|| why.clone())
     }
 
-    /// What it says now, unless it was asked within so long.
     async fn anew(&self, within: Duration) -> Result<Arc<Other>> {
         let _turn = self.asking.lock().await;
         if let Some(other) = self.younger(within) {
@@ -400,7 +381,6 @@ impl Known {
                 } else if status.is_server_error() {
                     Err(No::Unknown(status.to_string()))
                 } else {
-                    // Its code for why, without what else it says.
                     let said: Json = serde_json::from_slice(&all).unwrap_or_default();
                     let why = said["error"].as_str().unwrap_or_default().chars().take(60);
                     Err(No::Refused(format!("{status} {}", why.collect::<String>())))
@@ -415,7 +395,6 @@ impl Known {
     }
 }
 
-/// The key a token says it is signed by; where it does not say, the only one there is.
 fn key<'a>(keys: &'a JwkSet, kid: Option<&str>) -> Option<&'a Jwk> {
     match kid {
         Some(kid) => keys.find(kid),
@@ -452,9 +431,7 @@ mod tests {
 
     const BACK: &str = "https://us.example/back";
 
-    /// One who vouches, whose answers a test can change.
     struct Stand {
-        /// It answers nothing but that it cannot, and how often it was asked what it is.
         broken: std::sync::atomic::AtomicBool,
         looked: std::sync::atomic::AtomicU32,
         claims_supported: Held<Json>,
@@ -552,7 +529,6 @@ mod tests {
         );
     }
 
-    /// Each thing that is looked at, wrong by itself.
     #[tokio::test]
     async fn nothing_that_does_not_fit_is_believed() {
         let (s, oidc) = stand().await;
@@ -580,7 +556,6 @@ mod tests {
             let said = format!("{:#}", oidc.who(&asked, "c").await.unwrap_err());
             assert!(said.contains(why), "{claim} {wrong}: {said}");
         }
-        // An address is seen to only where it says so; false or nothing is not.
         for (said, verified) in [
             (json!(true), true),
             (json!(false), false),
@@ -596,7 +571,6 @@ mod tests {
             let who = oidc.who(&asked, "c").await.unwrap();
             assert_eq!(who.verified, verified, "email_verified {said}");
         }
-        // Signed by another key of the same name, by one nobody knows, by a secret, or by nothing.
         *s.claims.lock().unwrap() = good(&s, &asked);
         let known = std::mem::replace(&mut *s.keys.lock().unwrap(), json!({"keys": [pair().1]}));
         oidc.known.said().0.take();
@@ -649,20 +623,17 @@ mod tests {
         assert!(Oidc::new(far).is_err(), "in the open");
     }
 
-    /// That it does not answer for a while is nobody's matter who comes in meanwhile, and once it does it is asked once.
     #[tokio::test]
     async fn what_it_said_before_does_while_it_does_not_answer() {
         let (s, oidc) = stand().await;
         s.broken.store(true, Relaxed);
         let all = || futures_util::future::join_all((0..20).map(|_| oidc.way(BACK, "s1", false)));
         assert!(all().await.iter().all(Result::is_err));
-        // Each try of a call counts: no more than those of one who asks.
         assert!(s.looked.swap(0, Relaxed) <= 2);
         s.broken.store(false, Relaxed);
         oidc.known.said().1.take();
         assert!(all().await.iter().all(Result::is_ok));
         assert_eq!(s.looked.swap(0, Relaxed), 1);
-        // An hour later: they go by what it said, and it is asked behind them.
         let turn = |back: Duration| {
             let mut said = oidc.known.said();
             said.0.as_mut().unwrap().0 = Instant::now().checked_sub(back).unwrap();
@@ -678,7 +649,6 @@ mod tests {
         }
     }
 
-    /// Google does not say when somebody showed who he is: nobody is sent there for it.
     #[tokio::test]
     async fn whether_it_can_say_he_showed_it_anew_it_says_itself() {
         for (claims, can) in [

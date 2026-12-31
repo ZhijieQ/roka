@@ -17,9 +17,7 @@ use uuid::Uuid;
 
 use crate::{Coming, Files, Place, small};
 
-/// Lies in the second place once something did: where it is missing though files are there, that is not the disk it was.
 const MARK: &str = "roka-cold";
-/// Asked of the database in one go.
 const TOGETHER: i64 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,8 +75,6 @@ impl Files {
         self.cold.as_ref()
     }
 
-    /// The bytes of one, from where it is; `part`: from and to, both in it. Where the database was put back to an earlier day it may
-    /// be in the other place than is said.
     pub(crate) async fn coming(
         &self,
         name: &str,
@@ -133,7 +129,6 @@ pub async fn stands(cx: &Context) -> Result<Stands> {
     })
 }
 
-/// Which records of a table are not old: those beside it, and in blocks, are.
 fn hot(table: &str) -> String {
     format!(
         "EXISTS (SELECT FROM {} AS h WHERE h.id = f.record_id)",
@@ -141,7 +136,6 @@ fn hot(table: &str) -> String {
     )
 }
 
-/// Of a row that was put aside, `its`, that it is ripe: that what it belongs to was done with before this.
 fn is_ripe(links: &[WarmLink], one: &WarmLink, its: &str, before: Timestamp) -> Option<String> {
     if let Some(moment) = &one.moment {
         return Some(format!("{its}.{moment} < '{before}'"));
@@ -212,7 +206,6 @@ pub async fn follow(
         let Some(ripe) = is_ripe(&links, its, "w", *before) else {
             continue;
         };
-        // One that is in neither lies in a block.
         is_ripe_now.push(format!(
             "(f.kind = '{}' AND NOT {} AND NOT EXISTS (SELECT FROM {beside} AS w WHERE w.id = f.record_id AND NOT ({ripe})))",
             kind.name,
@@ -258,7 +251,6 @@ pub async fn mark(cold: &Place) -> anyhow::Result<()> {
         .await
 }
 
-/// Whether anything was ever put there: files, or packs of what is pressed.
 pub(crate) async fn some_there(cx: &Context) -> anyhow::Result<bool> {
     let sql = "SELECT EXISTS (SELECT FROM roka_files.file WHERE cold IN ('comes', 'there')) OR EXISTS (SELECT FROM roka_cold.pack WHERE edition > 0)";
     Ok(cx
@@ -273,7 +265,6 @@ pub(crate) async fn is_marked(cold: &Place) -> bool {
     matches!(cold.size(MARK).await, Ok(Some(_)))
 }
 
-/// That it is there, and the one it was.
 pub(crate) async fn is_that(cold: &Place, some_there: bool) -> anyhow::Result<()> {
     let marked = cold.size(MARK).await?.is_some();
     if some_there {
@@ -305,7 +296,6 @@ struct Mover<'a> {
 }
 
 impl Mover<'_> {
-    /// The database may have been put back to an earlier day and the files not: what is said of each is put right.
     async fn compare(&self) -> anyhow::Result<()> {
         let there = self.cold.list("").await?;
         let there: HashSet<Uuid> = there
@@ -334,7 +324,6 @@ impl Mover<'_> {
         Ok(())
     }
 
-    /// Takes away the ones that are there twice, once the others can still be read: those of the rounds before.
     async fn finish(&self, is_hot: &str, until: Instant) -> anyhow::Result<()> {
         let sql = "SELECT id, size, small IS NOT NULL, cold = 'comes' FROM roka_files.file WHERE cold IN ('comes', 'leaves') AND emptied_at IS NULL ORDER BY id";
         let all = self.cx.write.get().await?.query(sql, &[]).await?;
@@ -414,7 +403,6 @@ impl Mover<'_> {
                 after = Some(id);
                 match self.one(goes, id, (size.unsigned_abs(), has_small)).await {
                     Ok(is_moved) => moved += i64::from(is_moved),
-                    // One that cannot keeps back no other; where none can, it is the place.
                     Err(error) if failed < 2 => {
                         failed += 1;
                         tracing::error!(error = format!("{error:#}"), file = %id, "a file of what is old was not moved");
@@ -447,17 +435,15 @@ impl Mover<'_> {
         let still = "SELECT EXISTS (SELECT FROM roka_files.file WHERE id = $1 AND NOT goes AND emptied_at IS NULL)";
         let db = self.cx.write.get().await?;
         if db.query_one(still, &[&id]).await?.try_get(0)? {
-            return Ok(false); // Another round has seen to it.
+            return Ok(false);
         }
         drop(db);
-        // Somebody took it away meanwhile.
         to.remove(&small(id)).await?;
         to.remove(&id.to_string()).await?;
         Ok(false)
     }
 }
 
-/// Writes one there, and reads it again whole: it is what it was.
 pub(crate) async fn copy(
     from: &Place,
     to: &Place,
@@ -476,7 +462,6 @@ pub(crate) async fn copy(
     Ok(())
 }
 
-/// How long what is there is, and its sum.
 pub(crate) async fn print(place: &Place, name: &str) -> anyhow::Result<(u64, Vec<u8>)> {
     let mut all = Print::default();
     let mut coming = place.get(name).await?;

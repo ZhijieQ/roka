@@ -10,7 +10,7 @@ use crate::Record;
 const SALT: usize = 16;
 const PRINT: usize = 32;
 
-pub(crate) const COLUMNS: &str = "id, at, action, outcome, codes, account_id, way, key_id, cause, kind, record_id, op, changes, detail, address, agent, trace, acting_id, credential, grants, personal_of, personal, mark, prints, salt_whence, salt_changes";
+pub(crate) const COLUMNS: &str = "id, at, action, outcome, codes, account_id, way, key_id, cause, kind, record_id, op, changes, detail, address, agent, trace, acting_id, credential, grants, personal_of, personal, mark, prints, salt_whence, salt_rest, salt_changes";
 
 #[derive(Clone, Debug, Record)]
 pub(crate) struct Line {
@@ -39,6 +39,7 @@ pub(crate) struct Line {
     pub mark: Option<Vec<u8>>,
     pub prints: Option<Vec<u8>>,
     pub salt_whence: Option<Vec<u8>>,
+    pub salt_rest: Option<Vec<u8>>,
     pub salt_changes: Option<Vec<u8>>,
 }
 
@@ -72,7 +73,54 @@ pub(crate) struct Marked {
     pub mark: Vec<u8>,
     pub prints: Vec<u8>,
     pub salt_whence: Vec<u8>,
+    pub salt_rest: Vec<u8>,
     pub salt_changes: Option<Vec<u8>>,
+}
+
+pub(crate) struct OfChanges {
+    pub prints: Vec<u8>,
+    pub salt_rest: Vec<u8>,
+    pub salt_own: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Record)]
+pub(crate) struct Erased {
+    pub id: Uuid,
+    pub at: Timestamp,
+    pub action: String,
+    pub account_id: Option<Uuid>,
+    pub fields: Vec<String>,
+    pub prints: Vec<u8>,
+    pub salt_rest: Vec<u8>,
+    pub salt_own: Option<Vec<u8>>,
+    pub signed: Vec<u8>,
+}
+
+impl Erased {
+    pub(crate) const COLUMNS: &str =
+        "id, at, action, account_id, fields, prints, salt_rest, salt_own, signed";
+
+    fn said(&self, mark: &[u8]) -> Vec<u8> {
+        let mut parts = Parts::default();
+        parts
+            .id(Some(self.id))
+            .part(Some(mark))
+            .count(usize::try_from(self.at.as_microsecond()).unwrap_or_default())
+            .text(&self.action)
+            .id(self.account_id)
+            .count(self.fields.len());
+        for field in &self.fields {
+            parts.text(field);
+        }
+        parts.part(Some(&self.prints));
+        parts.0
+    }
+    pub(crate) fn sign(&mut self, key: &ChainKey, mark: &[u8]) {
+        self.signed = key.sign("erased", &self.said(mark));
+    }
+    pub(crate) fn is_signed(&self, key: &ChainKey, mark: &[u8]) -> bool {
+        self.signed == key.sign("erased", &self.said(mark))
+    }
 }
 
 pub(crate) struct ChainKey {
@@ -188,6 +236,15 @@ impl Said<'_> {
         Some(Json::Object(mine))
     }
 
+    fn rest(&self, key: &ChainKey, salt: &[u8]) -> [u8; PRINT] {
+        let mut parts = Parts::default();
+        parts
+            .text("rest")
+            .part(Some(salt))
+            .json(self.changes_of(false).as_ref());
+        key.key.sign([parts.0.as_slice()])
+    }
+
     fn own(&self, key: &ChainKey, salt: &[u8]) -> [u8; PRINT] {
         let mut parts = Parts::default();
         parts
@@ -212,10 +269,6 @@ impl Said<'_> {
         for code in self.codes {
             parts.text(code);
         }
-        let rest = match self.personal {
-            Some(_) => self.changes_of(false),
-            None => self.changes.cloned(),
-        };
         parts
             .id(self.account_id)
             .text(self.way)
@@ -224,7 +277,6 @@ impl Said<'_> {
             .part(self.kind.map(str::as_bytes))
             .id(self.record_id)
             .part(self.op.map(str::as_bytes))
-            .json(rest.as_ref())
             .id(self.trace)
             .id(self.acting_id)
             .part(self.credential.map(str::as_bytes))
@@ -236,28 +288,39 @@ impl Said<'_> {
         key.sign("row", &parts.0)
     }
 
+    pub(crate) fn of_changes(&self, key: &ChainKey) -> Option<OfChanges> {
+        let salt_rest = chance::<SALT>()?.to_vec();
+        let mut prints = self.rest(key, &salt_rest).to_vec();
+        let mut salt_own = None;
+        if self.personal_of.is_some() {
+            let salt = chance::<SALT>()?.to_vec();
+            prints.extend(self.own(key, &salt));
+            salt_own = Some(salt);
+        }
+        Some(OfChanges {
+            prints,
+            salt_rest,
+            salt_own,
+        })
+    }
+
     pub(crate) fn marked(&self, key: &ChainKey) -> Option<Marked> {
         let salt_whence = chance::<SALT>()?.to_vec();
         let mut prints = self.whence(key, &salt_whence).to_vec();
-        let salt_changes = match self.personal_of {
-            None => None,
-            Some(_) => {
-                let salt = chance::<SALT>()?.to_vec();
-                prints.extend(self.own(key, &salt));
-                Some(salt)
-            }
-        };
+        let changes = self.of_changes(key)?;
+        prints.extend(changes.prints);
         Some(Marked {
             mark: self.mark(key, &prints),
             prints,
             salt_whence,
-            salt_changes,
+            salt_rest: changes.salt_rest,
+            salt_changes: changes.salt_own,
         })
     }
 }
 
 impl Line {
-    fn said(&self) -> Said<'_> {
+    pub(crate) fn said(&self) -> Said<'_> {
         Said {
             id: self.id,
             at: self.at,
@@ -284,7 +347,12 @@ impl Line {
         }
     }
 
-    pub(crate) fn is_as_written(&self, key: &ChainKey, erased: impl Fn(Uuid) -> bool) -> bool {
+    pub(crate) fn is_as_written(
+        &self,
+        key: &ChainKey,
+        erased: impl Fn(Uuid) -> bool,
+        left: Option<&Erased>,
+    ) -> bool {
         let (said, Some(mark), Some(prints)) = (self.said(), &self.mark, &self.prints) else {
             return false;
         };
@@ -297,13 +365,29 @@ impl Line {
                     && self.account_id.is_some_and(erased)
             }
         };
-        let own = prints.get(PRINT..).unwrap_or_default();
-        let own = match (&self.salt_changes, own.is_empty()) {
-            (Some(salt), false) => own == said.own(key, salt),
-            (None, _) => self.personal_of.is_none() && self.personal.is_none(),
+        let (changes, salt_rest, salt_own) = match left {
+            Some(left) => (
+                left.prints.as_slice(),
+                Some(&left.salt_rest),
+                left.salt_own.as_ref(),
+            ),
+            None => (
+                prints.get(PRINT..).unwrap_or_default(),
+                self.salt_rest.as_ref(),
+                self.salt_changes.as_ref(),
+            ),
+        };
+        let Some((rest, own)) = changes.split_at_checked(PRINT) else {
+            return false;
+        };
+        let rest = salt_rest.is_some_and(|salt| rest == said.rest(key, salt));
+        let nobodys = self.personal_of.is_none() && self.personal.is_none();
+        let own = match (salt_own, own.is_empty()) {
+            (Some(salt), false) => own == said.own(key, salt) || left.is_some() && nobodys,
+            (None, _) => nobodys,
             (Some(_), true) => false,
         };
-        whence && own && *mark == said.mark(key, prints)
+        whence && rest && own && *mark == said.mark(key, prints)
     }
 }
 
@@ -338,6 +422,7 @@ mod tests {
             mark: None,
             prints: None,
             salt_whence: None,
+            salt_rest: None,
             salt_changes: None,
         }
     }
@@ -348,6 +433,7 @@ mod tests {
         it.mark = Some(marked.mark);
         it.prints = Some(marked.prints);
         it.salt_whence = Some(marked.salt_whence);
+        it.salt_rest = Some(marked.salt_rest);
         it.salt_changes = marked.salt_changes;
         it
     }
@@ -360,7 +446,7 @@ mod tests {
         };
         let nobody = |_| false;
         let it = proved(&key);
-        assert!(it.is_as_written(&key, nobody));
+        assert!(it.is_as_written(&key, nobody, None));
 
         let alters: [fn(&mut Line); 5] = [
             |l| l.outcome = "refused".to_owned(),
@@ -372,16 +458,79 @@ mod tests {
         for alter in alters {
             let mut it = it.clone();
             alter(&mut it);
-            assert!(!it.is_as_written(&key, nobody), "{it:?}");
+            assert!(!it.is_as_written(&key, nobody, None), "{it:?}");
         }
 
         let mut gone = it;
         gone.changes = Some(serde_json::json!({"total": [1, 2.5]}));
         (gone.personal, gone.personal_of, gone.salt_changes) = (None, None, None);
-        assert!(gone.is_as_written(&key, nobody));
+        assert!(gone.is_as_written(&key, nobody, None));
         (gone.address, gone.detail, gone.salt_whence) = (None, None, None);
         gone.agent.clear();
-        assert!(!gone.is_as_written(&key, nobody));
-        assert!(gone.is_as_written(&key, |id| id == Uuid::from_u128(2)));
+        assert!(!gone.is_as_written(&key, nobody, None));
+        assert!(gone.is_as_written(&key, |id| id == Uuid::from_u128(2), None));
+    }
+
+    #[test]
+    fn a_line_agrees_without_a_field_only_by_what_was_signed_then() {
+        let key = ChainKey {
+            nth: 1,
+            key: ProofKey::of(&[7; 32]),
+        };
+        let nobody = |_| false;
+        let erased = |mut it: Line, field: &str| {
+            let all = it.changes.as_mut().and_then(Json::as_object_mut).unwrap();
+            all.remove(field);
+            if let Some(personal) = &mut it.personal {
+                personal.retain(|one| one != field);
+            }
+            (it.salt_rest, it.salt_changes) = (None, None);
+            let left = it.said().of_changes(&key).unwrap();
+            let mut note = Erased {
+                id: it.id,
+                at: it.at,
+                action: "orders.erase".to_owned(),
+                account_id: Some(Uuid::from_u128(9)),
+                fields: vec![field.to_owned()],
+                prints: left.prints,
+                salt_rest: left.salt_rest,
+                salt_own: left.salt_own,
+                signed: Vec::new(),
+            };
+            note.sign(&key, it.mark.as_ref().unwrap());
+            (it, note)
+        };
+        for field in ["phone", "total"] {
+            let (it, note) = erased(proved(&key), field);
+            assert!(note.is_signed(&key, it.mark.as_ref().unwrap()));
+            assert!(!it.is_as_written(&key, nobody, None), "{field}");
+            assert!(it.is_as_written(&key, nobody, Some(&note)), "{field}");
+
+            let mut altered = it.clone();
+            altered.changes = Some(serde_json::json!({"phone": ["1", "9"]}));
+            assert!(!altered.is_as_written(&key, nobody, Some(&note)));
+            let mut altered = it.clone();
+            altered.action = "orders.other".to_owned();
+            assert!(!altered.is_as_written(&key, nobody, Some(&note)));
+
+            let mut his = it;
+            if let Some(all) = his.changes.as_mut().and_then(Json::as_object_mut) {
+                all.remove("phone");
+            }
+            (his.personal, his.personal_of) = (None, None);
+            assert!(his.is_as_written(&key, nobody, Some(&note)), "{field}");
+        }
+        let (it, note) = erased(proved(&key), "total");
+        let mark = it.mark.as_ref().unwrap();
+        let forges: [fn(&mut Erased); 3] = [
+            |n| n.fields = vec!["phone".to_owned()],
+            |n| n.account_id = None,
+            |n| n.prints = vec![0; 64],
+        ];
+        for forge in forges {
+            let mut note = note.clone();
+            forge(&mut note);
+            assert!(!note.is_signed(&key, mark));
+        }
     }
 }

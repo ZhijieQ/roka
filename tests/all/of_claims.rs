@@ -1,5 +1,3 @@
-use roka_hack as _;
-
 mod along;
 mod apart;
 mod batches;
@@ -17,6 +15,7 @@ mod line;
 mod load;
 mod looks;
 mod made;
+mod minded;
 mod nobody;
 mod partners;
 mod paused;
@@ -35,5 +34,6 @@ mod vouched;
 mod waiting;
 mod weighed;
 mod whenever;
+mod woken;
 
 use common::{none_begins, none_begins_with_a_database};

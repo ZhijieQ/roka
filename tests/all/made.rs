@@ -1,4 +1,3 @@
-//! What a transaction made it may change before it ends, without locking it first: nobody else sees it yet.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -26,7 +25,6 @@ struct Named {
     name: String,
 }
 
-/// Made under a first name, then named again in the same transaction.
 async fn make(tx: Tx, Json(input): Json<Named>) -> Result<Created<Consignment>> {
     let mut it = Consignment {
         id: tx.new_id(),
@@ -70,7 +68,6 @@ struct Changed {
     name: Edit<String>,
 }
 
-/// Its name as it is after the change, without a word of it kept.
 async fn change(tx: Tx, Json(input): Json<Changed>) -> Result<Json<String>> {
     let _ = tx.account()?;
     let mut name = "as it was".to_owned();
@@ -78,7 +75,6 @@ async fn change(tx: Tx, Json(input): Json<Changed>) -> Result<Json<String>> {
     Ok(Json(name))
 }
 
-/// Left out it stays, null empties it, anything else takes its place; and that is held to its limits.
 #[tokio::test]
 async fn a_change_tells_what_is_left_out_from_what_is_emptied() {
     let app = App::new("made", "0.1.0").module(Module::new("made").routes([patch(
@@ -116,7 +112,6 @@ impl Resource for Parcel {
     }
 }
 
-/// What follows from something the caller may do moves a record he does not see: locked unchecked, saved, and in the audit.
 async fn move_parcel(tx: Tx, Path(id): Path<Id<Parcel>>) -> Result<()> {
     let mut parcel: Parcel = tx
         .unchecked("a parcel moves with its consignment")
@@ -126,7 +121,6 @@ async fn move_parcel(tx: Tx, Path(id): Path<Id<Parcel>>) -> Result<()> {
     tx.save(&mut parcel).await
 }
 
-/// A note under Roka's own names: as if it had been locked unchecked.
 async fn claim(tx: Tx) -> Result<()> {
     tx.note("roka.unchecked", "made up");
     Ok(())
@@ -167,7 +161,6 @@ async fn a_record_the_caller_does_not_see_is_locked_unchecked_and_saved_in_the_a
         )
         .await;
     assert_eq!(audited, ["a parcel moves with its consignment"]);
-    // Roka's names in the detail are Roka's: a note of the code cannot say one
     assert_eq!(ann.post("/api/claim", json!({})).await.status, 500);
     let claimed: Vec<i64> = app
         .sql(
@@ -197,7 +190,6 @@ impl Resource for Covered {
     }
 }
 
-/// Moves it on to the depot it is at, which it has to read whole for that.
 async fn move_covered(tx: Tx, Path(id): Path<Id<Covered>>) -> Result<Json<Option<Id<Covered>>>> {
     let mut it: Covered = tx.unchecked("it moves with what he does").lock(id).await?;
     tx.save(&mut it).await?;
@@ -267,12 +259,10 @@ impl Part for Piece {
     type Of = Hidden;
 }
 
-/// Its parts, as he sees them.
 async fn parts(db: Reader, Path(id): Path<Id<Hidden>>) -> Result<Json<usize>> {
     Ok(Json(db.parts_of::<Piece>(id).await?.len()))
 }
 
-/// Locked unchecked, its parts are his transaction's to read, through the transaction or the reader it is.
 async fn count_parts(tx: Tx, Path(id): Path<Id<Hidden>>) -> Result<Json<Vec<usize>>> {
     let it: Hidden = tx.unchecked("it moves with what he does").lock(id).await?;
     tx.unchanged(&it)?;
@@ -307,7 +297,6 @@ async fn the_parts_of_what_a_transaction_locked_are_its_to_read() {
         .await
         .unwrap();
     let ann = app.person("ann").await;
-    // what he does not see has no parts to him: it is not there, rather than empty
     ann.get(&format!("/api/hidden/{c}/parts"))
         .await
         .refused(404, "not_found");
@@ -318,7 +307,6 @@ async fn the_parts_of_what_a_transaction_locked_are_its_to_read() {
     assert_eq!(counted, json!([1, 1]));
 }
 
-/// Whether anybody is told: not where no broker is set.
 async fn telling(tx: Tx) -> Result<Json<bool>> {
     Ok(Json(roka::streams::on(&tx)))
 }
@@ -334,7 +322,6 @@ async fn a_deployment_without_a_broker_says_it_tells_nobody() {
     assert_eq!(ann.post("/api/telling", json!({})).await.ok(), json!(false));
 }
 
-/// What is sent with the commit is a statement of one's own like any other.
 async fn rename_all(tx: Tx, Json(input): Json<Named>) -> Result<()> {
     tx.with_commit(|last| {
         last.change(

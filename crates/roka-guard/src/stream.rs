@@ -1,7 +1,3 @@
-//! Sealing what is too large to be held at once, such as a copy of the whole database: piece by piece, as it comes. Each such
-//! stream has a key of its own, worked out of one of the [`Keys`] and of chance; its pieces are counted and the last is marked, so
-//! that none can be changed, left out, put elsewhere or cut off; and it is tied to what it is called.
-
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 
 use crate::{
@@ -9,7 +5,6 @@ use crate::{
     keys::{head, parted, worked_out},
 };
 
-/// So much is sealed at once.
 const PIECE: usize = 64 << 10;
 const TAG: usize = 16;
 const CHANCE: usize = 32;
@@ -25,7 +20,6 @@ pub enum Unsealed {
     Broken(String),
 }
 
-/// Counts its pieces.
 struct Pieces {
     what: String,
     key: LessSafeKey,
@@ -42,7 +36,6 @@ impl Pieces {
             nth: 0,
         })
     }
-    /// Never the same again for this key.
     fn nonce(&mut self, last: bool) -> Option<Nonce> {
         let mut nonce = [0; NONCE_LEN];
         nonce[..4].copy_from_slice(&self.nth.to_be_bytes());
@@ -54,7 +47,6 @@ impl Pieces {
 
 pub struct Sealing {
     of: Pieces,
-    /// Sealed and not yet taken.
     out: Vec<u8>,
     held: Vec<u8>,
 }
@@ -63,7 +55,6 @@ impl Sealing {
     /// Takes some more, and gives what is sealed of it so far.
     pub fn push(&mut self, some: &[u8]) -> Result<Vec<u8>, Unsealed> {
         self.held.extend_from_slice(some);
-        // What may be the last piece waits: it is sealed as such.
         let whole = self.held.len().saturating_sub(1) / PIECE * PIECE;
         let rest = self.held.split_off(whole);
         let held = std::mem::replace(&mut self.held, rest);
@@ -95,7 +86,6 @@ impl Sealing {
 pub struct Opening<'k> {
     keys: &'k Keys,
     what: String,
-    /// None until it has been read by which key it is sealed.
     of: Option<Pieces>,
     held: Vec<u8>,
 }
@@ -123,7 +113,6 @@ impl Opening<'_> {
         Ok(out)
     }
 
-    /// Whether enough has come to know its key.
     fn begin(&mut self) -> Result<bool, Unsealed> {
         let Some(long) = self.held.get(1).map(|n| 2 + usize::from(*n) + CHANCE) else {
             return Ok(false);

@@ -1,5 +1,3 @@
-//! The calendar of working days: the week, the days the firm filled in, counted from the next request on in every instance; what
-//! was written with a record before stays.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -37,14 +35,12 @@ struct Hours {
     site: Option<uuid::Uuid>,
 }
 
-/// So many hours of work after a moment.
 async fn worked(db: Reader, Query(ask): Query<Hours>) -> Result<Json<Timestamp>> {
     let at = ask.site.map(|id| SITE.at(id));
     let long = SignedDuration::from_hours(ask.hours);
     Ok(Json(db.working_hours_after(ask.from, long, at).await?))
 }
 
-/// How long somebody is given, for the whole firm.
 const GIVEN: Setting<i32> = Setting::new("promises.given_days", "Working days given", || 1)
     .least(1)
     .for_all();
@@ -74,7 +70,6 @@ const SITE: Place = Place::new("site");
 
 fn app() -> App {
     let promises = Module::new("promises").place(SITE);
-    // Two sites are named after where they are; a third says nothing of its clock.
     let promises = promises.place_zone(
         SITE,
         "SELECT CASE $1 WHEN '00000000-0000-0000-0000-000000000001' THEN 'Asia/Tokyo' WHEN '00000000-0000-0000-0000-000000000002' THEN 'Europe/Berlin' END",
@@ -86,7 +81,6 @@ fn app() -> App {
     ]))
 }
 
-/// The moments the reminder of the working days went out.
 #[derive(Default)]
 struct Reminded(Mutex<Vec<String>>);
 
@@ -108,7 +102,6 @@ fn reminds() -> App {
 #[tokio::test]
 async fn what_is_done_on_working_days_waits_over_a_weekend_and_a_day_off() {
     let app = TestApp::start(reminds(), &[]).await;
-    // It is Monday 2027-01-04, nine o'clock: next due on Tuesday.
     app.rounds().await;
     app.admin()
         .await
@@ -126,7 +119,6 @@ async fn what_is_done_on_working_days_waits_over_a_weekend_and_a_day_off() {
         app.work().await;
     }
     let reminded: Arc<Reminded> = app.context().shared().unwrap();
-    // Not on Wednesday, which is off, but on the Saturday that is worked, and not on the Sunday after it.
     let days = ["05", "07", "08", "09", "11", "12"].map(|d| format!("2027-01-{d}T09:00:00Z"));
     assert_eq!(*reminded.0.lock().unwrap(), days);
 }
@@ -144,7 +136,6 @@ async fn a_day_off_is_skipped_a_weekend_worked_counts_and_both_instances_know_at
         .anyone()
         .signed_in("admin@example.test", roka_testing::PASSWORD)
         .await;
-    // Monday 2027-01-04: two working days on is Wednesday; from Friday, the Tuesday after.
     assert_eq!(asked(one, "2027-01-04", 2).await["due"], "2027-01-06");
     assert_eq!(asked(two, "2027-01-08", 2).await["due"], "2027-01-12");
     let admin = one;
@@ -171,14 +162,12 @@ async fn a_day_off_is_skipped_a_weekend_worked_counts_and_both_instances_know_at
             {"day": "2027-01-09", "working": true, "here": true}
         ])
     );
-    // Taken back, the week counts again; one that was never filled in is not there to take back.
     admin.delete("/api/work-days/2027-01-05").await.ok();
     assert_eq!(asked(two, "2027-01-04", 2).await["due"], "2027-01-06");
     admin
         .delete("/api/work-days/2027-01-05")
         .await
         .refused(404, "not_found");
-    // Only who may fills it in; anybody signed in sees it.
     let ann = first.person("ann").await;
     ann.put("/api/work-days/2027-01-06", json!({"working": false}))
         .await
@@ -205,9 +194,7 @@ async fn a_place_has_its_own_week_and_its_own_days_beside_those_of_all() {
         (all, here)
     };
     let (friday, sunday, monday) = ("2027-01-08", "2027-01-10", "2027-01-11");
-    // Without a calendar of its own, it has that of all.
     assert_eq!(due("2027-01-07", 1).await, (json!(friday), json!(friday)));
-    // It rests on Friday and Saturday, and works on Sunday.
     let week = json!(["sunday", "monday", "tuesday", "wednesday", "thursday"]);
     let own = json!({"value": week});
     admin
@@ -215,7 +202,6 @@ async fn a_place_has_its_own_week_and_its_own_days_beside_those_of_all() {
         .await
         .ok();
     assert_eq!(due("2027-01-07", 1).await, (json!(friday), json!(sunday)));
-    // A day off for all is one there too, but where it has filled in that very day itself.
     let off = json!({"working": false});
     let sundays = "/api/work-days/2027-01-10";
     admin.put(sundays, off.clone()).await.ok();
@@ -232,7 +218,6 @@ async fn a_place_has_its_own_week_and_its_own_days_beside_those_of_all() {
     assert_eq!(filled["week"], week);
     let day = json!([{"day": sunday, "working": true, "here": true}]);
     assert_eq!(filled["days"], day);
-    // Whoever fills in the days of one place does it there alone.
     let ann = app.person("ann").await;
     let may = json!({"name": "calendar", "title": "Calendar", "permissions": ["work_days.manage"]});
     admin.post("/api/roles", may).await.ok();
@@ -258,7 +243,6 @@ async fn a_place_has_its_own_week_and_its_own_days_beside_those_of_all() {
 async fn how_many_days_are_given_is_set_for_the_whole_firm_and_for_no_place() {
     let app = TestApp::start(app(), &[]).await;
     let admin = app.admin().await;
-    // From a Friday to the Tuesday after it, both with them; asked on that Friday.
     let ask = "/api/stay?first=2027-01-08&last=2027-01-12&from=2027-01-08T09:00:00Z";
     let monday = json!({"days": 3, "until": "2027-01-11T09:00:00Z"});
     assert_eq!(admin.get(ask).await.ok(), monday);
@@ -281,7 +265,6 @@ async fn hours_go_by_the_clock_and_the_calendar_of_each_place() {
     let [tokyo, berlin, other] = [1, 2, 3].map(uuid::Uuid::from_u128);
     let worked = async |hours: i64, site: Option<uuid::Uuid>| {
         let at = site.map(|id| format!("&site={id}")).unwrap_or_default();
-        // Friday, one hour before six in Berlin, long after it in Tokyo.
         let path = format!("/api/worked?from=2027-01-08T16:00:00Z&hours={hours}{at}");
         admin.get(&path).await.ok()
     };
@@ -289,7 +272,6 @@ async fn hours_go_by_the_clock_and_the_calendar_of_each_place() {
     assert_eq!(worked(3, Some(other)).await, "2027-01-11T10:00:00Z");
     assert_eq!(worked(3, Some(berlin)).await, "2027-01-11T10:00:00Z");
     assert_eq!(worked(3, Some(tokyo)).await, "2027-01-11T03:00:00Z");
-    // Berlin rests at noon; nobody else does.
     let there = format!("place_kind=site&place_id={berlin}");
     let hours = json!([{"from": "09:00", "to": "12:00"}, {"from": "13:00", "to": "18:00"}]);
     admin
@@ -301,7 +283,6 @@ async fn hours_go_by_the_clock_and_the_calendar_of_each_place() {
         .ok();
     assert_eq!(worked(5, Some(berlin)).await, "2027-01-11T13:00:00Z");
     assert_eq!(worked(5, None).await, "2027-01-11T12:00:00Z");
-    // Half a Monday for all, and none of it in Tokyo, which has that very day off.
     let monday = "/api/work-days/2027-01-11";
     let half = json!({"working": true, "hours": [{"from": "09:00", "to": "11:00"}]});
     admin.put(monday, half).await.ok();
@@ -322,7 +303,6 @@ async fn hours_go_by_the_clock_and_the_calendar_of_each_place() {
         filled["days"],
         json!([{"day": "2027-01-11", "working": true, "here": false, "hours": [{"from": "09:00:00", "to": "11:00:00"}]}])
     );
-    // What is no stretch is refused: a day off with hours, and one that has no length.
     for wrong in [
         json!({"working": false, "hours": [{"from": "09:00", "to": "11:00"}]}),
         json!({"working": true, "hours": []}),
@@ -341,7 +321,22 @@ async fn hours_go_by_the_clock_and_the_calendar_of_each_place() {
     }
 }
 
-/// A night's work that ends within the hour the clocks have twice ends the second time: it is as long as was worked.
+#[tokio::test]
+async fn the_clock_of_a_place_is_asked_for_once() {
+    let app = TestApp::start(app(), &[]).await;
+    let (system, action) = (Caller::system("test.look"), Action::new("test.look"));
+    let db = Reader::begin(app.context(), system, action).await.unwrap();
+    let [tokyo, berlin] = [1, 2].map(|id| SITE.at(uuid::Uuid::from_u128(id)));
+    let zone = async |at| db.calendar(Some(at)).await.unwrap().zone;
+    let first = zone(tokyo).await;
+    let before = app.trips();
+    assert_eq!(zone(tokyo).await, first);
+    assert_eq!(app.trips(), before);
+    let named = |zone: &jiff::tz::TimeZone| zone.iana_name().unwrap().to_owned();
+    assert_eq!(named(&first), "Asia/Tokyo");
+    assert_eq!(named(&zone(berlin).await), "Europe/Berlin");
+}
+
 #[tokio::test]
 async fn a_night_that_ends_in_the_hour_that_comes_twice_ends_the_second_time() {
     let app = TestApp::start(app(), &[]).await;
@@ -353,7 +348,6 @@ async fn a_night_that_ends_in_the_hour_that_comes_twice_ends_the_second_time() {
     admin.put(&set, hours).await.ok();
     let sunday = format!("/api/work-days/2027-10-31?{there}");
     admin.put(&sunday, json!({"working": true})).await.ok();
-    // From midnight until the second half past two there are three hours and a half.
     let three = format!("/api/worked?from=2027-10-30T22:00:00Z&hours=3&site={berlin}");
     let at = admin.get(&three).await.ok();
     assert_eq!(at, "2027-10-31T01:00:00Z");

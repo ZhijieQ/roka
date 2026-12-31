@@ -1,5 +1,3 @@
-//! For a client of tonic: a message is the bytes others made of it.
-
 use tonic::{
     Status,
     codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder},

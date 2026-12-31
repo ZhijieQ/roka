@@ -1,5 +1,3 @@
-//! What people are reminded of for as long as it is so ([`roka::web::Reminder`]): who made a loan does not approve it, so whoever else
-//! may is reminded of it until somebody has.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -29,7 +27,6 @@ const LEAD: Permission = Permission::new("loans.lead", "Lead").in_places(&[OFFIC
 const NOTES: Permission = Permission::new("loans.notes", "Read the notes").in_places(&[OFFICE]);
 const BANKER: Role = Role::new("banker", "Banker", &[LOOK, WORK]);
 const BOSS: Role = Role::new("boss", "Boss", &[LOOK, LEAD, NOTES]);
-/// He might approve what he does not see.
 const BLIND: Role = Role::new("blind", "Blind", &[WORK]);
 
 #[derive(Clone, Debug, Serialize, Schema, Record)]
@@ -63,6 +60,20 @@ impl Resource for Loan {
     fn apart() -> &'static [(&'static str, &'static str)] {
         &[(MADE, "approve")]
     }
+}
+
+/// Somebody whose word on a loan is asked for.
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Word {
+    loan_id: Id<Loan>,
+    account_id: Id<Account>,
+    given: bool,
+}
+impl Part for Word {
+    const TABLE: &'static str = "through.loan_word";
+    const OF: &'static str = "loan_id";
+    const ORDER_BY: &'static str = "account_id";
+    type Of = Loan;
 }
 
 fn approving() -> Operation<Loan> {
@@ -106,7 +117,6 @@ async fn approve(tx: Tx, Path(id): Path<Id<Loan>>) -> Result<()> {
     it.state = "approved".to_owned();
     tx.save(&mut it).await
 }
-/// Tells by hand of what people are reminded of by itself.
 async fn tell(tx: Tx) -> Result<()> {
     tx.notify(
         tx.account()?,
@@ -118,6 +128,7 @@ fn loans() -> Module {
     Module::new("loans")
         .place(OFFICE)
         .resource::<Loan>()
+        .part::<Word>()
         .role(BANKER)
         .role(BOSS)
         .role(BLIND)
@@ -134,13 +145,13 @@ fn waits() -> Reminder<Loan> {
 }
 const WORDS: &str = r#"{
     "loan.waits": {"en": "A loan is to be approved: {note}"},
-    "loan.late": {"en": "Your loan is to be paid back"}
+    "loan.late": {"en": "Your loan is to be paid back"},
+    "loan.word": {"en": "Your word on a loan is asked for"}
 }"#;
 
-type Said = Mutex<Vec<(Id<Account>, String)>>;
-/// A way out that only keeps what went by it, and to whom.
+pub(crate) type Said = Mutex<Vec<(Id<Account>, String)>>;
 #[derive(Default)]
-struct Paper(Said);
+pub(crate) struct Paper(pub(crate) Said);
 impl Channel for Paper {
     fn name(&self) -> &'static str {
         "paper"
@@ -179,14 +190,12 @@ impl Bank {
             .await;
         who
     }
-    /// One who has it on paper too.
     async fn on_paper(&self, name: &str, role: &str) -> Client {
         let who = self.person(name, role).await;
         let chosen = json!({"chosen": [{"kind": "loan.waits", "channel": "paper"}]});
         who.put("/api/me/notices/choices", chosen).await.ok();
         who
     }
-    /// The rounds after so long, what went out on paper by them, and to whom.
     async fn after(&self, minutes: i64) -> Vec<(String, String)> {
         self.app.later(SignedDuration::from_mins(minutes));
         self.app.rounds().await;
@@ -209,7 +218,6 @@ async fn approves(who: &Client, id: &str) {
     let at = format!("/api/loans/{id}/approve");
     who.post(&at, json!({})).await.ok();
 }
-/// What he is reminded of: the words of each.
 async fn list(who: &Client) -> Vec<String> {
     let all = who.get("/api/me/reminders").await.ok();
     let all = all["data"].as_array().unwrap().iter();
@@ -237,11 +245,9 @@ async fn whoever_may_is_reminded_for_as_long_as_it_is_so() {
         (&json!("loan.waits"), &json!(one))
     );
     assert_eq!(its["link"], json!(format!("/loans/{one}")));
-    // Who made it does not approve it: there is nothing she could do about it.
     assert!(list(&ann).await.is_empty());
     approves(&ben, &one).await;
     assert!(list(&ben).await.is_empty());
-    // What came to nothing was never so.
     ann.post("/api/loans", json!({"fails": true}))
         .await
         .refused(422, "no_loan");
@@ -302,6 +308,45 @@ async fn time_alone_brings_it_and_his_own_is_his() {
 }
 
 #[tokio::test]
+async fn whoever_a_row_of_it_names_is_reminded_and_told_outside() {
+    let his = Word::account_id.is_caller().and(Word::given.is(false));
+    let word = Reminder::new("loan.word", asked(), having(his));
+    let bank = Bank::with(loans().reminder(word)).await;
+    let ann = bank.person("ann", "banker").await;
+    let (eve, bob) = (
+        bank.person("eve", "boss").await,
+        bank.person("bob", "boss").await,
+    );
+    for boss in [&eve, &bob] {
+        let chosen = json!({"chosen": [{"kind": "loan.word", "channel": "paper"}]});
+        boss.put("/api/me/notices/choices", chosen).await.ok();
+    }
+    let loan = made(&ann, json!({})).await;
+    assert!(bank.after(1).await.is_empty(), "nobody is asked yet");
+    let asks = "INSERT INTO through.loan_word (loan_id, account_id) VALUES ($1::text::uuid, $2::text::uuid) RETURNING 1";
+    bank.app
+        .sql::<i32>(asks, &[&loan, &eve.account().await])
+        .await;
+    assert_eq!(list(&eve).await, ["Your word on a loan is asked for"]);
+    assert!(list(&bob).await.is_empty() && list(&ann).await.is_empty());
+    let second = made(&ann, json!({})).await;
+    bank.app
+        .sql::<i32>(asks, &[&second, &bob.account().await])
+        .await;
+    let out = bank.after(1).await;
+    let said = "Your word on a loan is asked for".to_owned();
+    assert_eq!(
+        out,
+        [(bob.account().await, said)],
+        "the first was told of before eve was asked"
+    );
+    bank.app
+        .sql::<i32>("UPDATE through.loan_word SET given = true RETURNING 1", &[])
+        .await;
+    assert!(list(&eve).await.is_empty() && list(&bob).await.is_empty());
+}
+
+#[tokio::test]
 async fn outside_it_is_said_once_and_again_only_after_so_long() {
     let daily = waits().again(Length::Time(SignedDuration::from_hours(24)));
     let bank = Bank::with(loans().reminder(daily)).await;
@@ -315,10 +360,8 @@ async fn outside_it_is_said_once_and_again_only_after_so_long() {
     assert_eq!(out.len(), 1, "ann made it, and cid wants no paper: {out:?}");
     assert_eq!(out[0].0, ben.account().await);
     assert!(bank.after(1).await.is_empty() && bank.after(60).await.is_empty());
-    // It stands in his list, and is no notice beside that.
     assert_eq!(list(&ben).await.len(), 1);
     assert_eq!(ben.get("/api/me/notices").await.ok()["unread"], 0);
-    // Several go together, and not more than twenty are told one by one.
     for _ in 0..21 {
         made(&ann, json!({})).await;
     }
@@ -330,7 +373,6 @@ async fn outside_it_is_said_once_and_again_only_after_so_long() {
             && said.ends_with("and 1 more, in your list"),
         "{said}"
     );
-    // A day after it was said, the first again, unless it is done.
     approves(&cid, &one).await;
     assert!(bank.after(23 * 60).await.is_empty());
     let out = bank.after(60).await;
@@ -372,7 +414,6 @@ async fn others_are_told_too_and_the_first_miss_nothing_by_it() {
     both.sort_unstable();
     let to = |out: Vec<(String, String)>| out.into_iter().map(|(to, _)| to).collect::<Vec<_>>();
     assert_eq!(to(bank.after(1).await), [ben.account().await]);
-    // The round comes a little late.
     assert_eq!(to(bank.after(24 * 60 + 1).await), [ben.account().await]);
     assert_eq!(to(bank.after(24 * 60 - 1).await), both);
     assert!(bank.after(23 * 60).await.is_empty());
@@ -388,7 +429,6 @@ async fn what_was_done_at_night_is_not_told_in_the_morning_and_the_rest_once() {
         bank.on_paper("ben", "banker").await,
         bank.person("cid", "banker").await,
     );
-    // The clock stands at 09:00 UTC.
     let quiet = json!({"starts": "08:00", "ends": "14:00", "zone": "UTC"});
     ben.put("/api/me/notices/quiet", quiet).await.ok();
     let his = ben.account().await;
@@ -400,7 +440,6 @@ async fn what_was_done_at_night_is_not_told_in_the_morning_and_the_rest_once() {
         assert!(bank.after(61).await.is_empty());
     }
     approves(&cid, &one).await;
-    // It is told as it is by then, not as it was when it was put aside.
     let sql = "UPDATE through.loan SET note = 'for a house' WHERE note = 'for a roof' RETURNING 1";
     assert_eq!(bank.app.sql::<i32>(sql, &[]).await, [1]);
     let out = bank.after(60).await;
@@ -451,7 +490,6 @@ impl Resource for Hall {
     }
 }
 
-/// Whom or what it names is called as it is when it is said: in the list, and in the morning by what it names then.
 #[tokio::test]
 async fn what_it_names_is_looked_up_when_it_is_said() {
     let hall = |note: &str| Id::<Hall>::new(note.parse().unwrap_or_default());
@@ -478,7 +516,6 @@ async fn what_it_names_is_looked_up_when_it_is_said() {
     assert_eq!(out, [(his, to_be_approved("west"))]);
 }
 
-/// There may be hundreds of sorts: each time one record of one of them changes, the others are left as they were.
 #[tokio::test]
 async fn only_what_has_changed_is_looked_for_again_while_it_is_open() {
     static SAID: AtomicUsize = AtomicUsize::new(0);
@@ -520,7 +557,6 @@ async fn only_what_has_changed_is_looked_for_again_while_it_is_open() {
     assert_eq!(SAID.load(Ordering::Relaxed), before);
 }
 
-/// Whoever may do nothing of the sort is not asked for; once he may, whichever way, his list has it.
 #[tokio::test]
 async fn the_list_of_who_may_nothing_begins_once_he_may() {
     let bank = Bank::with(loans().reminder(waits())).await;

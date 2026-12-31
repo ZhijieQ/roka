@@ -1,11 +1,7 @@
-//! Tells that something has changed, so that whoever looks at it looks again: never what has changed. It is told once the change
-//! is committed, gathered for a moment, and by each instance for all that it did: a NOTIFY within the transactions themselves
-//! would have each of them wait for the one before it to be committed. What an instance was still to tell when it was killed is
-//! lost: what has to count from the next request on hangs on no word ([`crate::Marks`]).
-
 use std::{
-    borrow::Cow,
-    collections::BTreeSet,
+    borrow::{Borrow, Cow},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -23,19 +19,14 @@ use crate::Result;
 /// The channel of PostgreSQL it goes by.
 pub const CHANNEL: &str = "roka_changed";
 
-/// Nobody sees the difference.
 const GATHERED: Duration = Duration::from_millis(100);
-/// How long it waits where the database cannot be told.
 const AGAIN: Duration = Duration::from_secs(1);
-/// More than this at once are not told one by one: whoever looks at anything looks again.
 const MOST: usize = 2000;
-/// PostgreSQL takes less than 8000 bytes in one.
 const LONGEST: usize = 7000;
 
-/// A longer part of a name is told by what is worked out of it.
 const LONGEST_PART: usize = 300;
 
-/// What can change: all of a kind (`order`), or one of them (`order/<id>`).
+/// What can change: all of a kind (`order`), or one of them (`order/<id>`); and as it is told, each of them (`order/`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(from = "String")]
 pub struct Topic(String);
@@ -66,7 +57,6 @@ impl Topic {
         if name.len() <= LONGEST_PART && !name.contains(char::is_control) {
             return Cow::Borrowed(name);
         }
-        // FNV-1a, 128 bits.
         let out = name
             .bytes()
             .fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d, |h: u128, b| {
@@ -77,7 +67,23 @@ impl Topic {
     pub fn of(kind: &str, id: Uuid) -> Self {
         Self(format!("{kind}/{id}"))
     }
+    /// Each of a kind: some are another, of which it is not said which they are.
+    pub fn all_of(kind: &str) -> Self {
+        Self(format!("{kind}/"))
+    }
+    /// What one of a kind named by this field until now, and does not any more: whoever is found by it was another.
+    pub fn named_before(kind: &str, field: &str, id: Uuid) -> Self {
+        Self(format!("{kind}.{field}/{id}"))
+    }
     pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    fn kind(&self) -> Option<&str> {
+        self.0.find('/').map(|at| &self.0[..=at])
+    }
+}
+impl Borrow<str> for Topic {
+    fn borrow(&self) -> &str {
         &self.0
     }
 }
@@ -107,7 +113,10 @@ impl Said {
 
     pub fn is_about(&self, watched: &BTreeSet<Topic>) -> bool {
         match self {
-            Self::Changed(topics) => !topics.is_disjoint(watched),
+            Self::Changed(topics) => {
+                let whole = |one: &Topic| one.kind().is_some_and(|kind| topics.contains(kind));
+                !topics.is_disjoint(watched) || watched.iter().any(whole)
+            }
             Self::Anything => true,
         }
     }
@@ -121,7 +130,6 @@ struct Inner {
     gathered: Mutex<BTreeSet<Topic>>,
     some: Notify,
     heard: broadcast::Sender<Said>,
-    /// What the other instances tell reaches this one.
     hears: AtomicBool,
 }
 
@@ -163,7 +171,7 @@ impl Events {
         if said == Said::Anything {
             self.0.hears.store(true, Ordering::Release);
         }
-        let _ = self.0.heard.send(said); // nobody may be listening
+        let _ = self.0.heard.send(said);
     }
 
     /// The connection it listened on is lost: what is told from now on is not heard, until it listens again.
@@ -197,13 +205,11 @@ impl Events {
             events: self,
             all: std::mem::take(&mut *self.gathered()),
         };
-        // Told while others were waited for, it is gone already. Nothing is no word, which every instance would take for
-        // "anything may have changed".
         if telling.all.is_empty() {
             return Ok(());
         }
+        telling.all = told(std::mem::take(&mut telling.all));
         match send(pool, words(&telling.all)).await {
-            // It would go wrong each time, and hold up all that is told after it.
             Err(error) if !error.is_database_away() => {
                 tracing::error!(%error, "what has changed cannot be told: all is said to have");
                 send(pool, vec![String::new()]).await?;
@@ -215,7 +221,6 @@ impl Events {
     }
 }
 
-/// What is being told: gathered again unless it was.
 struct Telling<'a> {
     events: &'a Events,
     all: BTreeSet<Topic>,
@@ -226,7 +231,26 @@ impl Drop for Telling<'_> {
     }
 }
 
-/// As few words as hold them all; too many are one without any, for "anything".
+fn told(mut all: BTreeSet<Topic>) -> BTreeSet<Topic> {
+    if all.len() <= MOST {
+        return all;
+    }
+    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    for kind in all.iter().filter_map(Topic::kind) {
+        *kinds.entry(kind).or_default() += 1;
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().map(|(k, n)| (k.to_owned(), n)).collect();
+    kinds.sort_by_key(|(_, many)| Reverse(*many));
+    for (kind, _) in kinds {
+        if all.len() <= MOST {
+            break;
+        }
+        all.retain(|one| one.kind() != Some(&kind));
+        all.insert(Topic(kind));
+    }
+    all
+}
+
 fn words(all: &BTreeSet<Topic>) -> Vec<String> {
     let mut words = vec![String::new()];
     if all.len() <= MOST {
@@ -246,7 +270,6 @@ fn words(all: &BTreeSet<Topic>) -> Vec<String> {
 }
 
 async fn send(pool: &Pool, words: Vec<String>) -> Result<()> {
-    // Not counted among the trips of requests: it is the background's, a tenth of a second after them.
     let db = pool.get().await?;
     let sql = "SELECT pg_notify($1, word) FROM unnest($2::text[]) word";
     db.execute(sql, &[&CHANNEL, &words]).await?;
@@ -274,5 +297,25 @@ mod tests {
             assert_eq!(Said::of(&word), Said::Changed(Arc::new([topic].into())));
         }
         assert_ne!(Topic::new("a\0b"), Topic::new("a\0c"));
+    }
+    #[test]
+    fn of_too_many_only_their_kind_is_told_and_nobody_else_hears() {
+        let many = |kind: &str, n: usize| -> BTreeSet<Topic> {
+            let ids = (0..n).map(|_| Topic::of(kind, Uuid::new_v4()));
+            ids.chain([Topic::new(kind)]).collect()
+        };
+        let mut all = many("row", 30_000);
+        let one = all.iter().next_back().cloned().unwrap();
+        all.append(&mut many("order", 3));
+        let all = told(all);
+        assert_eq!(all.len(), 2 + 4);
+        let said: Vec<Said> = words(&all).iter().map(|word| Said::of(word)).collect();
+        let hears = |watched: Topic| {
+            let watched = BTreeSet::from([watched]);
+            said.iter().any(|said| said.is_about(&watched))
+        };
+        assert!(hears(one) && hears(Topic::new("row")) && hears(Topic::new("order")));
+        assert!(!hears(Topic::of("order", Uuid::new_v4())) && !hears(Topic::new("rows")));
+        assert!(!hears(Topic::new("rows/1")));
     }
 }

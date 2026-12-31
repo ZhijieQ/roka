@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use roka_schema::{Fault, Schema};
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,6 @@ impl Refusal {
                 .into(),
         }
     }
-    /// Why it cannot be done, and why not by the rights of others.
     pub(crate) fn because(status: u16, (why, others): (WhyNot, Vec<WhyNot>)) -> Self {
         Self {
             values: why.values,
@@ -135,7 +134,6 @@ impl Refusal {
             ..self
         }
     }
-    /// Its faults, for where it goes and they stay: each has what was told with its code.
     fn faults_alone(self) -> Vec<Fault> {
         let mut faults = self.faults;
         for one in faults.iter_mut().filter(|one| one.code == self.code) {
@@ -154,7 +152,6 @@ impl Refusal {
     #[must_use]
     pub fn given(mut self, value: impl std::fmt::Display) -> Self {
         if let Some(fault) = self.faults.last_mut() {
-            // No text the database keeps can have that one in it.
             fault.given = Some(value.to_string().replace('\0', ""));
         }
         self
@@ -222,7 +219,6 @@ pub fn both<A, B>(one: Result<A>, other: Result<B>) -> Result<(A, B)> {
         {
             Err(Refusal::invalid([one.faults_alone(), other.faults_alone()].concat()).into())
         }
-        // What the program failed at comes first: a refusal beside it may be only what came of that.
         (Err(failed @ Error::Failed(_)), _) | (_, Err(failed @ Error::Failed(_))) => Err(failed),
         (Err(no), _) | (_, Err(no)) => Err(no),
     }
@@ -235,7 +231,6 @@ impl From<Refusal> for Error {
 }
 impl<E: Into<anyhow::Error>> From<E> for Error {
     fn from(error: E) -> Self {
-        // One that went through what knows only of errors is a refusal still.
         match error.into().downcast::<Carried>() {
             Ok(Carried(no)) => Self::Refused(no),
             Err(error) => Self::Failed(error),
@@ -243,7 +238,43 @@ impl<E: Into<anyhow::Error>> From<E> for Error {
     }
 }
 
-/// A refusal on its way through what knows only of errors ([`Error::into_anyhow`]).
+#[derive(Clone, Debug)]
+pub(crate) enum ToldToAll {
+    Refused(Box<Refusal>),
+    Failed(Arc<anyhow::Error>),
+}
+
+impl ToldToAll {
+    pub(crate) fn again(&self) -> Error {
+        match self {
+            Self::Refused(no) => Error::Refused(no.clone()),
+            Self::Failed(error) => anyhow::Error::new(Together(error.clone())).into(),
+        }
+    }
+}
+impl From<Error> for ToldToAll {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Refused(no) => Self::Refused(no),
+            Error::Failed(error) => Self::Failed(Arc::new(error)),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Together(Arc<anyhow::Error>);
+
+impl std::fmt::Display for Together {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("it was done once for all who waited")
+    }
+}
+impl std::error::Error for Together {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some((*self.0).as_ref())
+    }
+}
+
 #[derive(Debug)]
 struct Carried(Box<Refusal>);
 
@@ -264,7 +295,6 @@ impl std::fmt::Display for Error {
 }
 
 impl Error {
-    /// Whether it is in the audit already, where it has to be.
     pub(crate) fn is_noted(&self) -> bool {
         self.refusal().is_some_and(|no| no.noted)
     }
@@ -302,7 +332,6 @@ impl Error {
             failed @ Self::Failed(_) => failed,
         }
     }
-    /// The refusal it is, also one the database says of what was sent; what is none stays what it is.
     pub(crate) fn into_refusal(self) -> Result<Refusal> {
         match (self.as_refusal(), self) {
             (Some(no), _) => Ok(no),
@@ -333,9 +362,6 @@ impl Error {
         })
     }
 
-    /// The field of which no two may have the same, by the name of the index that says so.
-    /// Which column is there already, where it is one alone. The database tells it by its detail, `Key (code)=(a7) already exists.`,
-    /// in whatever language it speaks; it says none of a column this program may not read.
     pub(crate) fn unique_field(&self) -> Option<&str> {
         let said = self.said_by_database()?;
         let (before, _) = said.detail()?.split_once(")=(")?;
@@ -344,7 +370,6 @@ impl Error {
         field.chars().all(plain).then_some(field)
     }
 
-    /// The table it is about, where the database says so.
     pub(crate) fn table(&self) -> Option<String> {
         let said = self.said_by_database()?;
         Some(format!("{}.{}", said.schema()?, said.table()?))
@@ -373,7 +398,6 @@ impl Error {
         })
     }
 
-    /// What is to be done first of a record this came to lock.
     pub(crate) fn first(&self) -> Option<&crate::owing::First> {
         match self {
             Self::Failed(error) => error.downcast_ref(),
@@ -405,8 +429,6 @@ impl Error {
         self.sql_state() == Some(&SqlState::LOCK_NOT_AVAILABLE)
     }
 
-    /// The refusal for what was sent and the database cannot take: something that is there already, the id of something that is
-    /// not, a text no text can be. Of what is there already it is told which field it is, where one alone has to be another.
     pub(crate) fn as_refusal(&self) -> Option<Refusal> {
         match self.sql_state()?.code() {
             "23505" => {
@@ -416,7 +438,6 @@ impl Error {
                     None => no,
                 })
             }
-            // Two that may not be beside each other (a room twice at the same time): `EXCLUDE USING gist (…)`.
             "23P01" => Some(Refusal::conflict("already_exists")),
             "23503" => Some(Refusal::new(422, "reference_unknown")),
             crate::SEATED => Some(crate::caller::seated()),
@@ -426,8 +447,6 @@ impl Error {
     }
 }
 
-/// A statement that was sent after another failed in the same transaction fails too: it is told as that one, which is what went
-/// wrong.
 #[derive(Debug)]
 pub(crate) struct Earlier {
     pub state: Option<SqlState>,

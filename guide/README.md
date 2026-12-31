@@ -131,7 +131,7 @@ looked for in development and in tests only: production loses no time on it, and
 | a lock for an operation the kind does not name | it is locked |
 | a record is locked, and neither saved nor deleted nor said to be `tx.unchanged(&it)` | before it is committed: what was changed of it would be lost |
 | a record of a kind with `places()` is made, and nobody asked whether the caller may in that place | it is made. A permission held in no place, asked by the route or by `require_…`, is asked for all. Not where he is its `owner()`, nor what follows by itself (`whenever`, `hears`), nor what is the place itself |
-| a `.live()` answer reads a kind by SQL of your own without watching it, or watches nothing | the page gets the error as `end` |
+| a `.live()` answer reads by SQL of your own in which no kind is written, and watches nothing | whoever asks gets 500, also where he asks once; the page that listens gets the error as `end` |
 | `watch` or `changed` of a name that is no kind, no place and in no `Module::topics` | the same; `changed` where it is said |
 | a deadline changes a record it was not started over with `.also(…)`, of a kind that is not in its `FINDS` either | where it is reached |
 
@@ -172,7 +172,14 @@ async fn an_order_is_refunded_once() {
 | be another system that sends here (`Verify::StandardWebhooks`) | `let bank = app.source("payments", &["cashier"]).await`, whose account holds these roles; `bank.says("msg_1", json!({"order": id})).await`, then `app.work().await`. In one place only: `app.grant(&bank.account.to_string(), …)` |
 | look into the database | `app.sql(sql, &[])`; `app.trips()` counts the trips to it |
 | ask every route as a stranger | `app.strangers(…)`, below |
+| ask every address that is read | `app.reads(…)`, below |
 | go on from one state many times | `app.leave()`, then `again` on what it gives |
+
+With `ROKA_TESTS_DID=<folder>` in the environment the tests write down there, a file for each process, which operations the modules of the system have
+(`there <name> <method> <path> <function>`) and which were asked for and answered with a 2xx (`did <name>`). Compare the two once all have run: what never came to its
+end in any test is mostly what nobody has seen fail. The function is named only where it was written once and stands in several modules, each with a type of its own:
+done in one of them, it is done. This costs each request something: a test that counts what one costs calls `writes_nothing_down()` before its
+system is started.
 
 `app.program.check(|line| …)` looks at all that the command `check` looks at, the modules' own checks with it.
 
@@ -184,7 +191,7 @@ Every module with an address that names a record, or a route that is sent ids of
 let found = app
     .strangers(
         &stranger,
-        &[&order, &store],                                     // ids: each is put into every address, and into every body that has one of its kind
+        &[&order, &store],                                     // ids: each is put into every address and every body that has one of its kind, or does not say of which
         &[("PUT", "/api/products/{id}", json!({"sku": "A-1"}))], // what of a body cannot be made from its description
         &["1 High Street"],                                                      // texts of the records no answer may hold
     )
@@ -197,6 +204,26 @@ assert!(found.not_reached.is_empty(), "{:?}", found.not_reached);
 - `not_reached` was refused before anything was learnt (400, 422, 409, 500): empty; give those a body that is right.
 - Not asked: ids after a `?`, and an address of his own with somebody else's record in the body. A route with such has a test of its own.
 - `not_given` are the tables no record was given of. The answers about them say nothing: give one, or say in the test why not.
+
+A system has one test in which every address that is read is asked, on data that is like its own:
+
+```rust
+app.program.seed("demo").await?;
+let found = app
+    .reads(
+        &ann,                                                   // given every permission that can be held in the place, there alone
+        ("store", &store),
+        &["/api/sales?from=2027-01-01&store_id={store}"],       // what the description does not say; {store} is one that is there
+    )
+    .await;
+assert!(found.is_empty(), "{found}");
+```
+
+- It is asked twice: by the administrator, and by `ann`. He sees all, so what is wrong in a rule of a record shows with her alone.
+- `broken` holds each that answered 500, with who asked and why. All of them are told at once.
+- The rest is of the system's own modules alone: `not_told` answered neither of them with what was asked for, `no_record` is about a record of which there is none
+  (make one, or name it in the test where another test asks it), `for_nothing` was given and is no address there is.
+- Not asked: whether it is right, each filter and order of a list, and what is read by a `POST`.
 
 ## The crates
 

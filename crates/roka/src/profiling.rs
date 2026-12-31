@@ -1,9 +1,3 @@
-//! What the program spends its time and memory on, at an address of its own (APP_ADMIN_LISTEN), never at the program's: it shows
-//! the inside, so it only listens at this machine or the inner network. Both are files for a viewer of pprof
-//! (`go tool pprof -http : <file>`). Where too many requests wait for ten seconds on end, it looks where the program is by itself
-//! and keeps that for `/debug/busy`. What holds memory is told only where the system runs on jemalloc with profiling
-//! (`#[global_allocator] static MEMORY: roka::Allocator = roka::Allocator;`).
-
 use std::{
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, PoisonError},
@@ -24,12 +18,9 @@ use tokio::{net::TcpListener, sync::watch};
 /// The allocator that can say what holds the memory, for the system to put at `#[global_allocator]`.
 pub use tikv_jemallocator::Jemalloc as Allocator;
 
-/// How often a second it is looked where the program is: not a whole number of milliseconds, so as not to fall in step with it.
 const OFTEN: i32 = 99;
-/// How long requests wait on end before it is worth knowing why, and how long it is looked at then.
 const BUSY: u32 = 10;
 
-/// Where it may listen: an address by number of this machine or the inner network, with a port.
 pub(crate) fn address(said: &str) -> Option<SocketAddr> {
     let at: SocketAddr = said.parse().ok()?;
     let inner = match at.ip() {
@@ -48,7 +39,6 @@ fn ten() -> u64 {
     10
 }
 
-/// Where the processor is, for so many seconds.
 async fn processor(seconds: u64) -> Result<Vec<u8>> {
     let guard = pprof::ProfilerGuardBuilder::default()
         .frequency(OFTEN)
@@ -58,7 +48,6 @@ async fn processor(seconds: u64) -> Result<Vec<u8>> {
     Ok(crate::profile_file::of(&guard.report().build()?))
 }
 
-/// What holds the memory that was asked for in these seconds and is still held.
 async fn memory(seconds: u64) -> Result<Vec<u8>> {
     let control = jemalloc_pprof::PROF_CTL
         .as_ref()
@@ -78,10 +67,8 @@ fn file(made: Result<Vec<u8>>) -> Response {
     }
 }
 
-/// The last time too many waited for long, where the program was.
 type Kept = Arc<Mutex<Option<Vec<u8>>>>;
 
-/// Answers until `stop`; `waiting` is how many requests wait for a place.
 pub(crate) async fn serve(
     at: SocketAddr,
     waiting: impl Fn() -> usize + Send + 'static,

@@ -197,7 +197,6 @@ impl Round {
         let most = self.each_missed.unwrap_or(MOST);
         let (mut first, mut left) = (due, 0);
         if let When::Every(every) = self.when {
-            // Every few seconds, and down for a week: not one by one.
             let every = SignedDuration::try_from(every).unwrap_or(SignedDuration::from_hours(1));
             let gone = now.duration_since(due).as_millis() / every.as_millis().max(1);
             let over = gone
@@ -230,5 +229,4 @@ impl Round {
 
 const MINUTE: Duration = Duration::from_mins(1);
 const DAY: Duration = Duration::from_hours(24);
-/// As far as it is looked back for a day the firm works.
 const MOST: usize = 31;

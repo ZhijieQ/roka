@@ -45,7 +45,7 @@ pub use doing::{Does, Sent, operation};
 pub use endpoint::Endpoint;
 pub use glance::{Glance, glances};
 pub use handler::{Act, Handler, InParts, Look, Report};
-pub use live::LiveAnswers;
+pub use live::{APART, LiveAnswers};
 pub use lookout::{Found, LOOK_AFTER_SYSTEM, Lookout, Said, Trouble};
 pub use module::{
     Brought, Check, Export, FileType, Module, Personal, Plain, SHARE, Shareable, Told,

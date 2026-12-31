@@ -1,5 +1,3 @@
-//! A file the system makes itself (`roka::files::keep`): kept for whom it is, attached by the task that made it, downloaded by
-//! the record's rule like any sent one.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -22,7 +20,6 @@ impl Resource for Consignment {
     }
 }
 
-/// Writes down a consignment as a sheet, afterwards.
 #[derive(Serialize, Deserialize)]
 struct Sheet {
     consignment: Id<Consignment>,
@@ -62,7 +59,6 @@ async fn sheet(tx: Tx, Path(id): Path<Id<Consignment>>) -> Result<()> {
     })
 }
 
-/// Attaches, as the system, a file somebody sent: which the system may not.
 #[derive(Serialize, Deserialize)]
 struct Adopt {
     consignment: Id<Consignment>,
@@ -96,7 +92,6 @@ struct Asked {
     note: usize,
 }
 
-/// The sheets of a consignment, to whoever is named, with a note made just now of so many bytes.
 async fn letter(tx: Tx, Path(id): Path<Id<Consignment>>, Json(asked): Json<Asked>) -> Result<()> {
     let mut mail = Mail::to_address(asked.to, "Your consignment", "The sheet is with this.")
         .with_bytes("note.txt", "text/plain", &vec![b'n'; asked.note]);
@@ -174,7 +169,6 @@ async fn the_system_keeps_only_types_it_may_and_what_a_page_would_run_is_downloa
     assert_eq!(said("x-content-type-options"), "nosniff");
 }
 
-/// An export far larger than anyone may send (15 MB) is kept as it comes, a megabyte at a time, and downloaded whole.
 #[tokio::test]
 async fn what_the_system_makes_is_kept_as_it_comes_however_large() {
     let app = TestApp::start(parcels(), &[]).await;
@@ -298,7 +292,6 @@ async fn the_files_of_a_record_go_with_a_letter_within_a_limit() {
             ("consignment.csv", "text/csv", sheet.as_bytes()),
         ]
     );
-    // Gone before it went: it waits for a person.
     ann.post(&letter, with(5)).await.ok();
     let gone = "DELETE FROM roka_files.file WHERE record_id = $1";
     db.execute(gone, &[&c]).await.unwrap();

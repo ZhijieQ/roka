@@ -10,8 +10,10 @@ mod bounds;
 mod by;
 mod caller;
 mod clear;
+mod closed;
 mod cold;
 mod context;
+mod crowd;
 mod day;
 mod due;
 mod error;
@@ -38,9 +40,11 @@ mod permission;
 mod places;
 pub mod proof;
 mod record;
+mod rights;
 mod round;
 mod rule;
 mod run;
+mod running;
 mod secret;
 mod sight;
 mod system;
@@ -81,15 +85,16 @@ pub use id::{Account, Id, IsAccount};
 pub use label::{Label, Named, Ref, Written};
 pub use language::{asked as asked_languages, is_language};
 pub use listing::{
-    CURSOR_LASTS, Group, Groups, LONGEST_SEARCH, Leafing, ListQuery, Listing, MOST_COUNTED, Names,
-    Needs, OldInList, Page, SortBy, filter_parameter, parameter, written, wrong,
+    CURSOR_LASTS, Group, Groups, LONGEST_SEARCH, Leafing, ListAlong, ListQuery, Listing, LookedFor,
+    MOST_COUNTED, Mostly, Names, Needs, OldInList, Page, SortBy, filter_parameter, parameter,
+    written, wrong,
 };
 pub use listing::{LARGEST as LIST_LARGEST, USUAL as LIST_USUAL};
 pub use meet::{
     Departure, Happening, Known, Leaves, Meetings, Meets, OneGroup, Question, Returns, Verified,
     WhoTheyAre,
 };
-pub use memory::{Marks, Memory, OLDEST, Seen};
+pub use memory::{InMemory, Marks, Memory, OLDEST, Seen};
 pub use once::Once;
 pub use operation::{ATTACHING, Can, InList, LargestFile, Opened, Operation, Takes};
 pub use owing::{Owed, Owing};
@@ -102,24 +107,29 @@ pub use permission::{
     SIGNED_IN, Scope, StandsFor,
 };
 pub use places::{PLACES_CHANGED, Places, Trees, places};
-pub use record::{Column, Field, Kept, NotOneOf, Ordered, Part, Pointer, Record, Single};
+pub use record::{Column, Field, Kept, Lettered, NotOneOf, Ordered, Part, Pointer, Record, Single};
+#[doc(hidden)]
+pub use rights::{Rights, Sits};
 pub use roka_database::Set;
 pub use roka_macros::{Choice, Fields, Record, Schema, Single, migrations};
 pub use round::{Due, Round};
+#[doc(hidden)]
+pub use rule::Way as WayTo;
 pub use rule::{
-    Asked, Moment, NamesAccount, NotHe, OwnerColumn, PlaceColumn, Points, ReachedBy, Resource,
-    Rule, all, along, along_only, any, anyone, by_himself, having, may, may_anywhere, named_by,
-    nobody, not, owned, through, through_only, unshared,
+    Asked, HangsOn, Moment, NamesAccount, NotHe, OwnerColumn, PlaceColumn, Points, ReachedBy,
+    Resource, Rule, all, along, along_only, any, anyone, by_himself, having, may, may_anywhere,
+    named_by, nobody, not, owned, through, through_only, unshared,
 };
 pub use run::{Action, Done, IfMatch, SentLive, Weighed};
+pub use running::Running;
 #[doc(hidden)]
 pub use secret::{HIDDEN, SEALED, secret_of};
 pub use secret::{Secret, hide};
 pub use system::{SEATED, System};
 pub use told::{Code, Tells, Told, WhyNot};
 pub use tx::{
-    BIN_CHANGED, Deleted, Did, Key, MADE, MANAGE_BIN, Reader, Ruled, SAME, TAKE_BACK, Together,
-    Topics, Tx, Unchecked, copy_is_behind,
+    BIN_CHANGED, Deleted, Did, InHistory, Key, MADE, MANAGE_BIN, Reader, Ruled, SAME, TAKE_BACK,
+    Together, Topics, Tx, Unchecked, copy_is_behind,
 };
 pub use warm::{
     Before, GoesWarm, HasOld, MANAGE_OLD, NOTHING_MOVES, Old, PutAway, TOGETHER, WarmLink,
@@ -132,10 +142,10 @@ pub use work_days::{
     Calendar, Clocks, FilledDay, Stretch, WORK_DAYS_CHANGED, WORK_HOURS, WORK_WEEK, WeekDay,
     WorkDays, WorkHours,
 };
-pub use zone::{ByZone, Zone, Zones};
+pub use zone::{ByZone, Zone, Zones, told_how};
 
 pub use roka_schema::{Edit, Entry, Fault, Fields, Format, Schema, Shape};
-pub use roka_values::{Clock, Decimal, Each, Money, Quantity, Rate, Rounding, Same, Units};
+pub use roka_values::{Clock, Decimal, Each, Money, Quantity, Rate, Rounding, Same, Serial, Units};
 
 /// What the derives write; not for anybody else.
 #[doc(hidden)]

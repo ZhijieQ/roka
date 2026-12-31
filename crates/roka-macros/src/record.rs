@@ -2,8 +2,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Error, Fields, Result};
 
-/// What stands for something else in SQL than a column, in PostgreSQL 18 (`pg_get_keywords()`, those that are reserved and those of functions
-/// and types).
+// PostgreSQL 18, pg_get_keywords(): those that are reserved and those of functions and types
 const WORDS_OF_SQL: &str = "all analyse analyze and any array as asc asymmetric authorization binary both case cast check collate \
     collation column concurrently constraint create cross current_catalog current_date current_role \
     current_schema current_time current_timestamp current_user default deferrable desc distinct do else end \
@@ -68,9 +67,7 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
             })?;
         }
         let (ty, vis) = (&field.ty, &field.vis);
-        // What is kept sealed is known by its type: Sealed or Marked, or an Option of it.
         let said = quote!(#ty).to_string().replace(' ', "");
-        // What a personal field becomes when its owner goes: nothing, or empty words.
         if personal.last() == Some(&column) {
             if said.starts_with("Option<") {
                 empty.push("NULL".to_owned());
@@ -186,10 +183,8 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
     })
 }
 
-/// What serde may be told of a record or a field without its JSON being another.
 const TOLD: &[&str] = &["default", "deny_unknown_fields", "bound", "crate"];
 
-/// Whether it is written as JSON as it is. Under another name it may not be at all.
 fn written_as_it_is(attrs: &[syn::Attribute]) -> Result<bool> {
     let mut whole = true;
     for attribute in attrs.iter().filter(|a| a.path().is_ident("serde")) {

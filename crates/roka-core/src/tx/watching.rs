@@ -1,5 +1,3 @@
-//! The conditions over what a transaction changes ([`crate::Whenever`]): what held before, what begins to hold, and what goes on.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::anyhow;
@@ -8,23 +6,16 @@ use uuid::Uuid;
 
 use crate::{Params, Resource, Result, Tx, Watched};
 
-/// So often what goes on may make other conditions hold, one after the other: more is a circle.
 const ROUNDS: usize = 50;
 
-/// What a transaction knows of the conditions over what it changes.
 #[derive(Clone, Default)]
 pub(super) struct Watching {
-    /// Whether each held before anything was done to the record here: by the place of the condition and the record.
     held: HashMap<(usize, Uuid), bool>,
-    /// The records of which that was asked, by kind.
     asked: HashMap<&'static str, HashSet<Uuid>>,
-    /// The records something was done to since the conditions were last asked, by kind.
     moved: BTreeMap<&'static str, BTreeSet<Uuid>>,
 }
 
 impl Tx {
-    /// Before something is done to records of a kind, or as they are made: what holds of them now is what held before, and it is asked
-    /// again at the end.
     pub(super) async fn before_moving<T: Resource>(&self, ids: &[Uuid]) -> Result<()> {
         if !self.context().kinds.is_watched(T::NAME) {
             return Ok(());
@@ -32,8 +23,6 @@ impl Tx {
         self.held_before(T::NAME, T::TABLE, ids, false).await
     }
 
-    /// Before records of a kind come, change or go: the same of those they name, before or after, which are locked first. `named`
-    /// gives what is in a column of them.
     pub(super) async fn before_naming<O: Resource>(
         &self,
         named: impl Fn(&str) -> Vec<Uuid>,
@@ -53,7 +42,6 @@ impl Tx {
         Ok(())
     }
 
-    /// The same where only the ids are known of those that go.
     pub(super) async fn before_going<O: Resource>(&self, ids: &[Uuid]) -> Result<()> {
         for (kind, table, column) in self.context().kinds.looked_at_by(O::NAME) {
             let sql = format!(
@@ -75,7 +63,6 @@ impl Tx {
         ids: &[Uuid],
         lock: bool,
     ) -> Result<()> {
-        // Of those it is known of, and of those made here, nothing is asked.
         let anew: Vec<Uuid> = {
             let changes = self.changes();
             let known = changes.watching.asked.get(kind);
@@ -99,7 +86,6 @@ impl Tx {
         Ok(())
     }
 
-    /// Which of the conditions over a kind hold of these records now, in the order they were said.
     async fn hold_now(
         &self,
         kind: &str,
@@ -112,7 +98,6 @@ impl Tx {
         let nths: Vec<_> = nths.filter(|(_, one)| one.kind == kind).collect();
         let mut batch = Batch::default();
         if lock {
-            // A statement of its own: what it waited for is seen only by the one after it.
             let sql =
                 format!("SELECT FROM {table} WHERE id = ANY ($1) ORDER BY id FOR NO KEY UPDATE");
             batch.change(
@@ -145,7 +130,6 @@ impl Tx {
         Ok(all)
     }
 
-    /// Goes on with what began to hold of what was changed, and with what that makes hold, until nothing more does.
     pub(crate) async fn go_on(&self) -> Result<()> {
         let kinds = self.context().kinds.clone();
         self.changes().goes_on = true;
@@ -178,7 +162,6 @@ impl Tx {
                     continue;
                 };
                 if !(one.goes_on)(self.clone(), id).await? {
-                    // What went on before it has made it not so.
                     self.changes().watching.held.insert((nth, id), false);
                 }
             }

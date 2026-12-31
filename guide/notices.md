@@ -35,7 +35,7 @@ Module::new("orders").reminder(
 | --- | --- |
 | the name | the key of its words, which are there in every language; also the sort by which each chooses where else he is told |
 | what holds | a rule over the record. It may ask the time (`Order::due.has_passed()`), and not who is calling |
-| for whom | an operation, that he could do it now, or a rule. It asks for a permission or for `owned()`. By a permission it is for those it was given to, there; not for who holds everything (below) |
+| for whom | an operation, that he could do it now, or a rule. It asks for a permission or for whom it names: `owned()`, `Task::account_id.is_caller()`, or in rows of it `having(Word::account_id.is_caller().and(Word::given.is(false)))`. SQL of your own (`Rule::new`) does not say whom it names. By a permission it is for those it was given to, there; not for who holds everything (below). A permission and a name at once, `may(PAY).and(Task::account_id.is_caller())`, is refused at the start: whether somebody else may, so that it does not fall to him, cannot be told of the two together, nor where the name is one way of several, `may(PAY).and(Task::account_id.is_caller().or(Task::open.is(true)))`; a name alone, or either of the two, can |
 | `.with`, `.link` | what goes into the words, and where he does it, out of the record as he sees it |
 | `.again` | outside it is said again each time so long has passed since it was to be said last; without it once |
 | `.after` | where it has held for so long, these are reminded too; the first go on as before |
@@ -43,14 +43,18 @@ Module::new("orders").reminder(
 - `GET /api/me/reminders` has all of his, what waited longest first, a hundred of a sort at most (`more`: there are others), sent live. It is worked out as he asks: who took over
   has it at once, who stands in for somebody too, who may no more or did the other of two steps (`apart`) does not; of a record he does not see there is nothing.
 - Nobody marks it as read or closes it: it ends when the record is no more so.
+- What is open is said anew as soon as what is said in it is another: a field he sees no more, or sees now, by a row of another kind too; and once his clock or his language is another.
 - Outside it goes as a notice does, by what each chose, his quiet hours and `App::notices_by_default`; several at once go in one message. What was done meanwhile is not told,
   the rest as it is by then; and who took over in between is told with the next `.again`.
 - A round (`notices.remind`) looks every minute since when each holds. `since` counts from there, also of what was so before the reminder was written. An `.after` that is changed, and an
   `.again` that is added later, count for what begins to hold from then on.
 - Who may do everything, as the administrator, is not told of everything: only of what is left to him because nobody else may do it there, whoever did the other of two steps (`apart`) counted out.
-  It is the same as `nobody_holds` says ([rights](rights.md)). `can` of the record says all the same that he can do it.
+  It is the same as `nobody_holds` says ([rights](rights.md)); whom a column names (`Task::account_id.is_caller()`) may too, as long as his account is in use. `can` of the record says all the same that he can do it.
 - `Length::WorkingDays(n, place)` in `.again` and `.after` is written in the code; `Length::WorkingDaysSet(&GIVEN, place)` is a setting, `.for_all()` and of `.least(1)`.
 - The condition wants an index, as a list does.
+- How it is worked is chosen by what its rules look at, and not said where it is written: whether many who have theirs open are asked about by one statement, and whether of a
+  change one record is asked again or all there are. SQL of your own says how it finds its rows (`Rule::by_rows`) and asks `asked.me()`, not the caller, or it goes the slow way.
+  `Program::chosen` tells of each which way it goes and why.
 
 ## Mail
 

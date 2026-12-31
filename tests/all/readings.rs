@@ -1,4 +1,3 @@
-//! Devices that report readings with keys of their own, and people who watch them come in.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -32,7 +31,6 @@ async fn site(app: &TestApp, name: &str, sensors: usize) -> Site {
     Site { id, sensors: all }
 }
 
-/// A device of a site: a program account with a key, which reports there.
 async fn device(app: &TestApp, site: &Site, name: &str) -> Client {
     let (device, account) = app.program(name).await;
     app.grant(&account.to_string(), "device", Some(("site", &site.id)))
@@ -58,22 +56,17 @@ async fn a_device_reports_many_at_once_and_the_same_again_changes_nothing() {
     let device = device(&app, &north, "gateway-north").await;
     let batch = readings(&north, app.now(), 500);
     let path = format!("/api/sites/{}/readings", north.id);
-    // That sites were added is heard a moment later, and has the sites read once more: not with what is counted.
     app.hears(&app).await;
     let added = device.post(&path, batch.clone()).await.ok();
     assert_eq!(added["added"], 5000);
-    // What is told of the first goes out a moment after it, in the background: not counted with the second.
     app.hears(&app).await;
     let before = app.trips();
     let again = device
         .send(roka_testing::Method::POST, &path, Some(batch), None)
         .await;
     assert_eq!(again.ok()["added"], 0);
-    // Who is calling and what it holds; the check of the sensors with the beginning of the transaction; the two inserts, sent
-    // together and so mostly waited for once (where the first is answered before the second goes out, twice); the commit.
     let trips = app.trips() - before;
     assert!((4..=5).contains(&trips), "{trips}");
-    // Not for another site, nor with its sensors.
     let elsewhere = format!("/api/sites/{}/readings", south.id);
     device
         .post(&elsewhere, readings(&south, app.now(), 1))
@@ -83,7 +76,6 @@ async fn a_device_reports_many_at_once_and_the_same_again_changes_nothing() {
         .post(&path, readings(&south, app.now(), 1))
         .await
         .refused(422, "sensor_unknown");
-    // A key that was taken back opens nothing from the next request on.
     let keys = app
         .admin()
         .await
@@ -188,7 +180,6 @@ async fn the_latest_comes_by_itself_and_stops_for_who_may_not_see_it() {
         .ok();
     let next = live.next(Duration::from_secs(5)).await.unwrap();
     assert_eq!(next[0]["value"], 0.0);
-    // Taken back: the next time it would be sent he is told that it ends.
     let grants = app
         .admin()
         .await
@@ -213,7 +204,6 @@ async fn the_latest_comes_by_itself_and_stops_for_who_may_not_see_it() {
     assert_eq!(end["code"], "not_allowed");
 }
 
-/// What is told to others is written down with what it tells of, and not where that is refused.
 #[tokio::test]
 async fn what_others_are_told_goes_with_what_was_reported() {
     let settings = [
@@ -272,7 +262,6 @@ async fn whoever_watches_a_plant_watches_its_halls_wherever_they_are_moved() {
     let (ann, bob) = (app.person("ann").await, app.person("bob").await);
     app.grant(&ann.account().await, "watcher", Some(("site", &plant.id)))
         .await;
-    // Bob watches the plant alone, not what is within it.
     let admin = app.admin().await;
     let bob_id = bob.account().await;
     admin
@@ -289,7 +278,6 @@ async fn whoever_watches_a_plant_watches_its_halls_wherever_they_are_moved() {
     ann.get(&latest(&other.id))
         .await
         .refused(403, "not_allowed");
-    // The hall is moved to the other plant, with the bay in it: from the next request on.
     admin
         .put(
             &format!("/api/sites/{hall}"),
@@ -298,7 +286,6 @@ async fn whoever_watches_a_plant_watches_its_halls_wherever_they_are_moved() {
         .await
         .ok();
     ann.get(&latest(&bay)).await.refused(403, "not_allowed");
-    // Nor can a site be within itself, however deep.
     admin
         .put(
             &format!("/api/sites/{hall}"),
@@ -313,7 +300,6 @@ async fn whoever_watches_a_plant_watches_its_halls_wherever_they_are_moved() {
         )
         .await
         .refused(422, "site_within_itself");
-    // Who manages the plant alone may not take the hall out of the other.
     let carl = app.person("carl").await;
     app.grant(&carl.account().await, "manager", Some(("site", &plant.id)))
         .await;
@@ -337,7 +323,6 @@ async fn what_is_set_for_a_plant_counts_for_its_halls_but_where_they_have_their_
         let admin = admin.clone();
         async move { admin.put(&at, json!({"value": most})).await.ok() }
     };
-    // Two for the plant and all in it; the bay takes three.
     set(&plant.id, 2).await;
     set(&bay_id, 3).await;
     for (id, most) in [(&plant.id, 2), (&hall_id, 2), (&bay_id, 3)] {
@@ -364,8 +349,6 @@ async fn what_is_set_for_a_plant_counts_for_its_halls_but_where_they_have_their_
     }
 }
 
-/// Who gives others what he holds gives no more of it than he holds: not below where he holds it alone, not for longer, and not
-/// to himself.
 #[tokio::test]
 async fn whoever_gives_a_role_gives_no_more_than_he_holds() {
     let app = TestApp::start(readings::app(), &[]).await;
@@ -375,7 +358,6 @@ async fn whoever_gives_a_role_gives_no_more_than_he_holds() {
     let (kim_id, lee_id) = (kim.account().await, lee.account().await);
     let admin = app.admin().await;
     let give = |who: &str, below: bool, until: Option<&str>| json!({"account_id": who, "role": "keeper", "scope": "place", "place_kind": "site", "place_id": plant.id, "below": below, "until": until});
-    // Kim keeps the plant alone, until the end of the month.
     admin
         .post(
             "/api/grants",
@@ -404,7 +386,6 @@ async fn whoever_gives_a_role_gives_no_more_than_he_holds() {
     )
     .await
     .refused(403, "not_allowed");
-    // What is his to give, he gives.
     kim.post(
         "/api/grants",
         give(&lee_id, false, Some("2027-01-20T00:00:00Z")),
@@ -437,8 +418,6 @@ async fn a_system_that_gives_assistants_nothing_has_no_door_for_them() {
     }
 }
 
-/// Where places are within each other, a role given in one counts below too unless it is said otherwise: a page asks that only of
-/// these kinds.
 #[tokio::test]
 async fn a_role_says_which_of_its_places_are_within_each_other() {
     let app = TestApp::start(readings::app(), &[]).await;

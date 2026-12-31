@@ -21,13 +21,10 @@ pub struct Shared(Option<Arc<Service>>);
 
 struct Service {
     line: Arc<Line>,
-    /// Before every key: whose they are, so that systems on one service do not meet.
     whose: String,
-    /// Connects, and connects anew; it ends with the service.
     _connects: JoinSet<()>,
 }
 
-/// The connection, while there is one. Who asks never makes it: it is made beside the requests.
 #[derive(Default)]
 struct Line {
     open: Mutex<Option<MultiplexedConnection>>,
@@ -35,7 +32,6 @@ struct Line {
 }
 
 const WITHIN: Duration = Duration::from_millis(100);
-/// How long one attempt to connect may take: nobody but the start of the program waits for it.
 const CONNECTS: Duration = Duration::from_secs(1);
 const AWAY: Duration = Duration::from_secs(1);
 
@@ -48,9 +44,7 @@ impl Shared {
         let Some(url) = url else {
             return Ok(Self::default());
         };
-        // An error says only that it has been set before, to the same.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        // The address holds a password: the error must not show it.
         let client = Client::open(url)
             .map_err(|_| anyhow::anyhow!("cache: not an address such as redis://cache:6379"))?;
         let line = Arc::new(Line::default());
@@ -84,7 +78,6 @@ impl Line {
         Ok(())
     }
 
-    /// Says once that it is not there, however often it is tried.
     async fn stay_connected(self: Arc<Self>, client: Client, first: RedisResult<()>) {
         if let Err(error) = &first {
             silent(error);
@@ -101,7 +94,6 @@ impl Line {
 }
 
 impl Service {
-    /// What it answers; none when it does not.
     async fn ask<T: FromRedisValue>(&self, what: &ScriptInvocation<'_>) -> Option<T> {
         let mut connection = self.line.open().clone()?;
         let error = match timeout(WITHIN, what.invoke_async(&mut connection)).await {
@@ -117,9 +109,6 @@ impl Service {
     }
 }
 
-/// Finds a value, or leaves the mark of who is going to load it. KEYS: the value, the age of the cache. ARGV: the mark, how long
-/// it stands. A cache has an age: all in it that was kept in another is no longer there. One whose age was thrown out begins a
-/// new one, so that nothing of before comes back.
 static FIND: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r"
@@ -137,8 +126,6 @@ return false",
     )
 });
 
-/// Keeps what was loaded, if the mark still stands: forgotten meanwhile, what was loaded may be what was before. ARGV: the mark,
-/// the value, how long it is kept.
 static KEEP: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r"
@@ -151,23 +138,18 @@ return 1",
     )
 });
 
-/// Forgets a value, and with it the marks of those who are loading it.
 static FORGET: LazyLock<Script> =
     LazyLock::new(|| Script::new("return redis.call('DEL', KEYS[1])"));
 
-/// Forgets all of a cache: a new age begins.
 static ANEW: LazyLock<Script> =
     LazyLock::new(|| Script::new("redis.call('SET', KEYS[1], ARGV[1]) return 1"));
 
-/// How long who loads a value may take and still have it kept.
 const LOADS: Duration = Duration::from_secs(30);
 
-/// The part of one cache that is in the service.
 pub(crate) struct Far<V> {
     service: Arc<Service>,
     name: &'static str,
     keeps: Duration,
-    /// Something could not be forgotten there: all of it is, before anything is taken from there again.
     owed: AtomicBool,
     read: fn(&[u8]) -> Option<V>,
     write: fn(&V) -> Option<Vec<u8>>,
@@ -175,7 +157,6 @@ pub(crate) struct Far<V> {
 
 pub(crate) enum Found<V> {
     Kept(V),
-    /// With the mark under which it may be kept once it is loaded.
     Not(String),
     Away,
 }
@@ -194,7 +175,6 @@ impl<V> Far<V> {
             name,
             keeps,
             owed: AtomicBool::new(false),
-            // What another version of the program wrote in another shape cannot be read, and goes.
             read: |bytes| serde_json::from_slice(bytes).ok(),
             write: |value| serde_json::to_vec(value).ok(),
         })
@@ -203,7 +183,6 @@ impl<V> Far<V> {
     fn at(&self, key: &str) -> String {
         format!("{}/{}:{key}", self.service.whose, self.name)
     }
-    /// No key is called so: those have a colon after the name.
     fn age(&self) -> String {
         format!("{}/{}/age", self.service.whose, self.name)
     }
@@ -241,7 +220,6 @@ impl<V> Far<V> {
         let _: Option<u8> = self.service.ask(&ask).await;
     }
 
-    /// Forgets a key; an empty one, all of it.
     pub(crate) async fn forget(&self, key: &str) {
         if key.is_empty() {
             self.anew().await;
@@ -254,7 +232,6 @@ impl<V> Far<V> {
     }
 
     async fn anew(&self) -> bool {
-        // Put back if it fails; what comes to be owed meanwhile stays so.
         self.owed.store(false, Ordering::SeqCst);
         let mut ask = ANEW.key(self.age());
         ask.arg(Uuid::new_v4().to_string());
@@ -282,7 +259,6 @@ mod tests {
         (there, url)
     }
 
-    /// It answers every question of a connection until it is told to end, as the service does what a connection begins with.
     async fn answers(there: &TcpListener) -> TcpStream {
         let (mut one, _) = there.accept().await.unwrap();
         let mut asked = [0; 1024];
@@ -298,7 +274,6 @@ mod tests {
     #[tokio::test]
     async fn who_asks_never_connects_it_is_done_beside_him_late_and_after_a_break_too() {
         let (there, url) = there().await;
-        // It closes on whoever comes first: not up yet.
         let (shared, ()) = tokio::join!(Shared::open(Some(&url), "test"), async {
             drop(there.accept().await.unwrap());
         });
@@ -319,7 +294,6 @@ mod tests {
         let (shared, mut one) = tokio::join!(Shared::open(Some(&url), "test"), answers(&there));
         let far = Far::<u32>::new(&shared.unwrap(), "test", LOADS).unwrap();
         tokio::time::pause();
-        // Each answer is in time, but it has not the script yet, which takes two more.
         tokio::spawn(async move {
             while one.read(&mut [0; 1024]).await.is_ok_and(|read| read > 0) {
                 tokio::time::sleep(WITHIN * 4 / 5).await;
@@ -330,7 +304,6 @@ mod tests {
         assert!(matches!(far.find("one").await, Found::Away));
         let waited = begun.elapsed();
         assert!(waited <= WITHIN + Duration::from_millis(5), "{waited:?}");
-        // Left alone from then on, until it is connected anew.
         assert!(matches!(far.find("one").await, Found::Away));
         assert_eq!(begun.elapsed(), waited);
     }

@@ -1,5 +1,3 @@
-//! Signing in by a code sent to a telephone number (`APP_TEXT_SIGN_IN`): nobody learns whose a number is, a code is good once and
-//! for a few tries, and whoever has only the number gets no further than somebody who is not sure to be he.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -13,7 +11,6 @@ use roka_testing::{Answer, Client, PASSWORD, TestApp};
 
 use crate::shop::code_of;
 
-/// A service for texts that keeps what it was given.
 #[derive(Default)]
 struct Telephones(Mutex<Vec<(String, String)>>);
 
@@ -43,7 +40,6 @@ impl Channel for Telephones {
 }
 
 impl Telephones {
-    /// What came since it was last asked.
     fn take(&self) -> Vec<(String, String)> {
         std::mem::take(&mut self.0.lock().unwrap())
     }
@@ -69,13 +65,11 @@ impl World {
         Self { app, telephones }
     }
 
-    /// Asks for a code to sign in by.
     async fn asks(&self, number: &str) -> Answer {
         let asked = json!({"number": number});
         self.app.anyone().post("/api/auth/text", asked).await
     }
 
-    /// The code that was sent to this number, and nothing else to anybody.
     async fn code(&self, number: &str) -> String {
         self.app.work().await;
         let sent = self.telephones.take();
@@ -86,7 +80,6 @@ impl World {
         code.to_owned()
     }
 
-    /// Gives an account this number, as its owner does.
     async fn gives(&self, client: &Client, number: &str) -> Answer {
         let asked = client
             .put("/api/me/number", json!({"number": number}))
@@ -96,7 +89,6 @@ impl World {
         client.post("/api/me/number/verify", shown).await
     }
 
-    /// Somebody who signs in by this number, with what else he shows.
     async fn comes(&self, number: &str, code: Option<&str>) -> (Client, Answer) {
         self.app.later(SignedDuration::from_mins(2));
         let id = self.asks(number).await.ok()["id"].clone();
@@ -108,7 +100,6 @@ impl World {
     }
 }
 
-/// Another code than this one.
 fn other(code: &str) -> &'static str {
     if code == "000000" { "000001" } else { "000000" }
 }
@@ -140,7 +131,6 @@ async fn a_code_signs_in_whose_number_it_is_and_shows_no_more_than_that_he_has_i
     world.app.work().await;
     let mails = world.app.mails();
     assert!(mails.last().unwrap().subject.contains("telephone number"));
-    // The same answer whether it is somebody's; only one is sent to.
     world.app.later(SignedDuration::from_mins(2));
     let (his, nobodys) = (world.asks(BOB).await, world.asks(NOBODY).await);
     assert_eq!((his.status, nobodys.status), (200, 200));
@@ -168,10 +158,8 @@ async fn a_code_signs_in_whose_number_it_is_and_shows_no_more_than_that_he_has_i
     let (client, answer) = come(&his.body["id"], &code).await;
     answer.ok();
     assert_eq!(client.get("/api/me").await.ok()["email"], "bob@example.com");
-    // Once.
     let (_, answer) = come(&his.body["id"], &code).await;
     answer.refused(401, "code_wrong");
-    // Whoever only has the number changes nothing about how he signs in, until he shows more.
     let another = json!({"number": NOBODY});
     client
         .put("/api/me/number", another.clone())
@@ -206,12 +194,10 @@ async fn a_code_is_good_for_three_tries_and_five_minutes_and_a_number_gets_ten_a
     world.app.later(SignedDuration::from_mins(2));
     let id = world.asks(BOB).await.ok()["id"].clone();
     let code = world.code(BOB).await;
-    // One a minute, whosever it is.
     for number in [BOB, NOBODY] {
         world.asks(number).await;
         world.asks(number).await.refused(429, "too_many_attempts");
     }
-    // Three wrong ones, and the right one is no good; another that was asked for is.
     world.app.later(SignedDuration::from_mins(2));
     let second = world.asks(BOB).await.ok()["id"].clone();
     let last = world.code(BOB).await;
@@ -225,7 +211,6 @@ async fn a_code_is_good_for_three_tries_and_five_minutes_and_a_number_gets_ten_a
     let code = world.code(BOB).await;
     world.app.later(SignedDuration::from_mins(6));
     come(&id, &code).await.refused(401, "code_wrong");
-    // Ten a day, for one that is nobody's as for his.
     for number in [BOB, NOBODY] {
         let mut asked = 0;
         while world.asks(number).await.status == 200 {
@@ -243,7 +228,6 @@ async fn a_code_is_good_for_three_tries_and_five_minutes_and_a_number_gets_ten_a
         )
         .await;
     assert_eq!(counted, [10, 10]);
-    // Who manages accounts lets him try again.
     let account = bob.account().await;
     let admin = world.app.admin().await;
     let waits = async || {
@@ -295,13 +279,11 @@ async fn it_is_never_the_second_factor() {
     come(Some(&sent)).await.1.refused(401, "code_wrong");
     let (client, answer) = come(Some(&code_of(&world.app, secret))).await;
     answer.ok();
-    // Both shown: it is he.
     world.app.later(SignedDuration::from_mins(2));
     client
         .put("/api/me/number", json!({"number": NOBODY}))
         .await
         .ok();
-    // Who has none is no further by a code than by a password alone.
     let eve = world.app.sign_up("eve@example.com").await;
     world.telephones.take();
     eve.put("/api/me/number", json!({"number": BOB}))
@@ -319,7 +301,6 @@ async fn a_number_goes_to_whoever_shows_it_is_his_and_away_with_what_a_lost_tele
     let before = world.asks(BOB).await.ok()["id"].clone();
     let code = world.code(BOB).await;
     world.app.later(SignedDuration::from_mins(2));
-    // The number is given to somebody else by the telephone company.
     world.gives(&ann, BOB).await.ok();
     assert_eq!(bob.get("/api/me").await.ok()["number"], Value::Null);
     world.app.work().await;
@@ -338,7 +319,6 @@ async fn a_number_goes_to_whoever_shows_it_is_his_and_away_with_what_a_lost_tele
     let (client, answer) = world.comes(BOB, None).await;
     answer.ok();
     assert_eq!(client.get("/api/me").await.ok()["email"], "ann@example.com");
-    // Another number: the one before is told, and who came by it is out.
     world.app.later(SignedDuration::from_mins(2));
     world.gives(&ann, NOBODY).await.ok();
     client.get("/api/me").await.refused(401, "not_signed_in");
@@ -350,7 +330,6 @@ async fn a_number_goes_to_whoever_shows_it_is_his_and_away_with_what_a_lost_tele
     );
     let known = ann.post("/api/me/known", json!({})).await.ok();
     assert_eq!(known["known"]["account"]["numbers"][0]["value"], NOBODY);
-    // A link of who manages accounts is for a telephone that is lost.
     let account = ann.account().await;
     let admin = world.app.admin().await;
     let seen = admin.get("/api/accounts?search=%2B49151").await.ok();
@@ -370,7 +349,6 @@ async fn a_number_goes_to_whoever_shows_it_is_his_and_away_with_what_a_lost_tele
         admin.get(&format!("/api/accounts/{account}")).await.ok()["number"],
         Value::Null
     );
-    // Taken off by himself, and gone with the account.
     world.app.later(SignedDuration::from_mins(2));
     let bob = world
         .app
@@ -416,7 +394,6 @@ async fn it_does_not_start_where_nothing_reaches_a_number() {
     TestApp::start(App::new("texts", "0.1.0"), &[("APP_TEXT_SIGN_IN", "+")]).await;
 }
 
-/// A number that is put right signs nobody in before he has shown that it is his; who came in by the one before is out.
 #[tokio::test]
 async fn a_number_put_right_by_another_signs_in_once_it_is_shown_to_be_his() {
     let world = World::start(&[]).await;
@@ -440,7 +417,6 @@ async fn a_number_put_right_by_another_signs_in_once_it_is_shown_to_be_his() {
         (&json!(NOBODY), &json!(false))
     );
     came.get("/api/me").await.refused(401, "not_signed_in");
-    // The one before is told, and neither signs in.
     world.app.work().await;
     let sent = world.telephones.take();
     assert_eq!(sent.len(), 1, "{sent:?}");

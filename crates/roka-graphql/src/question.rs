@@ -1,6 +1,3 @@
-//! A question as it is written (GraphQL, October 2021 and what came since of the same): only what asks. How deep it goes is counted as
-//! it is read, so that none makes the program run out of its stack.
-
 use std::collections::HashMap;
 
 use serde_json::{Number, Value};
@@ -9,7 +6,6 @@ use crate::wrong::Wrong;
 
 /// Longer than this no question is read.
 pub const LONGEST: usize = 64 << 10;
-/// Nested deeper than this nothing is read, whatever a system lets be asked.
 const DEEPEST: usize = 100;
 
 /// Where in the text something stands, in bytes.
@@ -100,7 +96,6 @@ pub enum Said<'a> {
     Object(Vec<(&'a str, Self)>),
 }
 
-/// What was given for a variable, which is JSON.
 impl From<&Value> for Said<'_> {
     fn from(value: &Value) -> Self {
         match value {
@@ -118,9 +113,7 @@ impl From<&Value> for Said<'_> {
 enum Token<'a> {
     Mark(&'a str),
     Name(&'a str),
-    /// As it is written, which is as JSON writes one.
     Number(&'a str),
-    /// What stands between the quotes, as it is written.
     Text(&'a str),
     Block(&'a str),
     End,
@@ -128,7 +121,6 @@ enum Token<'a> {
 
 struct Reading<'a> {
     text: &'a str,
-    /// Behind the token that comes next.
     behind: At,
     at: At,
     next: Token<'a>,
@@ -160,7 +152,6 @@ impl<'a> Reading<'a> {
         self.text.get(self.behind..).unwrap_or_default()
     }
 
-    /// Takes the token that is next and reads the one behind it.
     fn goes_on(&mut self) -> Read<Token<'a>> {
         let token = self.next;
         self.passes_blanks();
@@ -458,7 +449,6 @@ impl<'a> Reading<'a> {
         }
     }
 
-    /// Names with their values, up to this mark.
     fn pairs(&mut self, end: &str) -> Read<Vec<(&'a str, Said<'a>)>> {
         let mut all: Vec<(&str, Said<'_>)> = Vec::new();
         while !self.takes(end)? {
@@ -522,7 +512,6 @@ impl<'a> Reading<'a> {
     }
 }
 
-/// What a text says: written as JSON writes it, and with `\u{1F600}` too.
 fn unescaped(text: &str, at: At) -> Read<String> {
     let no = || {
         Wrong::at(
@@ -568,7 +557,6 @@ fn unescaped(text: &str, at: At) -> Read<String> {
     Ok(out)
 }
 
-/// A text between three quotes: without what all of its lines begin with, and without the empty ones at its ends.
 fn block(text: &str) -> String {
     let text = text
         .replace("\\\"\"\"", "\"\"\"")

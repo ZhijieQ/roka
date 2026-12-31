@@ -1,7 +1,3 @@
-//! Files are looked at for viruses where whoever runs the system has a ClamAV for it (APP_FILES_CLAMAV): what people send, and what the
-//! system fetched from outside. Until one has passed nobody has it; one with a virus nobody gets at all. Where there is no ClamAV nothing
-//! of this is done, and nothing is asked of the database for it.
-
 use std::{
     convert::Infallible,
     pin::pin,
@@ -65,25 +61,19 @@ const FOUND_LATE: &str = "roka.files.virus_found_late";
 pub(crate) const WRONG: &str = "roka.files.scanner_wrong";
 const OLD_SIGNATURES: &str = "roka.files.signatures_old";
 
-/// What anything changes of that is not had, or waits.
 const ALL: &str = "roka.files.held";
 const ONE: &str = "roka.file";
 
-/// As large as this, or larger, and it is looked at alone: a scanner takes as much memory for an archive as that is large.
 const LARGE: i64 = 15 << 20;
 const SMALL_AT_ONCE: u8 = 3;
-/// How long whoever sends one waits for what comes of it: three seconds.
 const WAITS: [u64; 7] = [60, 120, 240, 480, 700, 700, 700];
-/// Who has gone meanwhile hears of it as anybody does.
 const WAITS_NO_LONGER: SignedDuration = SignedDuration::from_secs(10);
 const ANEW: SignedDuration = SignedDuration::from_mins(10);
-/// It is wrong for so long before people are told.
 const TOLD_AFTER: SignedDuration = SignedDuration::from_mins(10);
 const NOT_SET: SignedDuration = SignedDuration::from_hours(1);
 const AT_LEAST_EVERY: Duration = Duration::from_secs(30);
 const LEASE: SignedDuration = SignedDuration::from_mins(3);
 const AGAIN: [SignedDuration; 2] = [SignedDuration::from_mins(1), SignedDuration::from_mins(5)];
-/// New viruses are known some days later: one that passed is looked at again so many days after it came.
 const ONCE_MORE: [i64; 3] = [1, 7, 30];
 const IN_A_TURN: i64 = 3000;
 
@@ -137,7 +127,6 @@ impl Held {
     }
 }
 
-/// As its row says it; whether it is so now, [`Files::held`] says.
 pub(crate) struct AsKept {
     pub is: Option<HeldAs>,
     pub what: Option<String>,
@@ -168,7 +157,6 @@ impl Files {
     }
 }
 
-/// Written down by itself, or not worth a line in the audit.
 pub(crate) fn quiet(name: &'static str) -> Action {
     Action {
         audited: false,
@@ -180,7 +168,6 @@ fn system() -> Caller {
     Caller::system(Check::NAME)
 }
 
-/// Whoever looks at one of these gets it anew.
 fn topics(id: Uuid, on: Option<(String, Uuid)>) -> Vec<Topic> {
     let mut all = vec![Topic::new(ALL), Topic::of(ONE, id)];
     all.extend(on.map(|(kind, record)| Topic::of(&kind, record)));
@@ -199,8 +186,6 @@ pub(crate) fn watches(db: &Reader, id: Id<File>) {
     db.watch(Topic::of(ONE, id.uuid()));
 }
 
-/// Looks at one after the other until none is due. So many of these are there by their keys, over all instances: no more files are
-/// looked at at once.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Check {
     large: bool,
@@ -224,7 +209,6 @@ impl Check {
 impl Task for Check {
     const NAME: &'static str = "files.check";
     const WITHIN: Duration = Duration::from_mins(3);
-    /// The round has it done again.
     const AGAIN: &'static [Duration] = &[Duration::from_mins(1)];
     const WAITS: bool = false;
 
@@ -269,7 +253,6 @@ struct One {
     came: Timestamp,
 }
 
-/// The next that is due, for this one alone for a while.
 async fn next(cx: &Context, large: bool) -> Result<Option<One>> {
     let now = cx.now();
     let sql = "UPDATE roka_files.look l SET until = $3 FROM (
@@ -282,7 +265,6 @@ async fn next(cx: &Context, large: bool) -> Result<Option<One>> {
     Ok(row.as_ref().map(One::read).transpose()?)
 }
 
-/// It is looked at after a while, and that it was not now does not count.
 async fn release(cx: &Context, id: Uuid, after: SignedDuration) -> Result<()> {
     let sql = "UPDATE roka_files.look SET until = NULL, due = greatest(due, $2) WHERE file = $1 AND due IS NOT NULL";
     let db = cx.write.get().await?;
@@ -299,7 +281,6 @@ struct Looks<'a> {
 }
 
 impl Looks<'_> {
-    /// That it is still at it.
     async fn still(&mut self, id: Uuid) -> Result<()> {
         self.job.step(self.done, self.done, &()).await?;
         self.told = Instant::now();
@@ -310,7 +291,6 @@ impl Looks<'_> {
         Ok(())
     }
 
-    /// Looks at one. Whether to go on with the next.
     async fn at(&mut self, one: &One) -> Result<bool> {
         if self.told.elapsed() >= AT_LEAST_EVERY {
             self.still(one.id).await?;
@@ -327,7 +307,6 @@ impl Looks<'_> {
                     }
                 }
             }
-            // The place it is in is away: that is not its fault.
             Err(error) if error.refusal().is_some() => {
                 release(cx, one.id, AGAIN[0]).await?;
                 return Ok(false);
@@ -366,7 +345,6 @@ impl Looks<'_> {
         Ok(true)
     }
 
-    /// It is tried again a little later; once too often, this is why it cannot be looked at.
     async fn broke(&self, one: &One, why: &'static str) -> Result<Option<&'static str>> {
         let Some(after) = AGAIN.get(usize::try_from(one.tries).unwrap_or_default()) else {
             return Ok(Some(why));
@@ -395,7 +373,6 @@ async fn passed(cx: &Context, one: &One) -> Result<()> {
     tells(cx, one.id, row.as_ref())
 }
 
-/// One a person let through stays with who has it, and so does one that passed before.
 async fn not_checked(cx: &Context, one: &One, why: &str) -> Result<()> {
     let now = cx.now();
     let sql = "WITH l AS (UPDATE roka_files.look SET due = NULL, until = NULL, tries = 0, since = CASE WHEN given OR turn = 2 THEN since ELSE $2 END, again_at = CASE WHEN turn = 2 THEN $3::timestamptz END WHERE file = $1 RETURNING file, given OR turn = 2 AS stays)
@@ -425,7 +402,6 @@ struct Has {
     watched: bool,
 }
 
-/// Nobody has it any more. The record it is on says so in its history, and people are told.
 async fn found(cx: &Context, id: Uuid, virus: &str) -> Result<()> {
     let caller = system();
     let work = |tx: Tx| async move {
@@ -440,7 +416,6 @@ async fn found(cx: &Context, id: Uuid, virus: &str) -> Result<()> {
         tx.execute(sql, &[&id, &virus]).await?;
         let on = it.kind.zip(it.record_id);
         has_changed(&tx, id, on.clone());
-        // Of one that is stopped as it is sent, the request says who sent it and what it was.
         if !it.watched {
             let known =
                 on.and_then(|(kind, record)| Some((tx.context().kinds.get(&kind)?.name, record)));
@@ -476,7 +451,6 @@ async fn found(cx: &Context, id: Uuid, virus: &str) -> Result<()> {
         .await
 }
 
-/// One that is whole now is to be looked at, in the transaction that says so. Whether it is worth waiting for.
 pub(crate) async fn is_whole(tx: &Tx, id: Uuid, size: i64, watched: bool) -> Result<bool> {
     let fits = "SELECT wrong IS NULL FROM roka_files.scanner";
     let fits: bool = tx.scalar(fits, &[]).await?;
@@ -501,7 +475,6 @@ pub(crate) fn has_virus(called: String) -> Error {
     .into()
 }
 
-/// What comes of it, after a little while where that is worth it. One with a virus is refused, and that he sent it is written down.
 pub(crate) async fn comes_of(
     visit: &Visit,
     files: &Files,
@@ -527,7 +500,6 @@ pub(crate) async fn comes_of(
     }
     let now = {
         let db = cx.write.get().await?;
-        // Whoever finds something from here on tells him.
         let sql = "UPDATE roka_files.look SET watched = NULL WHERE file = $1";
         db.execute(sql, &[&id]).await?;
         let sql = "SELECT held AS is, held_by AS what FROM roka_files.file WHERE id = $1";
@@ -558,7 +530,6 @@ pub(crate) async fn comes_of(
     Ok(())
 }
 
-/// How the scanner was when it was last looked at.
 #[derive(Clone, Debug, Record)]
 pub(crate) struct Scanner {
     pub looked_at: Option<Timestamp>,
@@ -584,7 +555,6 @@ fn is_known(is: &Scanner, now: Timestamp, for_long: SignedDuration) -> bool {
     is.looked_at.is_some_and(|at| now - for_long < at)
 }
 
-/// Whether what it says counts, as it was looked at not long ago or is now.
 async fn fits(cx: &Context, clamd: &Clamd) -> Result<bool> {
     let is = scanner(cx).await?;
     if is_known(&is, cx.now(), ANEW + SignedDuration::from_mins(2)) {
@@ -598,7 +568,6 @@ async fn look_anew(cx: &Context, clamd: &Clamd) -> Result<bool> {
     let (fits, now) = (looked.is_ok(), cx.now());
     let was = {
         let db = cx.write.get().await?;
-        // Where nobody looked for a while it was not set: there may be files that were never put in.
         let rest = "old_from = CASE WHEN looked_at > $2 THEN old_from END, old_cold = old_cold AND looked_at > $2, old_done = old_done AND looked_at > $2 RETURNING old.wrong";
         let not_set = now - NOT_SET;
         match looked {
@@ -622,7 +591,6 @@ async fn look_anew(cx: &Context, clamd: &Clamd) -> Result<bool> {
     Ok(fits)
 }
 
-/// Each minute: whether the scanner is as it should be, and what there is to look at.
 pub(crate) async fn checks(due: Due) -> Result<()> {
     let cx = due.context();
     let files: Arc<Files> = cx.shared()?;
@@ -645,7 +613,6 @@ pub(crate) async fn checks(due: Due) -> Result<()> {
     post(cx).await
 }
 
-/// Tells people once that nothing is looked at, or by what is old.
 async fn tell_people(due: &Due, is: &Scanner) -> Result<()> {
     let now = due.context().now();
     let long = |since: Timestamp| since <= now - TOLD_AFTER;
@@ -681,7 +648,6 @@ async fn tell_people(due: &Due, is: &Scanner) -> Result<()> {
     .await
 }
 
-/// Those that passed some days ago, where the signatures are newer now.
 async fn looked_at_again(cx: &Context, is: &Scanner) -> Result<()> {
     let sql = "UPDATE roka_files.look l SET
         due = CASE WHEN n.newer THEN $1::timestamptz END, turn = CASE WHEN n.newer THEN $2 ELSE l.turn END, again_at = CASE WHEN NOT n.newer THEN $4::timestamptz END
@@ -695,7 +661,6 @@ async fn looked_at_again(cx: &Context, is: &Scanner) -> Result<()> {
     Ok(())
 }
 
-/// What was there before anything was looked at is put in behind all else, the newest first and what is in the second place last.
 async fn were_there_before(cx: &Context, is: &Scanner) -> Result<()> {
     let sql = "WITH batch AS (SELECT * FROM roka_files.file WHERE $1::uuid IS NULL OR id < $1 ORDER BY id DESC LIMIT $2),
       put AS (INSERT INTO roka_files.look (file, turn, large, due, came, since, opened_at)
@@ -718,7 +683,6 @@ async fn were_there_before(cx: &Context, is: &Scanner) -> Result<()> {
     Ok(())
 }
 
-/// Has them looked at that are due.
 async fn post(cx: &Context) -> Result<()> {
     let sql = "SELECT EXISTS (SELECT FROM roka_files.look WHERE large AND due <= $1 AND (until IS NULL OR until <= $1)), EXISTS (SELECT FROM roka_files.look WHERE NOT large AND due <= $1 AND (until IS NULL OR until <= $1))";
     let row = {
@@ -741,7 +705,6 @@ pub(crate) fn begin(tx: &Tx, large: bool, small: bool) -> Result<()> {
     larges.chain(smalls).try_for_each(|one| tx.enqueue(one))
 }
 
-/// What a task gets where it reads one that is still looked at: it is put off, and that is no try.
 pub(crate) fn not_yet() -> Error {
     let shut = Err(roka_tasks::Failed::Shut);
     let Err(error) = outcome::<Infallible>("clamav", Twice::Harmless, shut);

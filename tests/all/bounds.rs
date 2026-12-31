@@ -1,4 +1,3 @@
-//! A system that as a whole may only be looked at for a time, and has a module that is closed.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -42,7 +41,6 @@ async fn does(_: Tx) -> Result<()> {
     Ok(())
 }
 
-/// Which rounds were done.
 #[derive(Default)]
 struct Done(Mutex<Vec<&'static str>>);
 

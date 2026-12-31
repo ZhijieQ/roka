@@ -1,8 +1,3 @@
-//! Other systems told what became of records, as Standard Webhooks has it: which kind, which one, which version, what was done;
-//! never what is in it, which the other side fetches with its own credentials. What is told is read from the audit, in the order
-//! of the transactions; each change is written down for each hook that wants its kind, and a task of the hook sends it on
-//! ([`crate::send`]).
-
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
@@ -37,9 +32,7 @@ pub(crate) const OLDER: Place = Place {
     ..SECRET
 };
 
-/// How long the secret before still signs, once there is a new one.
 const OVERLAP: SignedDuration = SignedDuration::from_hours(24);
-/// Changes read in one go.
 const AT_ONCE: i64 = 500;
 
 /// A hook, for its id.
@@ -73,7 +66,6 @@ pub(crate) async fn hooks(db: Reader) -> Result<Json<Vec<HookSeen>>> {
     ))
 }
 
-/// The kinds of records a hook can be told of.
 pub(crate) async fn kinds(db: Reader) -> Result<Json<Vec<String>>> {
     db.require_everywhere(MANAGE)?;
     let mut names: Vec<String> = db
@@ -107,7 +99,6 @@ pub(crate) struct Made {
     secret: String,
 }
 
-/// Whether an address may be called, a kind is one, and the account holds no more than who asks.
 async fn fits(tx: &Tx, url: &str, kinds: &[String], account: Id<Account>) -> Result<()> {
     let out: Arc<Outgoing> = tx.shared()?;
     if let Err(why) = out.check(url) {
@@ -132,7 +123,6 @@ async fn fits(tx: &Tx, url: &str, kinds: &[String], account: Id<Account>) -> Res
 pub(crate) async fn add(tx: Tx, Json(input): Json<NewHook>) -> Result<roka_web::Created<Made>> {
     tx.require_everywhere(MANAGE)?;
     fits(&tx, &input.url, &input.kinds, input.account_id).await?;
-    // What changes from now on is read for it: where nothing was read before, from here.
     start_reading(&tx).await?;
     let id = tx.new_id::<Hook>();
     let secret = sign::new_secret();
@@ -176,14 +166,12 @@ pub(crate) async fn change(
     let was: HookSeen = tx
         .one(&format!("{SEEN} WHERE id = $1 FOR UPDATE"), &[&id])
         .await?;
-    // It may be right now what kept it from going through: what waits is not made to wait longer.
     tx.execute(
         "UPDATE roka_hooks.hook SET rests_until = NULL, url = $2, kinds = $3, account_id = $4, vouched_by = $7, on_since = CASE WHEN $5 THEN coalesce(on_since, $6) END, failing_since = CASE WHEN $5 AND on_since IS NOT NULL THEN failing_since END, failures = CASE WHEN $5 AND on_since IS NOT NULL THEN failures ELSE 0 END WHERE id = $1",
         &[&id, &input.url, &input.kinds, &input.account_id, &input.active, &tx.now(), &tx.account()?],
     )
     .await?;
     if input.active && !was.active {
-        // What waited while it was off goes now.
         tx.execute(
             "UPDATE roka_hooks.delivery SET state = 'waiting', tries = 0, next_at = $2 WHERE hook_id = $1 AND state = 'held'",
             &[&id, &tx.now()],
@@ -207,7 +195,6 @@ struct There {
     by: Id<Account>,
 }
 
-/// Those that are told now, for whoever asks in whose hands they are: one that is stopped goes on when somebody changes it.
 pub(crate) async fn there(tx: &Tx, asked: &Passes) -> Result<()> {
     let sql = "SELECT id, url, account_id, coalesce(vouched_by, created_by) AS by FROM roka_hooks.hook WHERE on_since IS NOT NULL AND ($1::uuid IS NULL OR account_id = $1) ORDER BY id";
     let all: Vec<There> = tx.all(sql, &[&asked.of]).await?;
@@ -222,7 +209,6 @@ pub(crate) async fn there(tx: &Tx, asked: &Passes) -> Result<()> {
     Ok(())
 }
 
-/// Says in the audit which hook it was, and what of it is otherwise than before: it has no history of its own.
 fn noted(tx: &Tx, url: &str, before: Option<&HookSeen>, now: Option<&HookSeen>) {
     let of =
         |hook: Option<&HookSeen>, field: fn(&HookSeen) -> Value| hook.map_or(Value::Null, field);
@@ -303,7 +289,6 @@ struct Sealed {
     secret: Vec<u8>,
 }
 
-/// How far a delivery is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
 enum Stands {
     Waiting,
@@ -331,7 +316,6 @@ pub(crate) struct DeliverySeen {
     sent_at: Option<Timestamp>,
 }
 
-/// The newest first.
 pub(crate) async fn deliveries(
     db: Reader,
     Path(id): Path<Id<Hook>>,
@@ -350,7 +334,6 @@ pub(crate) async fn deliveries(
         .map(Json)
 }
 
-/// Sends one again, however it went: the other side lost it, or it failed and the fault is mended.
 pub(crate) async fn again(tx: Tx, Path(id): Path<Id<Delivery>>) -> Result<()> {
     tx.require_everywhere(MANAGE)?;
     tx.bring_back(crate::DELIVERED, vec![id.into()], true)
@@ -383,10 +366,7 @@ struct Active {
     created_at: Timestamp,
 }
 
-/// Reads what became of records since the last time, and has it told to each hook that wants it: all that transactions finished
-/// before every one still under way did, so nothing that comes later is passed by.
 pub(crate) async fn tail(due: Due) -> Result<()> {
-    // Rounds of a few hundred, each its own transaction, until it has caught up.
     for _ in 0..20 {
         if !read_round(due.context(), None).await? {
             break;
@@ -395,10 +375,7 @@ pub(crate) async fn tail(due: Due) -> Result<()> {
     Ok(())
 }
 
-/// One round, up to the oldest transaction still under way as it is at the beginning of the round; `up_to` is that point taken
-/// before, for a test that commits a transaction in between. Says whether there is more.
 pub(crate) async fn read_round(cx: &Context, up_to: Option<String>) -> Result<bool> {
-    // How far it has read is its own to know: a line of it would be one more to read.
     let (caller, action) = (
         Caller::system("hooks"),
         Action {
@@ -409,8 +386,6 @@ pub(crate) async fn read_round(cx: &Context, up_to: Option<String>) -> Result<bo
     cx.transaction(&caller, &action, |tx| {
         let up_to = up_to.clone();
         async move {
-            // Taken once: what is read and how far the cursor goes are as of the same moment, or what commits between the two is
-            // passed by for good.
             let xmin = match up_to {
                 Some(at) => at,
                 None => horizon(&tx).await?,
@@ -423,8 +398,6 @@ pub(crate) async fn read_round(cx: &Context, up_to: Option<String>) -> Result<bo
     .await
 }
 
-/// How long the oldest transaction still open in the database has been: nothing it comes before is told until it ends, so a
-/// transaction left open holds back every hook and /api/changes. Said as the gauge `app.hooks.held_back`, for an alert.
 async fn held_back(tx: &Tx) -> Result<()> {
     static GAUGE: std::sync::LazyLock<opentelemetry::metrics::Gauge<f64>> =
         std::sync::LazyLock::new(|| {
@@ -445,7 +418,6 @@ async fn held_back(tx: &Tx) -> Result<()> {
     Ok(())
 }
 
-/// Reads from here on, where nothing was read before because nobody was to be told.
 async fn start_reading(tx: &Tx) -> Result<()> {
     tx.execute(
         "INSERT INTO roka_hooks.cursor AS c (name, xid, change_id) VALUES ('out', roka_hooks.horizon(), '00000000-0000-0000-0000-000000000000') ON CONFLICT (name) DO UPDATE SET xid = excluded.xid, change_id = excluded.change_id WHERE NOT EXISTS (SELECT FROM roka_hooks.hook)",
@@ -484,7 +456,6 @@ async fn tail_some(tx: &Tx, xmin: &str) -> Result<bool> {
     for one in &changed {
         let column = tx.context().kinds.get(&one.kind).and_then(|k| k.version);
         let version = version_of(column, one.op.as_str(), one.changes.as_ref());
-        // What changed before a hook was made is not its to be told.
         let wanting = hooks
             .iter()
             .filter(|h| h.kinds.contains(&one.kind) && one.at >= h.created_at);
@@ -512,7 +483,6 @@ async fn tail_some(tx: &Tx, xmin: &str) -> Result<bool> {
     }
     for hook in hooks.iter().filter(|h| h.active) {
         if told.hook.contains(&hook.id.uuid()) {
-            // One that is down is not asked sooner for having more to be told.
             let at = hook.rests_until.unwrap_or(tx.now()).max(tx.now());
             tx.enqueue_at(Send { hook: hook.id }, at)?;
         }
@@ -529,7 +499,6 @@ pub async fn after_a_copy(cx: &Context) -> Result<()> {
         ..Action::new("hooks.tail")
     };
     cx.transaction(&Caller::system("hooks"), &action, |tx| async move {
-        // Of what was read and what was not: the last of the first by its id that no other comes before.
         tx.execute(
             "WITH c AS (SELECT xid, change_id FROM roka_hooks.cursor WHERE name = 'out' AND xid > '0'::xid8 FOR UPDATE),
              here AS (SELECT pg_snapshot_xmax(pg_current_snapshot()) AS xid),
@@ -551,7 +520,6 @@ pub async fn after_a_copy(cx: &Context) -> Result<()> {
     .await
 }
 
-/// What is to be told to whom, a column each.
 #[derive(Default)]
 struct Told {
     id: Vec<Uuid>,
@@ -565,7 +533,6 @@ struct Told {
     turn: Vec<Option<i64>>,
 }
 
-/// The version a record came to, where it has one: what the audit says its version became, or was when it went.
 pub(crate) fn version_of(column: Option<&str>, op: &str, changes: Option<&Value>) -> Option<i64> {
     let pair = changes?.get(column?)?;
     let at = usize::from(op != "delete");

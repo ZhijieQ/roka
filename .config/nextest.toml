@@ -1,6 +1,7 @@
 [profile.default]
-# More at once keep one PostgreSQL waiting; NEXTEST_TEST_THREADS says otherwise where others work on the machine.
 test-threads = 8
-# Seen as slow after ten seconds: looked at. Nothing hangs for ever.
 slow-timeout = { period = "10s", terminate-after = 12 }
 fail-fast = false
+
+[profile.default.junit]
+path = "junit.xml"

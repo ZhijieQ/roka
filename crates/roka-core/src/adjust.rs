@@ -1,6 +1,3 @@
-//! What the people who run a system may set for themselves while it runs: a limit, a number of days. The program knows each by its
-//! name, with what it is where nobody has set it; one place can have its own.
-
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -11,7 +8,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
-use crate::{Fault, Memory, PlaceAt, Reader, Result, Schema, Shape, memory::InMemory};
+use crate::{Fault, Memory, Permission, PlaceAt, Reader, Result, Schema, Shape, memory::InMemory};
 use roka_schema::{InRange, in_place, limit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,9 +54,10 @@ pub struct Setting<T: 'static> {
     /// It is one for everything: no place has its own.
     pub for_all: bool,
     pub group: Option<SettingGroup>,
+    /// What lets somebody change it; none: what its module says of all of its own, else `settings.manage`.
+    pub changed_by: Option<Permission>,
 }
 
-/// Two are the same by their names, which is how everything else knows them.
 impl<T> PartialEq for Setting<T> {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
@@ -83,6 +81,15 @@ impl<T> Setting<T> {
             most: None,
             for_all: false,
             group: None,
+            changed_by: None,
+        }
+    }
+    /// It is changed by whoever holds this, where he holds it, and by nobody else: one that is another's to say than the rest of its module.
+    #[must_use]
+    pub const fn changed_by(self, permission: Permission) -> Self {
+        Self {
+            changed_by: Some(permission),
+            ..self
         }
     }
     #[must_use]
@@ -127,7 +134,6 @@ impl<T> Setting<T> {
     pub const fn fits(self, fits: fn(&T) -> bool) -> Self {
         Self { fits, ..self }
     }
-    /// Whether a number, or the amount of money, is within its bounds; what is none is.
     fn is_within(&self, value: &Json) -> bool {
         let number = value.get("amount").unwrap_or(value);
         let least = |by: i64| match number.as_i64() {
@@ -141,7 +147,6 @@ impl<T> Setting<T> {
         self.least.is_none_or(least) && self.most.is_none_or(most)
     }
 
-    /// What may be there: what its type says, within its bounds.
     fn bounded(&self) -> Json
     where
         T: Schema,
@@ -163,6 +168,8 @@ pub trait AnySetting: Send + Sync {
     /// Whether a place may have its own.
     fn in_places(&self) -> bool;
     fn group(&self) -> Option<SettingGroup>;
+    /// What lets somebody change it, where it says so by itself.
+    fn changed_by(&self) -> Option<Permission>;
     fn usual(&self) -> Json;
     /// What may be there, as JSON Schema says it.
     fn schema(&self) -> Json;
@@ -182,6 +189,9 @@ impl<T: Schema + Serialize + DeserializeOwned + Send + Sync + 'static> AnySettin
     }
     fn group(&self) -> Option<SettingGroup> {
         self.group
+    }
+    fn changed_by(&self) -> Option<Permission> {
+        self.changed_by
     }
     fn usual(&self) -> Json {
         serde_json::to_value((self.usual)()).unwrap_or_default()
@@ -229,7 +239,6 @@ pub const SETTINGS_CHANGED: &str = "roka.settings";
 /// What is set, by name: for everything, and for some places. Kept in memory, and read anew when something was changed.
 pub struct Values {
     kept: InMemory<Set>,
-    /// The names of those there are.
     known: HashSet<&'static str>,
 }
 
@@ -265,7 +274,6 @@ impl Values {
 }
 
 impl Set {
-    /// Where it is set: in the place itself, else in the nearest it is within (`above`), else for everything.
     fn get(&self, name: &str, at: Option<PlaceAt>, above: &[Uuid]) -> Option<Json> {
         let all = self.0.get(name)?;
         let in_place = |id: Uuid, kind: &str| {
@@ -299,25 +307,13 @@ impl Reader {
         setting: &Setting<T>,
         at: Option<PlaceAt>,
     ) -> Result<T> {
-        let values: Arc<Values> = self.context().shared()?;
-        if !values.known.contains(setting.name) {
-            // Nobody could set it, and what the code says of it would count for ever.
-            let name = setting.name;
-            return Err(anyhow!("the setting {name} is not registered: Module::setting").into());
-        }
-        let values = values.now(self).await?;
-        let at = at.filter(|_| !setting.for_all);
-        let above = match at {
-            Some(at) => self.trees().await?.above(at),
-            None => Vec::new(),
-        };
         let usual = || {
             let ours = self.context().shared::<Usual>().ok();
             let said = ours.and_then(|u| u.0.get(setting.name).cloned());
             said.and_then(|said| serde_json::from_value(said).ok())
                 .unwrap_or_else(setting.usual)
         };
-        let Some(set) = values.get(setting.name, at, &above) else {
+        let Some(set) = self.set_for(setting.name, !setting.for_all, at).await? else {
             return Ok(usual());
         };
         let within = setting.is_within(&set);
@@ -331,6 +327,43 @@ impl Reader {
                 Ok(usual())
             }
         }
+    }
+
+    /// The same of one that is known by its name alone, as JSON.
+    #[doc(hidden)]
+    pub async fn setting_as_json(
+        &self,
+        setting: &dyn AnySetting,
+        at: Option<PlaceAt>,
+    ) -> Result<Json> {
+        let set = self.set_for(setting.name(), setting.in_places(), at);
+        let set = set.await?;
+        if let Some(set) = set.filter(|set| setting.faults(set).is_empty()) {
+            return Ok(set);
+        }
+        Ok(match self.context().shared::<Usual>() {
+            Ok(ours) => ours.of(setting),
+            Err(_) => setting.usual(),
+        })
+    }
+
+    async fn set_for(
+        &self,
+        name: &str,
+        in_places: bool,
+        at: Option<PlaceAt>,
+    ) -> Result<Option<Json>> {
+        let values: Arc<Values> = self.context().shared()?;
+        if !values.known.contains(name) {
+            return Err(anyhow!("the setting {name} is not registered: Module::setting").into());
+        }
+        let values = values.now(self).await?;
+        let at = at.filter(|_| in_places);
+        let above = match at {
+            Some(at) => self.trees().await?.above(at),
+            None => Vec::new(),
+        };
+        Ok(values.get(name, at, &above))
     }
 
     /// A setting of money with a value for each currency, in the currency of `money`: what has none there is refused

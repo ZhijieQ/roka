@@ -504,6 +504,15 @@ Some of what is told here is only days old. Nearly all of it has tests; what tho
 `cargo nextest run --workspace`, with a PostgreSQL at `APP_TEST_DATABASE_URL` (by default `postgres://postgres:dev@127.0.0.1:54339/postgres`), a Redis or
 Valkey at `APP_TEST_CACHE_URL` and an S3 at `APP_TEST_S3_URL` for the tests of those.
 
+Those that want another program, or only measure, are ignored until asked for, one after the other with nothing else on the machine: `cargo nextest run -p roka-tests --run-ignored only --no-capture -E 'test(brokers::)'`.
+
+| Which | Needs |
+| --- | --- |
+| `brokers::` | a Kafka at `APP_TEST_KAFKA_URL`, a RabbitMQ at `APP_TEST_AMQP_URL` |
+| `sources::` | a MySQL at `APP_TEST_MYSQL_URL`, a MariaDB at `APP_TEST_MARIADB_URL` |
+| `viruses::` | a ClamAV at `APP_TEST_CLAMAV` |
+| `load::`, `swift::` | nothing; with `--release`: requests a second by HTTP, and HTTP beside gRPC |
+
 ## License
 
 [Apache-2.0](LICENSE)

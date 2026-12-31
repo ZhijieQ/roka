@@ -1,6 +1,3 @@
-//! What is done with a picture before it is kept: it stands upright, says nothing of where, when and with what it was taken, is
-//! no larger than it has to be, and has a small one beside it for lists.
-
 use std::io::Cursor;
 
 use image::{
@@ -30,10 +27,7 @@ impl Default for Photos {
     }
 }
 
-/// More pixels than this are not looked at: a small file can say it is as large as a wall.
 const MOST_PIXELS: u64 = 64_000_000;
-/// Nor more of them than fit in so many megabytes while they are worked on. All that are worked on at once share this: the
-/// memory one instance has beside what it needs anyway.
 pub(crate) const MEMORY: u32 = 512;
 
 pub(crate) struct Kept {
@@ -66,7 +60,6 @@ fn open(sent: &[u8], format: ImageFormat) -> Result<impl ImageDecoder, Wrong> {
         .map_err(|_| Wrong::Broken)
 }
 
-/// So many megabytes it takes at most while it is worked on, read from its head; refused where that is too many.
 pub(crate) fn weight(sent: &[u8], format: ImageFormat, how: Photos) -> Result<u32, Wrong> {
     let decoder = open(sent, format)?;
     let (width, height) = decoder.dimensions();
@@ -76,7 +69,6 @@ pub(crate) fn weight(sent: &[u8], format: ImageFormat, how: Photos) -> Result<u3
     }
     let colours = u64::from(decoder.color_type().channel_count());
     let while_read = if format == ImageFormat::Jpeg && ever_sharper(sent) {
-        // One that comes ever sharper is put together in the memory first, two bytes for each colour of each point.
         2 * colours * points
     } else if format == ImageFormat::WebP {
         4 * points
@@ -94,7 +86,7 @@ pub(crate) fn weight(sent: &[u8], format: ImageFormat, how: Photos) -> Result<u3
     Ok(all + 1)
 }
 
-/// Whether a JPEG is a progressive one: the marker its frame begins with.
+// ITU-T T.81, table B.1
 fn ever_sharper(jpeg: &[u8]) -> bool {
     let mut at = 2;
     while let Some(&[0xFF, marker, a, b]) = jpeg.get(at..at + 4) {
@@ -111,7 +103,6 @@ fn ever_sharper(jpeg: &[u8]) -> bool {
 pub(crate) fn keep(sent: Vec<u8>, format: ImageFormat, how: Photos) -> Result<Kept, Wrong> {
     let mut decoder = open(&sent, format)?;
     let turned = decoder.orientation().map_err(|_| Wrong::Broken)?;
-    // That of a printer does not fit what is made here, which is red, green and blue.
     let colours = decoder.icc_profile().ok().flatten();
     let colours = colours.filter(|c| c.get(16..20) == Some(b"RGB "));
     let mut picture = decode(decoder)?;
@@ -156,7 +147,6 @@ pub(crate) fn keep(sent: Vec<u8>, format: ImageFormat, how: Photos) -> Result<Ke
     })
 }
 
-/// Its points, a byte for each colour: what was finer is made so where it lies.
 fn decode(decoder: impl ImageDecoder) -> Result<Raw, Wrong> {
     let (width, height) = decoder.dimensions();
     let (deep, fine) = match decoder.color_type() {
@@ -190,7 +180,6 @@ fn decode(decoder: impl ImageDecoder) -> Result<Raw, Wrong> {
     })
 }
 
-/// As PNG where every point counts or some are clear, else as JPEG.
 fn write(
     picture: &Raw,
     exact: bool,
@@ -208,7 +197,7 @@ fn write(
     let kind = if exact {
         let mut to = PngEncoder::new(&mut out);
         if let Some(colours) = colours {
-            let _ = to.set_icc_profile(colours); // without it the colours are a little off
+            let _ = to.set_icc_profile(colours);
         }
         to.write_image(&picture.points, picture.width, picture.height, as_what)?;
         "image/png"
@@ -223,8 +212,6 @@ fn write(
     Ok((out, kind))
 }
 
-/// The same picture to the last point, with nothing in the file but what it takes to show it; none where it is put together in a
-/// way that is not understood here.
 fn bare(file: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
     if format == ImageFormat::Jpeg {
         bare_jpeg(file)
@@ -244,9 +231,8 @@ fn bare_jpeg(file: &[u8]) -> Option<Vec<u8>> {
         }
         let marker = *file.get(at + 1)?;
         match marker {
-            0xFF => at += 1, // filling
+            0xFF => at += 1,
             0xD9 => {
-                // What comes after the end (a second picture, with all of its own that it says) stays behind.
                 out.extend([0xFF, 0xD9]);
                 return Some(out);
             }
@@ -267,7 +253,6 @@ fn bare_jpeg(file: &[u8]) -> Option<Vec<u8>> {
                 }
                 at += 2 + long;
                 if marker == 0xDA {
-                    // The points themselves, up to the next marker that is none of theirs.
                     let rest = file.get(at..)?;
                     let theirs = |m: u8| m == 0 || (0xD0..=0xD7).contains(&m);
                     let ends = rest
@@ -292,7 +277,6 @@ fn bare_png(file: &[u8]) -> Option<Vec<u8>> {
         let long = u32::from_be_bytes(file.get(at..at + 4)?.try_into().ok()?) as usize;
         let name = file.get(at + 4..at + 8)?;
         let part = file.get(at..at.checked_add(long)?.checked_add(12)?)?;
-        // A capital first: it cannot be shown without.
         if name.first()?.is_ascii_uppercase() || SHOWN.contains(&name) {
             out.extend(part);
         }
@@ -316,7 +300,6 @@ fn bare_webp(file: &[u8]) -> Option<Vec<u8>> {
             let begins = out.len();
             out.extend(part);
             if name == b"VP8X" {
-                // What it says is in the file: neither of the two any more.
                 *out.get_mut(begins + 8)? &= !0b1100;
             }
         }
@@ -332,7 +315,6 @@ mod tests {
     use super::*;
     use image::RgbImage;
 
-    /// Wider than high, red on the left and blue on the right.
     fn picture(width: u32, height: u32) -> RgbImage {
         RgbImage::from_fn(width, height, |x, _| {
             image::Rgb(if x < width / 2 {
@@ -347,7 +329,6 @@ mod tests {
         picture(width, height).write_to(&mut out, format).unwrap();
         out.into_inner()
     }
-    /// With where it was taken in it, and which side was up.
     fn exif(up: u8) -> Vec<u8> {
         let mut e = b"Exif\0\0MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
         e.extend([up, 0, 0, 0, 0, 0, 0]);
@@ -403,7 +384,6 @@ mod tests {
 
     #[test]
     fn one_taken_sideways_stands_upright_and_one_too_large_is_made_smaller() {
-        // Turned to the right by a quarter to be seen: what was left is up.
         let got = keep(
             taken(&file(120, 60, ImageFormat::Jpeg), 6),
             ImageFormat::Jpeg,
@@ -430,11 +410,9 @@ mod tests {
         assert_eq!(no(whole), Some(Wrong::Broken));
         let mut wall = file(1, 1, ImageFormat::Png);
         wall.splice(16..24, [0, 0, 0x7F, 0, 0, 0, 0x7F, 0]);
-        // Its sum over the header is wrong now too; either way it is not looked at.
         assert!(weight(&wall, ImageFormat::Png, HOW).is_err());
     }
 
-    /// The head of a PNG that says it is so large, of so many bits a colour, with clear points.
     fn says_it_is(width: u32, height: u32, bits: u8) -> Vec<u8> {
         let sum = |of: &[u8]| {
             !of.iter().fold(u32::MAX, |sum, &b| {
@@ -458,7 +436,6 @@ mod tests {
         assert_eq!(of(&says_it_is(7990, 7990, 16)), Err(Wrong::TooLarge));
         assert!(of(&says_it_is(6000, 4000, 16)).unwrap() < MEMORY);
         assert!(of(&says_it_is(120, 60, 8)).unwrap() == 1);
-        // That of a camera of 48 million points.
         let mut camera = file(16, 16, ImageFormat::Jpeg);
         let frame = camera.windows(2).position(|two| two == [0xFF, 0xC0]);
         let at = frame.unwrap() + 5;

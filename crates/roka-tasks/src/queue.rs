@@ -30,7 +30,6 @@ use crate::{
     places::{Counts, Places},
 };
 
-/// What is known of a kind of work.
 pub(crate) struct Kind {
     pub(crate) lane: Lane,
     pub(crate) at_once: usize,
@@ -45,7 +44,6 @@ pub(crate) struct Kind {
 }
 
 impl Kind {
-    /// There may only be so many of it over all instances, or so many begun in a while.
     fn is_limited(&self) -> bool {
         self.in_all.is_some() || self.pace.is_some()
     }
@@ -58,16 +56,11 @@ pub struct Queue {
     pub(crate) doing: Counts,
 }
 
-/// Whatever was heard, it is looked again so long after the last time: a word may be lost, and an instance may end with what it took.
 const LOOKED: Duration = Duration::from_secs(5);
-/// What is due and another instance is about to take, or somebody puts in again: it is looked again at once, but not without a rest.
 const REST: Duration = Duration::from_millis(100);
-/// Taken up so often on end without a word of how it went, it is what ends the program: it is not taken up again.
 const SILENT: i64 = 3;
-/// Those done of which it is not written down yet are written down together: more than so many wait for the next time.
 const TOGETHER: usize = 500;
 
-/// Of what kinds something is looked for: how many of each there are places for, in which lane, and since when it may be due.
 struct Looked {
     name: &'static str,
     room: usize,
@@ -76,25 +69,20 @@ struct Looked {
     from: Timestamp,
 }
 
-/// What one look gave.
 #[derive(Default)]
 struct Found {
     taken: Vec<Taken>,
-    /// Since when the first there is of a kind has been due, or when it will be; and when it may begin.
     first: HashMap<String, (Timestamp, Option<Timestamp>)>,
 }
 
-/// One that was done, and stands in the database as under way.
 struct Over {
     id: i64,
     hold: uuid::Uuid,
     name: &'static str,
     batch: Option<uuid::Uuid>,
-    /// It was among what has not gone well for long.
     unwell: bool,
 }
 
-/// One taken to be done now, as it stood when it was taken.
 struct Taken {
     id: i64,
     run: uuid::Uuid,
@@ -103,24 +91,18 @@ struct Taken {
     cause: String,
     so_far: Json,
     tries: i64,
-    /// Taken up so often since a word of it last came back, this time too.
     silent: i64,
-    /// What stands in [`Inner::asked`].
     asked: Vec<String>,
     batch: Option<uuid::Uuid>,
     follows: Option<uuid::Uuid>,
     turn: i64,
-    /// Its batch was cancelled after somebody had taken it up who did not end it.
     cancelled: bool,
-    /// Whose it is: another each time it is taken up.
     hold: uuid::Uuid,
-    /// Since when it has not gone well.
     since: Option<Timestamp>,
     trace: Option<Place>,
 }
 
 impl Taken {
-    /// It is among what has not gone well for long, and is told to be when it is so no more.
     fn is_unwell(&self, cx: &Context) -> bool {
         self.since.is_some_and(|since| since <= cx.now() - LONG)
     }
@@ -139,18 +121,13 @@ impl Taken {
     }
 }
 
-/// How one that was taken up went, as it is counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Went {
-    /// And written down with the last it did ([`Job::finish`]).
     Done,
-    /// It is still to be crossed off.
     Over,
     Again,
     GaveUp,
-    /// To be done by whoever has a place for it, or when another system is there again: it was no try.
     PutOff,
-    /// Its batch was cancelled.
     Dropped,
 }
 
@@ -206,7 +183,6 @@ impl Queue {
 
     /// Does what is due in each lane, as many at once as there are places for, until `stop` says so, and finishes what it took up. The
     /// places may change at any time; a lane that has none is left to other instances.
-    ///
     /// It takes as much of what is due as it has places for, of all lanes in one statement, and looks again when a place is free, when
     /// something was put in, and when the next is due. Of each kind it knows since when the first is due, and looks at nothing before:
     /// there lies what was done and is not cleared away yet, which may be millions. What is put in says from when it is due; for what
@@ -230,7 +206,6 @@ impl Queue {
         let mut looks = JoinSet::new();
         let mut look_at = Instant::now();
         while !*stop.borrow_and_update() {
-            // What is told from here on is taken up the next time round: it was committed after what is read now.
             match due.told() {
                 Some(TaskDue::From(at)) => {
                     from.values_mut().for_each(|from| *from = at.min(*from));
@@ -298,7 +273,6 @@ impl Queue {
                         under_way.spawn(async move {
                             let _counted = counted;
                             if let Err(error) = this.does(&cx, one, Some(stop), Some(&over)).await {
-                                // It is taken up again when it is no longer this instance's.
                                 tracing::error!(%error, task = name, "how a task went is not written down");
                             }
                         });
@@ -343,12 +317,10 @@ impl Queue {
         self.kinds.get(taken.name).map(|kind| kind.lane)
     }
 
-    /// Crosses off what was done: all that came while the last were written down together, so that the disk is waited for once.
     async fn cross_off(&self, cx: &Context, mut ends: mpsc::UnboundedReceiver<Over>) {
         let mut all = Vec::new();
         while ends.recv_many(&mut all, TOGETHER).await > 0 {
             if let Err(error) = self.crossed_off(cx, &all).await {
-                // Those not crossed off are taken up again when they are no longer this instance's; batches are looked after every minute.
                 tracing::error!(%error, tasks = all.len(), "what follows from tasks that were done");
             }
             all.clear();
@@ -362,7 +334,6 @@ impl Queue {
         let mut batch = Batch::default();
         let limited = |one: &Over| self.kinds.get(one.name).is_some_and(Kind::is_limited);
         if !all.iter().any(limited) {
-            // Where the database ends and forgets it, they are done again, as when the program had ended.
             batch.say("SET LOCAL synchronous_commit = off");
         }
         batch.change("tasks", None, sql, vec![Box::new(ids), Box::new(holds)]);
@@ -372,7 +343,6 @@ impl Queue {
             Some(Got::Rows(_)) | None => 0,
         };
         if usize::try_from(gone).is_ok_and(|gone| gone < all.len()) {
-            // Put in again while it was done, it may not have seen what that was for. The rest are another's by now.
             for one in all {
                 self.anew(cx, one.id, one.hold).await?;
             }
@@ -385,7 +355,6 @@ impl Queue {
         self.ended(cx, &names, batches).await
     }
 
-    /// Whether it was put in again meanwhile, and is as new.
     async fn anew(&self, cx: &Context, id: i64, hold: uuid::Uuid) -> Result<bool> {
         let rows = {
             let db = cx.write.get().await?;
@@ -398,7 +367,6 @@ impl Queue {
         Ok(true)
     }
 
-    /// Does one of what is due, of any lane.
     async fn one(&self, cx: &Context) -> Result<bool> {
         let first = self.look(cx).await?;
         let kinds = self.kinds.keys().filter_map(|name| {
@@ -416,7 +384,6 @@ impl Queue {
         self.does(cx, taken, None, None).await.map(|()| true)
     }
 
-    /// Does one that was taken, counts it, and sees to what waits for its end.
     async fn does(
         &self,
         cx: &Context,
@@ -470,7 +437,6 @@ impl Queue {
         self.ended(cx, &[taken.name], batch).await
     }
 
-    /// There may be a place for one more of a kind of which there may be so many, on another instance too; and a batch got on.
     async fn ended(
         &self,
         cx: &Context,
@@ -491,7 +457,6 @@ impl Queue {
         Ok(())
     }
 
-    /// Does it with no transaction and no connection held; how it went is written after it, and only if it is still the one taken.
     async fn goes(
         &self,
         cx: &Context,
@@ -525,7 +490,6 @@ impl Queue {
         let done = if taken.silent > SILENT {
             Err(anyhow!("the program ended {SILENT} times on end while it did it").into())
         } else {
-            // One that panics has failed, and takes nothing else with it.
             let doing =
                 AssertUnwindSafe((kind.run)(taken.input.clone(), job.clone())).catch_unwind();
             tokio::select! {
@@ -560,7 +524,6 @@ impl Queue {
         self.settle(cx, taken, kind, done).await
     }
 
-    /// Takes it away where its batch was cancelled meanwhile.
     async fn dropped(&self, cx: &Context, taken: &Taken) -> Result<bool> {
         if taken.batch.is_none() {
             return Ok(false);
@@ -569,9 +532,6 @@ impl Queue {
         Ok(self.write(cx, DROP_CANCELLED, mine).await? > 0)
     }
 
-    /// Takes what is due, of each lane as much as it has places and of each kind so many as there is room for: the first of each kind,
-    /// then the second of each, so that all have their turn. Each is this instance's for as long as it may take (one that stops in the
-    /// middle leaves it to another). Gives, too, when the next of these kinds is due.
     async fn take(&self, cx: &Context, asked: &[Looked]) -> Result<Found> {
         if asked.is_empty() {
             return Ok(Found::default());
@@ -652,7 +612,7 @@ impl Queue {
         let mut taken = Vec::with_capacity(rows.len());
         for row in &rows {
             let Some((name, _)) = self.kinds.get_key_value(row.try_get::<_, &str>(1)?) else {
-                continue; // it was asked for by name
+                continue;
             };
             taken.push(Taken {
                 id: row.try_get(0)?,
@@ -676,7 +636,6 @@ impl Queue {
         Ok(Found { taken, first })
     }
 
-    /// For whoever has a place for it from `at` on; no try is used up. `why` it was put off, if it is not only another's turn.
     async fn give_back(
         &self,
         cx: &Context,
@@ -706,7 +665,6 @@ impl Queue {
         Ok(Went::PutOff)
     }
 
-    /// Writes how it went. Whatever becomes of what it does when it is given up, it is given up: it would be tried again for ever.
     async fn settle(
         &self,
         cx: &Context,
@@ -737,7 +695,6 @@ impl Queue {
                 .await
                 .map(|_| Went::Again);
         }
-        // What was refused may be otherwise by now, where it was put in again meanwhile.
         if self.anew(cx, taken.id, taken.hold).await? {
             if taken.is_unwell(cx) {
                 cx.events.tell([Topic::new(UNWELL)]);
@@ -745,7 +702,6 @@ impl Queue {
             return Ok(Went::Again);
         }
         let why = Why::of(&error);
-        // What it does when it is given up may be what ended the program: the next to take it up leaves that out.
         if taken.silent > SILENT + 1 {
             self.give_up(cx, taken, &why, None).await?;
             return Ok(Went::GaveUp);
@@ -763,7 +719,6 @@ impl Queue {
         Ok(Went::GaveUp)
     }
 
-    /// Has it wait for a person, with what the kind does then.
     async fn give_up(
         &self,
         cx: &Context,
@@ -785,7 +740,6 @@ impl Queue {
                 tx.note("task", id);
                 tx.note("why", why.failed.as_str());
                 let sql = "UPDATE roka_tasks.task SET stopped = true, until = NULL, failed = $3, refusal = $4, away = $6, since = coalesce(since, $5), silent = 0 WHERE id = $1 AND hold = $2 AND NOT stopped";
-                // Taken again by another meanwhile: that one writes how it went.
                 let with: [&(dyn ToSql + Sync); 6] = [
                     &id,
                     &hold,
@@ -834,25 +788,21 @@ impl Queue {
     }
 }
 
-/// The input of a task. One this program cannot read may be of a newer one beside it, and is tried again like any other.
 fn read<T: Task>(input: Json) -> Result<T> {
     Ok(serde_json::from_value(input).map_err(|e| anyhow!("its input cannot be read: {e}"))?)
 }
 
-/// How long to wait after this try before the next; none after the last.
 fn nth(kind: &Kind, taken: &Taken) -> Option<Duration> {
     let nth = usize::try_from(taken.tries - 1).unwrap_or_default();
     kind.again.get(nth).copied()
 }
 
-/// In so long, and a little more at random, so that what failed together is not tried together.
 fn later(cx: &Context, wait: Duration) -> Timestamp {
     let wait = SignedDuration::try_from(wait).unwrap_or(SignedDuration::from_hours(8));
     let most = i64::try_from(wait.as_millis() / 2).unwrap_or_default();
     cx.now() + wait + SignedDuration::from_millis(rand::random_range(0..=most))
 }
 
-/// Why one did not go well, as it is written down.
 #[derive(Clone)]
 struct Why {
     failed: String,
@@ -860,7 +810,6 @@ struct Why {
     away: Option<String>,
 }
 
-/// What went wrong, as the database can keep it: another system may have said anything, and as much as it likes.
 fn kept(said: &str) -> String {
     said.chars().filter(|c| *c != '\0').take(LONGEST).collect()
 }

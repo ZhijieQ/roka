@@ -1,5 +1,3 @@
-//! An operation of a record at its own address, with nothing of it said twice: [`operation`].
-
 use std::{future::Future, sync::Arc};
 
 use roka_core::{Access, Id, Opened, Operation, Resource, Result, Schema, Tx};
@@ -69,16 +67,13 @@ impl<I: DeserializeOwned + Schema + Send + 'static> Argument for Sent<(I,)> {
 /// with it as it is then, opened ([`Opened`]). Where the operation is asked for hangs on its name, which is said nowhere else: `cancel` is
 /// `POST /api/orders/{id}/cancel`, `change` is `PUT /api/orders/{id}`; in the audit it is `orders.order.cancel`. Who may do it the
 /// operation says: where nobody may without one permission, the address needs that; else whoever is signed in may ask.
-///
 /// ```ignore
 /// operation("/api/orders/{id}", cancelling, cancel)
-///
 /// async fn cancel(tx: &Tx, order: &mut Order) -> Result<()> {
 ///     order.status = Status::Cancelled;
 ///     put_back(tx, order.id).await
 /// }
 /// ```
-///
 /// What answers with something else, asks a form ([`Route::asks`]), takes the record away or out of the sight of who does it is a
 /// `post` of its own, with a handler that calls [`Tx::lock`], [`Tx::save`] and [`roka_core::Reader::open`] itself.
 pub fn operation<T, I, F>(path: &str, operation: fn() -> Operation<T>, does: F) -> Route
@@ -107,6 +102,7 @@ where
         post(&format!("{path}/{name}"), access, handler)
     };
     let mut route = route.named(&format!("{}.{name}", T::NAME));
+    route.options.by = std::any::type_name::<F>();
     if name == "remove" || !T::operations().iter().any(|one| one.name() == name) {
         let kind = T::NAME;
         let said = format!(

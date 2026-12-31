@@ -1,4 +1,3 @@
--- Offers that lapse once their time is over, each for a room (deadlines.rs).
 CREATE TABLE through.room (
   id       uuid PRIMARY KEY,
   released bigint NOT NULL DEFAULT 0

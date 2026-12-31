@@ -1,4 +1,3 @@
--- Goods in halls that are within each other, with their lots: opened, counted, locked and made by what is known of them (which.rs).
 CREATE TABLE through.hall (id uuid PRIMARY KEY, within_id uuid REFERENCES through.hall, name text NOT NULL);
 CREATE INDEX hall_within ON through.hall (within_id);
 CREATE TABLE through.goods (

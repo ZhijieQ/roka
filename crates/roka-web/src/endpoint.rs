@@ -24,7 +24,6 @@ use crate::{
 };
 
 const KEY: &str = "idempotency-key";
-/// It is only tried.
 const TRY: &str = "try";
 
 /// A route, ready to answer.
@@ -37,18 +36,11 @@ pub struct Endpoint {
     pub(crate) status: u16,
     pub(crate) answer: Option<Value>,
     pub(crate) maybe: bool,
-    /// It changes a record that says which version of it is there.
     pub(crate) versioned: bool,
-    /// What the conditions refuse with that whatever it changes may make hold ([`roka_core::Whenever`]), and those who hear of what it
-    /// does ([`crate::Module::refuses`]).
     pub(crate) goes_on: Vec<Code>,
-    /// What it is for, where that is said: in the description of the interface.
     pub(crate) about: Option<String>,
-    /// What has to be filled in for it, where that can be asked.
     pub(crate) form: Option<form::Its>,
-    /// Only who holds its permission over everything comes in.
     pub(crate) everywhere: bool,
-    /// The kind of record it lists.
     pub(crate) lists: Option<&'static str>,
     pub(crate) call: Call,
 }
@@ -62,7 +54,7 @@ impl Endpoint {
             name,
             options,
             prepare,
-            needs: _, // looked at when the system starts
+            needs: _,
             form,
             lists,
         } = route;
@@ -70,7 +62,6 @@ impl Endpoint {
             return Err("an address begins with /".to_owned());
         }
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        // `add`, or with the kind of record it is done to: `unit.add`.
         if !name
             .split('.')
             .all(|part| !part.is_empty() && part.chars().all(plain))
@@ -160,12 +151,10 @@ impl Endpoint {
         })
     }
 
-    /// Where it is: `GET /api/orders`.
     pub(crate) fn at(&self) -> String {
         format!("{} {}", self.method, self.path)
     }
 
-    /// Whether the same request has to bring a key to be known by.
     pub(crate) fn needs_key(&self) -> bool {
         matches!(self.call, Call::Act { once: true, .. })
             && !self.options.repeatable
@@ -196,7 +185,6 @@ impl Endpoint {
             let mut caller = door
                 .opens(server, &parts.headers, origin.clone(), true)
                 .await?;
-            // What anybody who is nobody gets is the same for all of them: it is known again by its print, and may be packed.
             for_all = self.method == Method::GET
                 && self.action.access == roka_core::PUBLIC
                 && caller.account.is_none();
@@ -219,7 +207,6 @@ impl Endpoint {
                 let body = to_bytes(body, self.options.body_limit).await;
                 (body.map_err(|_| Refusal::new(413, "body_too_large"))?, None)
             };
-            // Whoever took his time to send it may have been put out, or lost what he may, since he was let in.
             if coming
                 .as_ref()
                 .is_some_and(|coming| coming.waited() > TAKES_HIS_TIME)
@@ -291,7 +278,6 @@ impl Endpoint {
         response
     }
 
-    /// Who is calling, if he is let in.
     pub(crate) async fn let_in(
         &self,
         server: &Server,
@@ -302,7 +288,6 @@ impl Endpoint {
         self.door(false).opens(server, headers, origin, seen).await
     }
 
-    /// What is asked of whoever comes; `tool`: an assistant it was given to, on behalf of the person.
     pub(crate) fn door(&self, tool: bool) -> Door<'_> {
         Door {
             action: &self.action,
@@ -319,7 +304,6 @@ impl Endpoint {
     }
 
     fn once(&self, caller: &Caller, parts: &Parts, body: &[u8]) -> Result<Option<Once>> {
-        // A body taken as it comes is not there to be known by: such a route is repeatable.
         if !matches!(self.call, Call::Act { once: true, .. }) || self.described.streamed {
             return Ok(None);
         }
@@ -356,7 +340,6 @@ impl Endpoint {
                     self.counted(&visit).await?;
                 }
                 let done = act(visit, incoming, once).await;
-                // What a transaction refused is in the audit already; what a handler of its own refused is written here.
                 if let (Err(error), false) = (&done, tried) {
                     cx.record_error(&caller, &self.action.name, true, error)
                         .await;
@@ -370,7 +353,6 @@ impl Endpoint {
         }
     }
 
-    /// Counts it as one of those he may ask for ([`Route::at_most`]).
     async fn counted(&self, visit: &Visit) -> Result<()> {
         match self.options.often {
             Some(often) => {
@@ -382,11 +364,16 @@ impl Endpoint {
         }
     }
 
-    /// What a read answers, with what that hangs on. What is refused is in the audit.
     pub(crate) async fn seen(&self, visit: Visit, incoming: Arc<Incoming>) -> Result<Answered> {
         self.counted(&visit).await?;
         let (cx, caller) = (visit.context().clone(), visit.caller().clone());
-        let answered = self.look(visit, incoming).await;
+        let answered = match self.look(visit, incoming).await {
+            Ok(Answered {
+                watched: Err(mistake),
+                ..
+            }) if self.options.live => Err(mistake),
+            answered => answered,
+        };
         if let Err(error) = &answered {
             cx.record_error(&caller, &self.action.name, false, error)
                 .await;
@@ -394,7 +381,6 @@ impl Endpoint {
         answered
     }
 
-    /// It is no one transaction.
     pub(crate) fn works_by_itself(&self) -> bool {
         let once = matches!(self.call, Call::Act { once: false, .. });
         once || matches!(
@@ -410,7 +396,6 @@ impl Endpoint {
         self.door(false).stands_as(caller.clone())
     }
 
-    /// What a form says that it would be refused with is what it may be refused with.
     fn looked(&self, visit: Visit, answered: Result<Answered>) -> Result<Answered> {
         let answered = answered?;
         let whys = answered.reply.whys.iter();
@@ -436,12 +421,9 @@ impl Endpoint {
     }
 }
 
-/// Longer than this no body takes that its sender does not hold back.
 const TAKES_HIS_TIME: Duration = Duration::from_secs(1);
 
-/// What is done, with the version the caller saw of the record at the address, where he says it (`If-Match: "3"`). Only what
-/// changes something is held to it: a read answers what there is. `*` asks only that the record is there, which whatever opens it
-/// asks too (RFC 9110, 13.1.1).
+// RFC 9110, 13.1.1: `*` asks only that the record is there
 pub(crate) fn with_if_match(
     action: Action,
     method: &Method,

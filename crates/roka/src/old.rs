@@ -1,5 +1,3 @@
-//! When what is old is put aside, how it stands with it, and how it comes back.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -64,12 +62,9 @@ pub const AUDIT_WARM_AFTER: Setting<Option<i64>> = Setting::new(
 const ROUND: &str = "roka.warm";
 const PRESSES: &str = "roka.cold";
 const PACKS: &str = "roka.packs";
-/// It goes on in its next turn: a round that is stopped with the program is lost by no more than this.
 const AT_MOST: Duration = Duration::from_mins(4);
-/// Counted no further.
 const COUNTED: i64 = 1_000_000;
 const GB: i64 = 1_000_000_000;
-/// So much is left at any rate while records are moved.
 const SPARE: i64 = GB;
 
 pub(crate) fn module() -> Module {
@@ -120,7 +115,6 @@ pub(crate) fn module() -> Module {
     module
 }
 
-/// The files of what is so old that it is pressed go to their second place, and come back once their records are worked with again.
 #[cfg(feature = "files")]
 async fn files_follow(due: Due) -> Result<()> {
     let cx = due.context();
@@ -143,7 +137,6 @@ async fn files_follow(due: Due) -> Result<()> {
     said(cx, "files.cold", "files", (went.there, went.back)).await
 }
 
-/// What is pressed goes to the second place in packs, once there are enough blocks and a backup has them; those there are looked after.
 async fn packs(due: Due) -> Result<()> {
     let cx = due.context();
     let began = Instant::now();
@@ -215,7 +208,6 @@ impl Counted {
     }
 }
 
-/// How it is set just now.
 struct Set {
     on: bool,
     hours: Option<Stretch>,
@@ -262,7 +254,6 @@ impl Set {
             unpacks: unpacks.map(|(since, by)| Returns { since, by }),
         })
     }
-    /// Whether it is one of the hours in which records are moved.
     fn is_time(&self, now: Time) -> bool {
         self.hours.is_some_and(|hours| {
             if hours.from < hours.to {
@@ -283,7 +274,6 @@ fn before(cx: &Context, days: i64) -> Option<Timestamp> {
     cx.now().checked_sub(days).ok()
 }
 
-/// How many bytes are left for the database: on its disk where that is seen, and up to what it may become where that is said.
 async fn left(cx: &Context, db: &Reader, most: Option<i64>) -> Result<Option<i64>> {
     let settings: std::sync::Arc<Settings> = cx.shared()?;
     let disk = settings.database_disk.as_deref().and_then(left_on);
@@ -315,7 +305,6 @@ struct Size {
     bytes: i64,
 }
 
-/// How many bytes the records take that are to be put aside, as far as the database knows how many it has.
 async fn weight(db: &Reader, kind: &str, due: Counted) -> Result<i64> {
     if due.n == 0 {
         return Ok(0);
@@ -329,7 +318,6 @@ async fn weight(db: &Reader, kind: &str, due: Counted) -> Result<i64> {
     Ok(i64::try_from(bytes).unwrap_or(i64::MAX))
 }
 
-/// How it stands with one kind.
 struct OfKind<'a> {
     kind: &'a GoesWarm,
     days: Option<i64>,
@@ -357,7 +345,6 @@ async fn needed(db: &Reader, kinds: &[OfKind<'_>]) -> Result<i64> {
     Ok(needed.saturating_mul(2))
 }
 
-/// What is lacking for any to be moved.
 fn lacks(set: &Set, needed: i64, left: Option<i64>) -> Vec<Lacks> {
     let hours = set.hours.is_none().then(|| Lacks::of("hours_not_set"));
     let room = match left {
@@ -372,12 +359,9 @@ fn lacks(set: &Set, needed: i64, left: Option<i64>) -> Vec<Lacks> {
     hours.into_iter().chain(room).collect()
 }
 
-/// What was done in a round: put aside, and brought back.
 #[derive(Default)]
 struct Did(BTreeMap<String, (i64, i64)>);
 
-/// Puts aside what is old enough and brings back what is not any more, some at a time, for as long as it is to. What is set is
-/// looked at anew before each of them.
 async fn moves(due: Due) -> Result<()> {
     let cx = due.context();
     let mut did = Did::default();
@@ -388,7 +372,6 @@ async fn moves(due: Due) -> Result<()> {
     went
 }
 
-/// One line in the audit for all of a kind that one round moved.
 async fn said(cx: &Context, round: &'static str, of: &str, (away, back): (i64, i64)) -> Result<()> {
     for (action, n) in [("old.put_away", away), ("old.come_back", back)] {
         if n > 0 {
@@ -520,9 +503,6 @@ async fn go(cx: &Context, due: &Due, did: &mut Did) -> Result<()> {
     wrong.map_or(Ok(()), Err)
 }
 
-/// Takes those who left out of what is pressed, whatever the hour and whether or not any more is pressed. Then presses what is older
-/// still, a block at a time, for as long as it is to; or takes the blocks apart where that is wanted. What is set is looked at anew
-/// before each round of the kinds. What is written as a table looked before is written anew at last.
 async fn presses(due: Due) -> Result<()> {
     let cx = due.context();
     let began = Instant::now();
@@ -623,7 +603,6 @@ async fn shapes(cx: &Context, due: &Due, began: Instant) -> Result<()> {
     Ok(())
 }
 
-/// Presses the next of a kind; whether there may be more.
 async fn press_some(
     cx: &Context,
     kind: &GoesCold,
@@ -879,7 +858,6 @@ async fn stands(db: Reader) -> Result<Json<Seen>> {
     }))
 }
 
-/// Whether the place answers where what is old lies for less, and all that should be there is.
 pub(crate) async fn second_place(at: AtWork) -> Result<Found> {
     let cx = at.context();
     let (set, state, packs) = {
@@ -914,7 +892,6 @@ pub(crate) async fn second_place(at: AtWork) -> Result<Found> {
     ))
 }
 
-/// How many files are in the second place, and what that lacks.
 #[cfg(feature = "files")]
 async fn files_stand(
     cx: &Context,
@@ -942,14 +919,12 @@ async fn count_warm(db: &Reader, of: Option<&HasOld>) -> Result<Counted> {
     }
 }
 
-/// Twice what the old takes: it is there twice until what was put aside goes.
 async fn back_needs(db: &Reader) -> Result<i64> {
     let sql = "SELECT coalesce(sum(pg_total_relation_size(oid)), 0)::bigint * 2 FROM pg_class WHERE relnamespace = 'roka_warm'::regnamespace AND relkind = 'r'";
     let warm: i64 = db.scalar(sql, &[]).await?;
     Ok(warm.saturating_add(unpack_needs(db).await?.saturating_mul(2)))
 }
 
-/// What is in blocks as it was before, with its indexes about twice as much again.
 async fn unpack_needs(db: &Reader) -> Result<i64> {
     let sql = "SELECT coalesce(sum(size::bigint), 0)::bigint * 2 FROM roka_cold.block";
     db.scalar(sql, &[]).await
@@ -1067,7 +1042,6 @@ struct Which {
     id: Uuid,
 }
 
-/// Brings one record back, with all that is its own and what it points to: it can be worked with again.
 async fn bring_back(tx: Tx, Json(which): Json<Which>) -> Result<()> {
     tx.require_everywhere(MANAGE_OLD)?;
     let kind = tx.context().kinds.get(&which.kind);
@@ -1088,7 +1062,6 @@ async fn bring_back(tx: Tx, Json(which): Json<Which>) -> Result<()> {
     Ok(())
 }
 
-/// Refuses where there is no room for as much as that.
 async fn has_room(tx: &Tx, set: &Set, needed: i64) -> Result<()> {
     if let Some(left) = left(tx.context(), tx, set.most).await?
         && left < needed
@@ -1101,7 +1074,6 @@ async fn has_room(tx: &Tx, set: &Set, needed: i64) -> Result<()> {
     Ok(())
 }
 
-/// Has a round begin at once, and not wait for its turn.
 async fn begins(tx: &Tx, round: &str) -> Result<()> {
     let sql = "UPDATE roka.round SET due = least(due, $2), at = $2, turn = roka.outside_turn() WHERE name = $1 AND until IS NULL";
     tx.execute(sql, &[&round, &tx.now()]).await?;
@@ -1109,7 +1081,6 @@ async fn begins(tx: &Tx, round: &str) -> Result<()> {
     Ok(())
 }
 
-/// Has all that is pressed come out of its blocks, some at a time from now on: it is put aside as before.
 async fn unpack_all(tx: Tx) -> Result<()> {
     tx.require_everywhere(MANAGE_OLD)?;
     let set = Set::read(&tx).await?;
@@ -1122,7 +1093,6 @@ async fn unpack_all(tx: Tx) -> Result<()> {
     begins(&tx, PRESSES).await
 }
 
-/// Has all of it come back, some at a time from now on.
 async fn bring_all_back(tx: Tx) -> Result<()> {
     tx.require_everywhere(MANAGE_OLD)?;
     let set = Set::read(&tx).await?;
@@ -1150,7 +1120,7 @@ async fn told(cx: &Context) -> Result<Vec<String>> {
     let leaving = Leaving::read(&db).await?;
     if leaving.people > 0 || leaving.blocks > 0 {
         said.push(format!(
-            "--   {} who left are still to be taken out of what is pressed, where nobody sees them: {} blocks to look through",
+            "--   {} who left, or what was erased of a record, are still to be taken out of what is pressed, where nobody sees them: {} blocks to look through",
             leaving.people, leaving.blocks
         ));
     }
@@ -1253,7 +1223,6 @@ impl crate::App {
     }
 }
 
-/// What is put aside is written into the database, for its functions to go by: as `migrate` does it at its end.
 pub(crate) async fn say(
     db: &tokio_postgres::Client,
     kinds: &roka_core::Kinds,
@@ -1265,7 +1234,6 @@ pub(crate) async fn say(
     Ok(())
 }
 
-/// The database goes by what this program says is put aside.
 pub(crate) async fn is_said(
     db: &roka_database::Connection,
     kinds: &roka_core::Kinds,

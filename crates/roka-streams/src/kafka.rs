@@ -1,5 +1,3 @@
-//! Kafka. How far was read is kept in our database, not in Kafka: in the transaction of what was read.
-
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, PoisonError},
@@ -31,20 +29,16 @@ pub(crate) struct Kafka {
     tls: bool,
     who: Option<(String, String)>,
     client: OnceCell<Client>,
-    /// The parts of the topics it says something to, each with the connection to who leads it, and since when.
     known: Mutex<HashMap<String, (Instant, Parts)>>,
 }
 
-/// The parts of one topic.
 type Parts = Arc<Vec<PartitionClient>>;
 
-/// Looked for new parts so often.
 const PARTS: Duration = Duration::from_mins(1);
 const BYTES: i32 = 4 << 20;
 
 impl Kafka {
     pub fn open(url: &str) -> Result<Self> {
-        // Not read as an address: that has one host.
         let rest = url.strip_prefix("kafka://").unwrap_or_default();
         let (at, asked) = rest.split_once('?').unwrap_or((rest, ""));
         let (who, at) = at
@@ -108,7 +102,6 @@ impl Kafka {
             }
             anyhow::Ok(make.build().await?)
         };
-        // It keeps on trying by itself; we look at the clock.
         let made = self.client.get_or_try_init(|| async {
             timeout(WITHIN, made)
                 .await
@@ -139,7 +132,6 @@ impl Kafka {
             .context("a part of the topic")??)
     }
 
-    /// The parts of a topic it says something to: looked for anew after a while, and once something went wrong with them.
     async fn there(&self, topic: &str) -> Result<Parts> {
         let known = || self.known.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((since, parts)) = known().get(topic)
@@ -156,7 +148,6 @@ impl Kafka {
         Ok(parts)
     }
 
-    /// Says these to one topic: refused where Kafka answers that it takes no such thing.
     async fn produce(&self, topic: &str, all: &[Out]) -> Result<(), No<anyhow::Error>> {
         let parts = self.there(topic).await.map_err(No::NotDone)?;
         #[allow(
@@ -197,7 +188,6 @@ impl Kafka {
         Ok(())
     }
 
-    /// Until there may be new parts.
     async fn hear_part(
         &self,
         s: &Running,
@@ -209,8 +199,6 @@ impl Kafka {
         let begun = Instant::now();
         let there = self.part(ear.topic, part).await?;
         let mut next = None;
-        // Since when the turn is ours: taken once more when half of it is over. Should another have it by then, it is he who writes
-        // how far was read, and what we take in is undone.
         let mut ours: Option<Instant> = None;
         while !*stop.borrow() && begun.elapsed() < PARTS {
             if ours.is_none_or(|since| since.elapsed().as_secs_f64() > TURN / 2.0) {
@@ -260,7 +248,6 @@ impl Kafka {
                         Box::new(ear.group),
                         Box::new(last.offset + 1),
                     ];
-                    // Where another has read it meanwhile this is an error, and all of ours is undone.
                     let sql = roka_database::sure(
                         "INSERT INTO roka_streams.place (topic, part, grp, next) VALUES ($1, $2, $3, $4) ON CONFLICT (topic, part, grp) DO UPDATE SET next = $4 WHERE place.next < $4",
                     );
@@ -279,7 +266,6 @@ impl Kafka {
         Ok(())
     }
 
-    /// Where the group goes on; one that is new begins with the oldest there is.
     async fn place(
         &self,
         s: &Running,
@@ -303,7 +289,6 @@ impl Kafka {
     }
 }
 
-/// How it says that it does not take what it was given, which is then no better later.
 fn no(error: Error) -> No<anyhow::Error> {
     let refused = matches!(
         error,
@@ -330,7 +315,6 @@ impl Other for Kafka {
         Box::pin(self.produce(topic, all))
     }
 
-    /// Reads every part of the topic that no other program reads.
     fn hear<'a>(
         &'a self,
         s: &'a Running,
@@ -360,7 +344,7 @@ fn message(r: &RecordAndOffset) -> Message {
     }
 }
 
-/// The same in every program and every version (FNV-1a): those with one key stay in one part.
+// SAFETY: FNV-1a in every program and every version, or messages of one key part and overtake each other
 fn hash(key: &[u8]) -> u64 {
     key.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)

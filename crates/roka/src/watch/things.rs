@@ -1,5 +1,3 @@
-//! What of itself a system watches, whatever it is made for.
-
 use std::{os::unix::fs::MetadataExt as _, path::Path, sync::Arc, time::Duration};
 
 use jiff::{SignedDuration, Timestamp};
@@ -19,7 +17,6 @@ use crate::{
     rounds::Rounds,
 };
 
-/// What comes and goes by itself is told only once it stays so.
 const A_WHILE: Duration = Duration::from_mins(5);
 const GB: f64 = 1e9;
 
@@ -101,13 +98,10 @@ fn within(key: &'static str) -> Value {
     Text::within(&Text::words(key, json!({})))
 }
 
-/// How much room there is.
 struct Room {
-    /// The disk, whichever folders are on it.
     disk: String,
     whole: i64,
     left: i64,
-    /// What of the system is on it.
     holds: &'static str,
 }
 
@@ -144,7 +138,6 @@ fn room_on(path: &Path, holds: &'static str) -> Result<Room> {
     })
 }
 
-/// Each disk once: the database and the files may be on one. And how large the database may become, where that is said.
 async fn rooms(db: &Reader) -> Result<Vec<Room>> {
     let settings: Arc<Settings> = db.shared()?;
     let mut all: Vec<Room> = Vec::new();
@@ -209,17 +202,14 @@ async fn disk(at: AtWork) -> Result<Found> {
     ))
 }
 
-/// So much was left at a moment.
 #[derive(Record)]
 struct WasLeft {
     at: Timestamp,
     free: i64,
 }
 
-/// A few hours say nothing of weeks.
 const LEAST_SEEN: SignedDuration = SignedDuration::from_hours(3 * 24);
 
-/// In how many days nothing is left, if it goes on as it went since then; none: it does not get less, or that is not known yet.
 fn days_until_full(was: &WasLeft, left: i64, now: Timestamp) -> Option<i64> {
     let since = now.duration_since(was.at);
     let lost = was.free - left;
@@ -274,7 +264,6 @@ struct Longest {
     since: Option<Timestamp>,
 }
 
-/// What copies the whole database is long at it.
 async fn database(at: AtWork) -> Result<Found> {
     let db = at.read().await?;
     let sql = "SELECT (SELECT coalesce(sum(numbackends), 0)::bigint FROM pg_stat_database) AS used, current_setting('max_connections')::bigint - current_setting('superuser_reserved_connections')::bigint AS most";
@@ -301,7 +290,6 @@ async fn database(at: AtWork) -> Result<Found> {
     Ok(Found::of(wrong, Some(now)))
 }
 
-/// Has what is committed so soon, the copy is with it.
 const SOON: Duration = Duration::from_secs(3);
 
 async fn replica(at: AtWork) -> Result<Found> {
@@ -336,7 +324,6 @@ fn before(now: Timestamp, seconds: f64) -> Timestamp {
         .unwrap_or(now)
 }
 
-/// Where the system was off for a while, much is due at once and is soon done.
 async fn waits(at: AtWork) -> Result<Found> {
     let cx = at.context();
     let long = at.read().await?.setting(&WAITS, None).await?;
@@ -359,7 +346,6 @@ async fn waits(at: AtWork) -> Result<Found> {
     Ok(Found::Wrong(vec![trouble]))
 }
 
-/// The kinds of work that wait because no machine takes them, or for a program beside: that is told by itself.
 async fn told_elsewhere(at: &AtWork) -> Result<Vec<String>> {
     let here = at.shared::<Machine>()?;
     let all = runs(&at.read().await?).await?;
@@ -590,7 +576,6 @@ async fn sources(at: AtWork) -> Result<Found> {
     Ok(Found::of(wrong, Some(now)))
 }
 
-/// What is good for a short time only is made anew by itself, some time before its end: told only once that should have happened.
 fn soon_over(from: Timestamp, until: Timestamp, now: Timestamp, days: i64) -> bool {
     let quarter = until.duration_since(from) / 4;
     until.duration_since(now) < quarter.min(DAY * i32::try_from(days).unwrap_or(i32::MAX))
@@ -708,7 +693,6 @@ mod tests {
         assert_eq!(days_until_full(&was(5, 50), 60, now), None);
     }
 
-    /// One for a year is told a month before, one for ninety days that is renewed at two thirds only when that did not happen.
     #[test]
     fn what_ends_is_told_by_how_long_it_was_good() {
         let from = Timestamp::UNIX_EPOCH;

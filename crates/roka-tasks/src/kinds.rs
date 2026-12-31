@@ -1,5 +1,3 @@
-//! What holds for a kind of work over all instances together: how many at once, how many in a while, and that a person has it wait.
-
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -37,32 +35,20 @@ impl Pace {
         }
     }
 
-    /// How long after one the next may begin, in microseconds, and how many may at the same moment. The first of them all begin
-    /// at once, the rest in what is left of the while: together never more than may.
     pub(crate) fn apart(self) -> (i64, i64) {
         let most = i64::from(self.most.max(1));
         let burst = 1 + most / 20;
         let each = i64::try_from(self.each.as_micros()).unwrap_or(i64::MAX);
-        // Up, or the last would come a moment early.
         let slots = most - burst + 1;
         ((each / slots) + i64::from(each % slots > 0), burst)
     }
 }
 
-/// Of the kinds that have a limit over all instances one at a time is taken from, so that what is counted holds until it is taken: a
-/// lock by the name for as long as the transaction, in one order. Only where something of it is due, from $3 on.
 pub(crate) const LOCK: &str = "SELECT pg_advisory_xact_lock(k.key) FROM (
   SELECT DISTINCT hashtextextended(name, 7201) AS key FROM unnest($1::text[], $3::timestamptz[]) AS k(name, first)
   WHERE EXISTS (SELECT FROM roka_tasks.task t WHERE t.name = k.name AND NOT t.stopped AND t.until IS NULL AND t.at >= k.first AND t.at <= $2) ORDER BY 1
 ) k";
 
-/// $1 to $6 are the kinds, how many of each this instance has places for, until when one taken now is its own, how many there may be
-/// over all instances (none: as many as like), how many microseconds the beginnings are apart (none: they are not) and how many may
-/// be at once; $7 is now; $8 and $9 are the lane of each and how many places that has; before $10 none of it is due, so that what
-/// was done and is not cleared away yet is not gone through. Of each lane the first of each kind, then the second of each, so that all
-/// have their turn. It waits for no disk, unless one of them may only be so many or begin so often: a taking the database forgets,
-/// which only happens where it ends itself, has the task done again, as when a program ends. A look finds what is nobody's any more from
-/// where the last one got to: that is moved back where the clock was.
 pub(crate) const TAKE: &str = "WITH low AS (
   UPDATE roka_tasks.look SET ended = least(ended, k.until), next_at = least(next_at, k.until) FROM (SELECT min(until) AS until FROM unnest($3::timestamptz[]) AS k(until)) k WHERE greatest(ended, next_at) > k.until
 ), kind AS MATERIALIZED (
@@ -95,8 +81,6 @@ SELECT t.id, t.name, t.input, t.cause, t.tries, t.so_far, t.silent, t.run, t.ask
   CASE WHEN NOT EXISTS (SELECT FROM paced) THEN set_config('synchronous_commit', 'off', true) END
 FROM taken t";
 
-/// From when on something of each of these kinds is there, none before $4; and when the next of it may begin, by its pace. None of that
-/// where a person has it wait, or as many as may be are under way: it is looked at again when one of them is done.
 pub(crate) const NEXT: &str = "SELECT k.name, t.at, CASE WHEN l.paused_at IS NULL AND (k.in_all IS NULL OR (SELECT count(*) FROM roka_tasks.task o WHERE o.name = k.name AND NOT o.stopped AND o.until > $3::timestamptz) < k.in_all) THEN greatest(t.at, l.next) END
 FROM unnest($1::text[], $2::bigint[], $4::timestamptz[]) AS k(name, in_all, first)
 LEFT JOIN roka_tasks.kind l ON l.name = k.name
@@ -123,7 +107,6 @@ pub struct Stands {
     pub paused_why: Option<String>,
 }
 
-/// Nothing is gone through that was done and is not cleared away yet: from where the last look got to for each kind, and what came since.
 const STAND: &str = "WITH was AS MATERIALIZED (
   SELECT coalesce(l.seen, 0) AS seen, coalesce(l.ended, '-infinity') AS ended, l.names, l.firsts FROM (SELECT) one LEFT JOIN roka_tasks.look l ON true
 ), news AS MATERIALIZED (
@@ -147,7 +130,6 @@ CROSS JOIN LATERAL (
 ) t
 ORDER BY k.name";
 
-/// What asks how it stands with these kinds now, wherever it is asked from.
 pub(crate) fn stand_of<'a>(
     names: &'a Vec<&'static str>,
     now: &'a Timestamp,
@@ -199,7 +181,6 @@ mod tests {
                 Pace::an_hour(most),
             ] {
                 let (apart, burst) = pace.apart();
-                // The busiest while: the first begins as many as may at once, then one each time.
                 let each = i64::try_from(pace.each.as_micros()).unwrap();
                 let begun = burst + (each - 1) / apart;
                 assert!(begun <= i64::from(most), "{pace:?}: {begun}");

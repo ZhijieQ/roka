@@ -113,7 +113,6 @@ impl<'de, T> Deserialize<'de> for Id<T> {
 }
 impl<T> Schema for Id<T> {
     fn schema() -> Json {
-        // Of what, for whoever describes the interface: he says the kind of record by its name.
         json!({"type": "string", "format": "uuid", (roka_schema::OF): std::any::type_name::<T>()})
     }
 }

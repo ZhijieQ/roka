@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::{Context, Kinds, Reader, Record, Refusal, Result, Topic, Tx};
 
 mod check;
+mod erased;
 mod join;
 mod marks;
 mod outside;

@@ -55,7 +55,7 @@ Nothing of this is to be written; it holds for every route.
 | scripts and frames of others | a Content-Security-Policy, `nosniff`, no frames but for one's own PDF. The header that holds browsers to HTTPS is for the proxy in front |
 | guessing passwords | an account and a network wait after so many wrong ones: [signing in](login.md) |
 | one who asks too much | 20 a second and 100 at once for each caller, five times that for a network nobody is signed in from: 429 with `Retry-After` |
-| more than it can do | so many requests at once, a short wait, then 503 `busy`; what changes something goes before what only looks. A request that comes slowly holds no place, and has a minute once it is there |
+| more than it can do | so many requests at once, a short wait, then 503 `busy`; what changes something goes before what only looks. A request that comes slowly holds no place, and has a minute once it is there. Pages that listen are worked out anew at a quarter as many places of their own, each in its turn, and are never `busy` |
 | a body that is too large | 2 MB, unless the route says otherwise |
 | addresses people type that lead inside (SSRF) | [below](#calls-to-addresses-people-type) |
 | another system that is slow or down | each call has a time, tries again only what may be done twice, and a breaker: [outside](outside.md) |

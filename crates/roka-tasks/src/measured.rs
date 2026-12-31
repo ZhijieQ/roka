@@ -1,5 +1,3 @@
-//! How much there is to do, for the metrics, and what nobody takes up.
-
 use std::{borrow::Cow, collections::BTreeMap};
 
 use jiff::{SignedDuration, Timestamp};
@@ -9,9 +7,7 @@ use roka_database::{Batch, Got, Mode};
 
 use crate::{Lane, Queue};
 
-/// After so long in which work was due and nobody took it up, nobody will.
 pub(crate) const NOBODY: SignedDuration = SignedDuration::from_mins(5);
-/// What is said of work of a kind the program does not know.
 pub(crate) const UNKNOWN: &str = "this program has no such task";
 
 /// Work that was due and that nobody has taken up for longer than it should wait.
@@ -25,7 +21,6 @@ pub struct Late {
     pub why: Cow<'static, str>,
 }
 
-/// How much there is to do in a lane.
 #[derive(Clone, Copy, Debug, Default)]
 struct Waiting {
     due: i64,
@@ -102,9 +97,6 @@ impl Queue {
     }
 }
 
-/// Of each kind how many are due at $1, counted up to a hundred thousand, how long the first has been, and how many wait for a person.
-/// $2 are all kinds there ever were, known to this program or not, $3 since when the first of each is due. What a person has wait is not
-/// late, and what may only so often is where none of it was taken up for so long.
 const HOW_MUCH: &str = "WITH due AS (
   SELECT k.name, CASE WHEN f.at <= $1 THEN f.at END AS first,
     (SELECT count(*) FROM (SELECT FROM roka_tasks.task t WHERE t.name = k.name AND NOT t.stopped AND t.until IS NULL AND t.at >= k.first AND t.at <= $1 LIMIT 100000) t) AS due

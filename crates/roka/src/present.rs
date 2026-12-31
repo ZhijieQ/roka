@@ -1,7 +1,3 @@
-//! Who else has the same record open. A page says which records it has open, and hears of those who have one of them open too, as long as
-//! both see it. What a page says holds for a while and is said again only while there is somebody to hear it; whoever is gone without a
-//! word is gone by then. Nothing of it is kept.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{SignedDuration, Timestamp};
@@ -12,12 +8,8 @@ use roka_web::{Json, Module, Query, SIGNED_IN, get, put};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// What a page says holds for so long.
 const HOLDS: SignedDuration = SignedDuration::from_secs(45);
-/// So many records at most are open in one page.
 const OPEN: usize = 20;
-/// So many of those at one record are told, the first who came; of the others that there are more. Then nobody hears where each is
-/// either: however many look at one record, what each does there is told to few.
 const TOLD: i64 = 8;
 
 pub(crate) fn module() -> Module {
@@ -31,15 +23,12 @@ pub(crate) fn module() -> Module {
     ])
 }
 
-/// What becomes another when somebody comes to this record, or goes.
 fn told_of(record: Uuid) -> Topic {
     Topic::of("roka.present", record)
 }
 
-/// A record, by its kind and its id.
 type One = (String, Uuid);
 
-/// Those of these records that he sees.
 async fn seen(db: &Reader, at: &[One]) -> Result<BTreeSet<One>> {
     let mut by_kind: BTreeMap<&str, Vec<Uuid>> = BTreeMap::new();
     for (kind, id) in at {
@@ -64,7 +53,6 @@ struct Asked {
     at: String,
 }
 
-/// The records that are named there; what names none is left out.
 fn records(at: &str) -> Vec<One> {
     let one = |said: &str| {
         let (kind, id) = said.split_once(':')?;
@@ -119,7 +107,6 @@ async fn others(db: Reader, Query(asked): Query<Asked>) -> Result<Json<Present>>
         return Err(Refusal::invalid(vec![Fault::new("at", "too_many")]).into());
     }
     let seen = seen(&db, &at).await?;
-    // One that he does not see may be shown to him later.
     let known = |kind: &str| db.context().kinds.get(kind).is_some();
     for (kind, id) in at.iter().filter(|(kind, _)| known(kind)) {
         db.watch(Topic::of(kind, *id));
@@ -131,7 +118,6 @@ async fn others(db: Reader, Query(asked): Query<Asked>) -> Result<Json<Present>>
         return Ok(Json(Present { data: Vec::new() }));
     }
     let (kinds, ids): (Vec<_>, Vec<_>) = seen.into_iter().unzip();
-    // One who has it open twice is where he was last.
     let sql = "SELECT asked.kind, asked.record_id, one.account_id, one.field, one.since, one.until, one.many
          FROM unnest($1::text[], $2::uuid[]) AS asked (kind, record_id) CROSS JOIN LATERAL (
            SELECT account_id, (array_agg(field ORDER BY moved DESC))[1] AS field, min(since) AS since, max(until) AS until, count(*) OVER () AS many
@@ -186,7 +172,6 @@ struct Open {
     field: Option<String>,
 }
 
-/// What a page has said of a record.
 #[derive(Record)]
 struct Said {
     kind: String,
@@ -197,7 +182,6 @@ struct Said {
     until: Timestamp,
 }
 
-/// He came to a record or went from it, or only moved within it.
 struct Turned {
     kind: String,
     id: Uuid,
@@ -205,7 +189,6 @@ struct Turned {
     moved: bool,
 }
 
-/// Says anew what one of his pages has open. Who looks as another is nowhere, and so is a program.
 async fn here(tx: Tx, Json(here): Json<Here>) -> Result<()> {
     let page = here.page;
     let (caller, now) = (tx.caller(), tx.now());
@@ -298,8 +281,6 @@ struct Among {
     others: i64,
 }
 
-/// Has those at these records hear of it, where it is another answer for them: of one who came after those who are told of, nobody
-/// hears, and of a move nobody where they are too many.
 async fn tell(tx: &Tx, him: Id<Account>, turned: &[Turned]) -> Result<()> {
     if turned.is_empty() {
         return Ok(());
@@ -326,7 +307,6 @@ async fn tell(tx: &Tx, him: Id<Account>, turned: &[Turned]) -> Result<()> {
     Ok(())
 }
 
-/// Lets go of what those said who are gone since.
 pub(crate) async fn prune(cx: &Context) -> Result<()> {
     roka_core::clear_out(cx, "roka.present", "until < $1", &[&cx.now()]).await
 }

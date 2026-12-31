@@ -5,7 +5,6 @@ use tokio::sync::Notify;
 
 use crate::{Said, Topic};
 
-/// What is told of a task that was put in, with the moment it is due from: `roka.due/<tenths of a second>`.
 const DUE: &str = "roka.due/";
 
 /// What is told of tasks that were put in. The smaller says all that the larger does.

@@ -1,5 +1,3 @@
-//! Two steps of one record that one person does not both do ([`Resource::apart`]): whoever made a loan does not approve it, and whoever
-//! approved it does not pay it out.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -91,12 +89,10 @@ async fn pay(tx: Tx, Path(id): Path<Id<Loan>>) -> Result<()> {
     it.state = State::Paid;
     tx.save(&mut it).await
 }
-/// Looks whether it could be approved, and does nothing.
 async fn weigh(tx: Tx, Path(id): Path<Id<Loan>>) -> Result<()> {
     let it = tx.lock(id, approving()).await?;
     tx.unchanged(&it)
 }
-/// Pays it out in another place, and leaves the loan as it is.
 async fn elsewhere(tx: Tx, Path(id): Path<Id<Loan>>) -> Result<Json<Opened<Loan>>> {
     let it = tx.lock(id, paying()).await?;
     let mut other = new(&tx);
@@ -105,13 +101,11 @@ async fn elsewhere(tx: Tx, Path(id): Path<Id<Loan>>) -> Result<Json<Opened<Loan>
     tx.unchanged(&it)?;
     tx.open(id).await.map(Json)
 }
-/// Opened anew: it may be approved again.
 async fn change(tx: Tx, Path(id): Path<Id<Loan>>) -> Result<()> {
     let mut it = tx.lock(id, changing()).await?;
     it.state = State::Asked;
     tx.save(&mut it).await
 }
-/// Approves it and pays it out in one go.
 async fn both(tx: Tx, Path(id): Path<Id<Loan>>) -> Result<()> {
     let mut it = tx.lock(id, approving()).await?;
     it.state = State::Approved;
@@ -176,7 +170,6 @@ async fn does(who: &Client, what: &str, id: &str) -> Answer {
     who.post(&format!("/api/loans/{id}/{what}"), json!({}))
         .await
 }
-/// How it stands with something that can be done with it: `null` where it is not there to be done.
 async fn can(who: &Client, what: &str, id: &str) -> Value {
     let opened = who.get(&format!("/api/loans/{id}")).await.ok();
     let all = opened["can"].as_array().unwrap().iter();
@@ -199,7 +192,6 @@ async fn who_did_the_one_does_not_do_the_other_and_every_page_says_so() {
         banker(&app, "cid").await,
     );
     let one = made(&ann).await;
-    // Done, looked at, listed and asked who may: one answer.
     does(&ann, "approve", &one).await.refused(403, SAME);
     assert_eq!(
         can(&ann, "approve", &one).await,
@@ -212,20 +204,16 @@ async fn who_did_the_one_does_not_do_the_other_and_every_page_says_so() {
     let may = may.as_array().unwrap();
     assert!(!may.contains(&json!(ann.account().await)), "{may:?}");
     assert!(may.contains(&json!(ben.account().await)), "{may:?}");
-    // What was only looked at, and what came to nothing, was not done.
     does(&ben, "weigh", &one).await.ok();
     does(&ben, "pay", &one)
         .await
         .refused(422, "loan_not_approved");
-    // The answer to what he did says already what he does no more.
     let done = does(&ben, "approve", &one).await.ok();
     let no = json!({"name": "pay", "code": SAME});
     assert!(done["can"].as_array().unwrap().contains(&no), "{done}");
     does(&ben, "pay", &one).await.refused(403, SAME);
     assert_eq!(listed(&ben, "pay").await, 0);
-    // She made it, and that is not kept apart from paying it.
     does(&ann, "pay", &one).await.ok();
-    // Whichever of the two came first: she paid it, so she does not approve it when it is opened anew. It stays so.
     cid.put(&format!("/api/loans/{one}"), json!({})).await.ok();
     does(&ann, "approve", &one).await.refused(403, SAME);
     does(&cid, "approve", &one).await.ok();
@@ -266,15 +254,12 @@ async fn who_stands_in_for_another_counts_as_both() {
     );
     let until = json!({"until": app.now() + SignedDuration::from_hours(24)});
     stands_in(&ann, &ben, &["banker"], until).await;
-    // What she made he does not approve in her place.
     let hers = made(&ann).await;
     does(&ben, "approve", &hers).await.refused(403, SAME);
     assert_eq!(listed(&ben, "approve").await, 0);
-    // What he made in her place neither of them approves.
     let his = made(&ben).await;
     does(&ben, "approve", &his).await.refused(403, SAME);
     does(&ann, "approve", &his).await.refused(403, SAME);
-    // By a right of his own he does what is his own: she made the one, and he the other.
     app.grant(&ben.account().await, "banker", Some(("office", NORTH)))
         .await;
     does(&ben, "approve", &his).await.refused(403, SAME);
@@ -297,7 +282,6 @@ async fn it_does_not_go_with_the_audit_but_with_the_record_and_the_system_did_no
     ben.delete(&format!("/api/loans/{one}")).await.ok();
     let left = "SELECT count(*) FROM roka.step";
     assert_eq!(app.sql::<i64>(left, &[]).await, [0]);
-    // Made by the system, and approved by it: nobody did either.
     let by = Caller::system("a test");
     let made = app
         .context()

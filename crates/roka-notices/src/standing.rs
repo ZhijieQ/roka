@@ -1,47 +1,118 @@
-//! What people are reminded of for as long as it is so ([`roka_web::Reminder`]): in the list of each, worked out when he asks for it,
-//! and outside of the system by the ways he chose for a notice of that sort.
-
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
-use jiff::Timestamp;
+use jiff::{Timestamp, tz::TimeZone};
 use roka_core::{
-    Account, Action, Caller, CallersOf, Context, Due, Id, Params, Reader, Record, Result, Schema,
-    Topic, Tx, Within,
+    Account, Action, Caller, CallersOf, Context, Due, HangsOn, Id, Params, Reader, Record, Result,
+    Schema, Topic, Tx, Within, told_how,
 };
 use roka_tasks::{Enqueue as _, Length};
 use roka_web::{Condition, InParts, Json, Reminding, ToSay};
 use roka_words::{Text, To, Words};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
     Channels, Defaults, Shown,
+    holding::Ids,
     out::{Names, Out, names},
+    together::{Found, FoundIn, Together},
+    watching::{Again, Has, Looking, Open},
 };
 
 /// All that the modules remind of (`Module::reminder`).
 #[derive(Default)]
-pub struct Reminders(pub Vec<Reminding>);
+pub struct Reminders(
+    pub Vec<Reminding>,
+    pub(crate) Looking,
+    pub(crate) Arc<Together>,
+);
 
 impl Reminders {
     pub(crate) fn of(&self, kind: &str) -> Option<&Reminding> {
         self.0.iter().find(|one| one.name == kind)
     }
+    /// How each is worked, by what it was chosen so, and which technique: a list by reminder, as JSON.
+    #[doc(hidden)]
+    pub async fn chosen(&self, cx: &Context) -> Result<Value> {
+        let mut all = Vec::with_capacity(self.0.len());
+        for one in &self.0 {
+            let its = self.1.chosen(cx, one).await?;
+            let mut looks_at = looks_at(cx, one).await?;
+            looks_at.extend(its.kinds.iter().map(|kind| (*kind).to_owned()));
+            all.push(json!({
+                "name": one.name,
+                "record": one.kind,
+                "asks": its.asks,
+                "again": its.again,
+                "by_its_row": one.hangs_on == HangsOn::ItsRow,
+                "looks_at": looks_at,
+                "unsaid": its.unsaid,
+                "over_it": one.over_it,
+                "elsewhere": one.elsewhere,
+                "timed": one.is_timed,
+                "covered": one.covered,
+            }));
+        }
+        Ok(Value::Array(all))
+    }
+    /// Tells those who have their reminders open when to look again: a part of the program, for as long as it goes on.
+    #[doc(hidden)]
+    pub async fn watches(&self, cx: &Context) {
+        self.1.watches(cx).await;
+    }
 }
 
-/// What changes when something begins to hold, holds no more, or is for others too: each reminder by its name.
 pub(crate) const STANDING: &str = "reminders";
+pub(crate) const ANY: &str = "reminders.any";
+
+async fn looks_at(cx: &Context, one: &Reminding) -> Result<BTreeSet<String>> {
+    let db = Reader::begin_for_many(cx, Action::new(REMIND), None).await?;
+    let mut said = BTreeSet::new();
+    for what in [
+        Condition::Holds,
+        Condition::Who,
+        Condition::Later,
+        Condition::Seen,
+    ] {
+        said.extend(one.asks(&db, what, &mut Params::default())?.names());
+    }
+    let said: Vec<String> = said.into_iter().collect();
+    let there: Vec<String> = db
+        .scalar(
+            "WITH named AS (SELECT split_part(said, '.', 1) AS of, split_part(said, '.', 2) AS name FROM unnest($1::text[]) AS said)
+             SELECT ARRAY(SELECT concat(n.of, '.', n.name) FROM named n JOIN pg_namespace s ON s.nspname = n.of JOIN pg_class c ON c.relnamespace = s.oid AND c.relname = n.name AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+               UNION SELECT concat(n.of, '.', n.name, '()') FROM named n JOIN pg_namespace s ON s.nspname = n.of JOIN pg_proc p ON p.pronamespace = s.oid AND p.proname = n.name)",
+            &[&said],
+        )
+        .await?;
+    let told = |table: String| db.kind_told(&table).map_or(table, str::to_owned);
+    let own = |name: &String| name.starts_with("roka.") || name.starts_with("roka_");
+    Ok(there
+        .into_iter()
+        .map(told)
+        .filter(|name| !own(name))
+        .collect())
+}
 
 fn standing(one: &Reminding) -> Topic {
     Topic::new(format!("{STANDING}/{}", one.name))
 }
-/// So many of one sort are in his list, no more.
-const MOST: usize = 100;
-/// So many records are told of in one go.
+fn turned(tx: &Tx, one: &Reminding, ids: impl Iterator<Item = Uuid>) {
+    let each = |id| Topic::new(format!("{STANDING}/{}:{id}", one.name));
+    let ids: Vec<_> = ids.map(each).collect();
+    if ids.len() > TOLD {
+        tx.changed(standing(one));
+    } else {
+        ids.into_iter().for_each(|one| tx.changed(one));
+    }
+    tx.changed(Topic::new(format!("{ANY}/{}", one.name)));
+}
+const TOLD: usize = 100;
+pub(crate) const MOST: usize = 100;
 const TOGETHER: i64 = 500;
 
 /// Something he is reminded of, as he sees it.
@@ -72,45 +143,123 @@ pub(crate) struct List {
 struct Since {
     id: Uuid,
     since: Option<Timestamp>,
+    version: i64,
 }
 
-/// Which records he is reminded of by it now, those that have waited longest first: all, or of these.
-async fn his(db: &Reader, one: &Reminding, of: Option<&[Uuid]>) -> Result<Vec<Since>> {
+pub(crate) type Mark = (i64, Option<Timestamp>);
+
+#[derive(Record)]
+pub(crate) struct For {
+    pub(crate) id: Uuid,
+    since: Option<Timestamp>,
+    version: i64,
+    pub(crate) account_id: Id<Account>,
+}
+impl For {
+    pub(crate) fn mark(&self) -> Mark {
+        (self.version, self.since)
+    }
+}
+
+pub(crate) async fn held(db: &Reader, one: &Reminding, of: Option<&[Uuid]>) -> Result<Ids> {
+    let mut params = Params::default();
+    let holds = one.asks(db, Condition::Holds, &mut params)?;
+    let table = one.table;
+    let these = match of {
+        Some(ids) => format!("{table}.id = ANY ({}) AND", params.add(ids.to_vec())),
+        None => String::new(),
+    };
+    let sql = format!("SELECT array(SELECT {table}.id FROM {table} WHERE {these} {holds})");
+    let with: Vec<_> = params.refs().collect();
+    let whole = db.unchecked("only to ask of each of them whose it is");
+    let mut ids: Vec<Uuid> = whole.scalar(&sql, &with).await?;
+    ids.sort_unstable();
+    Ok(Arc::new(ids))
+}
+
+pub(crate) async fn whose(
+    db: &Reader,
+    one: &Reminding,
+    held: &[Uuid],
+    is_all: bool,
+) -> Result<Option<Vec<For>>> {
+    let mut params = Params::default();
+    let who = one.asks(db, Condition::Who, &mut params)?;
+    let later = one.asks(db, Condition::Later, &mut params)?;
+    if !db.fits_many() {
+        return Ok(None);
+    }
+    if who.is_of_none() && later.is_of_none() {
+        return Ok(Some(Vec::new()));
+    }
+    let (name, now) = (params.add(one.name), params.add(db.now()));
+    let held = params.add(held.to_vec());
+    let (table, kind) = (one.table, one.kind);
+    let nth = match is_all {
+        true => format!("row_number() OVER (PARTITION BY him.id ORDER BY s.since, {table}.id)"),
+        false => "1::bigint".to_owned(),
+    };
+    let sql = format!(
+        "SELECT id, since, version, account_id FROM (
+           SELECT {table}.id, s.since, {table}.xmin::text::bigint AS version, him.id AS account_id, {nth} AS nth
+           FROM unnest({held}::uuid[]) AS held (held_id) JOIN {table} ON {table}.id = held.held_id
+           LEFT JOIN roka_notices.standing s ON s.reminder = {name} AND s.record_id = {table}.id CROSS JOIN {{him}}
+           WHERE {{visible:{kind}}} AND ({{rule:who}} OR s.raises_at <= {now} AND {{rule:later}})
+         ) AS each WHERE nth <= {most}",
+        most = MOST + 1,
+    );
+    let rules = [("who", &who), ("later", &later)];
+    db.all_of_many(&sql, &rules, params).await
+}
+
+#[derive(Clone, Copy)]
+enum Of<'a> {
+    These(&'a [Uuid]),
+    Held(&'a [Uuid]),
+}
+
+async fn his(db: &Reader, one: &Reminding, of: Option<Of<'_>>) -> Result<Vec<Since>> {
     let mut params = Params::default();
     let who = one.asks(db, Condition::Who, &mut params)?;
     let later = one.asks(db, Condition::Later, &mut params)?;
     if who.is_of_none() && later.is_of_none() {
         return Ok(Vec::new());
     }
-    // Of what can never be for him nothing is watched either: only when he may do something else is it asked again.
-    db.watch(standing(one));
+    db.watch(Topic::new(format!("{ANY}/{}", one.name)));
     db.watch(Topic::new(one.kind));
-    let holds = one.asks(db, Condition::Holds, &mut params)?;
-    let (name, now) = (params.add(one.name), params.add(db.now()));
-    let (these, most) = match of {
-        Some(of) => (
-            format!("AND {}.id = ANY ({})", one.table, params.add(of.to_vec())),
-            of.len(),
-        ),
-        None => (String::new(), MOST + 1),
+    let ids = match of {
+        Some(Of::These(ids) | Of::Held(ids)) => {
+            format!("AND {}.id = ANY ({})", one.table, params.add(ids.to_vec()))
+        }
+        None => String::new(),
     };
+    let most = match of {
+        Some(Of::These(ids)) => ids.len(),
+        _ => MOST + 1,
+    };
+    let (holds, rule) = match of {
+        Some(Of::Held(_)) => ("true", None),
+        _ => {
+            let rule = one.asks(db, Condition::Holds, &mut params)?;
+            ("{rule:holds}", Some(rule))
+        }
+    };
+    let (name, now) = (params.add(one.name), params.add(db.now()));
     let sql = format!(
-        "SELECT {table}.id, s.since FROM {table} LEFT JOIN roka_notices.standing s ON s.reminder = {name} AND s.record_id = {table}.id
-         WHERE {{visible:{kind}}} AND {{rule:holds}} AND ({{rule:who}} OR s.raises_at <= {now} AND {{rule:later}}) {these}
+        "SELECT {table}.id, s.since, {table}.xmin::text::bigint AS version FROM {table} LEFT JOIN roka_notices.standing s ON s.reminder = {name} AND s.record_id = {table}.id
+         WHERE {{visible:{kind}}} AND {holds} AND ({{rule:who}} OR s.raises_at <= {now} AND {{rule:later}}) {ids}
          ORDER BY s.since, {table}.id LIMIT {most}",
         table = one.table,
         kind = one.kind,
     );
-    let rules = [("holds", &holds), ("who", &who), ("later", &later)];
+    let mut rules = vec![("who", &who), ("later", &later)];
+    rules.extend(rule.iter().map(|holds| ("holds", holds)));
     let with: Vec<_> = params.refs().collect();
     db.all_ruled(&sql, &rules, &with).await
 }
 
-/// What is said of one, and where he does it.
 pub(crate) type Said = (Value, Option<String>);
 
-/// What is said of those of these he is still reminded of, as he is and as they are now, by their ids; and what is called how that these
-/// name.
 pub(crate) async fn still(
     cx: &Context,
     him: &Caller,
@@ -118,7 +267,7 @@ pub(crate) async fn still(
     of: &[Uuid],
 ) -> Result<(BTreeMap<Uuid, Said>, Names)> {
     let db = Reader::begin(cx, him.clone(), Action::new(REMIND)).await?;
-    let ids = his(&db, one, Some(of)).await?;
+    let ids = his(&db, one, Some(Of::These(of))).await?;
     let ids = ids.into_iter().map(|one| one.id).collect();
     let said = said(&db, one, ids).await?;
     let names = names(&db, said.iter().map(|(_, (said, _))| said)).await?;
@@ -144,100 +293,244 @@ fn text(db: &Reader, one: &Reminding, with: Value) -> Result<Text> {
     Ok(text)
 }
 
-/// What he has of one reminder, and what that hangs on.
 struct Sort {
     name: &'static str,
-    said: Vec<Reminded>,
+    said: Vec<(Mark, Reminded)>,
     more: bool,
     watched: BTreeSet<Topic>,
 }
+impl Sort {
+    fn ids(&self) -> BTreeSet<Uuid> {
+        self.said.iter().map(|(_, one)| one.record_id).collect()
+    }
+}
 
-/// Its module is closed: nobody is reminded of what he could not go to.
+struct Kept {
+    open: Option<Open>,
+    sorts: Vec<Sort>,
+    zone: Option<TimeZone>,
+}
+
 fn is_closed(reminder: &str, within: &Within) -> bool {
     let module = reminder.split('.').next().unwrap_or_default();
     within.lets(module, true).is_err()
 }
 
-/// All that he is reminded of now. Sent again live when any of it changes, and then only the reminders that hang on that are asked for
-/// again: there may be hundreds, and most have nothing for him.
 pub(crate) async fn mine(parts: InParts) -> Result<Json<List>> {
-    let db = parts.0.reader().await?;
-    db.account()?;
-    let mut sorts = parts.before(|sort: &Sort| &sort.watched);
-    let reminders = db.shared::<Reminders>()?;
-    let within = db.within().await?;
-    sorts.retain(|sort| !is_closed(sort.name, &within));
-    let words: Arc<Words> = db.shared()?;
-    let mut to = None;
+    let (cx, him) = (parts.0.context().clone(), parts.0.caller().clone());
+    let account = him.account()?;
+    let reminders = cx.shared::<Reminders>()?;
+    let (kept, said) = parts.kept::<Kept>().unwrap_or_default();
+    let is_one = him.is_himself();
+    let mut kept = kept.into_iter().next().unwrap_or_else(|| Kept {
+        open: (parts.is_live() && is_one).then(|| reminders.1.open(&cx, account)),
+        sorts: Vec::new(),
+        zone: None,
+    });
+    let mut again = kept.open.as_ref().map(Open::begins).unwrap_or_default();
+    let within = cx.within().await?;
+    let mut looks = Vec::new();
     for one in &reminders.0 {
-        if is_closed(one.name, &within) || sorts.iter().any(|sort| sort.name == one.name) {
+        let at = kept.sorts.iter().position(|sort| sort.name == one.name);
+        let before = at.map(|at| kept.sorts.swap_remove(at));
+        if is_closed(one.name, &within) {
             continue;
         }
-        let (came, watched) = db.watched_by(of_one(&db, one, &words, &mut to)).await;
-        let (said, more) = came?;
-        sorts.push(Sort {
+        let is_told = is_one && reminders.1.tells_of(&cx, one).await?;
+        let mut again = again.remove(one.name);
+        if let Some(sort) = &before
+            && said.iter().any(|said| said.is_about(&sort.watched))
+        {
+            let these = match is_told {
+                true => Again::These(sort.ids()),
+                false => Again::All,
+            };
+            match &mut again {
+                Some(again) => again.and(these),
+                None => again = Some(these),
+            }
+        }
+        looks.push((one, is_told, before, again));
+    }
+    let whole = looks.iter().filter(|(_, is_told, before, again)| {
+        *is_told && (before.is_none() || matches!(again, Some(Again::All)))
+    });
+    let whole = whole.map(|(one, ..)| one.name).collect();
+    let mut found: FoundIn = reminders
+        .2
+        .asks(&cx, account, whole, kept.open.is_some())
+        .await;
+    let db = parts.0.reader().await?;
+    let words: Arc<Words> = db.shared()?;
+    let mut asks = Asks {
+        db: &db,
+        words: &words,
+        looking: &reminders.1,
+        to: None,
+    };
+    let mut sorts = Vec::with_capacity(looks.len());
+    let mut said_before = Vec::new();
+    for (one, is_told, mut before, again) in looks {
+        let all = match (&mut before, again) {
+            (None, _) | (_, Some(Again::All)) => true,
+            (Some(_), None) => false,
+            (Some(sort), Some(Again::These(ids))) => !asks.these(one, is_told, sort, &ids).await?,
+        };
+        sorts.push(match before {
+            Some(sort) if !all => {
+                said_before.push((sorts.len(), one, is_told));
+                sort
+            }
+            _ => asks.all(one, is_told, found.remove(one.name)).await?,
+        });
+    }
+    let zone = asks.to.as_ref().map(|to| to.zone.zone.clone());
+    let zone = zone.or_else(|| kept.zone.clone());
+    if kept.zone.is_some() && kept.zone != zone {
+        for (nth, one, is_told) in said_before {
+            let ids = sorts[nth].ids();
+            if !asks.these(one, is_told, &mut sorts[nth], &ids).await? {
+                sorts[nth] = asks.all(one, is_told, None).await?;
+            }
+        }
+    }
+    kept.zone = zone.clone();
+    if let Some(open) = &kept.open {
+        let has = sorts.iter().map(|sort| {
+            let ids = sort.said.iter().map(|(mark, one)| (one.record_id, *mark));
+            let (ids, more) = (ids.collect(), sort.more);
+            (sort.name, Has { ids, more })
+        });
+        open.has(has.collect::<HashMap<_, _>>(), zone);
+        parts.watch([open.topic()]);
+    }
+    parts.watch(sorts.iter().flat_map(|sort| sort.watched.iter().cloned()));
+    let all = sorts.iter().flat_map(|sort| sort.said.iter());
+    let mut data: Vec<_> = all.map(|(_, one)| one.clone()).collect();
+    data.sort_by_key(|one| (one.since, one.record_id));
+    let more = sorts.iter().any(|sort| sort.more);
+    kept.sorts = sorts;
+    parts.keeps(vec![kept]);
+    Ok(Json(List { data, more }))
+}
+
+struct Asks<'a> {
+    db: &'a Reader,
+    words: &'a Words,
+    looking: &'a Looking,
+    to: Option<To<'a>>,
+}
+impl Asks<'_> {
+    async fn all(&mut self, one: &Reminding, is_told: bool, found: Option<Found>) -> Result<Sort> {
+        let ids = match &found {
+            Some(Found::His(ids)) => Some(Of::These(ids)),
+            Some(Found::Among(ids)) => Some(Of::Held(ids)),
+            None => None,
+        };
+        let (all, whose) = match ids {
+            Some(Of::These([]) | Of::Held([])) => (Ok(Vec::new()), BTreeSet::new()),
+            of => self.db.watched_by(his(self.db, one, of)).await,
+        };
+        let mut all = all?;
+        let more = all.len() > MOST;
+        all.truncate(MOST);
+        let (said, words) = self.says(one, is_told, all).await?;
+        let watched = match is_told {
+            true => words,
+            false => whose.into_iter().chain(words).collect(),
+        };
+        Ok(Sort {
             name: one.name,
             said,
             more,
             watched,
-        });
+        })
     }
-    parts.watch(db.hangs_on()?);
-    parts.watch(sorts.iter().flat_map(|sort| sort.watched.iter().cloned()));
-    let mut data: Vec<_> = sorts.iter().flat_map(|sort| sort.said.clone()).collect();
-    data.sort_by_key(|one| (one.since, one.record_id));
-    let more = sorts.iter().any(|sort| sort.more);
-    parts.keeps(sorts);
-    Ok(Json(List { data, more }))
+
+    async fn these(
+        &mut self,
+        one: &Reminding,
+        is_told: bool,
+        sort: &mut Sort,
+        ids: &BTreeSet<Uuid>,
+    ) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(true);
+        }
+        let ids: Vec<Uuid> = ids.iter().copied().collect();
+        let (now, _) = self
+            .db
+            .watched_by(his(self.db, one, Some(Of::These(&ids))))
+            .await;
+        let now = now?;
+        let still: BTreeSet<Uuid> = now.iter().map(|one| one.id).collect();
+        let had = sort.said.len();
+        sort.said.retain(|(_, one)| !ids.contains(&one.record_id));
+        if sort.more && had > sort.said.len() + still.len() {
+            return Ok(false);
+        }
+        let (said, words) = self.says(one, is_told, now).await?;
+        sort.said.extend(said);
+        let order = |(mark, one): &(Mark, Reminded)| (mark.1.is_none(), mark.1, one.record_id);
+        sort.said.sort_by_key(order);
+        sort.more |= sort.said.len() > MOST;
+        sort.said.truncate(MOST);
+        sort.watched.extend(words);
+        Ok(true)
+    }
+
+    async fn says(
+        &mut self,
+        one: &Reminding,
+        is_told: bool,
+        all: Vec<Since>,
+    ) -> Result<(Vec<(Mark, Reminded)>, BTreeSet<Topic>)> {
+        if all.is_empty() {
+            return Ok(Default::default());
+        }
+        let db = self.db;
+        let to = match &mut self.to {
+            Some(to) => to,
+            None => self.to.insert(To {
+                language: self.words.for_caller(db.caller()),
+                zone: db.zone_here().await?,
+            }),
+        };
+        let ids = all.iter().map(|one| one.id).collect();
+        let (each, seen) = db.watched_by(one.says(db, ids)).await;
+        let mut hangs_on = match is_told {
+            true => self.looking.untold(one, seen),
+            false => seen,
+        };
+        hangs_on.extend(db.caller().account.map(told_how));
+        let mut texts = Vec::with_capacity(all.len());
+        for ToSay { id, with, link } in each? {
+            texts.push((id, text(db, one, with)?, link));
+        }
+        let named: Vec<_> = texts.iter().flat_map(|(_, text, _)| text.names()).collect();
+        let (named, called) = db.watched_by(db.called(named)).await;
+        hangs_on.extend(called);
+        let named = named?;
+        let mut said = Vec::with_capacity(texts.len());
+        for (id, text, link) in texts {
+            let Some(its) = all.iter().find(|one| one.id == id) else {
+                continue;
+            };
+            let one = Reminded {
+                kind: one.name.to_owned(),
+                record_id: id,
+                text: text.with_names(&named).say(self.words, to.clone()),
+                link,
+                since: its.since.unwrap_or(db.now()),
+            };
+            said.push(((its.version, its.since), one));
+        }
+        Ok((said, hangs_on))
+    }
 }
 
-/// What he has of this one, and whether there is more. `to`: how it is said to him, once anything is.
-async fn of_one<'a>(
-    db: &'a Reader,
-    one: &Reminding,
-    words: &'a Words,
-    to: &mut Option<To<'a>>,
-) -> Result<(Vec<Reminded>, bool)> {
-    let mut all = his(db, one, None).await?;
-    let more = all.len() > MOST;
-    all.truncate(MOST);
-    if all.is_empty() {
-        return Ok((Vec::new(), more));
-    }
-    let to = match to {
-        Some(to) => to,
-        None => to.insert(To {
-            language: words.for_caller(db.caller()),
-            zone: db.zone_here().await?,
-        }),
-    };
-    let ids = all.iter().map(|one| one.id).collect();
-    let mut data = Vec::with_capacity(all.len());
-    let mut texts = Vec::with_capacity(all.len());
-    for ToSay { id, with, link } in one.says(db, ids).await? {
-        texts.push((id, text(db, one, with)?, link));
-    }
-    let named = texts.iter().flat_map(|(_, text, _)| text.names());
-    let named = db.called(named).await?;
-    for (id, text, link) in texts {
-        let since = all.iter().find(|one| one.id == id);
-        data.push(Reminded {
-            kind: one.name.to_owned(),
-            record_id: id,
-            text: text.with_names(&named).say(words, to.clone()),
-            link,
-            // Not looked at by the round yet: since just now.
-            since: since.and_then(|one| one.since).unwrap_or(db.now()),
-        });
-    }
-    Ok((data, more))
-}
-
-/// The round that looks what holds.
 pub(crate) const REMIND: &str = "notices.remind";
 
-/// Notes what holds since when, lets go of what does not any more, and tells outside of the system what is to be told there. One that
-/// goes wrong leaves the others as they are.
 pub(crate) async fn remind(due: Due) -> Result<()> {
     let mut wrong = Ok(());
     let within = due.context().within().await?;
@@ -261,30 +554,47 @@ pub(crate) async fn remind(due: Due) -> Result<()> {
     wrong
 }
 
-/// One that has begun to hold, or holds no more.
 #[derive(Record)]
 struct Turned {
-    record_id: Uuid,
+    pub(crate) record_id: Uuid,
     holds: bool,
+}
+
+pub(crate) async fn noted(db: &Reader) -> Result<HashMap<String, Vec<Uuid>>> {
+    let sql = "SELECT reminder, array_agg(record_id ORDER BY record_id) AS ids FROM roka_notices.standing GROUP BY reminder";
+    let all: Vec<Noted> = db.all(sql, &[]).await?;
+    Ok(all.into_iter().map(|one| (one.reminder, one.ids)).collect())
+}
+#[derive(Record)]
+struct Noted {
+    reminder: String,
+    ids: Vec<Uuid>,
+}
+
+async fn unnoted(db: &Reader, one: &Reminding) -> Result<Vec<Turned>> {
+    let mut params = Params::default();
+    let holds = one.asks(db, Condition::Holds, &mut params)?;
+    let name = params.add(one.name);
+    let sql = format!(
+        "WITH held AS MATERIALIZED (SELECT {table}.id FROM {table} WHERE {holds}),
+           noted AS MATERIALIZED (SELECT record_id AS id FROM roka_notices.standing WHERE reminder = {name})
+         SELECT id AS record_id, false AS holds FROM noted WHERE id NOT IN (SELECT id FROM held)
+         UNION ALL SELECT id, true FROM held WHERE id NOT IN (SELECT id FROM noted)",
+        table = one.table,
+    );
+    let with: Vec<_> = params.refs().collect();
+    let whole = db.unchecked("since when it holds is noted by its id alone, whoever sees it");
+    whole.all(&sql, &with).await
 }
 
 async fn note(due: &Due, one: &Reminding) -> Result<()> {
     due.transaction(|tx| async move {
-        let mut params = Params::default();
-        let holds = one.asks(&tx, Condition::Holds, &mut params)?;
-        let name = params.add(one.name);
-        let sql = format!(
-            "SELECT s.record_id, false AS holds FROM roka_notices.standing s WHERE s.reminder = {name} AND NOT EXISTS (SELECT FROM {table} WHERE {table}.id = s.record_id AND ({holds}))
-             UNION ALL SELECT {table}.id, true FROM {table} WHERE ({holds}) AND NOT EXISTS (SELECT FROM roka_notices.standing s WHERE s.reminder = {name} AND s.record_id = {table}.id)",
-            table = one.table,
-        );
-        let with: Vec<_> = params.refs().collect();
-        let whole = tx.unchecked("since when it holds is noted by its id alone, whoever sees it");
-        let turned: Vec<Turned> = whole.all(&sql, &with).await?;
-        if turned.is_empty() {
+        let turned_now = unnoted(&tx, one).await?;
+        if turned_now.is_empty() {
             return Ok(());
         }
-        let (new, gone): (Vec<_>, Vec<_>) = turned.into_iter().partition(|one| one.holds);
+        let both: Vec<Uuid> = turned_now.iter().map(|one| one.record_id).collect();
+        let (new, gone): (Vec<_>, Vec<_>) = turned_now.into_iter().partition(|one| one.holds);
         let ids = |all: Vec<Turned>| all.into_iter().map(|one| one.record_id).collect::<Vec<_>>();
         let raises = match one.after {
             Some(long) if !new.is_empty() => Some(long.after(&tx, tx.now()).await?),
@@ -300,24 +610,21 @@ async fn note(due: &Due, one: &Reminding) -> Result<()> {
             &[&one.name, &ids(new), &tx.now(), &raises],
         )
         .await?;
-        tx.changed(standing(one));
+        turned(&tx, one, both.into_iter());
         Ok(())
     })
     .await
 }
 
-/// One that is to be told outside.
 #[derive(Record)]
 struct ToTell {
     record_id: Uuid,
     since: Timestamp,
     again_at: Option<Timestamp>,
-    /// To all it is for; else it is for others too since it was told last, and to these alone.
     to_all: bool,
     raised: bool,
 }
 
-/// Tells outside what is to be told there, so many at a time. False: that was all.
 async fn tell(due: &Due, one: &Reminding) -> Result<bool> {
     let (all, whom) = {
         let db = due.read().await?;
@@ -360,8 +667,10 @@ async fn tell(due: &Due, one: &Reminding) -> Result<bool> {
             &[&one.name, &ids, &again, &tx.now()],
         )
         .await?;
-        if all.iter().any(|one| one.raised) {
-            tx.changed(standing(one));
+        let raised = all.iter().filter(|one| one.raised);
+        let raised: Vec<_> = raised.map(|one| one.record_id).collect();
+        if !raised.is_empty() {
+            turned(&tx, one, raised.into_iter());
         }
         Ok(())
     })
@@ -369,11 +678,7 @@ async fn tell(due: &Due, one: &Reminding) -> Result<bool> {
     Ok(true)
 }
 
-/// When each is to be told again: so long after it was to be told last, not after it was, which is up to a minute later each time. So
-/// "every day" and "after three days for others too" come to one moment, and all are told once. Where only others were told of it, it
-/// stays as it was for those who were told before.
 async fn again(tx: &Tx, every: Length, all: &[ToTell]) -> Result<Vec<Option<Timestamp>>> {
-    // Those that began together are told together: mostly there are few moments.
     let mut next = BTreeMap::new();
     let mut each = Vec::with_capacity(all.len());
     for one in all {
@@ -386,7 +691,6 @@ async fn again(tx: &Tx, every: Length, all: &[ToTell]) -> Result<Vec<Option<Time
             *at
         } else {
             let mut at = every.after(tx, from).await?;
-            // The system was down for longer: once is enough for all that was missed.
             if at <= tx.now() {
                 at = every.after(tx, tx.now()).await?;
             }
@@ -398,7 +702,6 @@ async fn again(tx: &Tx, every: Length, all: &[ToTell]) -> Result<Vec<Option<Time
     Ok(each)
 }
 
-/// Whom any of these might be for, of those who are told outside of this sort of thing at all, with what each holds.
 async fn whom(db: &Reader, one: &Reminding, all: &[ToTell]) -> Result<Vec<Caller>> {
     let channels: Arc<Channels> = db.shared()?;
     let ways: Vec<&str> = channels.ways.keys().copied().collect();
@@ -413,23 +716,13 @@ async fn whom(db: &Reader, one: &Reminding, all: &[ToTell]) -> Result<Vec<Caller
         .0
         .who_might(db, &one.permissions, one.kind, &ids)
         .await?;
-    if !one.owners.is_empty() {
-        let each = one.owners.iter().map(|column| {
-            let table = one.table;
-            format!(
-                "SELECT {column} AS id FROM {table} WHERE id = ANY ($1) AND {column} IS NOT NULL"
-            )
-        });
-        let each = each.collect::<Vec<_>>().join(" UNION ");
-        let sql = format!("SELECT ARRAY({each})");
+    if !one.named.is_empty() {
+        let sql = format!("SELECT ARRAY({})", one.named.join(" UNION "));
         let whole = db.unchecked("whose it is: what he is told of it is asked as he himself then");
-        let owners: Vec<Id<Account>> = whole.scalar(&sql, &[&ids]).await?;
+        let named: Vec<Id<Account>> = whole.scalar(&sql, &[&ids]).await?;
         let there: BTreeSet<_> = whom.iter().filter_map(|one| one.account).collect();
-        let owners: Vec<_> = owners
-            .into_iter()
-            .filter(|id| !there.contains(id))
-            .collect();
-        whom.extend(callers.0.callers(db, &owners).await?);
+        let named: Vec<_> = named.into_iter().filter(|id| !there.contains(id)).collect();
+        whom.extend(callers.0.callers(db, &named).await?);
     }
     let accounts: Vec<Id<Account>> = whom.iter().filter_map(|one| one.account).collect();
     let wants: Vec<Id<Account>> = db
@@ -449,10 +742,9 @@ struct Its {
     record_id: Uuid,
 }
 
-/// Which of these he is told of now.
 async fn told_now(db: &Reader, one: &Reminding, all: &[ToTell]) -> Result<Vec<Uuid>> {
     let ids: Vec<Uuid> = all.iter().map(|one| one.record_id).collect();
-    let his: BTreeSet<Uuid> = his(db, one, Some(&ids))
+    let his: BTreeSet<Uuid> = his(db, one, Some(Of::These(&ids)))
         .await?
         .into_iter()
         .map(|one| one.id)
@@ -463,7 +755,6 @@ async fn told_now(db: &Reader, one: &Reminding, all: &[ToTell]) -> Result<Vec<Uu
         .partition(|one| one.to_all);
     let mut told: Vec<Uuid> = to_all.into_iter().map(|one| one.record_id).collect();
     if !to_others.is_empty() {
-        // Of those whom it was for from the first each was told already.
         let others: Vec<Uuid> = to_others.into_iter().map(|one| one.record_id).collect();
         let mut params = Params::default();
         let who = one.asks(db, Condition::Who, &mut params)?;
@@ -480,7 +771,6 @@ async fn told_now(db: &Reader, one: &Reminding, all: &[ToTell]) -> Result<Vec<Uu
     Ok(told)
 }
 
-/// Has it go out to him by the ways of a notice. It is no notice of his inbox: his list has it, for as long as it is so.
 async fn send(tx: &Tx, one: &Reminding, to: Id<Account>, each: &[(Uuid, Said)]) -> Result<()> {
     let notices: Vec<Uuid> = each.iter().map(|_| tx.new_id::<Shown>().uuid()).collect();
     let about: Vec<Uuid> = each.iter().map(|(id, _)| *id).collect();

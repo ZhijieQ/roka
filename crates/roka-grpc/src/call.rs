@@ -1,6 +1,3 @@
-//! One call: it becomes the request of the address it is of, goes through the same door as any other, and what comes back is told as
-//! gRPC tells it.
-
 use std::{
     collections::HashMap,
     convert::Infallible,
@@ -32,14 +29,10 @@ use crate::{
     turn::{self, FRAME},
 };
 
-/// What stands in a call beside its body: where it goes, and little behind the question mark.
 const BESIDE_THE_BODY: usize = 64 << 10;
-/// What a tool asks when it wants to know what there is.
 const LITTLE: usize = 64 << 10;
-/// How often it is looked whether the program is still as ready as it was said.
 const LOOKS: Duration = Duration::from_secs(1);
 
-/// What a caller says of itself and gRPC has no use for, or what is of the message as it was sent.
 const LEFT: [HeaderName; 9] = [
     header::ACCEPT,
     header::ACCEPT_ENCODING,
@@ -51,7 +44,6 @@ const LEFT: [HeaderName; 9] = [
     header::RANGE,
     header::TE,
 ];
-/// What an address says beside its answer.
 const TOLD: [&str; 5] = [
     "deprecation",
     "etag",
@@ -59,20 +51,17 @@ const TOLD: [&str; 5] = [
     "link",
     "sunset",
 ];
-/// Said where there is no answer: what stands in its place says nothing.
 const ANSWER: HeaderName = HeaderName::from_static("answer");
 
 pub(crate) struct Calls {
     shape: Shape,
     described: Described,
-    /// By the address of a method, `/shop.OrdersService/Refund`, with how much may be sent to it.
     methods: HashMap<String, (Method, usize)>,
     server: Arc<Server>,
     router: Router,
     system: String,
 }
 
-/// Whether a request is one of gRPC, by what it says it carries.
 pub(crate) fn is_call(headers: &HeaderMap) -> bool {
     let kind = headers.get(header::CONTENT_TYPE).map(HeaderValue::as_bytes);
     let rest = kind.and_then(|kind| kind.strip_prefix(KIND.as_bytes()));
@@ -167,7 +156,6 @@ impl Calls {
         Ended::of_problem(&Problem(error).json(), None, &self.system)
     }
 
-    /// The one message a call brings.
     async fn message(&self, body: Body, most: usize) -> Result<Bytes, Ended> {
         let all = self.server.whole(body, most + FRAME).await;
         let mut all = all.map_err(|error| match error {
@@ -182,7 +170,6 @@ impl Calls {
         }
     }
 
-    /// The request of the address this is a call of.
     async fn request(
         &self,
         request: Request,
@@ -216,7 +203,6 @@ impl Calls {
         Ok((Request::from_parts(parts, body), method.gives))
     }
 
-    /// What an address says that comes to nothing.
     async fn refused(&self, answer: Response<Body>) -> Ended {
         let again = answer.headers().get(header::RETRY_AFTER);
         let again = again.and_then(|after| after.to_str().ok()?.parse().ok());
@@ -333,7 +319,6 @@ impl Calls {
         Ok(sent(all))
     }
 
-    /// Told to whom the description of the interface is, as the file is: by the same door.
     async fn reflect(self: Arc<Self>, request: Request) -> Answer {
         let (parts, body) = request.into_parts();
         let mut asks = Request::new(Body::empty());
@@ -374,7 +359,6 @@ impl Calls {
     }
 }
 
-/// How long a message is that begins so; none where that is no beginning.
 fn framed(head: &[u8]) -> Option<Result<usize, Ended>> {
     let (packed, size) = head.split_first()?;
     if *packed != 0 {
@@ -385,7 +369,6 @@ fn framed(head: &[u8]) -> Option<Result<usize, Ended>> {
     usize::try_from(size).ok().map(Ok)
 }
 
-/// The messages of a call that brings one after the other.
 struct Messages {
     body: BodyDataStream,
     left: BytesMut,
@@ -415,7 +398,6 @@ impl Messages {
 
 fn message(one: &impl prost::Message) -> Frame<Bytes> {
     let mut out = vec![0; FRAME];
-    // It fails only where there is no room, and a vector makes some.
     let _ = one.encode(&mut out);
     Frame::data(turn::framed(out).into())
 }
@@ -427,7 +409,6 @@ fn sent(all: impl Stream<Item = Frame<Bytes>> + Send + 'static) -> Response<Body
     answer
 }
 
-/// `250m` is a quarter of a second.
 fn within(said: &[u8]) -> Option<Duration> {
     let (unit, n) = said.split_last()?;
     if n.is_empty() || n.len() > 8 || !n.iter().all(u8::is_ascii_digit) {

@@ -3,6 +3,76 @@
 What a system on Roka has to change in its code when it takes a newer commit, and what is new to it; the newest first. Nothing is released yet, so each part has a
 date and no version.
 
+## 2026-12-31
+
+### To change
+
+| Was | Is |
+| --- | --- |
+| `asked.caller` in a [rule](guide/data.md#rules) of your own | `asked.caller()`; better `asked.me()`, `asked.places(…)`, `asked.everywhere(…)`, by which it can be asked for many at once |
+| `may_anywhere(P)` let in who had `P` for one record that was shared with him | it does not: who is to see all of a kind is given a role |
+| a [reminder](guide/notices.md#reminders) for whom `may(P)` and `is_caller()` let together, or `may(P)` and SQL of your own that asks who he is | the program does not start: say it by one of the two |
+
+### New
+
+- A reminder that is open covers a field as soon as he may see it no more, also where that hangs on a record of another kind; and is said anew in another language, or by another clock.
+- `SettingsThere`: where a place moves to lie within another, what it has from above and is another there is told as [`SettingChanged`](guide/settings.md), as if somebody had changed it.
+- `Program::chosen`: by which technique each [reminder](guide/notices.md#reminders) is worked, and by what of its rules that was chosen.
+- A live answer of SQL of your own over a table that a `SHOWN_ONLY` kind looks at too is told of its changes each time the program starts; it was by chance, one start or another.
+- What is for whom a column names or who holds a permission falls to the administrator only where the one who is named has gone.
+- What is worked out anew for a page that listens has places of its own, a quarter of `APP_MAX_REQUESTS`, and waits its turn: with hundreds of pages open one change no longer has `busy` answered to who asks meanwhile, nor reaches some of the pages seconds late.
+
+## 2026-12-30
+
+### To change
+
+- A `.live()` address is a mistake of the code while the system is made where what it [watches](guide/live.md) is not all said, also where it is asked once: a
+  test that asks it so finds that out.
+
+| Was | Is |
+| --- | --- |
+| `tx.places_moved()` beside `insert`, `save`, `delete` or `replace_parts` of a record that is a [place](guide/rights.md) within others | nothing: they tell it by themselves. It stays after SQL of your own that moves one, also by `unchecked` |
+| `Module::nested_place` with SQL that reads a view, a function or a table that is no record's, or names a table without its schema | the program does not start: read the tables of the records and of their parts, each with its schema, `SELECT id, parent_id FROM firm.site`; a table that is no record's yet becomes one (`Module::resource`) |
+| an old program beside the new one | it stops first: what is in a role goes by another mark, and the table it went by is gone |
+
+### New
+
+- What is in a role, and who holds what, counts from the [next request](guide/instances.md#what-counts-from-the-next-request-on) on also where it was altered with SQL beside the program, or the database was brought back.
+- `TestApp::reads`: every address that is [read](guide/README.md#tests) is asked, by the administrator and by somebody who may do all in one place, and what breaks is told.
+- `TestApp::begun`: what many tests begin with alike is done once for all tests of a program, and each goes on from it on a copy of its own.
+- `Client::live` of a test hears nothing of what was changed before it was opened.
+- A [live answer](guide/live.md) hangs on the kinds the rules it was asked by look at, too: it was not sent again where only such a one had changed.
+- What is open looks again as soon as the clock of a test is turned to where it has to, not a second later by the clock on the wall.
+- `Settings::last` and `Settings::live_apart`: how long a program that stops waits for what it has in hand, and how far apart two of a live answer are; for a test, which
+  sets them shorter before it serves. They are read from nowhere.
+- A list with fields that are seen by a rule through another record reads a page without going through all of the other table: 2 ms, not 97, of 300,000 rows.
+
+## 2026-12-29
+
+### New
+
+- `Serial`, a [field](guide/values.md#fields) for the number on somebody else's paper: it stays as it was written, and is one however it is. A form asks for it as `serial`, and its indexes go by `roka.serial(…)`.
+- `Held::as_given()`: what somebody holds [by name](guide/rights.md#permissions-places-roles), without the role that may do everything; for what falls to a post, where an administrator has that post too.
+- `Setting::changed_by`: a [setting](guide/settings.md) that others change than the rest of its module.
+- `Module::role_holds`: a module puts permissions into a [role](guide/rights.md) that another brings.
+- `Module::asks_each` and `db.ask_each`: a [question](guide/follows.md#between-modules) of which each module knows a part.
+- `tx.running_number`: a [number](guide/values.md#ids-days-numbers) that begins at 1 in each segment, may skip, and keeps nobody waiting. Each instance has one more
+  connection for it, once the first is taken.
+- `RightsChanged`: a module [hears](guide/grants.md#told-to-the-modules) that what somebody may do is another than before, also when it begins or ends by the clock.
+- `SettingChanged`: a module [hears](guide/settings.md) that a setting was changed, with what it was.
+- `Listing::along`: a [list](guide/lists.md) is searched, narrowed and ordered by fields of the record it names.
+- A [search](guide/lists.md) is planned for what was typed each time: planned once for all words, it took a hundred times as long for one that nearly every record has.
+- A route's permission counts as asked where a [rule](guide/rights.md) asks it of a record another names (`along`, `through`) or anywhere (`may_anywhere`), not
+  of its own kind alone.
+- A [reminder](guide/notices.md) may be for whom a row of the record names, `having(Word::account_id.is_caller())`, or a record it points to: he is told outside too.
+
+### To change
+
+| Was | Is |
+| --- | --- |
+| `Putting::grant(account, &ROLE, at)` | `Putting::grant(account, ROLE.name, at)` |
+| `Permissions::bring_up_to_date(&cx.write)` | `Permissions::bring_up_to_date(&cx)` |
+
 ## 2026-12-28
 
 ### To change

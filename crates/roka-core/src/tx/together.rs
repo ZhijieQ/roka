@@ -1,5 +1,3 @@
-//! What many put into a transaction one by one, and what goes with its commit in one statement.
-
 use std::any::Any;
 
 use roka_database::Batch;
@@ -15,12 +13,10 @@ pub trait Together: Send + Sized + 'static {
     fn into_batch(all: Vec<Self>, last: &mut Batch);
 }
 
-/// All that was gathered of one sort.
 pub(super) trait Gathered: Send {
     fn into_batch(self: Box<Self>, last: &mut Batch);
     fn all(&mut self) -> &mut dyn Any;
     fn len(&self) -> usize;
-    /// Only the first so many stay.
     fn only(&mut self, first: usize);
 }
 

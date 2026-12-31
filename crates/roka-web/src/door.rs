@@ -1,11 +1,8 @@
-//! Who is let in: the one place it is decided, for a route, a plain axum router and the tool of an assistant alike.
-
 use axum::http::{HeaderMap, header};
 use roka_core::{Access, Action, Caller, Origin, Refusal, Result, Way};
 
 use crate::{Server, around};
 
-/// What is asked of whoever comes.
 pub(crate) struct Door<'a> {
     /// What is done behind it, and who may.
     pub action: &'a Action,
@@ -30,7 +27,6 @@ pub(crate) struct Door<'a> {
 }
 
 impl Door<'_> {
-    /// Who comes with a request, if he is let in. `seen`: he is there now; an answer sent live by itself is no sign of him.
     pub(crate) async fn opens(
         &self,
         server: &Server,
@@ -42,7 +38,6 @@ impl Door<'_> {
             .caller(headers, origin.clone(), seen, self.as_himself)
             .await
         {
-            // Whoever comes with a session that is over is nobody: what is for all is for him too. It counted already.
             Err(error)
                 if self.action.access == roka_core::PUBLIC
                     && error.refusal().is_some_and(|no| no.status == 401)
@@ -62,7 +57,6 @@ impl Door<'_> {
         if caller.former && !self.only_looks(headers) {
             return Err(Refusal::not_signed_in().into());
         }
-        // Who looks as another changes nothing in his name, and does not see what that one would have to show again that it is he for.
         let looks = caller.acting.is_some() && !caller.is_seated();
         if looks && !self.while_looking && (self.confirmed || !self.only_looks(headers)) {
             let error = Refusal::not_allowed("only_looking", "").into();
@@ -78,7 +72,6 @@ impl Door<'_> {
         Ok(caller)
     }
 
-    /// What is for all is for a guest as for anybody: as nobody, for he holds no more than they do.
     pub(crate) fn stands_as(&self, caller: Caller) -> Caller {
         if caller.guest && !self.for_guests && self.action.access == roka_core::PUBLIC {
             Caller::anonymous(caller.origin)
@@ -87,15 +80,12 @@ impl Door<'_> {
         }
     }
 
-    /// Whether somebody who is known already is let in: what is asked of a tool as well, which no request of his own goes to.
-    /// `looks`: nothing is altered by it.
     pub(crate) async fn lets_in(
         &self,
         server: &Server,
         caller: &Caller,
         looks: bool,
     ) -> Result<()> {
-        // An assistant reaches only the tools it was given, through the door for it (MCP).
         if caller.way == Way::Assistant && !self.assistants {
             return Err(Refusal::not_allowed("assistants_use_tools", "").into());
         }
@@ -146,13 +136,10 @@ impl Door<'_> {
         }
     }
 
-    /// A connection that goes on as another (a WebSocket) is asked for by a GET, and then says whatever it likes.
     fn only_looks(&self, headers: &HeaderMap) -> bool {
         self.reads && !headers.contains_key(header::UPGRADE)
     }
 
-    /// Refuses a write a cookie lets in that comes from another site's page. A device or a program shows its token, which no
-    /// other site makes it send; a listed site asks with a token, or as nobody (to sign in on a device).
     fn same_site(&self, server: &Server, headers: &HeaderMap, caller: &Caller) -> Result<()> {
         let listed = caller.session.is_none() && server.lists(headers);
         if self.only_looks(headers) || caller.bearer || listed {

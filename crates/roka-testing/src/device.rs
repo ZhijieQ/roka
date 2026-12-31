@@ -1,6 +1,3 @@
-//! A device that holds passkeys, as far as a test needs one: it makes them and signs with them as a browser's would, for the site
-//! it is on.
-
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aws_lc_rs::{
@@ -11,7 +8,6 @@ use aws_lc_rs::{
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as B64};
 use serde_json::{Value, json};
 
-/// One passkey: its id, its key, whose it is.
 struct Key {
     id: Vec<u8>,
     pair: EcdsaKeyPair,
@@ -82,7 +78,7 @@ impl Device {
         int(&mut cose, -3);
         bytes(&mut cose, &public[33..65]);
         let mut auth = self.head(0x45, 0);
-        auth.extend([0; 16]); // no make of authenticator said
+        auth.extend([0; 16]);
         auth.extend(u16::try_from(id.len()).unwrap().to_be_bytes());
         auth.extend(&id);
         auth.extend(cose);
@@ -137,7 +133,6 @@ impl Device {
         keys.first().map(|k| k.user.clone()).unwrap_or_default()
     }
 
-    /// What every answer begins with: for which site, what was shown (present, verified), and the counter.
     fn head(&self, flags: u8, counter: u32) -> Vec<u8> {
         let mut all = digest(&SHA256, self.rp_id().as_bytes()).as_ref().to_vec();
         all.push(flags);
@@ -146,7 +141,6 @@ impl Device {
     }
 }
 
-/// CBOR, as much as an answer needs.
 fn head(out: &mut Vec<u8>, major: u8, n: u64) {
     let major = major << 5;
     match n {

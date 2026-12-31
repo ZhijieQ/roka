@@ -1,4 +1,3 @@
--- Loans that one makes, another approves and a third pays out (apart.rs), and those that wait for one of them (reminded.rs).
 CREATE TABLE through.loan (
   id         uuid PRIMARY KEY,
   owner_id   uuid,

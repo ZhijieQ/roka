@@ -1,4 +1,3 @@
-//! What is kept sealed and yet found by all of it (`Marked`).
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -47,7 +46,6 @@ struct By {
     passport: String,
 }
 
-/// A POST, so that the number stands in no address, which are kept in logs.
 async fn known_by(db: Tx, Json(by): Json<By>) -> Result<Json<Option<Person>>> {
     Ok(Json(
         db.find_sealed(Person::passport, &by.passport, may(KNOW))
@@ -74,7 +72,6 @@ fn app() -> App {
         )
 }
 
-/// Nothing in a block is found by its mark, so it does not go into one.
 #[tokio::test]
 #[should_panic(expected = "is looked for by its sealed passport")]
 async fn what_is_found_by_a_mark_is_not_pressed() {
@@ -94,7 +91,6 @@ async fn what_is_sealed_with_a_mark_is_found_by_all_of_it_and_is_there_once() {
         let none = json!({"name": name, "passport": null});
         admin.post("/api/people", none).await.ok();
     }
-    // However it is typed; and none like it goes in again.
     let again = json!({"name": "Ann again", "passport": "110101 19900307 123x"});
     admin
         .post("/api/people", again)
@@ -110,7 +106,6 @@ async fn what_is_sealed_with_a_mark_is_found_by_all_of_it_and_is_there_once() {
         Some("Ann")
     );
     assert_eq!(known(admin, "110101199003071").await, None);
-    // Who may not see it whole does not find by it whether it is there.
     assert_eq!(known(&bob, "11010119900307123X").await, None);
     let seen: Vec<String> = app
         .sql(
@@ -121,7 +116,6 @@ async fn what_is_sealed_with_a_mark_is_found_by_all_of_it_and_is_there_once() {
     assert_eq!(seen.len(), 3);
     assert!(seen.iter().all(|one| !one.contains("1101")), "{seen:?}");
 
-    // Another key: it is found before it is sealed anew, and after, and its number opens.
     let both = format!("new:{},{old}", "ef".repeat(32));
     let changed = app.again(self::app(), &[("APP_KEYS", &both)]).await;
     let admin = changed.admin().await;

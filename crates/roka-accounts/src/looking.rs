@@ -1,6 +1,3 @@
-//! Looking as another: whoever helps somebody sees for a while what that one sees, and changes nothing. His session is of the other
-//! until then, with his own number beside it wherever something is written down; and the other is told who, why and until when.
-
 use jiff::{SignedDuration, Timestamp};
 use roka_core::{
     Account, CallersOf, Happening, Id, Permission, Reader, Record, Refusal, Result, Schema, Tx,
@@ -17,7 +14,6 @@ pub const LOOK_AS: Permission = Permission::new(
     "See the system as somebody else sees it, without changing anything",
 );
 
-/// How long at most: then he is himself again.
 const LONGEST: SignedDuration = SignedDuration::from_hours(1);
 
 /// Somebody looks as another from now on.
@@ -50,7 +46,6 @@ pub(crate) struct Looking {
     until: Timestamp,
 }
 
-/// From now on, for an hour at most, whoever asks sees what that one sees.
 pub(crate) async fn begin(
     tx: Tx,
     Path(account): Path<Id<Account>>,
@@ -65,7 +60,6 @@ pub(crate) async fn begin(
         .ok_or_else(Refusal::not_found)?;
     check(kind == Kind::Person, "not_a_person")?;
     check(state == State::Active, "account_shut")?;
-    // Nobody sees by it what he could not be let see by his own right.
     let callers = tx.shared::<CallersOf>()?;
     callers.no_more_than_caller(&tx, account, LOOK_AS).await?;
     let until = tx.now() + LONGEST;
@@ -76,11 +70,9 @@ pub(crate) async fn begin(
             &[&session, &account, &until],
         )
         .await?;
-    // It was ended meanwhile.
     if set != 1 {
         return Err(Refusal::not_signed_in().into());
     }
-    // Whatever else is open in this browser is as the other now.
     judged_anew(&tx, me);
     tx.about("account", account);
     tx.note("why", input.why.clone());
@@ -97,7 +89,6 @@ pub(crate) async fn begin(
     }))
 }
 
-/// Whether he looks as another, for the page to say so all the while.
 pub(crate) async fn now(db: Reader) -> Result<Json<Option<Looking>>> {
     let session = db.caller().session.clone();
     db.maybe(
@@ -108,7 +99,6 @@ pub(crate) async fn now(db: Reader) -> Result<Json<Option<Looking>>> {
     .map(Json)
 }
 
-/// He is himself again.
 pub(crate) async fn end(tx: Tx) -> Result<()> {
     if tx.caller().acting.is_none() || tx.caller().is_seated() {
         return Err(refuse("not_looking"));

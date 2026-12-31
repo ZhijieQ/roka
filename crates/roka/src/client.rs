@@ -1,7 +1,3 @@
-//! The interface as a client in TypeScript, made of its description: a page that asks for what is not there, or leaves out what is wanted,
-//! does not compile. It is one file that needs no other: the types, and below them what sends (`client/runtime.ts`). Or a file for each
-//! module, with what is its own, beside the one that has what is Roka's and what sends: another module changes nothing in them.
-
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -21,21 +17,15 @@ const HEAD: &str = "
 export type Id<_Kind extends string> = string;
 ";
 
-/// What the file calls something that others see, and what it uses of the language: no type of the system can be called so. What it
-/// keeps to itself begins with a `$`.
 const TAKEN: [&str; 14] = [
     "Api", "Array", "Blob", "Fault", "File", "Id", "Map", "Pending", "Promise", "Record",
     "Refused", "Response", "Values", "WhyNot",
 ];
 
-/// Which file it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum File<'a> {
-    /// Everything.
     Whole,
-    /// What is Roka's, and what sends.
     Roka,
-    /// What is this module's. The files of the others are where `others` says, with the name of the module for its `*`; Roka's is at `roka`.
     Of {
         module: &'a str,
         others: &'a str,
@@ -43,21 +33,15 @@ pub(crate) enum File<'a> {
     },
 }
 
-/// The file as it is being written: what it calls a type depends on whose that is.
 struct Writer<'a> {
     file: File<'a>,
     all: &'a Value,
     schemas: &'a Map<String, Value>,
-    /// The modules of the system.
     own: &'a [&'a str],
-    /// The types that are in the file that has what is Roka's.
     rokas: BTreeSet<&'a str>,
-    /// The other modules it speaks of.
     others: RefCell<BTreeSet<String>>,
 }
 
-/// The file; none where the module has nothing to say in it. An address whose parameters have a name the client has a use for itself
-/// cannot be written.
 pub(crate) fn typescript(
     all: &Value,
     settings: &Value,
@@ -148,7 +132,6 @@ impl<'a> Writer<'a> {
         Ok(Some(to))
     }
 
-    /// The addresses that have a place in this file.
     fn routes(&self) -> impl Iterator<Item = (&'a str, &'a str, &'a Value)> {
         let all = object(self.all.get("paths")).iter();
         let all = all.flat_map(|(path, methods)| {
@@ -158,7 +141,6 @@ impl<'a> Writer<'a> {
         all.filter(|(_, _, route)| self.has(whose(route)))
     }
 
-    /// What this module brings has its place in this file.
     fn has(&self, module: Option<&str>) -> bool {
         match self.file {
             File::Whole => true,
@@ -175,7 +157,6 @@ impl<'a> Writer<'a> {
         Ok(to)
     }
 
-    /// The types Roka's own addresses speak of, and those that stand beside the fields of any record: the same whatever modules there are.
     fn of_roka(&self) -> BTreeSet<&'a str> {
         let all = object(self.all.get("paths")).values();
         let all = all.flat_map(|methods| object(Some(methods)).values());
@@ -194,7 +175,6 @@ impl<'a> Writer<'a> {
         self.reached(from, found)
     }
 
-    /// All types of no module that these speak of, and those that they speak of.
     fn reached(&self, mut from: Vec<&'a Value>, mut found: BTreeSet<&'a str>) -> BTreeSet<&'a str> {
         while let Some(one) = from.pop() {
             match one {
@@ -216,7 +196,6 @@ impl<'a> Writer<'a> {
         found
     }
 
-    /// The types that have their place in this file.
     fn here(&self) -> BTreeSet<&'a str> {
         let its_own = |name: &str| match self.file {
             File::Whole => true,
@@ -234,13 +213,11 @@ impl<'a> Writer<'a> {
         here
     }
 
-    /// Those, each with the module whose name it goes by here.
     fn types(&self) -> anyhow::Result<String> {
         let here = self.here();
         let mut to = String::new();
         let mut called = BTreeSet::new();
         for (name, schema) in self.schemas {
-            // How a refusal looks is said below.
             if !here.contains(name.as_str()) || ["Problem", "WhyNot"].contains(&name.as_str()) {
                 continue;
             }
@@ -272,7 +249,6 @@ impl<'a> Writer<'a> {
         Ok(to)
     }
 
-    /// What a page asks while it runs, where the types are gone: which addresses have a form, and which field of a record is the id of another.
     fn known(&self) -> String {
         let mut forms = String::new();
         for (path, method, route) in self.routes() {
@@ -320,12 +296,10 @@ impl<'a> Writer<'a> {
         )
     }
 
-    /// What is seen at a glance, all of it: each goes by the name of its module and one of its own.
     fn of_modules(&self) -> &'a Map<String, Value> {
         let at = "/paths/~1api~1glances/get/responses/200/content/application~1json/schema/properties/glances/properties";
         object(self.all.pointer(at))
     }
-    /// Those of it that have their place in this file.
     fn glances(&self) -> Value {
         let all = self.of_modules().iter();
         let here = all.filter(|(name, _)| self.has(name.split('.').next()));
@@ -333,7 +307,6 @@ impl<'a> Writer<'a> {
         json!({"properties": here})
     }
 
-    /// What this file calls the type.
     fn called(&self, name: &str) -> String {
         match (self.file, name.split_once('.')) {
             (File::Of { module, .. }, Some((of, title))) if of == module => title.to_owned(),
@@ -342,13 +315,11 @@ impl<'a> Writer<'a> {
                 name.to_owned()
             }
             (File::Of { .. }, None) if self.rokas.contains(name) => format!("roka.{name}"),
-            // Roka's file knows of no module.
             (File::Roka, Some(_)) => "unknown".to_owned(),
             _ => name.to_owned(),
         }
     }
 
-    /// One line of the table of addresses.
     fn address(&self, method: &str, path: &str, route: &Value) -> anyhow::Result<String> {
         let mut asks: Vec<(String, String)> = Vec::new();
         let mut ask = |name: &str, needed: bool, is: String, about: String| {
@@ -375,7 +346,6 @@ impl<'a> Writer<'a> {
                     ask("saw", false, "number".to_owned(), about.to_owned())?;
                 }
                 Some("path" | "query") => {
-                    // What is not asked is left out: an address has no word for none.
                     let is = self.of(is, "      ").replace(" | null", "");
                     ask(name, needed, is, doc(one, ""))?;
                 }
@@ -443,7 +413,6 @@ impl<'a> Writer<'a> {
         ))
     }
 
-    /// The type a schema says; `within`: how far in the line it stands on is.
     fn of(&self, schema: &Value, within: &str) -> String {
         let each = |all: &[Value], by: &str| {
             let mut all: Vec<_> = all.iter().map(|one| self.of(one, within)).collect();
@@ -552,7 +521,6 @@ fn text<'a>(of: &'a Value, name: &str) -> Option<&'a str> {
     of.get(name).and_then(Value::as_str)
 }
 
-/// It is an object with a field that has to be there.
 fn needs_some(schema: &Value, schemas: &Map<String, Value>) -> bool {
     let named = text(schema, "$ref").and_then(|r| schemas.get(r.rsplit('/').next()?));
     let schema = named.unwrap_or(schema);
@@ -570,7 +538,6 @@ fn doc(of: &Value, behind: &str) -> String {
     })
 }
 
-/// A name as an object has it: in quotes where it is no plain word.
 fn key(name: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
     if name.chars().all(plain) && !name.starts_with(|c: char| c.is_ascii_digit()) {
@@ -580,13 +547,11 @@ fn key(name: &str) -> String {
     }
 }
 
-/// The kind a field is the id of, where it says so.
 fn id_of(field: &Value) -> Option<&str> {
     let any = list(field, "anyOf").iter().chain(list(field, "oneOf"));
     text(field, "x-of").or_else(|| any.filter_map(|one| text(one, "x-of")).next())
 }
 
-/// The module an address is of.
 fn whose(route: &Value) -> Option<&str> {
     list(route, "tags").first().and_then(Value::as_str)
 }

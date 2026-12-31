@@ -1,6 +1,3 @@
-//! Passkeys (WebAuthn): a key his device or his password manager holds, unlocked by his finger, face or PIN. It counts as a second
-//! factor, shows anew that it is he, and signs him in without a password.
-
 use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::{SignedDuration, Timestamp};
@@ -22,7 +19,6 @@ use crate::{
     webauthn::{Answer, Key, Site, Wrong},
 };
 
-/// A passkey answers within so long: a minute more than the browser waits for it.
 const ANSWERS_WITHIN: SignedDuration = SignedDuration::from_mins(6);
 
 /// How many one account may have. All are named each time he shows anew that it is he, and a security key looks for its own among them
@@ -38,7 +34,6 @@ pub const MOST: Setting<i64> = Setting::new(
 .for_all()
 .in_group(SettingGroup::new("signing_in", "Signing in"));
 
-/// Of one in doubt he is told once in so long, however often it is tried.
 const TOLD_AGAIN_AFTER: SignedDuration = SignedDuration::from_hours(24);
 
 fn site(accounts: &Accounts) -> Result<&Site> {
@@ -48,26 +43,20 @@ fn site(accounts: &Accounts) -> Result<&Site> {
         .ok_or_else(|| Refusal::new(503, "passkeys_unavailable").into())
 }
 
-/// What a passkey was asked, held by whoever asked until it answers: sealed, so that nobody makes up another. Anybody may ask, and
-/// nothing is kept of it here.
 #[derive(Serialize, Deserialize)]
 struct Ceremony {
     id: Uuid,
     account: Option<Id<Account>>,
-    /// Where he is signed in, where he has to be: what was asked there is answered there.
     session: Option<Vec<u8>>,
     until: Timestamp,
     challenge: [u8; 32],
-    /// What he calls the one he makes.
     name: String,
 }
 
-/// What it was asked for: the answer to one is none to another.
 const REGISTER: &str = "passkey register";
 const SIGN_IN: &str = "passkey sign in";
 const CONFIRM: &str = "passkey confirm";
 
-/// Asks it: `options` is what the browser is given, for this challenge.
 fn asked(
     cx: &Context,
     what: &str,
@@ -88,7 +77,6 @@ fn asked(
     }))
 }
 
-/// What was asked, and that it is answered now: once.
 async fn answered(tx: &Tx, what: &str, ceremony: &str) -> Result<Ceremony> {
     let not_asked = || refuse("passkey_not_asked");
     let held = tx.context().keys.back(what, ceremony);
@@ -106,7 +94,6 @@ async fn answered(tx: &Tx, what: &str, ceremony: &str) -> Result<Ceremony> {
 }
 
 impl Ceremony {
-    /// It was asked where this one is signed in, and nowhere else.
     fn of(&self, caller: &Caller) -> Result<()> {
         let here = self.account.is_some()
             && self.account == caller.account
@@ -116,7 +103,6 @@ impl Ceremony {
     }
 }
 
-/// Another one has room.
 async fn room(tx: &Tx, have: usize) -> Result<()> {
     let most = usize::try_from(tx.setting(&MOST, None).await?)?;
     check(have < most, "too_many_passkeys")
@@ -170,7 +156,6 @@ pub(crate) struct NewPasskey {
     name: String,
 }
 
-/// Asks his device to make a passkey; one he has already is not made twice.
 pub(crate) async fn begin(tx: Tx, Json(input): Json<NewPasskey>) -> Result<Json<Asked>> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let me = may_add(&tx).await?;
@@ -209,7 +194,6 @@ pub(crate) struct PasskeySeen {
     used_at: Option<jiff::Timestamp>,
 }
 
-/// Keeps the passkey his device made. His other sessions are over, and he is told by mail.
 pub(crate) async fn finish(tx: Tx, Json(input): Json<Answered>) -> Result<Created<PasskeySeen>> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let me = may_add(&tx).await?;
@@ -229,7 +213,6 @@ pub(crate) async fn finish(tx: Tx, Json(input): Json<Answered>) -> Result<Create
         .await?;
     let seen = seen.ok_or_else(|| refuse("passkey_there_already"))?;
     only_this_session(&tx)?;
-    // He has shown it in this session.
     if let Some(session) = tx.caller().session.clone() {
         tx.execute(
             "UPDATE roka_accounts.session SET second = true WHERE digest = $1",
@@ -248,8 +231,6 @@ pub(crate) async fn list(db: Reader) -> Result<Json<Vec<PasskeySeen>>> {
         .map(Json)
 }
 
-/// He does without this one from now on. Where a second factor is wanted, not without the last he has. His other sessions are over,
-/// and he is told by mail.
 pub(crate) async fn remove(tx: Tx, Path(id): Path<Id<PasskeySeen>>) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
     let me = himself(&tx).await?;
@@ -272,7 +253,6 @@ pub(crate) async fn remove(tx: Tx, Path(id): Path<Id<PasskeySeen>>) -> Result<()
     Ok(())
 }
 
-/// Asks any passkey of this site to sign: he chooses which on his device, and so who he is.
 pub(crate) async fn sign_in_begin(visit: Visit) -> Result<Json<Asked>> {
     let accounts: Arc<Accounts> = visit.context().shared()?;
     let site = site(&accounts)?;
@@ -286,16 +266,12 @@ fn wrong() -> roka_core::Error {
     Refusal::new(401, "login_failed").into()
 }
 
-/// Whom an answer is by.
 enum Found {
-    /// There is no such passkey, or it is not of this account: nothing is written down of it, or anybody could have it written.
     None,
-    /// It is his, and his account is shut.
     Shut(Uuid),
     His(Admitted, Uuid, Key),
 }
 
-/// The passkey this answer is by, held until the transaction is over, and that he may come in by it.
 async fn by_key(tx: &Tx, account: Id<Account>, key_id: &[u8]) -> Result<Found> {
     let id: Option<Uuid> = tx
         .scalar(
@@ -309,7 +285,6 @@ async fn by_key(tx: &Tx, account: Id<Account>, key_id: &[u8]) -> Result<Found> {
     let Some(who) = admitted(tx, account, By::Passkey(id)).await? else {
         return Ok(Found::Shut(id));
     };
-    // Two answers by one key go one after the other: its counter only goes up.
     let kept: Kept = tx
         .one(
             "SELECT id, key_id, public, counter, copies, reached FROM roka_accounts.passkey WHERE id = $1 FOR UPDATE",
@@ -319,8 +294,6 @@ async fn by_key(tx: &Tx, account: Id<Account>, key_id: &[u8]) -> Result<Found> {
     Ok(Found::His(who, id, kept.key()?))
 }
 
-/// A try by a passkey that is there and that came to nothing: which it was, and why. The transaction it was made in leaves nothing, so
-/// it is written down after it.
 #[derive(Default)]
 struct Failed(Mutex<Option<(Uuid, &'static str)>>);
 
@@ -330,8 +303,6 @@ impl Failed {
         wrong()
     }
 
-    /// Writes down that it was tried for his account, as a wrong password is. One that signed as only it can, and is not to be trusted
-    /// all the same, he is told of himself.
     async fn written(self, visit: &Visit, action: &str, account: Id<Account>) {
         let failed = self.0.into_inner().unwrap_or_else(PoisonError::into_inner);
         let Some((passkey, why)) = failed else {
@@ -383,7 +354,6 @@ struct Called {
     name: String,
 }
 
-/// That it signed for this site what was asked of it now.
 async fn signed(
     tx: &Tx,
     (site, asked): (&Site, &Ceremony),
@@ -418,7 +388,6 @@ fn not(why: Wrong) -> roka_core::Error {
     wrong()
 }
 
-/// Signs him in by the passkey he chose: it is a second factor as well.
 pub(crate) async fn sign_in_finish(visit: Visit, Json(input): Json<Answered>) -> Result<SignedIn> {
     let accounts: Arc<Accounts> = visit.context().shared()?;
     let site = site(&accounts)?;
@@ -457,7 +426,6 @@ pub(crate) async fn sign_in_finish(visit: Visit, Json(input): Json<Answered>) ->
     Ok(opening.done())
 }
 
-/// Asks his passkeys to show anew that it is he: those he has, whether or not his device can tell which they are.
 pub(crate) async fn confirm_begin(visit: Visit) -> Result<Json<Asked>> {
     let accounts: Arc<Accounts> = visit.context().shared()?;
     let me = visit.caller().account()?;
@@ -472,7 +440,6 @@ pub(crate) async fn confirm_begin(visit: Visit) -> Result<Json<Asked>> {
     )
 }
 
-/// He has shown anew that it is he, by a passkey of his own: also the second factor of this session, which goes on under a new number.
 pub(crate) async fn confirm_finish(visit: Visit, Json(input): Json<Answered>) -> Result<SignedIn> {
     let accounts: Arc<Accounts> = visit.context().shared()?;
     let site = site(&accounts)?;
@@ -488,7 +455,6 @@ pub(crate) async fn confirm_finish(visit: Visit, Json(input): Json<Answered>) ->
         .transaction(|tx| async move {
             let asked = answered(&tx, CONFIRM, ceremony).await?;
             asked.of(tx.caller())?;
-            // One that is another's, or gone meanwhile.
             let his = answer.account.is_none_or(|whose| whose == me.uuid());
             let found = by_key(&tx, me, &answer.key).await?;
             let (Found::His(_, id, key), true) = (found, his) else {

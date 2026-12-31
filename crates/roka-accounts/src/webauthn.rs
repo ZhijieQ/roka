@@ -1,8 +1,4 @@
-//! What a site asks of passkeys and how it checks what they answer, after WebAuthn Level 3 (<https://www.w3.org/TR/webauthn-3/>):
-//! §7.1 for a new one, §7.2 for one that signs. Only what is asked for here is taken: no page of another site, nor one within
-//! another's, and always with his finger, face or PIN.
-//!
-//! What vouches for the make of an authenticator (its attestation) is not asked for and not looked at: nothing here goes by it.
+// https://www.w3.org/TR/webauthn-3/: §7.1 for a new one, §7.2 for one that signs
 
 use aws_lc_rs::{
     digest::{SHA256, digest},
@@ -17,18 +13,14 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
-/// ECDSA with P-256 and RSA with PKCS #1, each with SHA-256: every authenticator has one of them.
 const ES256: i128 = -7;
 const RS256: i128 = -257;
 
-/// The longest id of a key there may be, and the longest public key: one of 8192 bits is half of it.
 const LONGEST_ID: usize = 1023;
 const LONGEST_KEY: usize = 2048;
 
-/// How it is reached, as the standard names it: what is none of these is passed over.
 const REACHED: [&str; 6] = ["ble", "hybrid", "internal", "nfc", "smart-card", "usb"];
 
-/// Why an answer is not taken; only for the log.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Wrong {
     #[error("it is not put together as an answer is")]
@@ -49,14 +41,12 @@ pub(crate) enum Wrong {
     Changed,
 }
 
-/// The site passkeys are made for: its host, which is never to change, and the very address people open.
 pub(crate) struct Site {
     host: String,
     origin: String,
     name: String,
 }
 
-/// A key, as it is kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Key {
     pub id: Vec<u8>,
@@ -68,7 +58,6 @@ pub(crate) struct Key {
     pub reached: Vec<String>,
 }
 
-/// What a browser sends: `PublicKeyCredential.toJSON()`.
 #[derive(Deserialize)]
 struct Credential<R> {
     id: String,
@@ -97,7 +86,6 @@ struct Signed {
     user_handle: Option<String>,
 }
 
-/// What the browser says it was asked, where.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ClientData {
@@ -109,7 +97,6 @@ struct ClientData {
     top_origin: Option<String>,
 }
 
-/// An answer by a passkey, before anybody knows whether it holds: by which key, and whose it says it is.
 pub(crate) struct Answer {
     pub key: Vec<u8>,
     pub account: Option<Uuid>,
@@ -121,7 +108,6 @@ fn bytes(said: &str) -> Result<Vec<u8>, Wrong> {
 }
 
 impl<R: for<'a> Deserialize<'a>> Credential<R> {
-    /// The same key said twice, and its id.
     fn read(answer: Value) -> Result<(Vec<u8>, R), Wrong> {
         let read: Self = serde_json::from_value(answer).map_err(|_| Wrong::Form)?;
         let id = bytes(&read.id)?;
@@ -136,7 +122,6 @@ impl<R: for<'a> Deserialize<'a>> Credential<R> {
 impl Answer {
     pub(crate) fn read(answer: Value) -> Result<Self, Wrong> {
         let (key, signed) = Credential::<Signed>::read(answer)?;
-        // Some write nothing at all where they do not say it.
         let user = signed.user_handle.as_deref().filter(|u| !u.is_empty());
         let user = user.map(bytes).transpose()?;
         let account = user.map(|user| Uuid::from_slice(&user));
@@ -161,8 +146,6 @@ impl Site {
         })
     }
 
-    /// What `navigator.credentials.create` is given: a key kept on the device itself, for he signs in by it without saying first
-    /// who he is, and only such a one is found then. Those he `has` are not made twice.
     pub(crate) fn asks_to_make(
         &self,
         challenge: &[u8],
@@ -181,7 +164,6 @@ impl Site {
                 "residentKey": "required", "requireResidentKey": true, "userVerification": "required"
             },
             "attestation": "none",
-            // A security key tells nobody that it has this one before he shows that it is he.
             "extensions": {
                 "credentialProtectionPolicy": "userVerificationRequired",
                 "enforceCredentialProtectionPolicy": false
@@ -189,7 +171,6 @@ impl Site {
         }})
     }
 
-    /// What `navigator.credentials.get` is given: any passkey of this site, or one of `his`.
     pub(crate) fn asks_to_sign(&self, challenge: &[u8], his: &[Key]) -> Value {
         json!({ "publicKey": {
             "rpId": self.host,
@@ -200,14 +181,12 @@ impl Site {
         }})
     }
 
-    /// The key his device made for what was asked by `challenge`.
     pub(crate) fn made(&self, challenge: &[u8], answer: Value) -> Result<Key, Wrong> {
         let (id, made) = Credential::<Made>::read(answer)?;
         self.said(&made.client_data, "webauthn.create", challenge)?;
         let whole = bytes(&made.attestation_object)?;
         let object = cbor::read(&whole).ok_or(Wrong::Form)?;
         let data = object.text("authData").and_then(Cbor::bytes);
-        // Not looked at, but it has to be one: a name of its form, and what that form says.
         let vouched = matches!(object.text("fmt"), Some(Cbor::Text(_)))
             && matches!(object.text("attStmt"), Some(Cbor::Map(_)));
         let data = data.filter(|_| vouched).ok_or(Wrong::Form)?;
@@ -234,7 +213,6 @@ impl Site {
         })
     }
 
-    /// That this key signed what was asked by `challenge`: how far its counter is now.
     pub(crate) fn signed(
         &self,
         challenge: &[u8],
@@ -257,17 +235,14 @@ impl Site {
         if copies != key.copies {
             return Err(Wrong::Changed);
         }
-        // One that counts goes up each time; one that is copied to other devices does not count.
         if (counter > 0 || key.counter > 0) && counter <= key.counter {
             return Err(Wrong::Copied);
         }
         Ok(counter)
     }
 
-    /// What the browser says it was asked, as it is signed: this, by this site, on a page of its own.
     fn said(&self, client_data: &str, what: &str, challenge: &[u8]) -> Result<Vec<u8>, Wrong> {
         let client = bytes(client_data)?;
-        // All of it is text, also what is not looked at.
         let text = str::from_utf8(&client).map_err(|_| Wrong::Form)?;
         let said: ClientData = serde_json::from_str(text).map_err(|_| Wrong::Form)?;
         if said.r#type != what || said.challenge != B64.encode(challenge) {
@@ -279,8 +254,6 @@ impl Site {
         Ok(client)
     }
 
-    /// What the authenticator says (§6.1): 32 bytes for which site, a byte of what was shown, its counter, then the key it made and
-    /// what it says besides, each where the byte says so, and nothing after them.
     fn authenticator<'a>(&self, data: &'a [u8]) -> Result<Authenticator<'a>, Wrong> {
         const PRESENT: u8 = 1;
         const VERIFIED: u8 = 1 << 2;
@@ -310,7 +283,7 @@ impl Site {
         let made = if shown & MADE == 0 {
             None
         } else {
-            take(16).ok_or(Wrong::Form)?; // of what make it is
+            take(16).ok_or(Wrong::Form)?;
             let long = take(2).and_then(|l| l.try_into().ok()).ok_or(Wrong::Form)?;
             let id = take(usize::from(u16::from_be_bytes(long))).ok_or(Wrong::Form)?;
             let (_, rest) = cbor::one(from).ok_or(Wrong::Form)?;
@@ -339,7 +312,6 @@ impl Site {
 struct Authenticator<'a> {
     counter: u32,
     copies: bool,
-    /// The id and the public key of the one it made.
     made: Option<(&'a [u8], &'a [u8])>,
 }
 
@@ -354,12 +326,9 @@ fn listed(keys: &[Key]) -> Value {
     keys.iter().map(one).collect()
 }
 
-/// What of a key checks a signature, out of how the authenticator wrote it (COSE, RFC 9053 and RFC 8230): only of the two kinds that
-/// are asked for.
+// COSE, RFC 9053 and RFC 8230
 enum Public<'a> {
-    /// A point of P-256, each half of it.
     Point(&'a [u8], &'a [u8]),
-    /// A modulus and an exponent.
     Rsa(&'a [u8], &'a [u8]),
 }
 
@@ -375,8 +344,6 @@ impl<'a> Public<'a> {
         }
     }
 
-    /// Written anew, the same way whoever wrote it. What else stood in it is not kept: a careless device could have put the private part
-    /// there.
     fn written(&self) -> Vec<u8> {
         match self {
             Self::Point(x, y) => cbor::map(&[
@@ -395,7 +362,6 @@ impl<'a> Public<'a> {
         }
     }
 
-    /// The key that checks: a point that lies on its curve, or a modulus of 2048 bits at least.
     fn checks(&self) -> Option<ParsedPublicKey> {
         match *self {
             Self::Point(x, y) => {
@@ -419,7 +385,7 @@ impl<'a> Public<'a> {
 
 use cbor::Cbor;
 
-/// CBOR (RFC 8949) as authenticators write it: every length said beforehand, no tags, nothing deep.
+// CBOR, RFC 8949
 mod cbor {
     #[derive(Clone, Debug, PartialEq)]
     pub(super) enum Cbor<'a> {
@@ -428,21 +394,17 @@ mod cbor {
         Text(&'a str),
         List(Vec<Cbor<'a>>),
         Map(Vec<(Cbor<'a>, Cbor<'a>)>),
-        /// Yes, no, none, and fractions: nothing here goes by them.
         Other,
     }
 
-    /// What stands deeper is no authenticator's, nor a list or a map of more.
     const DEEPEST: usize = 8;
     const MOST: u64 = 64;
 
-    /// One value, and nothing after it.
     pub(super) fn read(from: &[u8]) -> Option<Cbor<'_>> {
         let (value, rest) = one(from)?;
         rest.is_empty().then_some(value)
     }
 
-    /// One value, and what stands after it.
     pub(super) fn one(from: &[u8]) -> Option<(Cbor<'_>, &[u8])> {
         let mut rest = from;
         let value = value(&mut rest, 0)?;
@@ -491,7 +453,6 @@ mod cbor {
                     if !matches!(name, Cbor::Number(_) | Cbor::Text(_)) {
                         return None;
                     }
-                    // Said twice, two readers could take different ones.
                     if all.iter().any(|(there, _)| *there == name) {
                         return None;
                     }
@@ -504,7 +465,6 @@ mod cbor {
         }
     }
 
-    /// A map of numbers and bytes by numbers, each length as short as it can be said.
     pub(super) fn map(all: &[(i128, Cbor<'_>)]) -> Vec<u8> {
         fn head(to: &mut Vec<u8>, kind: u8, count: u64) {
             let said = count.to_be_bytes();
@@ -575,7 +535,7 @@ mod cbor {
 mod tests {
     use super::*;
 
-    /// The examples of the standard (§16), each a key that is made and signs once, for `https://example.org`.
+    // https://www.w3.org/TR/webauthn-3/, §16
     #[derive(Clone, Deserialize)]
     struct Example {
         name: String,
@@ -637,7 +597,6 @@ mod tests {
         }
     }
 
-    /// The key as the example has it, whatever else is not as it is wanted here.
     fn key_of(example: &Example) -> Key {
         let object = plain(&example.register.object);
         let object = cbor::read(&object).unwrap();
@@ -653,7 +612,6 @@ mod tests {
         }
     }
 
-    /// Every signature of the standard holds that is of a kind asked for here, and none by a changed key, or over changed data.
     #[test]
     fn the_signatures_of_the_standard_hold() {
         let mut held = Vec::new();
@@ -677,12 +635,10 @@ mod tests {
             }
             held.push(one.name.split(' ').next().unwrap().to_owned());
         }
-        // Not those of kinds nobody is asked for: ES384, ES512, Ed25519, Ed448.
         let all = "16.2. 16.3. 16.4. 16.5. 16.6. 16.7. 16.10. 16.13. 16.14. 16.15. 16.16.";
         assert_eq!(held.join(" "), all);
     }
 
-    /// Each example is taken or refused for what it is.
     #[test]
     fn the_examples_of_the_standard_are_judged() {
         for one in examples() {
@@ -707,7 +663,6 @@ mod tests {
         }
     }
 
-    /// One that is taken as it is: its key made here, for the flags to be as they are wanted.
     struct Device {
         pair: aws_lc_rs::signature::EcdsaKeyPair,
         id: Vec<u8>,
@@ -816,7 +771,6 @@ mod tests {
             said("topOrigin", json!("https://example.org")),
             Wrong::Origin
         );
-        // Said twice: which of the two holds is nobody's to choose.
         let twice = client
             .to_string()
             .replacen('{', r#"{"origin":"https://evil.example","#, 1);
@@ -831,15 +785,12 @@ mod tests {
         );
         assert_eq!(shown(data(0b0000_0001)), Err(Wrong::Unverified));
         assert_eq!(shown(data(0b0000_0100)), Err(Wrong::Unverified));
-        // Copied, but not to be copied; and one that may be copied now, and might not before.
         assert_eq!(shown(data(FLAGS | 0b0001_0000)), Err(Wrong::Form));
         assert_eq!(shown(data(FLAGS | 0b0000_1000)), Err(Wrong::Changed));
-        // The counter goes up.
         for counter in [0, 6, 7] {
             let data = Device::data("example.org", FLAGS, counter, &[]);
             assert_eq!(shown(data), Err(Wrong::Copied), "{counter}");
         }
-        // Not cut short, nor with more than it says there is.
         assert_eq!(shown(good[..36].to_vec()), Err(Wrong::Form));
         assert_eq!(shown([&good[..], &[0]].concat()), Err(Wrong::Form));
         let more = |rest: &[u8]| Device::data("example.org", FLAGS | 0x80, 8, rest);
@@ -847,7 +798,6 @@ mod tests {
         assert_eq!(shown(more(&plain("03"))), Err(Wrong::Form));
         assert_eq!(shown(more(&[])), Err(Wrong::Form));
 
-        // By another key, or by none.
         let other = Device::new().key();
         let answer = device.signs(&client.to_string(), &good);
         assert_eq!(
@@ -890,24 +840,20 @@ mod tests {
         assert_eq!(made(device.makes(FLAGS, &[])), Err(Wrong::Form));
         assert_eq!(made(device.makes(0x41, &[])), Err(Wrong::Unverified));
         assert_eq!(made(device.makes(FLAGS | 0x40, &[0])), Err(Wrong::Form));
-        // Of another challenge.
         let answer = device.makes(FLAGS | 0x40, &[]);
         assert_eq!(
             site().made(b"another", answer.clone()),
             Err(Wrong::Challenge)
         );
-        // Not all of it text, where nobody looks.
         let mut broken = answer.clone();
         let mut client = Device::client("webauthn.create").to_string().into_bytes();
         client.splice(1..1, *b"\"more\":\"\xff\",");
         broken["response"]["clientDataJSON"] = json!(B64.encode(client));
         assert_eq!(made(broken), Err(Wrong::Form));
-        // Named otherwise than its authenticator names it.
         let mut other = answer;
         (other["id"], other["rawId"]) = (json!("AAAA"), json!("AAAA"));
         assert_eq!(made(other), Err(Wrong::Form));
 
-        // A point that is on no curve, and too small a modulus.
         let mut off = device.key().public;
         let last = off.len() - 1;
         off[last] ^= 1;
@@ -920,18 +866,15 @@ mod tests {
         .concat();
         assert!(cbor::read(&small).is_some());
         assert!(public_key(&small).is_none());
-        // Of one kind, said to be of the other.
         let mut other = device.key().public;
         other[2] = 0x03;
         assert!(public_key(&other).is_none());
     }
 
-    /// What else a device writes beside its key may be the private part of it: that is not kept.
     #[test]
     fn nothing_is_kept_of_a_key_but_what_checks() {
         use aws_lc_rs::{rsa, signature::KeyPair};
         let pair = rsa::KeyPair::generate(rsa::KeySize::Rsa2048).unwrap();
-        // Two numbers in DER, each behind its length.
         let public = pair.public_key().as_ref();
         let (n, e) = (&public[9..265], &public[267..]);
         let private = [0x77; 64];
@@ -976,21 +919,20 @@ mod tests {
     fn what_is_no_cbor_of_an_authenticator_is_not_read() {
         let no = |hexed: &str| assert_eq!(cbor::read(&plain(hexed)), None, "{hexed}");
         no("");
-        no("18"); // cut short
+        no("18");
         no("4201");
-        no("5bffffffffffffffff00"); // longer than all there is
+        no("5bffffffffffffffff00");
         no("9bffffffffffffffff");
-        no("bf6161ff"); // of no length said beforehand
-        no("a2010101 02".replace(' ', "").as_str()); // the same name twice
-        no("a1a000"); // called by a map
-        no("c000"); // a tag
-        no(&"81".repeat(100)); // deep
-        no("61ff"); // no text
-        no("0000"); // two
+        no("bf6161ff");
+        no("a2010101 02".replace(' ', "").as_str());
+        no("a1a000");
+        no("c000");
+        no(&"81".repeat(100));
+        no("61ff");
+        no("0000");
         assert_eq!(cbor::read(&plain("3903e7")), Some(Cbor::Number(-1000)));
     }
 
-    /// Whatever is changed in a good answer, nothing panics and nothing else is taken for it.
     #[test]
     fn no_byte_can_be_another() {
         let one = example("16.7.");

@@ -1,5 +1,3 @@
-//! The languages people have, by their tags.
-
 /// What a language tag of a person's choice may be: `zh`, `en-GB`, `zh-Hant-TW`.
 pub fn is_language(tag: &str) -> bool {
     !tag.is_empty()

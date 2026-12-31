@@ -1,5 +1,3 @@
-//! What has to be filled in for something, asked before it is done: for this one, for whoever asks, and now. What it offers and what
-//! is taken are one, and whoever does not see something learns by neither that it is there.
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -185,7 +183,6 @@ struct Begin {
 impl Asks for Begin {
     type Of = New;
     async fn form(form: &mut Form<Self>, _: &New, _: &Reader) -> Result<()> {
-        // Whose workers these are hangs on where it is.
         let branch: Uuid = form.given(Begin::branch).unwrap_or_default();
         form.among(Begin::worker, Worker::branch.is(branch))
             .one_of(Begin::size, [Size::Small, Size::Large])
@@ -246,12 +243,10 @@ fn system() -> App {
 
 const SOON: Duration = Duration::from_secs(5);
 
-/// Two branches, a worker and a tool of each, one more in the north who is away, and a job in the north.
 struct Yard {
     app: TestApp,
     north: Uuid,
     south: Uuid,
-    /// Of the north, of the south, and the one who is away.
     workers: [Uuid; 3],
     tools: [Uuid; 2],
     job: Uuid,
@@ -277,7 +272,6 @@ impl Yard {
             job,
         }
     }
-    /// Somebody new with these roles in a branch.
     async fn with(&self, name: &str, roles: &[&str], branch: Uuid) -> Client {
         let one = self.app.person(name).await;
         self.grant(&one, roles, branch).await;
@@ -296,7 +290,6 @@ impl Yard {
     fn form(&self) -> String {
         format!("{}/form", self.at())
     }
-    /// Changes the job behind the back of the program, and tells of it.
     async fn job_is(&self, set: &str) {
         let sql = format!("UPDATE through.job SET {set} WHERE id = $1 RETURNING 1");
         self.app.sql::<i32>(&sql, &[&self.job]).await;
@@ -308,7 +301,6 @@ impl Yard {
     }
 }
 
-/// What it was refused with, without what is another for every request.
 #[track_caller]
 fn no(answer: Answer, status: u16, code: &str) -> Value {
     answer.refused(status, code);
@@ -317,7 +309,6 @@ fn no(answer: Answer, status: u16, code: &str) -> Value {
     said
 }
 
-/// One field of a form.
 fn field<'a>(form: &'a Value, name: &str) -> &'a Value {
     let all = form["fields"].as_array().unwrap();
     all.iter()
@@ -343,23 +334,19 @@ async fn a_form_says_of_each_field_what_can_stand_there() {
             ]},
         ]})
     );
-    // What stands in a field that says `again` changes what else is asked.
     let form = one
         .get(&format!("{}?given.hours=9", yard.form()))
         .await
         .ok();
     assert_eq!(field(&form, "reason")["required"], true);
-    // He is still writing: what cannot be there is as if nothing were.
     let form = one.get(&format!("{}?given.hours=", yard.form())).await.ok();
     assert!(field(&form, "reason").is_null());
     let answer = one.get(&format!("{}?hours=9", yard.form())).await;
     answer.refused(400, "query_invalid");
 
-    // Done as it was asked, it is done.
     let sent = json!({"to": nora, "hours": 9, "reason": "steep", "needs": [{"tool": yard.tools[0], "count": 2}]});
     let job = one.post(&yard.at(), sent).await.ok();
     assert_eq!(job["worker"]["label"], "Nora");
-    // Whom it is given to already stands there, by his name.
     let form = one.get(&yard.form()).await.ok();
     assert_eq!(field(&form, "to")["usual"], json!(nora));
     assert_eq!(
@@ -368,7 +355,6 @@ async fn a_form_says_of_each_field_what_can_stand_there() {
     );
 }
 
-/// Each field that is not as the form has it is told, and nothing is done.
 #[tokio::test]
 async fn what_no_form_would_have_offered_is_not_taken() {
     let yard = Yard::open().await;
@@ -413,7 +399,6 @@ fn sorted(faults: &Value) -> Vec<String> {
     all
 }
 
-/// Two look at one job. What one does not see he learns neither by what he can choose from, nor by a search, nor by what he is refused with.
 #[tokio::test]
 async fn whom_he_does_not_see_he_is_not_told_of() {
     let yard = Yard::open().await;
@@ -435,7 +420,6 @@ async fn whom_he_does_not_see_he_is_not_told_of() {
 
     for query in ["", "?like.to=No", "?like.to=Sam"] {
         let form = some.get(&format!("{}{query}", yard.form())).await.ok();
-        // He sees Sam, who is not of the job's branch, and does not see Nora, who is.
         assert_eq!(field(&form, "to")["options"], json!([]), "{query}");
         assert!(field(&form, "to")["more"].is_null() && field(&form, "to")["usual"].is_null());
         assert!(field(&form, "urgent").is_null());
@@ -444,11 +428,9 @@ async fn whom_he_does_not_see_he_is_not_told_of() {
             !said.contains(&nora.to_string()) && !said.contains("Nora"),
             "{said}"
         );
-        // A bound worked out of what he does not see is not told: he is asked for what he would be without it.
         assert_eq!(field(&form, "hours")["most"], 40);
     }
 
-    // One he does not see, one that is away, one that is not there: word for word the same.
     let mut said = Vec::new();
     for to in [nora, away, sam, Uuid::new_v4()] {
         let sent = json!({"to": to, "hours": 2});
@@ -460,7 +442,6 @@ async fn whom_he_does_not_see_he_is_not_told_of() {
         json!([{"field": "to", "code": "not_among"}])
     );
 
-    // What is kept from him is kept to all the same, and he is not told how much it is.
     let sent = json!({"to": nora, "hours": 13, "reason": "steep"});
     let refusal = no(
         some.post(&yard.at(), sent.clone()).await,
@@ -479,7 +460,6 @@ async fn whom_he_does_not_see_he_is_not_told_of() {
         refusal["faults"],
         json!([{"field": "hours", "code": "too_large", "values": {"most": 12}}])
     );
-    // What is only for some is refused of others, without a word of the code that does it.
     yard.grant(&some, &["team"], yard.north).await;
     let sent = json!({"to": nora, "hours": 2, "urgent": true});
     some.post(&yard.at(), sent.clone())
@@ -488,7 +468,6 @@ async fn whom_he_does_not_see_he_is_not_told_of() {
     all.post(&yard.at(), sent).await.ok();
 }
 
-/// What is in the way is told as where he does it; who may not do it, or does not see it, hears the same as there.
 #[tokio::test]
 async fn a_form_says_why_it_cannot_be_done_now() {
     let yard = Yard::open().await;
@@ -511,7 +490,6 @@ async fn a_form_says_why_it_cannot_be_done_now() {
         .await
         .refused(404, "not_found");
 
-    // By what the operation needs, and by what the form finds.
     for (set, code) in [
         ("closed = true", "job_closed"),
         ("closed = false, title = 'nothing'", "nothing_to_do"),
@@ -521,13 +499,11 @@ async fn a_form_says_why_it_cannot_be_done_now() {
         assert_eq!((&form["can"], &form["code"]), (&json!(false), &json!(code)));
         one.post(&yard.at(), sent.clone()).await.refused(422, code);
     }
-    // It cannot be done, and what would be asked is told all the same as far as it was come to.
     yard.job_is("title = 'Roof', closed = true").await;
     let form = one.get(&yard.form()).await.ok();
     assert_eq!(field(&form, "to")["options"][0]["label"], "Nora");
 }
 
-/// Something new: there is no record yet, and who makes it needs the permission where it will be.
 #[tokio::test]
 async fn what_is_made_is_asked_for_too() {
     let yard = Yard::open().await;
@@ -552,7 +528,6 @@ async fn what_is_made_is_asked_for_too() {
     let form = one.get(&at(yard.north)).await.ok();
     let options = field(&form, "worker")["options"].as_array().unwrap();
     assert_eq!(options.len(), 2);
-    // He sees none of the south, and is not told that there are some.
     let form = one.get(&at(yard.south)).await.ok();
     assert_eq!(field(&form, "worker")["options"], json!([]));
     let job = |worker| json!({"branch": yard.north, "title": "Wall", "worker": worker});
@@ -561,13 +536,11 @@ async fn what_is_made_is_asked_for_too() {
         refusal["faults"],
         json!([{"field": "worker", "code": "not_among"}])
     );
-    // Some of the words, and an amount in one currency.
     let full = json!({"value": "large", "code": "yard_full", "values": {"until": "2026-05-04"}});
     assert_eq!(
         field(&form, "size")["options"],
         json!([{"value": "small"}, full])
     );
-    // One of the records that cannot be chosen now stands there with the reason, and is refused all the same.
     let path = format!("{}&given.resting={nora}", at(yard.north));
     let resting = one.get(&path).await.ok();
     let options = field(&resting, "worker")["options"].as_array().unwrap();
@@ -588,7 +561,6 @@ async fn what_is_made_is_asked_for_too() {
     );
     let most = json!({"amount": 5000, "currency": "EUR"});
     assert_eq!(field(&form, "budget")["most"], most);
-    // What is written at the field holds in any currency.
     assert_eq!(field(&form, "budget")["least"], json!({"amount": 1}));
     for (budget, fault) in [
         (
@@ -616,14 +588,12 @@ async fn what_is_made_is_asked_for_too() {
     sent["size"] = json!("small");
     let made = one.post_with_key("/api/jobs", sent.clone(), "k1").await;
     assert_eq!(made.status, 201, "{}", made.body);
-    // The same again has the same answer, though it could not be chosen any more.
     let sql = "UPDATE through.worker SET branch = $1 WHERE id = $2 RETURNING 1";
     yard.app.sql::<i32>(sql, &[&yard.south, &nora]).await;
     let again = one.post_with_key("/api/jobs", sent, "k1").await;
     assert_eq!((again.status, &again.body["id"]), (201, &made.body["id"]));
 }
 
-/// The form on the screen goes with what it is about, and with what whoever looks may see.
 #[tokio::test]
 async fn an_open_form_follows_what_changes_and_who_may_see_it() {
     let yard = Yard::open().await;
@@ -633,7 +603,6 @@ async fn an_open_form_follows_what_changes_and_who_may_see_it() {
     let first = open.next(SOON).await.unwrap();
     assert_eq!(field(&first, "to")["options"].as_array().unwrap().len(), 1);
 
-    // Another can be chosen.
     let sql = "UPDATE through.worker SET away = false WHERE id = $1 RETURNING 1";
     yard.app.sql::<i32>(sql, &[&yard.workers[2]]).await;
     yard.tell("worker", yard.workers[2]);
@@ -647,17 +616,14 @@ async fn an_open_form_follows_what_changes_and_who_may_see_it() {
     yard.job_is("closed = true").await;
     assert_eq!(open.next(SOON).await.unwrap()["code"], "job_closed");
 
-    // Whom he may see no more is gone from it.
     yard.app.revoke(&account, "team").await;
     let then = open.next(SOON).await.unwrap();
     assert_eq!(field(&then, "to")["options"], json!([]));
     assert!(!then.to_string().contains("Nora"), "{then}");
-    // And he hears that it is not his to do any more.
     yard.app.revoke(&account, "giver").await;
     assert!(open.next(SOON).await.is_none());
 }
 
-/// However many there are to choose from, and however many fields choose: one trip for all of that, and one to check what came.
 #[tokio::test]
 async fn a_form_over_very_many_is_one_trip_more() {
     let yard = Yard::open().await;
@@ -677,7 +643,6 @@ async fn a_form_over_very_many_is_one_trip_more() {
     let one = yard.with("one", &["giver", "team"], yard.north).await;
     yard.app.hears(&yard.app).await;
     let trips = async |path: &str| {
-        // Once before: who he is, and what the database makes of the statement, is known then.
         one.get(path).await.ok();
         let before = yard.app.trips();
         let began = std::time::Instant::now();
@@ -692,14 +657,12 @@ async fn a_form_over_very_many_is_one_trip_more() {
     assert_eq!(field(&form, "needs")["fields"][0]["more"], true);
     assert_eq!(many, alone + 1, "the job, and all there is to choose from");
     assert!(took < Duration::from_secs(1), "{took:?}");
-    // One far down is found by some of its letters, and one of the other branch is not.
     let (few, _, form) = trips(&format!("{}?like.to=099998", yard.form())).await;
     let options = field(&form, "to")["options"].as_array().unwrap();
     assert_eq!((few, options.len()), (many, 1));
     let (_, _, form) = trips(&format!("{}?like.to=099999", yard.form())).await;
     assert_eq!(field(&form, "to")["options"], json!([]));
 
-    // Checking three fields that choose is one trip, as for one.
     let to = options[0]["value"].clone();
     let with = async |needs: Value| {
         let before = yard.app.trips();
@@ -715,7 +678,6 @@ async fn a_form_over_very_many_is_one_trip_more() {
     println!("a form {many} trips, {took:?}; the job alone {alone}; doing it {more}");
 }
 
-/// Neither the audit nor a page that shows the interface takes the form for the thing itself.
 #[tokio::test]
 async fn a_form_does_nothing_and_is_described() {
     let yard = Yard::open().await;
@@ -744,7 +706,6 @@ async fn a_form_does_nothing_and_is_described() {
     }
     assert!(!names.contains(&"given.needs"));
 
-    // And a page asks for it by its types.
     let program = roka::Program::described(system()).await.unwrap();
     let client = program.client().unwrap();
     for line in [
@@ -759,7 +720,6 @@ async fn a_form_does_nothing_and_is_described() {
     }
 }
 
-/// Where somebody answers for what is chosen, the page is told so; and nothing can be said to stand there usually.
 #[tokio::test]
 async fn what_somebody_answers_for_is_not_chosen_for_him() {
     #[derive(Debug, Serialize, Deserialize, Schema, Fields)]
@@ -802,14 +762,12 @@ async fn what_somebody_answers_for_is_not_chosen_for_him() {
     let cause = answer.body["cause"].as_str().unwrap();
     assert!(cause.contains("somebody answers for amount"), "{cause}");
 
-    // Both are the same money, and what is said of one is said beside it.
     let all = app.admin().await.get("/api/openapi.json").await.ok();
     let of = &all["components"]["schemas"]["Pay"]["properties"];
     assert_eq!(of["amount"]["$ref"], of["tip"]["$ref"]);
     assert_eq!(of["amount"]["x-answered-for"], true);
 }
 
-/// Code that takes what was sent and never asks its form would let through what no page offers.
 #[tokio::test]
 async fn who_forgets_to_ask_the_form_does_nothing() {
     async fn forgets(tx: Tx, Path(id): Path<Id<Job>>, Json(input): Json<Give>) -> Result<()> {

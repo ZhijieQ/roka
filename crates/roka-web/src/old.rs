@@ -1,5 +1,3 @@
-//! An address that is to go ([`crate::Route::deprecated`]): each answer says when, and what is there instead.
-
 use std::sync::LazyLock;
 
 use axum::{
@@ -11,7 +9,6 @@ use opentelemetry::{KeyValue, global, metrics::Counter};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use roka_core::Caller;
 
-/// Who still asks for what is to go.
 static ASKED: LazyLock<Counter<u64>> = LazyLock::new(|| {
     global::meter("app")
         .u64_counter("app.http.deprecated")
@@ -27,7 +24,7 @@ pub(crate) struct Old {
 }
 
 impl Old {
-    /// The day as headers write it (RFC 9110, 5.6.7).
+    // RFC 9110, 5.6.7
     fn day(self) -> Result<HeaderValue, String> {
         let day: Result<Date, _> = self.goes.parse();
         let day = day.map_err(|_| format!("it goes on {:?}, which is no day", self.goes))?;
@@ -61,7 +58,6 @@ impl Old {
                 let value = utf8_percent_encode(value, NON_ALPHANUMERIC).to_string();
                 all.replace(&format!("{{{name}}}"), &value)
             });
-        // One that takes something else has to be read about.
         let link =
             (!instead.contains('{')).then(|| format!("<{instead}>; rel=\"successor-version\""));
         if let Some(link) = link.and_then(|link| HeaderValue::from_str(&link).ok()) {

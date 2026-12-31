@@ -1,6 +1,3 @@
-//! The description of the interface where the program runs: as JSON, and as a page to read it on and to ask an address from. In
-//! development it is there for anybody; elsewhere only where the system says for whom ([`crate::App::interface`]).
-
 use axum::{
     Router,
     http::header,
@@ -11,7 +8,6 @@ use roka_core::{Access, Refusal};
 use roka_web::{Module, Problem, Served, Visit};
 
 const PAGE: &str = include_str!("described.html");
-/// Beside the page: none may hold a script of its own.
 const SCRIPT: &str = include_str!("described.js");
 
 pub(crate) fn module(access: Access) -> Module {

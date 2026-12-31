@@ -1,5 +1,3 @@
-//! Signing in by a password, and showing anew that it is he. Whoever asks is never told whether there is such a login.
-
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
 use jiff::{SignedDuration, Timestamp};
@@ -20,15 +18,11 @@ use crate::{
 
 pub(crate) const WINDOW: SignedDuration = SignedDuration::from_mins(15);
 pub(crate) const MOST_WRONG: i64 = 10;
-/// From one place, whoever they say they are: an office has one address for all of them.
 const MOST_WRONG_FROM: i64 = 100;
 const LONGEST_LOGIN: usize = 254;
 
-/// The lock of an account (a pair of keys, apart from the single ones of the migrations): signing in holds it shared while it
-/// makes the session, a new password or an account that is closed takes it alone.
 pub(crate) const ACCOUNT_LOCK: i32 = 7202;
 
-/// A login as it is marked among the attempts: people type their password there, so it is not kept as it is.
 pub(crate) const MARK: Place = Place {
     purpose: For::Field,
     table: "roka_accounts.attempt",
@@ -37,26 +31,17 @@ pub(crate) const MARK: Place = Place {
     marked: true,
 };
 
-/// How a try came out.
 enum Came {
     In,
-    /// The account is gone, or has another password by now.
     Not,
-    /// The password was right, and a code is wanted.
     CodeMissing,
-    /// The password was right, and the code was not.
     CodeWrong,
 }
 
-/// What a try of a password is for.
 #[derive(Clone, Copy)]
 pub(crate) enum Purpose<'a> {
     SignIn(&'a Opening),
-    /// The session goes on under a new number: one stolen before is no good after.
-    Confirm {
-        session: &'a [u8],
-        secret: &'a str,
-    },
+    Confirm { session: &'a [u8], secret: &'a str },
 }
 
 impl Purpose<'_> {
@@ -68,17 +53,12 @@ impl Purpose<'_> {
     }
 }
 
-/// What is known of a try once it has counted.
 #[derive(Default)]
 struct Tried {
     id: i64,
-    /// How often it went wrong before: by this login, or by whichever of his, whatever is more.
     wrong: i64,
     account: Option<Id<Account>>,
-    /// None where nobody may come in: there is no such login, it is shut, or he waits.
     hash: Option<String>,
-    /// His password was tried too often, though not by this login: it is not looked at, and he hears what anybody hears who types a
-    /// wrong one. That he waits would say that this login is his too.
     waits: bool,
 }
 
@@ -115,8 +95,6 @@ pub(crate) struct Confirm {
     code: Option<String>,
 }
 
-/// Lets somebody who is signed in show by his password that it is he, for this session. A wrong one counts with the others, so
-/// whoever sits down at his desk cannot try for ever; the session goes on all the same.
 pub(crate) async fn confirm(visit: Visit, Json(input): Json<Confirm>) -> Result<SignedIn> {
     let (cx, caller) = (visit.context(), visit.caller());
     let accounts: Arc<Accounts> = cx.shared()?;
@@ -153,12 +131,6 @@ pub(crate) async fn confirm(visit: Visit, Json(input): Json<Confirm>) -> Result<
 }
 
 impl Accounts {
-    /// One try of a password. Every one counts before the password is worked out, so tries sent at once count too; one that goes well
-    /// counts no more. They count for the account, by whichever of its logins, so that its password is looked at only so often; and
-    /// for the login as it was typed, which alone says when to wait, whether anybody has it or not. Each is in the audit, but for
-    /// those that are told to wait.
-    ///
-    /// Gives whose it is, and the hash the password was checked by.
     pub(crate) async fn attempt(
         &self,
         cx: &Context,
@@ -167,10 +139,7 @@ impl Accounts {
         shown: Shown<'_>,
         purpose: Purpose<'_>,
     ) -> Result<(Id<Account>, String)> {
-        // No login is so long, but the tries count all the same; nor can the database hold what nobody can have.
         let login: String = normal(login).chars().take(LONGEST_LOGIN).collect();
-        // One after the other for the same login, so that it is known how often it went wrong. Several instances side by side do not
-        // wait for each other: there a try that is still being worked out counts as a wrong one.
         let _turn = self.turns.wait(&login).await;
         let (now, mark) = (cx.now(), cx.keys.mark(&MARK, &login));
         let source = match purpose {
@@ -179,7 +148,6 @@ impl Accounts {
         };
         let tried = count(cx, &login, &mark, source, now).await?;
         let known = tried.hash.is_some();
-        // Nobody has it, it is shut, or he waits: it takes as long.
         let hash = tried.hash.clone().unwrap_or_else(|| self.nobody.clone());
         let right = password::matches(shown.password.to_owned(), hash.clone()).await?;
         let who = Caller {
@@ -207,7 +175,7 @@ impl Accounts {
         };
         let mut codes = vec![why.to_owned()];
         if tried.wrong + 1 >= MOST_WRONG || from_there {
-            codes.push("too_many_attempts".to_owned()); // from now on he waits
+            codes.push("too_many_attempts".to_owned());
         }
         if !known && !tried.waits && tried.account.is_some() {
             codes.push("account_shut".to_owned());
@@ -226,8 +194,6 @@ impl Accounts {
 }
 
 impl Accounts {
-    /// Keeps a password as hard to work out as new ones are, where it was kept by another cost: only now is it known. He is in all the
-    /// same where that cannot be done.
     async fn work_out_anew(&self, cx: &Context, account: Id<Account>, password: &str, was: &str) {
         if !password::of_another_cost(was) {
             return;
@@ -246,7 +212,6 @@ impl Accounts {
     }
 }
 
-/// Counts a try, or refuses it where one has to wait.
 async fn count(
     cx: &Context,
     login: &str,
@@ -256,7 +221,6 @@ async fn count(
 ) -> Result<Tried> {
     let tx = Db::begin(&cx.write, Mode::Write).await?;
     let mut ask = Batch::default();
-    // Those of one account one after the other, by whichever of its logins they come.
     ask.read(
         "login",
         "SELECT pg_advisory_xact_lock(hashtextextended('login ' || coalesce((SELECT account_id::text FROM roka_accounts.login WHERE value = $2), encode($1, 'hex')), 0))",
@@ -281,13 +245,11 @@ async fn count(
     );
     let mut got = tx.send(ask).await?.into_iter().skip(1).map(Got::rows);
     let mut tried = Tried::default();
-    // The one that has to grow old before there is room again: by this login, by where it comes from, and by his account.
     let mut fills: [Option<Timestamp>; 3] = [None; 3];
     if let Some(row) = got.next().and_then(|rows| rows.into_iter().next()) {
         tried.wrong = row.try_get::<_, i64>(0)?.max(row.try_get(3)?);
         fills = [row.try_get(1)?, row.try_get(2)?, row.try_get(4)?];
     }
-    // Who is in already knows his own account; who signs in is not told.
     if source.is_some() {
         tried.waits = fills[2].take().is_some();
     }
@@ -298,7 +260,6 @@ async fn count(
     if let Some(row) = got.next().and_then(|rows| rows.into_iter().next()) {
         (tried.account, tried.hash) = (row.try_get(0)?, row.try_get(1)?);
     }
-    // What is not looked at is no try of his password: it makes him wait no longer.
     let counts = tried.account.filter(|_| !tried.waits);
     if tried.waits {
         tried.hash = None;
@@ -319,9 +280,6 @@ async fn count(
     Ok(tried)
 }
 
-/// Counts a try that went wrong with those from where it came, and says whether from now on all from there wait. Only here, not
-/// while it is worked out: in the morning a whole office signs in at once. One after the other, so that the one that fills it is
-/// told.
 async fn wrong_from(cx: &Context, id: i64, source: IpAddr, now: Timestamp) -> Result<bool> {
     let tx = Db::begin(&cx.write, Mode::Write).await?;
     let mut count = Batch::default();
@@ -351,7 +309,6 @@ async fn wrong_from(cx: &Context, id: i64, source: IpAddr, now: Timestamp) -> Re
     Ok(wrong == MOST_WRONG_FROM)
 }
 
-/// How long until something of `at` no longer counts among those of the last while.
 pub(crate) fn until_old(at: Timestamp, window: SignedDuration, now: Timestamp) -> Duration {
     Duration::try_from((at + window).duration_since(now)).unwrap_or_default()
 }
@@ -367,7 +324,6 @@ async fn let_in(
 ) -> Result<Came> {
     let proves = cx.proves().await?;
     let tx = Db::begin(&cx.write, Mode::Write).await?;
-    // Whoever sets another password meanwhile is waited for, and then this one is no longer the one that was checked.
     let Some(admitted) = admit(&tx, account, By::Password(hash.to_owned())).await? else {
         return Ok(Came::Not);
     };
@@ -388,7 +344,6 @@ async fn let_in(
             used
         }
         Second::Missing => {
-            // The password was right: it is no wrong try.
             let mut last = Batch::default();
             forget(&mut last);
             tx.commit(last).await?;
@@ -414,18 +369,13 @@ async fn let_in(
     Ok(Came::In)
 }
 
-/// What becomes of the second factor in a try.
 pub(crate) enum Second {
-    /// He has none.
     None,
-    /// It is right, and used once this is written.
     Used(Batch),
     Missing,
     Wrong,
 }
 
-/// Whether he has shown his second factor too, if he has one. Two at once with the same code go one after the other, and the
-/// second finds it used.
 pub(crate) async fn second(
     cx: &Context,
     tx: &Db,
@@ -487,7 +437,6 @@ pub(crate) async fn second(
     Ok(Second::Used(used))
 }
 
-/// For who changes how somebody signs in: whoever is signing in just now is waited for.
 pub(crate) async fn alone(tx: &roka_core::Tx, account: Id<Account>) -> Result<(), Error> {
     tx.execute(
         "SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))",
@@ -497,8 +446,6 @@ pub(crate) async fn alone(tx: &roka_core::Tx, account: Id<Account>) -> Result<()
     .map(drop)
 }
 
-/// The same for who changes how he himself signs in, and that he is still in: since he was let in at the door, whoever changed the
-/// password, or got back into the account by a link, may have put him out.
 pub(crate) async fn himself(tx: &roka_core::Tx) -> Result<Id<Account>, Error> {
     let me = tx.account()?;
     tx.caller().is_here_himself()?;

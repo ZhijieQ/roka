@@ -1,5 +1,3 @@
-//! How the system is, for whoever looks after it.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -19,7 +17,6 @@ use super::{
     troubles, weigh::Kept,
 };
 
-/// Looked at each minute, it has come to a stop after so long.
 const STILL: SignedDuration = SignedDuration::from_mins(3);
 
 #[derive(Serialize, Schema)]
@@ -38,11 +35,8 @@ pub(crate) struct Watched {
 pub(crate) enum ThingState {
     Well,
     Wrong,
-    /// There is nothing to be looked at, or it cannot be seen from here.
     Nothing,
-    /// It could not be looked at the last time.
     Unseen,
-    /// It was not looked at yet.
     NotYet,
 }
 
@@ -284,7 +278,6 @@ fn figures(says: &Value) -> Result<BTreeMap<String, f64>> {
         .collect())
 }
 
-/// Who is told of what: whoever looks after the system, and those some things are for.
 async fn tells(db: &Reader, says: &Says, all: &[Lookout]) -> Result<Vec<Told>> {
     let mut by: BTreeMap<&str, (Permission, Vec<String>)> = BTreeMap::new();
     for one in all {
@@ -315,7 +308,6 @@ async fn tells(db: &Reader, says: &Says, all: &[Lookout]) -> Result<Vec<Told>> {
     Ok(each.collect())
 }
 
-/// The same for whoever sits at the machine, and whether something is wrong.
 pub(crate) async fn said(db: &Reader) -> Result<(Vec<String>, bool)> {
     let all = watched(db).await?;
     let mut lines = Vec::new();

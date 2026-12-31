@@ -1,5 +1,3 @@
-//! The list of what somebody can do something with now (`?can=…`): what is on it he can do, and what he can do is on it, by one rule;
-//! and a page of it is as quick among very many as among few.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -56,10 +54,9 @@ impl Resource for Turn {
     }
 }
 
-/// It is his turn, or that of somebody whose turns he takes for now.
 fn his() -> Rule<Turn> {
     let deputy = Rule::new(Vec::new(), |asked| {
-        let Some(me) = asked.caller.account else {
+        let Some(me) = asked.caller().account else {
             return "false".to_owned();
         };
         let (me, now) = (asked.params.add(me), asked.params.add(asked.now));
@@ -149,7 +146,6 @@ fn ids(page: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-/// What is on the list is what each of all, opened by itself, says he can do without anything first; and he can.
 async fn alike(who: &Client, all: &[String], operation: &str) -> BTreeSet<String> {
     let listed = ids(&who.get(&format!("/api/papers?can={operation}")).await.ok());
     let mut opened = BTreeSet::new();
@@ -193,10 +189,8 @@ async fn what_waits_for_him_is_what_he_can_do() {
     let anns = alike(&ann, &all, "approve").await;
     assert_eq!(anns.len(), 1);
     assert_eq!(alike(&ben, &all, "approve").await.len(), 1);
-    // He sees them all, and none waits for him.
     assert_eq!(ids(&cid.get("/api/papers").await.ok()).len(), 24);
     assert!(alike(&cid, &all, "approve").await.is_empty());
-    // Whoever takes her turns has hers beside his own, as long as he does.
     let takes = "INSERT INTO through.deputy (for_id, by_id, until) VALUES ($1::text::uuid, $2::text::uuid, $3) RETURNING 1";
     let until = app.context().now() + SignedDuration::from_hours(1);
     app.sql::<i32>(takes, &[&ann.account().await, &ben.account().await, &until])
@@ -207,7 +201,6 @@ async fn what_waits_for_him_is_what_he_can_do() {
         .await
         .ok();
     assert!(alike(&ann, &all, "approve").await.is_empty());
-    // A role given lets him the next moment, and one taken away no more.
     let bens = ben.account().await;
     app.grant(&bens, "payer", None).await;
     assert_eq!(alike(&ben, &all, "pay").await.len(), 9);
@@ -218,7 +211,6 @@ async fn what_waits_for_him_is_what_he_can_do() {
     let grant = held["data"][0]["id"].as_str().unwrap();
     boss.delete(&format!("/api/grants/{grant}")).await.ok();
     assert!(alike(&ben, &all, "pay").await.is_empty());
-    // Her turns are his no more once the time is over.
     paper(&app, &cid, "waiting", true, &[(&ann, false)]).await;
     let more = ids(&ben.get("/api/papers?can=approve").await.ok()).len();
     assert_eq!(more, 2);
@@ -227,7 +219,6 @@ async fn what_waits_for_him_is_what_he_can_do() {
     ben.get("/api/papers?can=burn")
         .await
         .refused(400, "query_invalid");
-    // In a file no row says what he can do with it, and nobody is left to believe that it did.
     ben.get("/api/papers?can=approve&tells=can").await.ok();
     ben.copied()
         .with_header("accept", "text/csv")
@@ -236,33 +227,53 @@ async fn what_waits_for_him_is_what_he_can_do() {
         .refused(400, "query_invalid");
 }
 
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Orphan {
+    id: Id<Orphan>,
+    owner_id: Id<Account>,
+    state: State,
+    scanned: bool,
+}
+impl Resource for Orphan {
+    const NAME: &'static str = "orphan";
+    const TABLE: &'static str = "through.paper";
+    fn visible() -> Rule<Self> {
+        anyone()
+    }
+    fn operations() -> Vec<Operation<Self>> {
+        vec![Operation::new("change", Orphan::scanned.is(true)).unaddressed()]
+    }
+}
+
+fn orphans(all: Listing<Orphan>) -> App {
+    let orphans =
+        Module::new("orphans")
+            .resource::<Orphan>()
+            .routes([list("/api/orphans", SIGNED_IN, all)]);
+    App::new("orphans", "0.1.0")
+        .migrations(migrations!("through"))
+        .module(orphans)
+}
+
 #[tokio::test]
 #[should_panic(
     expected = "one of through.paper.scanned (GET /api/orphans, for what can be done by change)"
 )]
 async fn without_any_index_to_find_them_by_it_does_not_start() {
-    #[derive(Clone, Debug, Serialize, Schema, Record)]
-    struct Orphan {
-        id: Id<Orphan>,
-        scanned: bool,
+    TestApp::start(orphans(Listing::new().can(["change"])), &[]).await;
+}
+
+#[tokio::test]
+async fn what_each_is_only_told_of_needs_no_index_and_narrows_nothing() {
+    let app = TestApp::start(orphans(Listing::new().told_can(["change"])), &[]).await;
+    let ann = app.person("ann").await;
+    for scanned in [true, false] {
+        paper(&app, &ann, "waiting", scanned, &[]).await;
     }
-    impl Resource for Orphan {
-        const NAME: &'static str = "orphan";
-        const TABLE: &'static str = "through.paper";
-        fn visible() -> Rule<Self> {
-            anyone()
-        }
-        fn operations() -> Vec<Operation<Self>> {
-            vec![Operation::new("change", Orphan::scanned.is(true)).unaddressed()]
-        }
-    }
-    let orphans = Module::new("orphans").resource::<Orphan>().routes([list(
-        "/api/orphans",
-        SIGNED_IN,
-        Listing::<Orphan>::new().can(["change"]),
-    )]);
-    let app = App::new("orphans", "0.1.0")
-        .migrations(migrations!("through"))
-        .module(orphans);
-    TestApp::start(app, &[]).await;
+    let all = ann.get("/api/orphans?tells=can").await.ok();
+    let all = all["data"].as_array().unwrap();
+    let ways = all.iter().map(|one| one["can"].as_array().unwrap().len());
+    assert_eq!((all.len(), ways.sum::<usize>()), (2, 1));
+    let by_it = ann.get("/api/orphans?can=change").await;
+    by_it.refused(400, "query_invalid");
 }

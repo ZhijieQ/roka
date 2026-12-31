@@ -38,38 +38,29 @@ use uuid::Uuid;
 pub struct Mail {
     to: To,
     subject: Text,
-    /// Where there is more to see there is a link to it, for whoever may see it.
     text: Text,
     html: Html,
-    /// The languages of whoever asked for it to go out, for an address that is nobody's account yet.
     asked: Vec<String>,
-    /// What goes with it.
     with: Vec<With>,
-    /// The same however often it is sent: one that went out twice is there once, for a mailbox that looks.
     key: Uuid,
 }
 
-/// The HTML beside the text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Html {
     None,
-    /// Made of the text: its paragraphs, and its links to click.
     OfText,
     Own(Text),
 }
 
-/// Something that goes with a letter.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum With {
-    /// Read when the letter goes out.
     #[cfg(feature = "files")]
     File {
         id: Id<roka_files::File>,
         size: usize,
     },
-    /// In base64.
     Bytes {
         name: String,
         r#type: String,
@@ -77,16 +68,12 @@ enum With {
     },
 }
 
-/// The most that goes with one letter: it is a third more on its way, and many mail servers take no more than 20 MB.
 const MOST: usize = 10 << 20;
-/// The most of it that is no file: it is kept with the task.
 const MOST_BYTES: usize = 256 << 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum To {
-    /// Where he gets his mail, and his language, are looked up when it goes out. Who has no address, or is gone by then, gets
-    /// nothing.
     Account(Id<Account>),
     Address(String),
 }
@@ -139,7 +126,6 @@ impl Mail {
     #[cfg(feature = "files")]
     #[must_use]
     pub fn with(mut self, file: &roka_files::File) -> Self {
-        // One that is not whole yet has no size, and nobody is given one.
         let size = file.size.and_then(|s| usize::try_from(s).ok());
         self.with.push(With::File {
             id: file.id,
@@ -163,7 +149,6 @@ impl Mail {
         });
         self
     }
-    /// Whether what goes with it is more than may.
     fn too_large(&self) -> bool {
         let (mut files, mut own) = (0_usize, 0_usize);
         for with in &self.with {
@@ -246,7 +231,6 @@ pub fn html_of(text: &str) -> String {
         if !word.starts_with("https://") && !word.starts_with("http://") {
             return escape(word);
         }
-        // What ends the sentence is not of the address, nor a bracket that was opened before it.
         let ends = |c: char| ".,;:!?'\"”’»。，；：！？、）】》".contains(c);
         let mut address = word;
         while let Some(last) = address.chars().next_back()
@@ -315,7 +299,6 @@ pub struct Part {
     pub bytes: Vec<u8>,
 }
 
-/// A letter, put in words.
 #[derive(Clone)]
 struct Letter {
     subject: String,
@@ -325,10 +308,8 @@ struct Letter {
     with: Vec<Part>,
 }
 
-/// Letters that something goes with are held whole, that and what is made of it: two at once.
 static LARGE: Semaphore = Semaphore::const_new(2);
 
-/// What goes with a letter, read.
 async fn read(cx: &Context, with: &[With]) -> Result<Vec<Part>> {
     let mut parts = Vec::with_capacity(with.len());
     for one in with {
@@ -364,7 +345,6 @@ async fn read(cx: &Context, with: &[With]) -> Result<Vec<Part>> {
             },
         });
     }
-    // Without files there is nothing to look for.
     let _ = cx;
     Ok(parts)
 }
@@ -396,13 +376,11 @@ impl Mailer {
         let from = from
             .parse()
             .context("mail: from whom it is, is no address")?;
-        // It holds a password: no error shows it.
         let read = url::Url::parse(url).ok();
         let required = |u: &url::Url| u.query_pairs().any(|(k, v)| k == "tls" && v == "required");
         let plain = read
             .as_ref()
             .is_none_or(|u| u.scheme() == "smtp" && !required(u));
-        // The machine itself, by its name or its address: not one that is only called alike.
         let near = read
             .as_ref()
             .and_then(url::Url::host_str)
@@ -584,8 +562,7 @@ fn built(from: &Mailbox, to: &str, mail: Letter, key: Uuid) -> Result<Message> {
     letter.map_err(|e| wrong(e.to_string()))
 }
 
-/// Whether the server says for good that the mailbox is not there: 550, 551 or 553 with an enhanced code of the address (5.1.x).
-/// 550 5.7.1 is a policy that refuses this letter, not the address.
+// RFC 3463: 5.1.x is about the address, 5.7.1 a policy that refuses this letter
 fn nobody_there(error: &lettre::transport::smtp::Error) -> bool {
     let said = error.to_string();
     let enhanced = said
@@ -604,7 +581,6 @@ fn nobody_there(error: &lettre::transport::smtp::Error) -> bool {
 /// The code of a letter the mail server refused for good, for nobody takes mail at that address.
 pub const BOUNCED: &str = "mail_bounced";
 
-/// `Auto-Submitted: auto-generated`: a program wrote it.
 #[derive(Clone)]
 struct Automatic;
 impl Header for Automatic {
@@ -623,7 +599,6 @@ impl Header for Automatic {
 #[error("nobody takes mail there")]
 struct Bounced;
 
-/// `ann@example.com` of `Ann <ann@example.com>`.
 fn bare(address: &str) -> String {
     let inner = address
         .rsplit_once('<')
@@ -640,7 +615,6 @@ impl Task for Mail {
         let book: Arc<AddressBook> = job.shared()?;
         let words: Arc<Words> = job.shared()?;
         let db = Reader::begin(cx, Caller::system("mail"), Action::new("mail")).await?;
-        // Where it goes, whose that is, and in which language: the account's; of an address that is nobody's, whoever asked for it.
         let (to, whose, chosen) = match &self.to {
             To::Account(account) => match book.0.mail_of(&db, *account).await? {
                 Some((address, language)) => (address, Some(*account), language),
@@ -658,13 +632,12 @@ impl Task for Mail {
             }
         };
         let zone = db.zone_of(whose).await?;
-        drop(db); // the mail server may take its time
+        drop(db);
         let language = words.pick(chosen.iter().map(String::as_str)).to_owned();
         let reader = roka_words::To {
             language: &language,
             zone,
         };
-        // What is nobody else's to read is opened only now.
         let text = self.text.revealed(cx)?.say(&words, reader.clone());
         let subject = self.subject.revealed(cx)?.say(&words, reader.clone());
         let body = match &self.html {
@@ -672,7 +645,6 @@ impl Task for Mail {
             Html::OfText => Some(html_of(&text)),
             Html::Own(html) => Some(html.revealed(cx)?.say_html(&words, reader.clone())),
         };
-        // Each looks as the system has them look, whatever it says.
         let html = body.map(|body| {
             let system = roka_words::escape(&words.system(&language));
             let with = [
@@ -724,7 +696,6 @@ mod tests {
         net::TcpListener,
     };
 
-    /// A mail server that takes one letter, and answers for the one who is to have it as it is told.
     async fn server(says: &'static str) -> (String, tokio::task::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("smtp://{}", listener.local_addr().unwrap());
@@ -788,7 +759,6 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("<br>bye</p>"), "{html}");
-        // What ends the sentence is not of the address.
         let html = html_of("See https://x.example/orders/1. (Or https://x.example/a_(b).)");
         assert!(
             html.contains(r#"orders/1">https://x.example/orders/1</a>. "#),
@@ -836,7 +806,6 @@ mod tests {
             matches!(&bounced, Err(Error::Refused(no)) if no.code == BOUNCED),
             "{bounced:?}"
         );
-        // A policy that refuses this letter is no address that bounces; nor is a 550 that says nothing more.
         for policy in ["550 5.7.1 refused as spam", "550 nobody here"] {
             let (url, _heard) = server(policy).await;
             let refused = send(&url, "ann@example.com").await;

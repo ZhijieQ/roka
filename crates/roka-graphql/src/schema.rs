@@ -1,5 +1,3 @@
-//! What can be asked for: worked out of the addresses there are, when the program starts. Nothing is said for it that they do not say.
-
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -75,9 +73,7 @@ pub enum From {
     },
 }
 
-/// What a list is asked with that has no place in a question, for the question says it another way.
 const BY_THE_WAY: [&str; 3] = ["columns", "group", "each"];
-/// And where it is asked for many records at once.
 const BY_PAGES: [&str; 7] = [
     "page",
     "page_size",
@@ -88,7 +84,6 @@ const BY_PAGES: [&str; 7] = [
     "id",
 ];
 
-/// Values that are given as they stand. A type of a system that is called as one of them gets another name.
 const SCALARS: [(&str, &str); 12] = [
     ("ID", ""),
     ("String", ""),
@@ -178,15 +173,11 @@ impl Schema {
 
 struct Making {
     schema: Schema,
-    /// The types made so far, by what they are.
     made: HashMap<String, Type>,
-    /// What those of them with fields were made of.
     objects: Vec<(Type, Value)>,
-    /// The types that stand for a record of a kind: they have its id.
     records: Vec<(Type, String)>,
 }
 
-/// How far an address is open: what many may ask is taken before what few may.
 fn open(at: &Endpoint) -> u8 {
     match at.access() {
         Access::Public => 0,
@@ -207,12 +198,10 @@ impl Making {
             Is::Object(Vec::new()),
         );
         self.schema.query = query;
-        // A question within a question would be reckoned by nobody.
         let others = |at: &&Arc<Endpoint>| {
             at.may_be_a_part() && ![crate::AT, crate::TOLD_AT].contains(&at.path())
         };
         let all: Vec<_> = server.endpoints().iter().filter(others).collect();
-        // Of several lists of a kind that is asked which most may ask: the kind's own rule says of which records anyway.
         let mut lists: BTreeMap<&str, &Arc<Endpoint>> = BTreeMap::new();
         for at in &all {
             let bare = !at.path().contains('{');
@@ -228,7 +217,6 @@ impl Making {
         for at in &all {
             let name = self.free(&fields, &called(at, &lists), at.name());
             names.insert(Arc::as_ptr(at), name.clone());
-            // One that comes to nothing leaves the others as they are.
             let of = self.answer(at, &pascal(&name)).maybe();
             let arguments = self.arguments(at, &name, &BY_THE_WAY);
             fields.push(Field {
@@ -255,7 +243,6 @@ impl Making {
         self.schema.types[query].is = Is::Object(fields);
     }
 
-    /// From what names a record to that record.
     fn forward(&mut self, lists: &BTreeMap<&str, &Arc<Endpoint>>, row_of: &HashMap<&str, Type>) {
         for (of, by, kind, named) in self.pointing() {
             let (Some(list), Some(row)) = (lists.get(kind.as_str()), row_of.get(kind.as_str()))
@@ -276,7 +263,6 @@ impl Making {
         }
     }
 
-    /// Each field that holds the id of a record: whose field it is, its name, the kind, and whether it stands in what names the record.
     fn pointing(&self) -> Vec<(Type, String, String, bool)> {
         let mut all = Vec::new();
         for (of, schema) in &self.objects {
@@ -295,7 +281,6 @@ impl Making {
         all
     }
 
-    /// From a record to those of a list that name it: of each list that can be put into groups by the field that does.
     fn back(
         &mut self,
         all: &[&Arc<Endpoint>],
@@ -358,7 +343,6 @@ impl Making {
         }
     }
 
-    /// The rows that belong to each record.
     fn rows(&mut self, server: &Server, lists: &BTreeMap<&str, &Arc<Endpoint>>) {
         for rows in server.rows() {
             let Some(list) = lists.get(rows.of) else {
@@ -388,7 +372,6 @@ impl Making {
         all.map(|(of, _)| *of)
     }
 
-    /// One field more of a type, where it has none called so.
     fn adds(
         &mut self,
         to: Type,
@@ -411,7 +394,6 @@ impl Making {
         }
     }
 
-    /// The first few of many, and how many there are.
     fn some_of(&mut self, row: Type) -> Of {
         let name = format!("{}Some", self.schema.types[row].name);
         if let Some(there) = self.schema.called(&name) {
@@ -441,7 +423,6 @@ impl Making {
         ))
     }
 
-    /// A name no field of these has yet.
     fn free(&self, fields: &[Field], name: &str, operation: &str) -> String {
         let there = |name: &str| fields.iter().any(|one| one.name == name);
         let other = plain(operation);
@@ -465,7 +446,6 @@ impl Making {
         });
         of
     }
-    /// One of [`SCALARS`].
     fn scalar(&self, name: &str) -> Type {
         self.schema.called(name).unwrap_or_default()
     }
@@ -474,7 +454,6 @@ impl Making {
         let Some(mut schema) = at.answers() else {
             return Of::Named(self.scalar("JSON"));
         };
-        // One that can be put into groups says two answers: that by pages is the one asked for here.
         if at.lists().is_some()
             && let Some(page) = schema.pointer("/anyOf/0")
         {
@@ -483,7 +462,6 @@ impl Making {
         self.object(schema, name)
     }
 
-    /// The type of what this schema describes; `name` is what it is called where it says no name of its own.
     fn object(&mut self, schema: &Value, name: &str) -> Of {
         let (schema, maybe) = some(schema);
         let of = self.present(schema, name);
@@ -575,7 +553,6 @@ impl Making {
         all
     }
 
-    /// The type of this schema, made the first time it is met. Two that differ and are called the same are told apart by the module.
     fn once(&mut self, schema: &Value, name: &str, is: impl FnOnce(&mut Self, &str) -> Is) -> Type {
         let mut same = schema.clone();
         if let Some(all) = same.as_object_mut() {
@@ -583,7 +560,6 @@ impl Making {
             all.remove("x-amount");
         }
         let title = schema.get("title").and_then(Value::as_str);
-        // What has no name is another wherever it stands.
         let key = match title {
             Some(_) => same.to_string(),
             None => {
@@ -635,7 +611,6 @@ impl Making {
             {
                 continue;
             }
-            // Whatever it is, it is said in words there: what has parts of its own is said as they are written.
             let schema = some(&one["schema"]).0;
             let whole = schema["type"] == "integer" && schema.get("format").is_none();
             let of = match self.present(schema, &format!("{}{}", pascal(name), pascal(called))) {
@@ -663,7 +638,6 @@ impl Making {
     }
 }
 
-/// What it is where it is something, and whether it may be nothing.
 fn some(schema: &Value) -> (&Value, bool) {
     match schema
         .get("anyOf")
@@ -675,7 +649,6 @@ fn some(schema: &Value) -> (&Value, bool) {
     }
 }
 
-/// It stands for another record, by its id and what that is called.
 fn is_named(schema: &Value) -> bool {
     let all = schema.get("properties").and_then(Value::as_object);
     all.is_some_and(|all| {
@@ -685,7 +658,6 @@ fn is_named(schema: &Value) -> bool {
     })
 }
 
-/// `/api/orders/{id}/phone` is `order_phone` where orders are listed at `/api/orders`, and `orders_id_phone` where nothing is.
 fn called(at: &Endpoint, lists: &BTreeMap<&str, &Arc<Endpoint>>) -> String {
     let path = at.path();
     let mut under = lists.iter().filter_map(|(kind, list)| {
@@ -725,7 +697,6 @@ fn is_name(name: &str) -> bool {
         && !name.starts_with("__")
 }
 
-/// As a name can be: whatever else is in it is `_`.
 fn plain(name: &str) -> String {
     let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
     let name: String = name.chars().map(plain).collect();

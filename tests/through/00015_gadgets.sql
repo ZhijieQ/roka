@@ -1,4 +1,3 @@
--- Gadgets of halls and what is noted of them, for what is written wrongly (wrong.rs).
 CREATE TABLE through.gadget (
   id       uuid PRIMARY KEY,
   owner_id uuid NOT NULL,

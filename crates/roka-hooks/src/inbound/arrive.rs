@@ -1,5 +1,3 @@
-//! What came is looked at, kept and answered; once it is old it goes.
-
 use std::sync::Arc;
 
 use axum::{
@@ -20,18 +18,14 @@ use uuid::Uuid;
 
 use super::{Answer, Arrival, Arrived, BODY, SECRET, Sources, doing::Taking, name_id};
 
-/// How long it is known that it came, where it says when it was sent.
 const DATED: SignedDuration = SignedDuration::from_hours(30 * 24);
-/// The same, where nothing in it says when it was sent: an old one sent again is as good as a new one.
 const KNOWN: SignedDuration = SignedDuration::from_hours(365 * 24);
-/// How much one message may have.
 const LARGEST: usize = 1 << 20;
 
 pub(crate) fn router() -> Router {
     Router::new().route("/api/inbound/{source}", axum_post(arrive).get(arrive))
 }
 
-/// For the description of the interface.
 pub(crate) fn described() -> serde_json::Value {
     serde_json::json!({
         "operationId": "hooks.arrive",
@@ -51,7 +45,6 @@ struct Set {
     secret: Vec<u8>,
 }
 
-/// Looks whether it is from the source, keeps it, and has it done.
 async fn arrive(
     visit: Visit,
     AxumPath(source): AxumPath<String>,
@@ -92,7 +85,6 @@ async fn arrived(
         )
         .await?;
     drop(system);
-    // A source nobody has given a secret is not let in.
     let Some(set) = set else {
         return Err(no());
     };
@@ -153,7 +145,6 @@ async fn arrived(
                         &[&new, &name, &their_id, &open, &sealed, &kept, &tx.now(), &until],
                     )
                     .await?;
-                // The same sent again is taken once: it is answered as if it were taken now.
                 if made == 1 {
                     tx.enqueue(Taking { received: new })?;
                     tx.about("received", new);
@@ -165,7 +156,6 @@ async fn arrived(
     Ok(message.answer)
 }
 
-/// Lets go of the marks by which it is known that something came, once their time is over.
 pub(crate) async fn forget_known(due: Due) -> Result<()> {
     let cx = due.context();
     clear_out(cx, "roka_hooks.known", "until < $1", &[&cx.now()]).await

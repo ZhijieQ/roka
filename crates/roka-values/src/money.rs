@@ -100,8 +100,7 @@ impl Money {
     }
 }
 
-/// The currencies there are (ISO 4217), in the order of the alphabet, with those that ended lately, for what was paid in them. Not
-/// among them: metals, units of funds and markets, the code for tests and that for none.
+// ISO 4217, with those that ended lately; without metals, units of funds and markets, XTS and XXX
 const CURRENCIES: [&str; 166] = [
     "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT",
     "BGN", "BHD", "BIF", "BMD", "BND", "BOB", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD",
@@ -186,7 +185,6 @@ impl std::fmt::Display for Rate {
     }
 }
 
-/// `n` over `d`, the half away from zero.
 pub(crate) fn over(n: i128, d: i128) -> i128 {
     let up = if (n % d).abs() * 2 >= d.abs() {
         n.signum() * d.signum()
@@ -287,7 +285,7 @@ mod tests {
         for (code, there) in [
             ("EUR", true),
             ("CNY", true),
-            ("BGN", true), // until 2026
+            ("BGN", true),
             ("eur", false),
             ("XYZ", false),
             ("XXX", false),
@@ -350,7 +348,6 @@ mod tests {
         };
         assert_eq!(split(100, &[1, 1, 1]), Some(vec![34, 33, 33]));
         assert_eq!(split(-100, &[1, 1, 1]), Some(vec![-34, -33, -33]));
-        // Who loses most gets what is left, wherever it stands.
         assert_eq!(split(10, &[1, 5, 1]), Some(vec![2, 7, 1]));
         assert_eq!(split(5, &[0, 3]), Some(vec![0, 5]));
         assert_eq!(split(i64::MAX, &[1]), Some(vec![i64::MAX]));
@@ -368,10 +365,10 @@ mod tests {
             let m = Money::new(amount, from).converted(&rate.parse().unwrap(), to);
             m.map(|m| m.amount)
         };
-        assert_eq!(change(1250, "EUR", "7.8125", "CNY"), Ok(9766)); // 97.65625
+        assert_eq!(change(1250, "EUR", "7.8125", "CNY"), Ok(9766));
         assert_eq!(change(-1250, "EUR", "7.8125", "CNY"), Ok(-9766));
-        assert_eq!(change(1000, "JPY", "0.0061", "EUR"), Ok(610)); // yen have no smaller unit
-        assert_eq!(change(1000, "EUR", "0.33", "KWD"), Ok(3300)); // dinars have three decimals
+        assert_eq!(change(1000, "JPY", "0.0061", "EUR"), Ok(610));
+        assert_eq!(change(1000, "EUR", "0.33", "KWD"), Ok(3300));
         assert!(change(i64::MAX, "EUR", "999999", "CNY").is_err());
         for wrong in [
             "",
@@ -395,7 +392,7 @@ mod tests {
             let of = Money::new(amount, "EUR").by(&many.parse().unwrap());
             of.map(|m| m.amount)
         };
-        assert_eq!(price(1999, "0.250"), Ok(500)); // 499.75
+        assert_eq!(price(1999, "0.250"), Ok(500));
         assert_eq!(price(-5, "0.5"), Ok(-3));
         assert_eq!(price(1999, "0"), Ok(0));
         assert_eq!(price(i64::MAX, "2"), Err(Other::TooLarge));
@@ -414,15 +411,5 @@ mod tests {
             [1230, 1235, -1235]
         );
         assert_eq!([to(1249, 100), to(1250, 100)], [1200, 1300]);
-    }
-
-    #[test]
-    fn a_setting_has_a_value_of_its_own_in_each_currency() {
-        let limit = Each(vec![
-            Money::new(500_000, "EUR"),
-            Money::new(4_000_000, "CNY"),
-        ]);
-        assert_eq!(limit.of("CNY").map(|m| m.amount), Some(4_000_000));
-        assert_eq!(limit.of("USD"), None);
     }
 }

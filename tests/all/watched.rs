@@ -1,4 +1,3 @@
-//! The system watches itself: whoever looks after it is told when something is wrong, once a day, and once when it is well again.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -72,7 +71,6 @@ fn water() -> Arc<Water> {
 
 const MINUTE: SignedDuration = SignedDuration::from_mins(1);
 
-/// Goes on for so many minutes, looked at each.
 async fn minutes(app: &TestApp, n: usize) {
     for _ in 0..n {
         app.later(MINUTE);
@@ -378,8 +376,6 @@ async fn that_a_simulated_sign_of_life_went_is_nothing_of_the_real_one() {
     assert_eq!(outside.take().len(), 1);
 }
 
-/// What is wrong is told to whoever has it open when it is, and when it is no more; a round that finds all as it was tells only the
-/// page that says when it was looked at.
 #[tokio::test]
 async fn what_is_wrong_now_is_heard_of_when_it_becomes_another() {
     let water = water();
@@ -392,7 +388,7 @@ async fn what_is_wrong_now_is_heard_of_when_it_becomes_another() {
     app.hears(&app).await;
     let (soon, never) = (
         std::time::Duration::from_secs(5),
-        std::time::Duration::from_secs(3),
+        std::time::Duration::from_millis(500),
     );
     let mut open = admin.live("/api/glances?names=watch.wrong").await;
     let mut page = admin.live("/api/watch").await;

@@ -1,7 +1,3 @@
-//! One request while it is worked on. A place at the gate is for what is worked on, not for what is awaited: while the sender is
-//! waited for the place is another's, and only when all of it has come is one taken again. A sender may take his time, not all of
-//! it, and what is kept of all those who do has an end too. Nothing is worked on for ever.
-
 use std::{
     pin::pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -24,23 +20,17 @@ use tokio::{
 
 use crate::{Problem, Server};
 
-/// How long one request is worked on at most; waiting for its sender does not count.
 pub(crate) const LONGEST: Duration = Duration::from_mins(1);
 
 /// How long whoever sent a request waits for the answer, where the way it came by tells so: put beside it (an extension), it is
 /// worked on no longer, and neither is what it asks of the database.
 #[derive(Clone, Copy, Debug)]
 pub struct Waits(pub Duration);
-/// A body is mostly there with its head or right behind it: so long the place is kept.
 const RIGHT_BEHIND: Duration = Duration::from_millis(10);
-/// A sender who stops for so long is not waited for.
 const IDLE: Duration = Duration::from_secs(15);
-/// Nor one who has been waited for longer than [`IDLE`] and what he sent takes at so many bytes a second.
 const SLOWEST: u64 = 8 << 10;
-/// What is kept at most of all the bodies that are still coming.
 pub(crate) const MOST_KEPT: usize = 64 << 20;
 
-/// Why a body is not taken to its end.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 enum Cut {
     #[error("the body comes too slowly")]
@@ -49,7 +39,6 @@ enum Cut {
     Busy,
 }
 
-/// What a request has of the gate, and what is known of its sender.
 pub(crate) struct Coming {
     begun: Instant,
     longest: Duration,
@@ -62,7 +51,6 @@ pub(crate) struct Coming {
 #[derive(Default)]
 struct State {
     pass: Option<Pass>,
-    /// Goes on to where it is kept as it comes: it takes no memory here.
     passed_on: bool,
     came: u64,
     keeps: Option<OwnedSemaphorePermit>,
@@ -72,7 +60,6 @@ struct State {
 }
 
 impl Coming {
-    /// What the program asks itself, for an answer that is sent live: in a place as any other's. None where too much is worked on.
     pub(crate) async fn within(gate: &Arc<Gate>, kept: &Arc<Semaphore>) -> Option<Arc<Self>> {
         let coming = Self::new(gate, kept, What::Look, None);
         coming.enter().await.ok()?;
@@ -93,25 +80,20 @@ impl Coming {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The body goes on as it comes, and whoever takes it sees to how much of it there is.
     pub(crate) fn passed_on(&self) {
         self.state().passed_on = true;
     }
 
-    /// How long its sender has been waited for.
     pub(crate) fn waited(&self) -> Duration {
         let s = self.state();
         s.waited + s.waits_since.map_or(Duration::ZERO, |at| at.elapsed())
     }
 
-    /// How much longer it is worked on.
     pub(crate) fn left(&self) -> Duration {
         self.longest
             .saturating_sub(self.begun.elapsed().saturating_sub(self.waited()))
     }
 
-    /// Its place is another's while something elsewhere is waited for. Afterwards it has one again or, where there is none, goes on
-    /// all the same: what was done elsewhere is not to be thrown away.
     pub(crate) async fn aside<O>(&self, other: impl Future<Output = O>) -> O {
         let pass = self.state().pass.take();
         let had = pass.is_some();
@@ -139,7 +121,6 @@ impl Coming {
         }
     }
 
-    /// What comes next, and none at the end.
     async fn next(&self, body: &mut BodyDataStream) -> anyhow::Result<Option<Bytes>> {
         self.state().waits_since = Some(Instant::now());
         let mut next = pin!(body.next());
@@ -162,7 +143,6 @@ impl Coming {
             if !there {
                 there = self.enter().await.is_ok();
             }
-            // What was kept as it came is not thrown away for want of a place: there are only so many of those.
             if !there && self.state().passed_on {
                 self.state().cut = None;
                 there = true;
@@ -180,7 +160,6 @@ impl Coming {
         Ok(Some(some))
     }
 
-    /// Whoever waits at the gate goes on in its place.
     fn lets_go(&self) -> Result<(), Cut> {
         let (pass, came) = {
             let mut s = self.state();
@@ -192,7 +171,6 @@ impl Coming {
         Ok(())
     }
 
-    /// So many bytes more are kept while the rest is waited for.
     fn keeps(&self, more: usize) -> Result<(), Cut> {
         if self.state().passed_on {
             return Ok(());
@@ -209,7 +187,6 @@ impl Coming {
         Ok(())
     }
 
-    /// How much longer the next bytes are waited for.
     fn patience(&self) -> Duration {
         let waited = self.waited();
         let in_all = IDLE + Duration::from_secs(self.state().came / SLOWEST);
@@ -247,7 +224,6 @@ impl Server {
     }
 }
 
-/// Works on a request, in a place among those worked on at once.
 pub(crate) async fn worked_on<F: Future<Output = Response>>(
     gate: &Arc<Gate>,
     kept: &Arc<Semaphore>,
@@ -279,7 +255,6 @@ pub(crate) async fn worked_on<F: Future<Output = Response>>(
             break response;
         }
     };
-    // Whoever read it knows only that it broke off.
     let cut = coming.state().cut;
     cut.map_or(response, refused)
 }
@@ -310,7 +285,6 @@ mod tests {
 
     const PATIENCE: Duration = Duration::from_millis(50);
 
-    /// A body of so many pieces, one after each pause.
     fn sent(pieces: usize, piece: usize, pause: Duration) -> Request {
         let pieces = stream::iter(0..pieces).then(move |_| async move {
             tokio::time::sleep(pause).await;

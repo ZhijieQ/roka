@@ -7,7 +7,6 @@ use roka_database::Batch;
 use roka_permissions::Permissions;
 use roka_web::{Identify, Proof};
 
-/// Who is calling, and what he holds, in one trip to the database.
 pub(crate) struct Identifier {
     pub accounts: Arc<Accounts>,
     pub permissions: Arc<Permissions>,
@@ -27,7 +26,6 @@ impl Identify for Identifier {
                 Proof::Cookie(secret) => (secret, false),
                 Proof::Bearer(secret) => (secret, true),
             };
-            // Nobody sits in the seat of another in the real system, whatever a session says.
             let himself = himself || !cx.system.is_develop();
             let shown = (secret, bearer);
             let mut former = false;
@@ -38,7 +36,6 @@ impl Identify for Identifier {
             }
             let (mut session, (mut held, mut marks)) = self.read(cx, row).await?;
             if session.seat.is_some() {
-                // Whether he may is asked of him, and not of whom he sits as: he is himself again at once where he may not any more.
                 let own = if himself {
                     None
                 } else {
@@ -53,7 +50,6 @@ impl Identify for Identifier {
                     session.seat = None;
                 }
             }
-            // Whatever stands there for him, a guest holds nothing.
             if session.guest {
                 held = roka_core::Held::default();
             }
@@ -65,8 +61,6 @@ impl Identify for Identifier {
             }
             let (is_key, program) = (session.key.is_some(), session.program);
             let assistant = session.tools.is_some();
-            // What is done for him in turn is not done for another as well: of three nobody could say who let it be done, and no
-            // more than two are written down.
             if program || is_key || assistant || session.looker.is_some() {
                 held = held.by_himself();
             }
@@ -77,7 +71,6 @@ impl Identify for Identifier {
                     (false, true) => Way::Assistant,
                     (false, false) => Way::Person,
                 },
-                // Which assistant it is, as the key of a program is.
                 key: session.key.or(assistant.then_some(session.id)),
                 held,
                 origin,
@@ -112,7 +105,6 @@ impl Identifier {
         Ok((session, held))
     }
 
-    /// Who he is and what he holds, in one statement: the session is looked up once.
     async fn row(
         &self,
         cx: &Context,
@@ -122,14 +114,12 @@ impl Identifier {
         let mut batch = Batch::default();
         let holds = Permissions::columns("s.account_id", "$3");
         self.accounts.ask(&mut batch, shown, how, cx.now(), &holds);
-        // Not a copy that follows the database: a session that was just begun is not there yet.
         let db = cx.write.get().await?;
         let got = batch.alone(&db).await?.into_iter().next();
         Ok(got.and_then(|got| got.rows().into_iter().next()))
     }
 }
 
-/// Who somebody is and what he holds, looked up without his asking: to look whether he sees what he is told of.
 pub(crate) struct Holders(pub Arc<Permissions>);
 
 impl roka_core::Callers for Holders {
@@ -140,7 +130,6 @@ impl roka_core::Callers for Holders {
     ) -> BoxFuture<'a, Result<Caller>> {
         Box::pin(async move {
             let mut batch = Batch::default();
-            // Whether his account is shut (nothing is done in the name of a guest but what he asks for himself), the language he chose, and what he holds, in one statement.
             batch.read(
                 "holder",
                 format!(
@@ -204,6 +193,19 @@ impl roka_core::Callers for Holders {
         roka_permissions::nobody(permission, over, but, asked)
     }
 
+    fn is_there(
+        &self,
+        column: &str,
+        but: &[(String, roka_core::NotHe)],
+        asked: &mut roka_core::Asked<'_>,
+    ) -> String {
+        roka_permissions::is_there(column, but, asked)
+    }
+
+    fn is_stopped(&self, account: &str, now: &str) -> String {
+        roka_permissions::is_stopped(account, now)
+    }
+
     fn sooner_or_later<'a>(
         &'a self,
         db: &'a roka_core::Reader,
@@ -237,6 +239,10 @@ impl roka_core::Callers for Holders {
         role: &'a str,
     ) -> BoxFuture<'a, Result<Vec<Caller>>> {
         Box::pin(self.0.holders(db, role))
+    }
+
+    fn rights<'a>(&'a self, db: &'a roka_core::Reader) -> BoxFuture<'a, Result<roka_core::Rights>> {
+        Box::pin(self.0.rights(db))
     }
 
     fn changes_at<'a>(

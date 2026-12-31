@@ -1,6 +1,3 @@
-//! What goes around every request: its span and its line in the log, the headers of the answer, a place among those worked on at
-//! once, and where it comes from.
-
 use std::{
     net::SocketAddr,
     sync::{
@@ -85,14 +82,10 @@ impl Answered {
     }
 }
 
-/// What is not asked for anybody: whether the program is ready.
 const HEALTH: [&str; 2] = ["/readyz", "/healthz"];
 
-/// Where a request comes from, for the audit and the limits.
 pub(crate) fn origin(server: &Server, parts: &Parts) -> Origin {
     let address = match &server.address_header {
-        // What the proxy in front adds is the last: before it, whatever the client sent of its own. Unknown rather than the proxy's
-        // own address where it is not there or not an address.
         Some(name) => parts
             .headers
             .get_all(name.as_str())
@@ -129,12 +122,10 @@ pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .find_map(|one| one.trim().strip_prefix(name)?.strip_prefix('='))
 }
 
-/// Stops a write from another site, by where the browser says it comes from.
 pub(crate) fn same_site(headers: &HeaderMap) -> Result<()> {
     let said = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     let ours = match (said("sec-fetch-site"), said("origin")) {
         (Some(site), _) => site == "same-origin" || site == "none",
-        // No browser, or one too old to say.
         (None, None) => true,
         (None, Some(origin)) => origin
             .split_once("://")
@@ -147,7 +138,6 @@ pub(crate) fn same_site(headers: &HeaderMap) -> Result<()> {
     }
 }
 
-/// What a panic said.
 pub(crate) fn said_by(panic: &(dyn std::any::Any + Send)) -> &str {
     let said = panic.downcast_ref::<String>().map(String::as_str);
     let said = said.or_else(|| panic.downcast_ref::<&str>().copied());
@@ -164,9 +154,6 @@ impl Extractor for Headers<'_> {
     }
 }
 
-/// Writes a line for every request, without anything that came from a person, and turns a panic into a 500. Each request is a span
-/// of its own, named by its route: one from outside that says it belongs to a trace is linked to it, not taken in. What changes
-/// something is done in a task of its own, so it is finished though whoever asked has gone.
 pub(crate) async fn logged(
     State((development, answered)): State<(bool, Arc<Answered>)>,
     request: Request,
@@ -174,7 +161,6 @@ pub(crate) async fn logged(
 ) -> Response {
     let route = request.extensions().get::<MatchedPath>().cloned();
     let route = route.as_ref().map(MatchedPath::as_str);
-    // What the client calls its method is its own to choose: only those there are make a measure of their own.
     let named = match request.method().as_str() {
         "GET" => "GET",
         "HEAD" => "HEAD",
@@ -251,12 +237,10 @@ pub(crate) async fn logged(
 
 const OF_DATA: &str =
     "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-/// A PDF is shown within one of our own pages: in it is nothing that could be pressed for somebody.
 const OF_PDFS: &str =
     "default-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
 const OF_PAGES: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-/// The policy of the pages, which may also send to these origins.
 pub(crate) fn of_pages(send_to: &[String]) -> Result<HeaderValue, header::InvalidHeaderValue> {
     let own = "connect-src 'self'";
     let all = send_to
@@ -265,8 +249,6 @@ pub(crate) fn of_pages(send_to: &[String]) -> Result<HeaderValue, header::Invali
     HeaderValue::from_str(&OF_PAGES.replace(own, &all))
 }
 
-/// While the program is about to stop, each answer says that its connection is not to be used again: closed later without a word, it
-/// would take a request with it that was just sent.
 pub(crate) async fn leaving(
     State(server): State<Arc<Server>>,
     request: Request,
@@ -282,8 +264,6 @@ pub(crate) async fn leaving(
     response
 }
 
-/// The headers of every answer. What a handler has set itself stays. That something is still what he has says nothing of what may be done
-/// with it: a browser would put that over what came with it, and refuse a page of ours the PDF it showed before.
 pub(crate) async fn headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let kind = response.headers().get(header::CONTENT_TYPE);
@@ -325,14 +305,9 @@ pub(crate) async fn headers(request: Request, next: Next) -> Response {
     response
 }
 
-/// Marks an answer that may be packed for the way (gzip): one that is the same for everybody who asks it, or one for somebody that
-/// no other site had his browser ask for ([`asked_by_us`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MayPack;
 
-/// Whether one of our own pages asked, as the browser says, or a program that shows a token: no other site makes a browser do
-/// either. What another site has asked again and again, with something of its own in it, would tell by its packed size what else
-/// is in it (BREACH).
 pub(crate) fn asked_by_us(headers: &HeaderMap) -> bool {
     headers.contains_key(header::AUTHORIZATION)
         || headers
@@ -344,8 +319,6 @@ pub(crate) fn print(answer: &[u8]) -> String {
     hex::encode(&<sha2::Sha256 as sha2::Digest>::digest(answer)[..16])
 }
 
-/// An answer that is the same for all who are nobody: known again by a print of what is in it (`ETag`), "not modified" where the
-/// asker has it already, kept by him only as long as he asks whether it is still the same (`no-cache`), and packed for the way.
 pub(crate) async fn for_all(response: Response, if_none_match: Option<&HeaderValue>) -> Response {
     let (mut parts, body) = response.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
@@ -377,7 +350,6 @@ pub(crate) async fn for_all(response: Response, if_none_match: Option<&HeaderVal
     Response::from_parts(parts, axum::body::Body::from(bytes))
 }
 
-/// Packs what may be: [`MayPack`].
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct WhereItMay;
 
@@ -387,12 +359,10 @@ impl tower_http::compression::Predicate for WhereItMay {
     }
 }
 
-/// A browser asks whether a page of another site may ask at all (a preflight).
 pub(crate) fn is_before(method: &Method, headers: &HeaderMap) -> bool {
     method == Method::OPTIONS && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD)
 }
 
-/// The page of any site may read it: nobody is known there by what a browser sends by itself.
 pub(crate) fn from_any_site(mut response: Response) -> Response {
     let headers = response.headers_mut();
     let all = [
@@ -410,8 +380,6 @@ pub(crate) fn from_any_site(mut response: Response) -> Response {
     response
 }
 
-/// Lets the pages of the sites listed call here, with the token of a device: they are told so before they ask (a preflight), and
-/// with each answer. No cookie is taken from them: what a cookie lets in, only our own pages may ask.
 pub(crate) async fn cors(
     State(sites): State<Arc<Vec<String>>>,
     request: Request,
@@ -456,7 +424,6 @@ pub(crate) async fn cors(
     response
 }
 
-/// A place among the requests worked on at once. Who changes something goes before who only looks.
 pub(crate) async fn place(
     State(server): State<Arc<Server>>,
     request: Request,
@@ -470,7 +437,6 @@ pub(crate) async fn place(
     coming::worked_on(&server.gate, &server.kept, what, request, |r| next.run(r)).await
 }
 
-/// One request more was answered 503.
 pub(crate) fn shed() {
     SHED.add(1, &[]);
 }

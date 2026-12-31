@@ -1,6 +1,3 @@
-//! What the database is asked: each statement within a request or a piece of work a span,
-//! with its text and never what is given to it; how long each takes, by what it does; how the connections stand.
-
 use std::{
     sync::LazyLock,
     time::{Duration, Instant},
@@ -30,7 +27,6 @@ fn verb_of(word: &str) -> Option<&'static str> {
     all.find(|verb| word.eq_ignore_ascii_case(verb))
 }
 
-/// What a statement does: its first word.
 fn verb(sql: &str) -> &'static str {
     let first = sql.split(|c: char| !c.is_ascii_alphabetic());
     let mut first = first.filter(|word| !word.is_empty());
@@ -234,7 +230,7 @@ pub fn rows<'a>(
         let done = async {
             let prepared = db.prepared(sql).await?;
             db.trip();
-            let asked = db.query(&prepared.statement, with);
+            let asked = db.read(sql, &prepared, with);
             known(db.whose, sql, Some(prepared.named), code, asked).await
         };
         let done = done.await;
@@ -248,7 +244,6 @@ pub fn rows<'a>(
 
 static TRIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// One more trip to the database and back, however many statements went in it.
 pub(crate) fn trip() {
     TRIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }

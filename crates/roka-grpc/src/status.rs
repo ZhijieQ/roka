@@ -1,5 +1,3 @@
-//! What a refusal is in gRPC: a status, and beside it all that the address said, as `google.rpc.Status` has it.
-
 use std::collections::BTreeMap;
 
 use axum::{
@@ -18,7 +16,6 @@ pub(crate) const SAID: HeaderName = HeaderName::from_static("grpc-message");
 pub(crate) const DETAILS: HeaderName = HeaderName::from_static("grpc-status-details-bin");
 pub(crate) const KIND: HeaderValue = HeaderValue::from_static("application/grpc");
 
-/// What a message stands as in a header: a percent sign and what is not printed in another way.
 const PRINTED: AsciiSet = CONTROLS.add(b'%');
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +36,6 @@ pub(crate) enum Code {
     Unauthenticated = 16,
 }
 
-/// How a call ends that came to nothing.
 #[derive(Debug)]
 pub(crate) struct Ended {
     pub code: Code,
@@ -69,7 +65,6 @@ struct Fault {
     values: Map<String, Value>,
 }
 
-/// `google.rpc.Status`, and the three of `google/rpc/error_details.proto` that are told with it.
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct Rich {
     #[prost(int32, tag = "1")]
@@ -115,7 +110,6 @@ fn detail(name: &str, one: &impl Message) -> prost_types::Any {
     }
 }
 
-/// A value as text: what is text already as it is.
 fn text(value: &Value) -> String {
     value
         .as_str()
@@ -131,7 +125,6 @@ impl Ended {
         }
     }
 
-    /// What an address of `system` said when it came to nothing: a problem (RFC 9457).
     pub(crate) fn of_problem(json: &[u8], again: Option<i64>, system: &str) -> Self {
         let problem: Problem = serde_json::from_slice(json).unwrap_or_default();
         let code = match (problem.status, problem.code.as_str()) {
@@ -213,7 +206,6 @@ impl Ended {
         Self::of_problem(&roka_web::Problem::from(no).json(), again, system)
     }
 
-    /// As it stands behind what was sent, or in its place.
     pub(crate) fn headers(&self) -> HeaderMap {
         let mut all = HeaderMap::new();
         all.insert(STATUS, HeaderValue::from(self.code as u8 as u16));
@@ -231,7 +223,6 @@ impl Ended {
         all
     }
 
-    /// The whole answer, where nothing else is said.
     pub(crate) fn alone(&self) -> Response<Body> {
         let mut answer = Response::new(Body::empty());
         *answer.headers_mut() = self.headers();
@@ -240,7 +231,6 @@ impl Ended {
     }
 }
 
-/// How a call ends that went well.
 pub(crate) fn well() -> HeaderMap {
     Ended::new(Code::Ok, "").headers()
 }

@@ -517,7 +517,7 @@ fn failure(error: &Error, sql: &str, looks: bool) -> Failure {
         1044 | 1045 | 1048 | 1054 | 1142 | 1143 | 1146 | 1227 | 1305 | 1364 | 1370 => {
             Failure::Unfit(said)
         }
-        1792 if looks => Failure::Wrong(said),
+        1792 if looks => Failure::Wrong(format!("{}: {sql}", roka_database::ONLY_LOOKED)),
         1040 | 1053 | 1203 | 1205 | 1226 | 1290 | 1317 | 1792 | 1836 | 1927 | 1969 | 3024 => {
             Failure::Away(said)
         }

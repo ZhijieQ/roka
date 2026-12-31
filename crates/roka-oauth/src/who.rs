@@ -1,5 +1,3 @@
-//! Who may sign in to which system, and what that system is told of him.
-
 use std::collections::HashSet;
 
 use roka_core::{Account, Due, Id, Known, Reader, Record, Result, Tx, WhoTheyAre};
@@ -11,11 +9,9 @@ use crate::clients::ClientRow;
 pub(crate) const OPENID: &str = "openid";
 pub(crate) const PROFILE: &str = "profile";
 pub(crate) const EMAIL: &str = "email";
-/// It may renew what it was given after he has gone.
 pub(crate) const STAYS: &str = "offline_access";
 pub(crate) const SCOPES: [&str; 4] = [OPENID, PROFILE, EMAIL, STAYS];
 
-/// So many are judged in one go.
 const TOGETHER: usize = 1000;
 
 #[derive(Record)]
@@ -23,7 +19,6 @@ struct One {
     account_id: Id<Account>,
 }
 
-/// Those of these people who may sign in to this system now.
 pub(crate) async fn may_in(
     db: &Reader,
     client: &ClientRow,
@@ -41,7 +36,6 @@ pub(crate) async fn may_in(
         .copied()
         .collect();
     if !client.roles.is_empty() {
-        // What he has by standing in for another is not his own.
         let sql = "SELECT DISTINCT h.account_id FROM roka_permissions.held($1) h WHERE h.as_id IS NULL AND h.role = ANY ($2) AND h.account_id = ANY ($3)";
         let these = these.to_vec();
         let held: Vec<One> = db.all(sql, &[&db.now(), &client.roles, &these]).await?;
@@ -73,7 +67,6 @@ pub(crate) async fn may_he(db: &Reader, client: &ClientRow, he: Id<Account>) -> 
     Ok(may_in(db, client, &[he]).await?.contains(&he))
 }
 
-/// Ends what those have in this system who may not sign in to it any more.
 pub(crate) async fn judge(tx: &Tx, client: &ClientRow) -> Result<()> {
     if client.everybody && !client.is_off() {
         return Ok(());
@@ -94,7 +87,6 @@ pub(crate) async fn judge(tx: &Tx, client: &ClientRow) -> Result<()> {
     Ok(())
 }
 
-/// Those who are not to be there any more: what he may changed, and nobody tells of that here.
 pub(crate) async fn judge_all(due: Due) -> Result<()> {
     let systems = {
         let db = due.read().await?;
@@ -107,7 +99,6 @@ pub(crate) async fn judge_all(due: Due) -> Result<()> {
     Ok(())
 }
 
-/// What the page says that the system will know.
 pub(crate) fn tells(client: &ClientRow, scopes: &[String]) -> Vec<String> {
     let has = |scope: &str| scopes.iter().any(|one| one == scope);
     let all = [
@@ -132,7 +123,6 @@ struct SaidYes {
     agreed: Vec<String>,
 }
 
-/// What the system is told of him now, by the names the standard has for it; where he is asked, no more than he said yes to.
 pub(crate) async fn told(
     db: &Reader,
     client: &ClientRow,
@@ -184,7 +174,6 @@ pub(crate) async fn told(
     Ok(said)
 }
 
-/// He was signed in to it, and what it was told: for him to see. `agreed`: he said yes to that now.
 pub(crate) async fn keep(
     tx: &Tx,
     client: Uuid,
@@ -201,7 +190,6 @@ pub(crate) async fn keep(
     Ok(())
 }
 
-/// Whether he said yes to all of this before.
 pub(crate) async fn agreed(
     db: &Reader,
     client: Uuid,

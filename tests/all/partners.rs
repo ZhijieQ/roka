@@ -1,7 +1,3 @@
-//! A system outside at the address the deployment sets (`App::partner`, `roka::partners::post`): what goes there carries the key
-//! that makes it one, the token, the trace; a refusal waits for a person, a fault is tried again, one with no address is refused.
-//! Any other request goes by `roka::partners::ask`: made by whoever knows the other side, and its answer read by him. What it would
-//! do twice is asked once.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -65,7 +61,6 @@ const VAULT: Partner = Partner::new("vault", VAULT_URL)
     .also(&[("poll", VAULT_POLL_URL)])
     .most(1000);
 
-/// What the vault says, whose answers are all 200 and say in their first word what they are.
 fn said(answer: Response<Bytes>) -> std::result::Result<Bytes, No<String>> {
     let answer = partners::usual(answer)?.into_body();
     match answer.split_first_chunk() {
@@ -75,26 +70,12 @@ fn said(answer: Response<Bytes>) -> std::result::Result<Bytes, No<String>> {
     }
 }
 
-/// One thing asked of the vault; what it said goes back to it, for the test to see what was read.
 #[derive(Serialize, Deserialize)]
 enum Vault {
-    Paper {
-        parcel: String,
-        file: Id<File>,
-    },
-    Look {
-        parcel: String,
-        at: String,
-    },
-    /// With a key of its own in the request, and one that is said beside it.
-    Change {
-        parcel: String,
-        own: String,
-    },
-    /// Asked at its other host.
-    Poll {
-        parcel: String,
-    },
+    Paper { parcel: String, file: Id<File> },
+    Look { parcel: String, at: String },
+    Change { parcel: String, own: String },
+    Poll { parcel: String },
 }
 
 impl Task for Vault {
@@ -216,7 +197,6 @@ struct Wants {
     double: bool,
 }
 
-/// Somebody waits for what the carrier says.
 async fn price(visit: Visit, Query(wants): Query<Wants>) -> Result<Json<Price>> {
     let twice = if wants.double {
         Twice::Double
@@ -253,7 +233,6 @@ fn app() -> App {
         )
 }
 
-/// How the task of a parcel stands: stopped for a person, and why.
 async fn stands(app: &TestApp, parcel: &str) -> (bool, String) {
     let rows: Vec<String> = app
         .sql(
@@ -289,13 +268,11 @@ async fn a_call_carries_its_key_token_and_trace_and_a_refusal_waits_while_a_faul
         serde_json::from_slice::<serde_json::Value>(&got[0].body).unwrap(),
         json!({"parcel": "P-1"})
     );
-    // Refused: it waits for a person, with what was said.
     carrier.answers(422);
     ann.post("/api/labels", json!({"parcel": "P-2"})).await.ok();
     app.work().await;
     let (stopped, why) = stands(&app, "P-2").await;
     assert!(stopped && why.contains("carrier_refused (422"), "{why}");
-    // A fault: tried again later, not stopped.
     carrier.answers(503);
     ann.post("/api/labels", json!({"parcel": "P-3"})).await.ok();
     app.work().await;
@@ -306,7 +283,6 @@ async fn a_call_carries_its_key_token_and_trace_and_a_refusal_waits_while_a_faul
     assert!(!stands(&app, "P-4").await.0);
 }
 
-/// The system with a vault at `base` behind the address of the receiver, and somebody in it.
 async fn with_vault(base: &str) -> (Receiver, TestApp, roka_testing::Client) {
     let vault = Receiver::start().await;
     let settings = [
@@ -343,7 +319,6 @@ async fn any_request_goes_as_it_was_made_and_its_answer_is_read_by_whoever_made_
     assert!(got[0].body == bytes);
     assert_eq!(got[1].body.as_ref(), b"\0\x01 kept");
     assert_eq!(got[1].headers["idempotency-key"], "back");
-    // It says no with a 200: that waits for a person, as a refusal by its status does.
     vault.answers_with(200, "no: not today");
     let at = format!("{}/v1/papers/7", vault.url);
     ann.post("/api/looks", json!({"parcel": "P-2", "at": at}))
@@ -353,7 +328,6 @@ async fn any_request_goes_as_it_was_made_and_its_answer_is_read_by_whoever_made_
     assert_eq!(vault.take()[0].method, "GET");
     let (stopped, why) = stands(&app, "P-2").await;
     assert!(stopped && why.contains("vault_refused"), "{why}");
-    // What it says has our key in it: that is not written down.
     vault.answers_with(200, "too busy for our-key");
     ann.post("/api/looks", json!({"parcel": "P-4", "at": "/papers/7"}))
         .await
@@ -361,7 +335,6 @@ async fn any_request_goes_as_it_was_made_and_its_answer_is_read_by_whoever_made_
     app.work().await;
     let (stopped, why) = stands(&app, "P-4").await;
     assert!(!stopped && why.contains("too busy for …"), "{why}");
-    // More than is taken of it is no answer.
     vault.answers_with(200, "yes ".repeat(300));
     ann.post("/api/looks", json!({"parcel": "P-3", "at": "/papers/7"}))
         .await
@@ -389,7 +362,6 @@ async fn a_request_that_would_go_elsewhere_or_has_another_key_is_not_sent() {
     assert_eq!((vault.waiting(), elsewhere.waiting()), (0, 0));
 }
 
-/// Its other host has a setting of its own, and is asked by its whole address, with the same key.
 #[tokio::test]
 async fn a_partner_is_asked_at_its_other_host_too() {
     let vault = Receiver::start().await;
@@ -421,7 +393,6 @@ async fn a_partner_is_asked_at_its_other_host_too() {
     assert_eq!((got.len(), got[0].path.as_str()), (1, "/papers/7"));
     assert_eq!(got[0].headers["x-api-key"], "our-key");
     assert_eq!(vault.take()[0].body.as_ref(), b"there");
-    // Not set: it says which.
     let app = at(None).await;
     let (stopped, why) = stands(&app, "P-1").await;
     assert!(
@@ -447,14 +418,12 @@ async fn what_would_be_done_twice_is_asked_once() {
         app.later(SignedDuration::from_mins(2));
         app.work().await;
     };
-    // It did not get to it: it is asked again.
     carrier.answers(429);
     pays("P-1", 0, false).await;
     assert!(!stands(&app, "P-1").await.0);
     carrier.answers(204);
     later().await;
     assert_eq!(carrier.take().len(), 2);
-    // It broke at it, and may have done it: it waits for a person, who has it asked again.
     carrier.answers_with(500, "ouch");
     pays("P-2", 0, false).await;
     let (stopped, why) = stands(&app, "P-2").await;
@@ -481,13 +450,11 @@ async fn what_would_be_done_twice_is_asked_once() {
     assert_eq!(resolve.unwrap(), 1);
     app.work().await;
     assert_eq!(carrier.take().len(), 1);
-    // It was done, and what came after went wrong: nor is it done again then.
     pays("P-3", 1, false).await;
     later().await;
     assert_eq!(carrier.take().len(), 1);
     let (stopped, why) = stands(&app, "P-3").await;
     assert!(stopped && why.contains("carrier_unknown"), "{why}");
-    // Whoever asked goes on with it himself.
     carrier.answers(500);
     pays("P-4", 0, true).await;
     assert!(stands(&app, "looks").await.0, "it is looked for");

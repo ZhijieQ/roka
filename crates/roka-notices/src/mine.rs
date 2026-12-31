@@ -1,5 +1,3 @@
-//! What somebody sees and chooses of his own: his inbox, the ways out, his quiet hours.
-
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::Time, tz::TimeZone};
@@ -56,10 +54,8 @@ pub(crate) struct Inbox {
     next_cursor: Option<String>,
 }
 
-/// So many unread are counted, no more: each look counts them.
 const MANY: i64 = 100;
 
-/// The newest first; sent again live whenever there is another.
 pub(crate) async fn inbox(db: Reader, Query(part): Query<PartAsked>) -> Result<Json<Inbox>> {
     let me = db.account()?;
     db.watch(Topic::of("notices", me.uuid()));
@@ -160,7 +156,6 @@ pub(crate) async fn choices(db: Reader) -> Result<Json<Choices>> {
             &[&me],
         )
         .await?;
-    // Who never chose has what the system gives by default.
     let mut chosen: Vec<Choice> = if chose {
         db.all(
             "SELECT kind, channel FROM roka_notices.choice WHERE account_id = $1 ORDER BY kind, channel",
@@ -181,7 +176,6 @@ pub(crate) async fn choices(db: Reader) -> Result<Json<Choices>> {
             .collect()
     };
     let kinds: Arc<Kinds> = db.shared()?;
-    // Of a sort, or by a way, there is no more he chose nothing.
     chosen.retain(|c: &Choice| {
         kinds.0.contains(c.kind.as_str()) && channels.ways.contains_key(c.channel.as_str())
     });
@@ -237,7 +231,6 @@ pub(crate) async fn choose(tx: Tx, Json(input): Json<Choose>) -> Result<()> {
         &[&me, &kinds, &ways],
     )
     .await?;
-    // From now on what he chose is all: the defaults are no more his.
     tx.execute(
         "INSERT INTO roka_notices.chose (account_id) VALUES ($1) ON CONFLICT DO NOTHING",
         &[&me],

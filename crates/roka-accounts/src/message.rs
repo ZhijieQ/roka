@@ -111,12 +111,10 @@ pub trait Deliver: Send + Sync {
 }
 
 impl Accounts {
-    /// Has a message go out with what is committed; where the system has no way to send one, nobody can be reached.
     pub(crate) fn tell(&self, tx: &Tx, what: What, to: &str, link: Option<&str>) -> Result<()> {
         self.send(tx, Message::new(tx, what, to, link)?)
     }
 
-    /// As [`Self::tell`], where more is said in it than a link.
     pub(crate) fn send(&self, tx: &Tx, message: Message) -> Result<()> {
         let deliver: &Arc<dyn Deliver> = self.deliver.as_ref().ok_or_else(unreachable)?;
         deliver.deliver(tx, message)
@@ -147,13 +145,10 @@ impl Message {
     }
 }
 
-/// Tells him by mail that how he shows who he is has become another: if it was not he, he learns of it. Where he has no address, or
-/// the system no way to send, there is nobody to tell.
 pub(crate) async fn told(tx: &Tx, account: Id<Account>, what: What) -> Result<()> {
     told_of(tx, account, what, None).await
 }
 
-/// As [`told`], of this passkey of his.
 pub(crate) async fn told_of(
     tx: &Tx,
     account: Id<Account>,
@@ -180,7 +175,6 @@ pub(crate) async fn told_of(
     Ok(())
 }
 
-/// The system was given no way to send a message.
 pub(crate) fn unreachable() -> Refusal {
     Refusal::new(501, "no_way_to_send")
 }

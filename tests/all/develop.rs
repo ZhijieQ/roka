@@ -1,5 +1,3 @@
-//! A system for trying: filled with what is made up, gone through from the seats of those in it, and emptied; and the real one, in which
-//! nothing of that is there.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -8,7 +6,7 @@
 
 use std::time::Duration;
 
-use jiff::civil::date;
+use jiff::{SignedDuration, civil::date};
 use roka::{
     Putting, RESET, TRY_OUT,
     graphql::{Graphql, Whole},
@@ -118,12 +116,16 @@ async fn gates(put: Putting) -> Result<()> {
 }
 async fn boxes(put: Putting) -> Result<()> {
     put.records(put.read::<Vec<Crate>>(WRITTEN)?).await?;
-    put.grant(Id::new(CHEN), &KEEPER, None).await?;
+    put.grant(Id::new(CHEN), KEEPER.name, None).await?;
     put.goes_on("yard.box_number", 8).await
 }
 
+const WRITTEN_FOR: &str = "2027-03-01T01:30:00Z";
 fn yard() -> App {
-    let now: Timestamp = "2027-03-01T01:30:00Z".parse().unwrap();
+    only_gates().prepared("yard", WRITTEN_FOR.parse().unwrap(), boxes)
+}
+fn only_gates() -> App {
+    let now: Timestamp = WRITTEN_FOR.parse().unwrap();
     App::new("yard", "0.1.0")
         .migrations(migrations!("develop"))
         .module(
@@ -142,10 +144,8 @@ fn yard() -> App {
                 ]),
         )
         .prepared("yard", now, gates)
-        .prepared("yard", now, boxes)
 }
 
-/// The yard for trying, filled, and one who may try it.
 async fn filled() -> (TestApp, Client, String) {
     filled_of(yard()).await
 }
@@ -169,13 +169,11 @@ async fn count(app: &TestApp, of: &str) -> i64 {
     app.sql::<i64>(&format!("SELECT count(*) FROM {of}"), &[])
         .await[0]
 }
-/// All that is there of what a reset would touch.
 async fn all_there(app: &TestApp) -> String {
     let sql = "SELECT concat_ws('/', (SELECT json_agg(b ORDER BY id)::text FROM yard.box b), (SELECT json_agg(g ORDER BY id)::text FROM yard.gate g), (SELECT json_agg(f ORDER BY id)::text FROM roka_files.file f), (SELECT json_agg(a ORDER BY id)::text FROM roka_accounts.account a), (SELECT json_agg(n ORDER BY id)::text FROM roka_permissions.grant n), (SELECT count(*) FROM roka.audit WHERE outcome = 'done'), (SELECT last_value FROM yard.box_number))";
     app.sql::<String>(sql, &[]).await.remove(0)
 }
 
-/// The clock stands eight weeks before the week it was written for, on the same day of the week: so far is all of it moved.
 #[tokio::test]
 async fn what_is_written_down_goes_in_as_it_is_in_the_week_it_is_put_in() {
     let (app, ..) = filled().await;
@@ -189,7 +187,6 @@ async fn what_is_written_down_goes_in_as_it_is_in_the_week_it_is_put_in() {
     assert_eq!(system["data_since"], json!(app.now()));
 }
 
-/// He sees and does what the other does, it is written down that it was he, and what stays he does not change by it.
 #[tokio::test]
 async fn whoever_may_try_sits_in_the_seat_of_one_who_is_made_up() {
     let (app, eve, id) = filled().await;
@@ -234,11 +231,9 @@ async fn whoever_may_try_sits_in_the_seat_of_one_who_is_made_up() {
         assert_eq!(no.body["reason"], "seated", "{}", no.body);
         no.refused(403, "not_allowed");
     }
-    // How it looks to her is hers from any seat.
     let looks = json!({"of": id, "values": {"dress": "ink"}});
     eve.put("/api/me/kept", looks.clone()).await.ok();
     assert_eq!(eve.get("/api/me/kept").await.ok(), looks);
-    // From one seat into another, and out of it.
     sits(&eve, CHEN).await;
     assert_eq!(eve.get("/api/me/kept").await.ok(), looks);
     assert_eq!(eve.get("/api/boxes").await.ok(), json!([7, 8, 9]));
@@ -248,7 +243,6 @@ async fn whoever_may_try_sits_in_the_seat_of_one_who_is_made_up() {
     eve.post("/api/front/back", json!({})).await.ok();
 }
 
-/// What a page begins with at once is of him in whose seat he sits; what is asked as who he is himself he asks alone then.
 #[tokio::test]
 async fn in_the_seat_of_another_what_is_his_own_is_no_part_of_a_whole() {
     const BEGINS: &[Whole] = &[Whole {
@@ -269,7 +263,6 @@ async fn in_the_seat_of_another_what_is_his_own_is_no_part_of_a_whole() {
     assert_eq!(told["errors"][0]["extensions"]["code"], "not_a_part");
 }
 
-/// Nobody else is made to stand for: neither somebody real, nor by who may not, nor by a key.
 #[tokio::test]
 async fn nobody_sits_where_he_may_not() {
     let (app, eve, id) = filled().await;
@@ -290,13 +283,11 @@ async fn nobody_sits_where_he_may_not() {
         .await
         .refused(422, "not_a_session");
 
-    // Taken from him, it is over at once, and he is himself.
     sits(&eve, LIN).await;
     app.revoke(&id, "tryer").await;
     app.hears(&app).await;
     assert_eq!(eve.account().await, id);
     eve.get("/api/seats").await.refused(403, "not_allowed");
-    // Given again, he begins as himself.
     let now = eve.get("/api/seats/now").await.ok();
     assert_eq!(now["seat"], json!(null));
 }
@@ -314,13 +305,13 @@ async fn nobody_signs_in_as_one_who_is_made_up() {
     no.refused(422, "account_shut");
     let sql = format!("UPDATE roka_accounts.account SET password = 'x' WHERE id = '{LIN}'");
     let owner = app.owner_connection().await;
-    assert!(owner.batch_execute(&sql).await.is_err());
+    let no = owner.batch_execute(&sql).await.unwrap_err();
+    assert_eq!(no.code().unwrap().code(), "23514", "{no}");
     let no = json!({"login": "lin", "password": PASSWORD});
     let no = app.anyone().post("/api/auth/login", no).await;
     no.refused(401, "login_failed");
 }
 
-/// Whoever is asked to try it is handed a password: no letter goes to him, and none has to.
 #[tokio::test]
 async fn somebody_is_handed_a_password_in_a_system_for_trying_only() {
     let new = json!({"kind": "person", "username": "ann", "password": PASSWORD});
@@ -346,7 +337,6 @@ async fn somebody_is_handed_a_password_in_a_system_for_trying_only() {
     admin.put(&at, other).await.refused(422, "not_a_guest");
 }
 
-/// Nothing of it is there, however it is asked for.
 #[tokio::test]
 async fn the_real_system_has_no_seats_and_is_not_filled() {
     let app = TestApp::start(yard(), &[]).await;
@@ -368,8 +358,6 @@ async fn the_real_system_has_no_seats_and_is_not_filled() {
     assert_eq!(count(&app, "yard.box").await, 0);
 }
 
-/// What was done goes, with its files, wherever they were on their way; what is made up is as at the beginning, also where it stays; who may
-/// come in, and what he may, stays.
 #[tokio::test]
 async fn it_is_emptied_and_begins_anew() {
     let (app, eve, id) = filled().await;
@@ -430,7 +418,6 @@ async fn it_is_emptied_and_begins_anew() {
     let left = walk(&app.files());
     assert!(left.is_empty(), "{left:?}");
 
-    // He goes on where he was, and the next number is as if nothing had been.
     assert_eq!(eve.account().await, id);
     assert_eq!(eve.get("/api/me/kept").await.ok(), looks);
     let made = eve.post("/api/boxes", json!({"note": "again"})).await.ok();
@@ -439,7 +426,6 @@ async fn it_is_emptied_and_begins_anew() {
     assert_eq!(last["last"]["by"], json!(id));
 }
 
-/// What a scanner was still to look at goes with the files that go; those that stay are looked at all the same.
 #[tokio::test]
 async fn no_scanner_looks_at_what_went() {
     let (app, eve, id) = filled().await;
@@ -499,8 +485,6 @@ async fn one_empties_it_at_a_time_and_only_who_may() {
     drop(other);
 }
 
-/// A deployment for trying that was given the address of the real database: nothing in it is another afterwards, whichever way it is
-/// asked for.
 #[tokio::test]
 async fn the_database_of_the_real_system_is_not_emptied_by_one_for_trying() {
     let app = TestApp::start(yard(), &[]).await;
@@ -531,7 +515,6 @@ async fn the_database_of_the_real_system_is_not_emptied_by_one_for_trying() {
     assert_eq!(app.sql::<i64>(no, &[]).await, [0]);
 }
 
-/// A program on the same database that is set to be of this system, as it is before it looks at the tables.
 async fn beside(app: &TestApp, it: App, system: &str) -> roka::Program {
     let mut all: std::collections::HashMap<_, _> = app.settings().iter().cloned().collect();
     all.insert("APP_SYSTEM".to_owned(), system.to_owned());
@@ -545,11 +528,8 @@ fn address(app: &TestApp, of: &str) -> String {
     found.next_back().unwrap().clone()
 }
 
-/// Each of the three holds alone: what the deployment is set to, what the database says of itself, and that what empties it came with a
-/// database made for trying and looks again.
 #[tokio::test]
 async fn each_of_three_locks_holds_by_itself() {
-    // Only the setting is right: the database is one for trying.
     let (app, ..) = filled().await;
     let was = all_there(&app).await;
     let real = beside(&app, yard(), "main").await;
@@ -560,7 +540,6 @@ async fn each_of_three_locks_holds_by_itself() {
     );
     assert_eq!(all_there(&app).await, was);
 
-    // Only what empties it is right: called by itself, it looks at what the database says.
     let said = "UPDATE roka_system.mark SET system = 'main' RETURNING 1";
     app.sql::<i32>(said, &[]).await;
     let owner = app.owner_connection().await;
@@ -570,7 +549,6 @@ async fn each_of_three_locks_holds_by_itself() {
     assert!(no.contains("of the real system"), "{no}");
     assert_eq!(all_there(&app).await, was);
 
-    // Only that it is not there is right: a real one that somebody made say that it is for trying.
     let app = TestApp::start(yard(), &[]).await;
     let sql = "INSERT INTO yard.gate (id, name, version) VALUES ($1, 'front', 1) RETURNING 1";
     app.sql::<i32>(sql, &[&FRONT]).await;
@@ -592,7 +570,6 @@ async fn each_of_three_locks_holds_by_itself() {
     assert_eq!(all_there(&app).await, was);
 }
 
-/// Who fills one that people have done something in is told so: it is emptied first.
 #[tokio::test]
 async fn it_is_not_filled_beside_what_is_there() {
     let app = TestApp::start(yard(), DEVELOP).await;
@@ -606,15 +583,31 @@ async fn it_is_not_filled_beside_what_is_there() {
     app.program.seed("yard").await.unwrap().unwrap();
     assert_eq!(count(&app, "yard.box").await, 2);
 }
+#[tokio::test]
+async fn what_is_put_in_takes_running_numbers_of_its_own() {
+    async fn numbered(put: Putting) -> Result<()> {
+        let start = "SELECT roka.running_start('yard.serial', 'a', 7)";
+        put.tx().execute(start, &[]).await?;
+        for (segment, next) in [("a", 8), ("a", 9), ("b", 1)] {
+            let n = put.tx().running_number("yard.serial", segment).await?;
+            assert_eq!(n, next, "{segment}");
+        }
+        Ok(())
+    }
+    let system = yard().prepared("yard", WRITTEN_FOR.parse().unwrap(), numbered);
+    let (app, ..) = filled_of(system).await;
+    app.program.reset().await.unwrap();
+    let last = "SELECT last FROM roka.running ORDER BY segment";
+    assert_eq!(app.sql::<i64>(last, &[]).await, [9, 1]);
+}
 
-/// Nobody is let into the rights of the system by the seat of one who is made up.
 #[tokio::test]
 async fn nobody_who_is_made_up_manages_the_system() {
     async fn above(put: Putting) -> Result<()> {
         put.person(Id::new(LIN), "lin", &[(&TRYER, None)]).await
     }
     async fn other(put: Putting) -> Result<()> {
-        put.grant(Id::new(LIN), &KEEPER, None).await
+        put.grant(Id::new(LIN), KEEPER.name, None).await
     }
     let now = Timestamp::UNIX_EPOCH;
     let app = yard()
@@ -631,7 +624,46 @@ async fn nobody_who_is_made_up_manages_the_system() {
     assert_eq!(count(&app, "roka_accounts.account WHERE made_up").await, 0);
 }
 
-/// A table that stays and points to one that goes would point to nothing: that is said before anything is emptied.
+#[tokio::test]
+async fn who_stood_in_for_another_does_so_no_more_once_it_is_emptied() {
+    let (app, eve, _) = filled_of(only_gates()).await;
+    let (ann, bob) = (app.person("ann").await, app.person("bob").await);
+    let ann = ann.account().await;
+    app.grant(&ann, "keeper", None).await;
+    let stands_in = json!({"for_id": ann, "by_id": bob.account().await, "roles": ["keeper"], "until": app.now() + SignedDuration::from_hours(24)});
+    let admin = app.admin().await;
+    admin.post("/api/stand-ins", stands_in).await.ok();
+    let keepers = async || {
+        let (caller, action) = (Caller::system("test"), Action::new("test"));
+        let db = Reader::begin(app.context(), caller, action).await.unwrap();
+        roka::permissions::who_holds(&db, &KEEPER, Scope::Everything)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(keepers().await, 2);
+    eve.post("/api/system/reset", json!({})).await.ok();
+    assert_eq!(count(&app, "roka_permissions.stand_in").await, 0);
+    assert_eq!(keepers().await, 1);
+}
+
+#[tokio::test]
+async fn nothing_kept_in_memory_counts_once_it_is_emptied() {
+    let (app, eve, _) = filled().await;
+    let marks = async || {
+        let sql = "SELECT unnest(ARRAY[bounds, places, rights, roles, settings, work_days]) FROM roka.in_memory";
+        app.sql::<Uuid>(sql, &[]).await
+    };
+    let before = marks().await;
+    eve.post("/api/system/reset", json!({})).await.ok();
+    let after = marks().await;
+    assert_eq!(before.len(), 6);
+    assert!(
+        after.iter().all(|one| !before.contains(one)),
+        "{before:?} {after:?}"
+    );
+}
+
 #[tokio::test]
 async fn what_stays_does_not_point_to_what_goes() {
     let app = TestApp::start(yard(), DEVELOP).await;
@@ -650,7 +682,6 @@ async fn what_stays_does_not_point_to_what_goes() {
     assert!(no.contains("yard.shed is to stay"), "{no}");
 }
 
-/// What was pressed long ago goes with the rest, and nothing is found of it afterwards.
 #[tokio::test]
 async fn what_is_old_goes_too() {
     let shop = Shop::open_as(shop::app(), DEVELOP).await;
@@ -681,7 +712,6 @@ async fn what_is_old_goes_too() {
     app.program.run_round("roka.cold").await.unwrap();
 }
 
-/// Where its database is made anew, all that stays is brought along, but for what the new one says of itself; the real one gives nothing.
 #[tokio::test]
 async fn what_a_database_made_anew_is_given_of_the_one_before() {
     let (app, ..) = filled().await;
@@ -721,7 +751,6 @@ async fn what_a_database_made_anew_is_given_of_the_one_before() {
     assert!(no.contains("this is the real system"), "{no}");
 }
 
-/// How the table that is only added to refuses, as the database has it now.
 async fn refuses(app: &TestApp) -> Vec<String> {
     let sql = "SELECT tgname || ' ' || tgenabled::text FROM pg_trigger WHERE tgrelid = 'yard.box'::regclass AND NOT tgisinternal ORDER BY 1";
     app.sql(sql, &[]).await
@@ -733,8 +762,6 @@ macro_rules! told {
     }};
 }
 
-/// A table that refuses to be emptied lets go only within what empties a database for trying. The real one has no such thing, however often its
-/// tables are brought up to date, and none of the ways of the program, by either of its logins, empties one there or has it let go.
 #[tokio::test]
 async fn a_table_that_is_only_added_to_is_not_emptied_in_the_real_system() {
     let app = TestApp::start(yard(), &[]).await;
@@ -770,7 +797,6 @@ async fn a_table_that_is_only_added_to_is_not_emptied_in_the_real_system() {
     assert_eq!(all_there(&app).await, was);
 }
 
-/// Whatever breaks off between letting go and refusing again leaves all as it was: it is one transaction.
 #[tokio::test]
 async fn what_breaks_off_as_it_is_emptied_leaves_the_table_refusing() {
     let (app, ..) = filled().await;
@@ -780,7 +806,6 @@ async fn what_breaks_off_as_it_is_emptied_leaves_the_table_refusing() {
     let owner = app.owner_connection().await;
     owner.batch_execute(holds).await.unwrap();
     let runs = roka_database::single(&address(&app, "")).await.unwrap();
-    // It has let go by then, and what points to the table from without stops the emptying.
     let no = "SELECT roka_system.empty(ARRAY['yard.box'], '{}', ARRAY['box'], now())";
     let no = told!(runs, no);
     assert!(no.contains("referenced in a foreign key"), "{no}");

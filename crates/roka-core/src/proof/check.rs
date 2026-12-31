@@ -11,7 +11,7 @@ use super::{
     ALWAYS, ChainKey, Period, SUBJECT,
     join::{Asked, Body, Broken, Entry, SECTION, Section, chained, join, joined, lost_before},
     keys, kinds,
-    marks::{COLUMNS, Line, key_of},
+    marks::{COLUMNS, Erased, Line, key_of},
     outside,
 };
 use crate::{Account, Action, Caller, Choice, Context, Id, Reader, Record, Result, Tx};
@@ -262,8 +262,8 @@ async fn look_at_rows(
 
     let sql = format!("SELECT {COLUMNS} FROM roka.audit a WHERE a.id = ANY ($1)");
     let lines: Vec<Line> = db.all_of(&sql, &[&ids]).await?;
-    let erased = erased_of(db, &lines).await?;
-    let right = |line: &Line| is_right(line, keys, &erased);
+    let known = Known::of(db, &lines).await?;
+    let right = |line: &Line| known.is_right(line, keys);
     let by_id: HashMap<Uuid, &Line> = lines.iter().map(|line| (line.id, line)).collect();
     for one in bodies {
         for entry in &one.rows {
@@ -313,9 +313,9 @@ async fn look_at_rows(
                 ],
             )
             .await?;
-        let erased = erased_of(db, &some).await?;
+        let known = Known::of(db, &some).await?;
         for line in &some {
-            if is_right(line, keys, &erased) {
+            if known.is_right(line, keys) {
                 continue;
             }
             let of = all.iter().find(|one| roka_values::least(one.at) > line.id);
@@ -329,13 +329,47 @@ async fn look_at_rows(
     }
 }
 
-fn is_right(line: &Line, keys: &BTreeMap<i32, Arc<ChainKey>>, erased: &HashSet<Uuid>) -> bool {
-    let key = line.mark.as_deref().and_then(key_of);
-    let key = key.and_then(|nth| keys.get(&nth));
-    key.is_some_and(|key| line.is_as_written(key, |id| erased.contains(&id)))
+pub(super) struct Known {
+    gone: HashSet<Uuid>,
+    erased: HashMap<Uuid, Erased>,
 }
 
-async fn erased_of(db: &Reader, lines: &[Line]) -> Result<HashSet<Uuid>> {
+impl Known {
+    pub(super) async fn of(db: &Reader, lines: &[Line]) -> Result<Self> {
+        Ok(Self {
+            gone: gone_of(db, lines).await?,
+            erased: erased_of(db, lines).await?,
+        })
+    }
+    pub(super) fn erased(&self, id: Uuid) -> Option<&Erased> {
+        self.erased.get(&id)
+    }
+    pub(super) fn is_right(&self, line: &Line, keys: &BTreeMap<i32, Arc<ChainKey>>) -> bool {
+        let key_of = |mark: &[u8]| keys.get(&key_of(mark)?);
+        let Some((mark, key)) = line.mark.as_deref().and_then(|it| Some((it, key_of(it)?))) else {
+            return false;
+        };
+        let left = self.erased(line.id);
+        left.is_none_or(|it| key_of(&it.signed).is_some_and(|key| it.is_signed(key, mark)))
+            && line.is_as_written(key, |id| self.gone.contains(&id), left)
+    }
+}
+
+async fn erased_of(db: &Reader, lines: &[Line]) -> Result<HashMap<Uuid, Erased>> {
+    let bare = lines.iter().filter(|line| line.salt_rest.is_none());
+    let ids: Vec<Uuid> = bare.map(|line| line.id).collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let sql = format!(
+        "SELECT {} FROM roka.audit_erased WHERE id = ANY ($1)",
+        Erased::COLUMNS
+    );
+    let all: Vec<Erased> = db.all_of(&sql, &[&ids]).await?;
+    Ok(all.into_iter().map(|one| (one.id, one)).collect())
+}
+
+async fn gone_of(db: &Reader, lines: &[Line]) -> Result<HashSet<Uuid>> {
     let bare = lines.iter().filter(|line| line.salt_whence.is_none());
     let whose: BTreeSet<Uuid> = bare.filter_map(|line| line.account_id).collect();
     if whose.is_empty() {

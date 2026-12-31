@@ -8,10 +8,14 @@ pub const MOST_ITEMS: Setting<i32> = Setting::new("orders.most_items", "Most ite
 
 - The module says `.setting(&MOST_ITEMS)`, or reading it is an error; code reads `tx.setting(&MOST_ITEMS, Some(STORE.at(store))).await?`, with `None` for everything.
 - `.least`, `.most` are told to whoever sets it; `.fits(|value| …)` is not, so say in its text what fits.
+- What was made by the old value and has to follow the new one: `Module::hears` with `SettingChanged`, in the transaction that changes it: `let Some((was, is)) = it.of(&MOST_ITEMS)? else { return Ok(()) };`, and
+  `it.at` is the place, none for everything. What is read then is the new one, and who refuses keeps it as it was. It is not told where the same counts as before, nor of a usual value that a new version has otherwise.
+- A place that moves to lie within another may have another value from above: `let there = SettingsThere::before(&tx, at).await?;`, move it, then
+  `there.told(&tx).await?` in the same transaction. What is another there is told as `SettingChanged`, for that place.
 - `.for_all()`: one for the whole system; no place has its own, and who tries is told `setting_is_for_all`. Say it of each that you only read with `None`: what is set for a place would count for nothing.
 - One amount for each currency: `Setting<Each>`, read by `tx.setting_in(&setting, place, &money)`.
 - `Module::settings_by`, with a permission: whoever holds it changes all the settings of the module, where he holds it, and `settings.manage` no longer does. Without it they are for `settings.manage`.
-  Do not give it to a role that a setting is there to hold back.
+  Do not give it to a role that a setting is there to hold back. `Setting::changed_by`, with a permission, says it of one alone, where that one is for others than the rest of the module.
 - `.in_group(SettingGroup::new("name", "Title"))`: under which head it is shown; settings of several modules may stand under one. `OLD_DATA` is that of when what is old is put aside.
 - `GET /api/settings` gives who asks those he may change somewhere, with what is set there and what counts there where nothing is; `GET /api/settings/{name}/changes` who changed it from what to what,
   out of the audit. The written client has them all as `settings`, for a page to know without asking which module has any.

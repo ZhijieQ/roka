@@ -1,7 +1,3 @@
-//! What a refusal tells besides its code: the values a page puts into its words (how much is left, how many at most). Said of a code
-//! once, where it is said that something is refused with it, and in the description of the interface by that; one that is missing is a
-//! mistake of the program, which is seen the first time.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -112,7 +108,6 @@ impl From<&str> for WhyNot {
     }
 }
 
-/// The first is why, and the others are why not by the rights of those he stands in for, each said once. The furthest is the first.
 pub(crate) fn whys(all: impl IntoIterator<Item = WhyNot>) -> Option<(WhyNot, Vec<WhyNot>)> {
     let mut each: Vec<WhyNot> = Vec::new();
     for one in all {
@@ -132,14 +127,12 @@ pub struct Told<T> {
     says: Box<Says>,
     suffixes: &'static [&'static str],
     read: fn(&Row, &str) -> Result<Json>,
-    /// The field it is, for whom its rule lets see it.
     field: Option<&'static str>,
     of: std::marker::PhantomData<fn() -> T>,
 }
 type Says = dyn Fn(&mut Asked<'_>) -> Vec<String> + Send + Sync;
 
 fn read<V: Field + Serialize>(row: &Row, name: &str) -> Result<Json> {
-    // By their names: they do not stand where a record has its fields.
     let mut nowhere = usize::MAX;
     Ok(serde_json::to_value(V::read(row, name, &mut nowhere)?)?)
 }
@@ -168,7 +161,6 @@ impl<T> Told<T> {
     }
 }
 
-/// A field of the record itself. Who does not see it whole is told nothing in its place, `null`.
 impl<T: 'static, V: Field + Schema + Serialize + 'static> From<Column<T, V>> for Told<T> {
     fn from(column: Column<T, V>) -> Self {
         const {
@@ -197,7 +189,6 @@ impl<T: Resource> Told<T> {
     pub(crate) fn schema(&self) -> fn() -> Json {
         self.schema
     }
-    /// The columns that say it, called so, asked by the rights of one.
     pub(crate) fn columns(
         &self,
         db: &Reader,
@@ -211,17 +202,21 @@ impl<T: Resource> Told<T> {
             params,
             prefix,
             places: &db.context().places,
+            rights: db.here().rights,
             turn,
             denied: false,
             somebody: None,
             unshared: false,
+            by_row: true,
+            among: None,
+            only: None,
         });
         let each = says.iter().zip(self.suffixes);
         let mut all: Vec<_> = each
             .map(|(says, suffix)| format!("({says}) AS \"{name}{suffix}\""))
             .collect();
         if let Some(rule) = self.ruled() {
-            let sees = rule.said(db.here(), prefix, params);
+            let sees = db.aside_at(&rule, prefix, params);
             all.push(format!("({sees}) IS TRUE AS \"sees {name}\""));
         }
         all

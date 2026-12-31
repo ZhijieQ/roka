@@ -1,6 +1,3 @@
-//! The `.proto`: written by us, kept in the project, and read again, for it is where the numbers stand. What has a number keeps it as
-//! long as it is there and of its kind; the number of what is gone is nobody's again.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -9,14 +6,11 @@ use std::{
 use crate::shape::{Field, Holds, Many, Message, Shape};
 
 const HEAD: &str = "// Written by the command `proto` from the routes of the system, and the place where the numbers of the fields are kept:\n// it goes with the code, and is not altered by hand.\n";
-/// What protobuf keeps for itself.
 const NOT_OURS: std::ops::RangeInclusive<u32> = 19_000..=19_999;
 
-/// What stands in a file: of each thing, by its name, what it is.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Kept {
     messages: BTreeMap<String, KeptMessage>,
-    /// What a method takes and gives, by `OrdersService.Refund`.
     methods: BTreeMap<String, String>,
 }
 
@@ -29,21 +23,17 @@ struct KeptMessage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct KeptField {
     number: u32,
-    /// `optional string`.
     is: String,
 }
 
 impl KeptField {
-    /// What stands on the wire: whether something is there all the time is nothing to it.
     fn holds(&self) -> &str {
         self.is.strip_prefix("optional ").unwrap_or(&self.is)
     }
 }
 
-/// Reads a file this wrote.
 pub(crate) fn read(text: &str) -> Result<Kept, String> {
     let mut kept = Kept::default();
-    // What is open: the name of a service, or the names of the messages one within the other.
     let (mut service, mut open): (Option<&str>, Vec<&str>) = (None, Vec::new());
     let mut whole = String::from("\0");
     for (n, line) in text.lines().enumerate() {
@@ -111,7 +101,6 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
             }
         }
     }
-    // What a message only stands in is none by itself.
     let names: Vec<String> = kept.messages.keys().cloned().collect();
     kept.messages.retain(|name, message| {
         let within = names.iter().any(|one| {
@@ -123,7 +112,6 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
     Ok(kept)
 }
 
-/// Gives each field its number: the one it has, or the next that never was another's.
 pub(crate) fn number(shape: &mut Shape, kept: &Kept) {
     let kinds: Vec<String> = shape.messages.iter().map(|one| one.name.clone()).collect();
     for message in &mut shape.messages {
@@ -155,7 +143,6 @@ pub(crate) fn number(shape: &mut Shape, kept: &Kept) {
         if !kinds.contains(name) {
             let mut reserved = was.reserved.clone();
             reserved.extend(was.fields.values().map(|one| one.number));
-            // One without a field was gone before, or never had a number to keep.
             if !reserved.is_empty() {
                 shape.messages.push(Message {
                     name: name.clone(),
@@ -184,13 +171,10 @@ fn holds(field: &Field, kinds: &[String]) -> String {
     }
 }
 
-/// Whether the field says of itself that it is there.
 pub(crate) fn is_optional(field: &Field) -> bool {
     field.many == Many::One && !field.always && !matches!(field.holds, Holds::Message(_))
 }
 
-/// The types as they are named inside the message `within`. A name is looked for from the inside out, so one that something else has
-/// there is written with all that stands before it.
 fn named_in(within: &str, package: &str, kinds: &[String]) -> Vec<String> {
     let is_there = |name: &str| {
         let own = kinds.iter().filter_map(|one| one.rsplit_once('.'));
@@ -212,7 +196,6 @@ fn is(field: &Field, kinds: &[String]) -> String {
     format!("{optional}{}", holds(field, kinds))
 }
 
-/// The same as [`read`] gives of what [`written`] writes.
 pub(crate) fn as_kept(shape: &Shape) -> Kept {
     let kinds: Vec<String> = shape.messages.iter().map(|one| one.name.clone()).collect();
     let messages = shape.messages.iter().map(|message| {
@@ -251,7 +234,6 @@ fn between(method: &crate::shape::Method, kinds: &[String]) -> String {
     )
 }
 
-/// What of the one is not as in the other, each in a line.
 pub(crate) fn differs(kept: &Kept, now: &Kept) -> Vec<String> {
     let mut all = Vec::new();
     fn both<T: PartialEq>(
@@ -296,7 +278,6 @@ pub(crate) fn differs(kept: &Kept, now: &Kept) -> Vec<String> {
     all
 }
 
-/// What of the one is not there any more, or is another thing: whoever has a client made of it comes to harm.
 pub(crate) fn broken(kept: &Kept, now: &Kept) -> Vec<String> {
     let mut all = Vec::new();
     for (name, was) in &kept.methods {
@@ -326,7 +307,6 @@ pub(crate) fn broken(kept: &Kept, now: &Kept) -> Vec<String> {
     all
 }
 
-/// The file.
 pub(crate) fn written(shape: &Shape) -> String {
     let kinds: Vec<String> = shape.messages.iter().map(|one| one.name.clone()).collect();
     let mut out = format!("{HEAD}syntax = \"proto3\";\n\npackage {};\n", shape.package);
@@ -397,7 +377,6 @@ fn about(out: &mut String, deep: usize, said: Option<&str>) {
     }
 }
 
-/// `1 to 3, 7`.
 pub(crate) fn ranges(all: &BTreeSet<u32>) -> String {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for one in all {

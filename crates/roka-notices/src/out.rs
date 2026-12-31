@@ -1,5 +1,3 @@
-//! How a notice goes out: whether whoever it is for sees what it is about, into his inbox, and by the ways he chose.
-
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -21,10 +19,8 @@ use crate::{
     standing::{Said, still},
 };
 
-/// Of one sort, on one way out, no more than one message in so long.
 const GATHERED: SignedDuration = SignedDuration::from_mins(10);
 
-/// Looks whether he sees what he is told of, shows it, and sends it by the ways he chose.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Out {
     /// All of one sort.
@@ -41,7 +37,6 @@ struct Waiting {
     shown: bool,
 }
 
-/// The record a notice is about.
 #[derive(Record)]
 struct About {
     id: Uuid,
@@ -58,7 +53,6 @@ fn known(cx: &Context, kind: &str) -> Result<roka_core::Kind> {
     })
 }
 
-/// What the records are called now that these name, each by its kind and id.
 pub(crate) type Names = HashMap<(String, Uuid), String>;
 
 pub(crate) async fn names(db: &Reader, said: impl Iterator<Item = &Value>) -> Result<Names> {
@@ -69,16 +63,13 @@ pub(crate) async fn names(db: &Reader, said: impl Iterator<Item = &Value>) -> Re
     db.called(all).await
 }
 
-/// What he is told, in his language and by his clock.
 pub(crate) fn say(said: &Value, words: &Words, to: &To<'_>, names: &Names) -> Result<String> {
     let text = serde_json::from_value::<Text>(said.clone())?;
     Ok(text.with_names(names).say(words, to.clone()))
 }
 
-/// The locks of whom something is told outside.
 const TELLING: i32 = 7206;
 
-/// Has the tasks that tell the same people outside go one after the other: two at once would each find that nothing went lately.
 async fn in_turn(tx: &Tx, accounts: &[Id<Account>]) -> Result<()> {
     let sql = "SELECT pg_advisory_xact_lock($1, k) FROM (SELECT DISTINCT hashtext(id::text) AS k FROM unnest($2::uuid[]) AS t (id) ORDER BY k) k";
     tx.execute(sql, &[&TELLING, &accounts]).await?;
@@ -99,7 +90,6 @@ impl Task for Out {
                 let sql = "DELETE FROM roka_notices.notice WHERE id = ANY ($1)";
                 tx.execute(sql, &[unseen]).await?;
             }
-            // What he is reminded of is in his list, not in his inbox.
             let reminders: Arc<Reminders> = tx.shared()?;
             let now = waiting.iter().filter(|one| {
                 !one.shown && !unseen.contains(&one.id) && reminders.of(&one.kind).is_none()
@@ -118,15 +108,12 @@ impl Task for Out {
     }
 }
 
-/// What came of looking at the notices of a task.
 struct Found {
     waiting: Vec<Waiting>,
-    /// Those about something he does not see, as he is now.
     unseen: Vec<Uuid>,
     told: Vec<Told>,
 }
 
-/// One that goes outside too: by which ways.
 struct Told {
     id: Uuid,
     account: Id<Account>,
@@ -136,7 +123,6 @@ struct Told {
     ways: Vec<String>,
 }
 
-/// One of the ways a notice goes out by.
 #[derive(Record)]
 struct Way {
     notice_id: Uuid,
@@ -144,7 +130,6 @@ struct Way {
 }
 
 impl Out {
-    /// Who sees what he is told of, and what goes outside: as many trips for many as for one.
     async fn look(&self, cx: &Context) -> Result<Found> {
         let db = Reader::begin(cx, Caller::system("notices"), Action::new(Self::NAME)).await?;
         let (waiting, ways, about) = self.read(&db).await?;
@@ -155,10 +140,8 @@ impl Out {
         let callers = callers.0.callers(&db, &accounts).await?;
         let mut unseen = Vec::new();
         let reminders: Arc<Reminders> = cx.shared()?;
-        // Mostly all of them are about the same.
         let mut by_record: BTreeMap<(&str, Uuid), Vec<usize>> = BTreeMap::new();
         for (at, one) in concerned.iter().enumerate() {
-            // Whether he is still reminded of it is asked below.
             if reminders.of(&one.kind).is_some() {
                 continue;
             }
@@ -173,7 +156,6 @@ impl Out {
             let not = whom.iter().zip(sees).filter(|(_, sees)| !sees);
             unseen.extend(not.map(|(&at, _)| concerned[at].id));
         }
-        // Whoever is shut out is told nothing outside; it is in his inbox should he be let in again.
         let outside: Vec<_> = concerned
             .into_iter()
             .zip(&callers)
@@ -183,11 +165,9 @@ impl Out {
         let accounts: Vec<Id<Account>> = outside.iter().map(|(one, ..)| one.account_id).collect();
         let zones = db.zones_of(&accounts).await?;
         let mut named = names(&db, outside.iter().map(|(one, ..)| &one.said)).await?;
-        // What he is reminded of is asked as he, over another connection: this one is given back before. It is said as it is by now.
         drop(db);
         let mut anew: BTreeMap<Uuid, Said> = BTreeMap::new();
         let reminder = waiting.first().and_then(|one| reminders.of(&one.kind));
-        // Each task of these is for one person.
         if let (Some(one), Some(him)) = (reminder, callers.first()) {
             let of: Vec<Uuid> = about.values().map(|about| about.about_id).collect();
             let (still, now) = still(cx, him, one, &of).await?;
@@ -227,7 +207,6 @@ impl Out {
         })
     }
 
-    /// The notices, by which ways each goes that it has not gone by yet, and what each is about.
     async fn read(
         &self,
         db: &Reader,
@@ -242,7 +221,6 @@ impl Out {
                 &[&self.notices],
             )
             .await?;
-        // What each chose; who never chose, what the system gives this sort of thing by default.
         let kind = waiting.first().map_or("", |one| one.kind.as_str());
         let defaults = db
             .shared::<Defaults>()
@@ -276,21 +254,15 @@ impl Out {
     }
 }
 
-/// What went to somebody on a way out lately, of one sort.
 #[derive(Record)]
 struct Lately {
     account_id: Id<Account>,
     channel: String,
-    /// When the last went, where that was less than ten minutes ago.
     last: Option<Timestamp>,
-    /// Some wait to go together.
     held: bool,
 }
 
-/// Sends them by the ways each chose. In his quiet hours it waits for their end, together with what else comes in them; the inbox
-/// has it now. As many trips for many as for one.
 async fn outside(tx: &Tx, told: &[Told]) -> Result<()> {
-    // All of one sort.
     let Some(Told { kind, .. }) = told.first() else {
         return Ok(());
     };
@@ -316,15 +288,12 @@ async fn outside(tx: &Tx, told: &[Told]) -> Result<()> {
             let Some(channel) = channels.ways.get(name.as_str()) else {
                 continue;
             };
-            // In his quiet hours, within ten minutes of the last, or while others wait to go together: with them. Where some wait and
-            // nothing will send them (one that gathered them gave up), now.
             let before = lately.get(&(one.account.uuid(), name.as_str()));
             let held = quiet.or_else(|| {
                 let before = before?;
                 let last = before.last.map(|last| last + GATHERED);
                 last.or_else(|| before.held.then(|| tx.now()))
             });
-            // Several at once for one go together.
             let held = held.or_else(|| several(one).then(|| tx.now()));
             if let Some(at) = held {
                 let way = One {
@@ -352,7 +321,6 @@ async fn outside(tx: &Tx, told: &[Told]) -> Result<()> {
     Ok(())
 }
 
-/// One sort of notice to one person on one way out.
 #[derive(Clone, Serialize, Deserialize)]
 struct One {
     account: Id<Account>,
@@ -363,7 +331,6 @@ struct One {
 }
 
 impl One {
-    /// Whether he still wants it: he chose this way, or never chose and it is one the system gives this sort.
     async fn wanted(&self, tx: &Tx) -> Result<bool> {
         let usual = tx.shared::<Defaults>().map(|d| d.of(&self.kind));
         let usual = usual.is_ok_and(|ways| ways.contains(&self.channel));
@@ -375,10 +342,8 @@ impl One {
     }
 }
 
-/// So many of them are told one by one; of the others, how many they are.
 const TOLD: usize = 20;
 
-/// Sends together what was held of one sort for one person on one way out: what he still sees of it, as he is when it goes.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Gather(One);
 
@@ -392,8 +357,6 @@ struct Held {
 impl Task for Gather {
     const NAME: &'static str = "notices.gather";
 
-    /// One gathers for whoever waits: what is held while it runs is gathered after it, and one that gave up begins again with the
-    /// next that is held.
     fn key(&self) -> Option<String> {
         let One {
             account,
@@ -417,7 +380,6 @@ impl Task for Gather {
             language: words.for_caller(&caller),
             zone: db.zone_of(Some(one.account)).await?,
         };
-        // Of what is held while this is looked at, it was looked just now whether he sees it.
         let about: Vec<About> = db
             .all(
                 &format!("{ABOUT} JOIN roka_notices.sent s ON s.notice_id = n.id WHERE s.account_id = $1 AND s.kind = $2 AND s.channel = $3 AND s.outcome = 'held' AND s.turn = $4 AND n.about_kind IS NOT NULL"),
@@ -432,10 +394,8 @@ impl Task for Gather {
         let (mut anew, mut called): (BTreeMap<Uuid, Said>, Names) = Default::default();
         if let Some(one) = reminder {
             let of: Vec<Uuid> = about.iter().map(|about| about.about_id).collect();
-            // It is said as it is by now, not as it was when it was put aside.
             let (mut still, now) = still(cx, &caller, one, &of).await?;
             called = now;
-            // Of what was to be said again meanwhile only the last is said.
             about.sort_by_key(|about| std::cmp::Reverse(about.id));
             for about in about.drain(..) {
                 match still.remove(&about.about_id) {
@@ -464,8 +424,6 @@ impl Task for Gather {
             let (anew, called) = (&anew, &called);
             async move {
                 in_turn(&tx, &[one.account]).await?;
-                // What he sees no more goes nowhere, nor by a way he has given up since; to whoever is shut out nothing goes. It
-                // stays in the inbox.
                 let nothing = shut || !one.wanted(&tx).await?;
                 tx.execute(
                     "DELETE FROM roka_notices.sent WHERE account_id = $1 AND kind = $2 AND channel = $3 AND outcome = 'held' AND turn = $6 AND ($4 OR notice_id = ANY ($5))",
@@ -487,7 +445,6 @@ impl Task for Gather {
                 }
                 let mut named = names(&tx, held.iter().map(|one| &one.said)).await?;
                 named.extend(called.clone());
-                // What came to be held since it was looked at was put together just now.
                 let said = |one: &Held| say(anew.get(&one.notice_id).map_or(&one.said, |(said, _)| said), words, to, &named);
                 let (text, link) = if held.len() == 1 {
                     let link = anew.get(&first.notice_id).map_or(&first.link, |(_, link)| link);
@@ -528,8 +485,6 @@ struct Quiet {
     zone: String,
 }
 
-/// Where it is the quiet hours of any of these now, when his end: his own where he set them, else those the system keeps for this
-/// sort. In their order.
 async fn quiet_until(
     tx: &Tx,
     accounts: &[Id<Account>],
@@ -562,7 +517,6 @@ async fn quiet_until(
     Ok(accounts.iter().enumerate().map(ends).collect())
 }
 
-/// When quiet hours from `starts` to `ends` (over midnight where `ends` is earlier) are over, where `now` is within them.
 fn quiet_end(now: Timestamp, starts: Time, ends: Time, zone: &TimeZone) -> Option<Timestamp> {
     let here = now.to_zoned_datetime(zone.clone());
     let time = here.time();

@@ -153,8 +153,6 @@ pub trait Task: Serialize + DeserializeOwned + Send + Sync + 'static {
     }
 }
 
-/// One with a key that is there already is locked by this until the commit: who takes it up then finds what was committed with it.
-/// They go in the order they are given in here, which is that of their keys.
 const PUT_IN: &str = "INSERT INTO roka_tasks.task AS t (name, key, input, account_id, cause, at, batch, follows, turn, trace)
 SELECT p.name, p.key, p.input, p.account_id, p.cause, p.at, p.batch, p.follows, coalesce(p.turn, (SELECT roka.outside_turn())), p.trace
 FROM unnest($1::text[], $2::text[], $3::jsonb[], $4::uuid[], $5::text[], $6::timestamptz[], $7::uuid[], $8::uuid[], $9::bigint[], $10::bytea[]) WITH ORDINALITY AS p(name, key, input, account_id, cause, at, batch, follows, turn, trace, nth)
@@ -176,7 +174,6 @@ ON CONFLICT (name, key) WHERE key IS NOT NULL DO UPDATE SET
   trace = CASE WHEN t.stopped THEN excluded.trace ELSE t.trace END,
   stopped = false";
 
-/// One put in, until the commit.
 struct Put {
     name: &'static str,
     key: Option<String>,
@@ -212,13 +209,10 @@ impl Together for Put {
     const NAME: &'static str = "tasks";
 
     fn into_batch(mut all: Vec<Self>, last: &mut Statements) {
-        // Those with a key by their keys: two transactions that put in the same ones come to them in the same order, and neither
-        // waits for what the other waits for. The rest as they were put in.
         all.sort_by(|a, b| {
             let by = |put: &Self| put.key.as_ref().map(|_| put.name);
             (by(a), &a.key).cmp(&(by(b), &b.key))
         });
-        // Put in twice in one transaction, it is there once, for the earlier of the two moments.
         all.dedup_by(|again, there| {
             let same = again.key.is_some() && (again.name, &again.key) == (there.name, &there.key);
             if same {

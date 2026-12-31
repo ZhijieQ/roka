@@ -1,5 +1,3 @@
-//! What is done where the address does not say it: to a record of another kind, or in making one; and who may not is told apart from
-//! what cannot be done now.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -35,20 +33,29 @@ impl Resource for Wish {
     }
 }
 
-/// His own only, which is no matter of when; and once.
 fn passing() -> Operation<Wish> {
     Operation::new("pass", anyone())
         .when(Wish::made_by.is_caller(), Code::forbidden("not_your_wish"))
         .tells("made_by", Wish::made_by)
         .needs(Wish::passed.is(false), "passed_already")
 }
-/// Makes one, in a hall where he may; none that is passed from the first.
 fn wishing() -> Operation<Wish> {
     Operation::new("wish", may(MAKE)).needs(Wish::passed.is(false), "passed_already")
 }
 
 /// Only its place matters here.
-struct Hall;
+#[derive(Clone, Debug, Serialize, Schema, Record)]
+struct Hall {
+    id: Id<Hall>,
+    name: String,
+}
+impl Resource for Hall {
+    const NAME: &'static str = "hall";
+    const TABLE: &'static str = "through.hall";
+    fn visible() -> Rule<Self> {
+        nobody()
+    }
+}
 
 #[derive(Deserialize, Schema)]
 struct Which {
@@ -81,6 +88,7 @@ async fn wish(
 
 fn wishes() -> App {
     let module = Module::new("wishes")
+        .resource::<Hall>()
         .resource::<Wish>()
         .nested_place(HALL, "SELECT id, within_id FROM through.hall")
         .role(GUEST)
@@ -109,7 +117,6 @@ async fn one_is_made_by_whom_the_operation_lets_and_who_may_not_is_told_apart() 
         .await;
     let at = |hall: &str| format!("/api/halls/{hall}/wishes");
 
-    // Not where he holds nothing, nor as it may not be; and then there is none.
     let refused = ann.post(&at(other), json!({"passed": false})).await;
     refused.refused(403, "not_allowed");
     let refused = bob.post(&at(hall), json!({"passed": false})).await;
@@ -119,13 +126,11 @@ async fn one_is_made_by_whom_the_operation_lets_and_who_may_not_is_told_apart() 
     let count = "SELECT count(*) FROM through.wish";
     assert_eq!(app.sql::<i64>(count, &[]).await, [0]);
 
-    // Made, it is in the audit once, as made, by the grant that let her.
     let id = ann.post(&at(hall), json!({"passed": false})).await.ok();
     let id = id.as_str().unwrap();
     let said = "SELECT op || ' ' || (SELECT count(*) FROM unnest(grants))::text FROM roka.audit WHERE record_id::text = $1";
     assert_eq!(app.sql::<String>(said, &[&id]).await, ["insert 1"]);
 
-    // It is not Bob's, whatever is done to it: 403 with the code, and the page of the record says nothing of it.
     let passes = format!("{}/pass", at(hall));
     let refused = bob.post(&passes, json!({"wish": id})).await;
     refused.refused(403, "not_your_wish");
@@ -139,7 +144,6 @@ async fn one_is_made_by_whom_the_operation_lets_and_who_may_not_is_told_apart() 
     again.refused(422, "passed_already");
 }
 
-/// The same code cannot be both: whoever reads it would not know which.
 #[tokio::test]
 async fn a_code_is_that_he_may_not_or_that_it_cannot_be_done_now() {
     let module = Module::new("halls").resource::<Wish>().routes([post(

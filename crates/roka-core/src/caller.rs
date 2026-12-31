@@ -95,7 +95,6 @@ pub struct Caller {
     pub seen: Option<crate::Seen>,
 }
 
-/// He sits in the seat of another, and this stays when the system is reset.
 pub(crate) fn seated() -> Refusal {
     Refusal::not_allowed("seated", "")
 }
@@ -108,6 +107,13 @@ fn over_everything() -> Arc<Reach> {
 }
 
 impl Caller {
+    /// A person who looks for himself, with all he holds.
+    #[doc(hidden)]
+    pub fn is_himself(&self) -> bool {
+        let another = self.acting.is_some() || self.seat.is_some() || self.guest || self.shut;
+        !another && self.key.is_none() && self.held.is_whole()
+    }
+
     /// Somebody who is not signed in, as he comes with a request.
     pub fn anonymous(origin: Origin) -> Self {
         Self {
@@ -176,7 +182,6 @@ impl Caller {
         self.is_system() || self.held.has_with_others(permission.name)
     }
 
-    /// He as he did this for somebody he stands in for: by the right of that one, and he it was who did it.
     pub(crate) fn as_one(&self, for_whom: Option<Id<Account>>) -> Cow<'_, Self> {
         match for_whom {
             None => Cow::Borrowed(self),
@@ -266,6 +271,24 @@ pub trait Callers: Send + Sync {
         asked: &mut crate::Asked<'_>,
     ) -> String;
 
+    /// SQL that whom this column names is there, a person whose account is active, but those who are left out ([`Callers::nobody_holds`]).
+    fn is_there(
+        &self,
+        column: &str,
+        but: &[(String, crate::NotHe)],
+        asked: &mut crate::Asked<'_>,
+    ) -> String;
+
+    /// SQL that all that this account holds is paused at that moment, what was shared with it too.
+    fn is_stopped(&self, account: &str, now: &str) -> String;
+
+    /// Of every person whose account is active what he holds, as this transaction sees it: read beneath what waits for it
+    /// ([`crate::Reader::all_beneath`]).
+    fn rights<'a>(
+        &'a self,
+        db: &'a crate::Reader,
+    ) -> futures_util::future::BoxFuture<'a, crate::Result<crate::Rights>>;
+
     /// When next after `since`, if at all, something begins or ends by the clock of what he holds: nobody tells of that.
     fn changes_at<'a>(
         &'a self,
@@ -286,9 +309,16 @@ pub fn rights_of(account: Id<Account>) -> Topic {
 pub const RIGHTS_CHANGED: &str = "rights";
 
 /// That one, as it is shared.
-pub struct CallersOf(pub Box<dyn Callers>);
+pub struct CallersOf(
+    pub Box<dyn Callers>,
+    pub(crate) crate::memory::InMemory<crate::Rights>,
+);
 
 impl CallersOf {
+    pub fn new(callers: impl Callers + 'static) -> Self {
+        Self(Box::new(callers), crate::memory::InMemory::default())
+    }
+
     /// Refuses where the account holds more than the caller, or the same for longer, who does something for it by `permission`: whoever
     /// gets hold of the account holds what it holds, and nobody is to get by it what he has not. Of the caller only what is his own now
     /// counts, not what he has by standing in for another; of the account also what it will hold some day ([`Callers::sooner_or_later`]), for whoever has
@@ -332,7 +362,6 @@ impl CallersOf {
         Ok(self.beyond(db, he, account, but).await?.is_none())
     }
 
-    /// Why the account is not one he may get hold of, if so.
     async fn beyond(
         &self,
         db: &crate::Reader,
@@ -340,7 +369,6 @@ impl CallersOf {
         account: Id<Account>,
         but: &[String],
     ) -> Result<Option<&'static str>> {
-        // But for one who came with a part of it only: a key for some of what he may do.
         if he.account == Some(account) && he.held.is_whole() {
             return Ok(None);
         }

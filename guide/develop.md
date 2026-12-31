@@ -97,7 +97,7 @@ pub async fn orders(put: Putting) -> Result<()> {
   day or a moment in the JSON, and `{year:2027-03-01}` in it is the year of that day then; `put.day` and `put.moment` do it to one.
 - `put.records` takes what a `Resource` is. Rules that hold by what an operation does are not asked: what is written has to be such as they would have let it come to.
 - What follows by itself where people do it is said here: a sequence goes on (`put.goes_on`), a deadline begins (`put.tx().deadline::<…>(id).start(…)`).
-- A module put in later gives a role to those of an earlier one by `put.grant`. None of them may be given what manages the system, or lets try it.
+- A module put in later gives a role to those of an earlier one by `put.grant(account, MANAGER.name, at)`. None of them may be given what manages the system, or lets try it.
 
 For both: several modules may each have a part of one seed, done in the order the modules were put in; `keep(…)` hands on what one made, by its type, and `kept()` takes
 it up. Where there is no administrator yet the command makes one, `admin`, and says the password. One name is of one kind.

@@ -1,5 +1,3 @@
-//! TLS to the database, as its address asks for it (`sslmode`), checked against the certificates this machine trusts.
-
 use std::{
     io,
     pin::Pin,
@@ -18,13 +16,11 @@ use tokio_rustls::{TlsConnector, client};
 
 use crate::{Error, Result};
 
-/// Puts TLS around the connections to the database.
 #[derive(Clone)]
 pub(crate) struct Tls(TlsConnector);
 
 impl Tls {
     pub(crate) fn of_this_machine() -> Result<Self> {
-        // An error says only that it has been set before, to the same.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         ClientConfig::with_platform_verifier()
             .map(Self::with)
@@ -36,7 +32,6 @@ impl Tls {
     }
 }
 
-/// The same for one machine, by the name its certificate has to have.
 pub(crate) struct To(TlsConnector, String);
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> MakeTlsConnect<S> for Tls {
@@ -56,7 +51,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> TlsConnect<S> for To {
 
     fn connect(self, stream: S) -> Self::Future {
         Box::pin(async move {
-            // Looked at only here: where TLS is not asked for, any name does (a socket of this machine has none).
             let name = ServerName::try_from(self.1)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
             self.0.connect(name, stream).await.map(Stream)
@@ -64,12 +58,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> TlsConnect<S> for To {
     }
 }
 
-/// A connection within TLS.
 pub(crate) struct Stream<S>(client::TlsStream<S>);
 
 impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream for Stream<S> {
-    /// What the password is bound to: shown to another server, by one in between, it is worth nothing (RFC 5929,
-    /// `tls-server-end-point`).
+    // RFC 5929, tls-server-end-point
     fn channel_binding(&self) -> ChannelBinding {
         let (_, session) = self.0.get_ref();
         let print = session.peer_certificates().and_then(|all| all.first());
@@ -80,10 +72,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream for Stream<S> {
     }
 }
 
-/// The digest of a certificate by the hash it was signed with, SHA-256 for the old ones; none where the signature has no hash of its
-/// own (Ed25519), for which nothing is agreed.
 fn print_of(certificate: &[u8]) -> Option<Vec<u8>> {
-    // By the end of the object id of the algorithm: PKCS #1 for RSA (1.2.840.113549.1.1), X9.62 for ECDSA (1.2.840.10045.4.3).
+    // RFC 8017, 1.2.840.113549.1.1; RFC 5758, 1.2.840.10045.4.3
     const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01];
     const ECDSA: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03];
     let signed = algorithm_of(certificate)?;
@@ -96,7 +86,6 @@ fn print_of(certificate: &[u8]) -> Option<Vec<u8>> {
     Some(digest::digest(by, certificate).as_ref().to_vec())
 }
 
-/// What a certificate says it was signed with: `SEQUENCE { what was signed, SEQUENCE { the algorithm, … }, the signature }`.
 fn algorithm_of(certificate: &[u8]) -> Option<&[u8]> {
     const SEQUENCE: u8 = 0x30;
     const OBJECT_ID: u8 = 0x06;
@@ -147,14 +136,12 @@ mod tests {
 
     use super::*;
 
-    /// An authority of this test alone, and what it signed for `db.test`, with its key.
     const CA: &[u8] = include_bytes!("tls/ca.der");
     const DB_TEST: &[u8] = include_bytes!("tls/db_test.der");
     const KEY: &[u8] = include_bytes!("tls/db_test_key.der");
 
     #[test]
     fn the_password_is_bound_to_the_digest_the_certificate_was_signed_with() {
-        // As OpenSSL reckons them.
         for (certificate, print) in [
             (
                 include_bytes!("tls/rsa_sha256.der").as_slice(),
@@ -180,7 +167,6 @@ mod tests {
         }
     }
 
-    /// Connects by this name to a server that shows [`DB_TEST`], and trusts these authorities.
     async fn reached(name: &str, trusted: &[&'static [u8]]) -> bool {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(KEY));

@@ -1,7 +1,3 @@
-//! What is in a block: table by table the rows of some hundred records, column by column as JSON, pressed with zstd. First stand the ids of
-//! the records, or `null` where their own rows are in it; then a header before each table, `[table, link, under, via, rows, columns]`,
-//! and behind it so many `["column", [each row's value]]`.
-
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt,
@@ -21,12 +17,10 @@ use crate::WarmLink;
 
 const LEVEL: i32 = 19;
 
-/// Which rows of a block, by the place of their section.
 type Picked = Vec<Vec<usize>>;
 
 #[derive(Clone)]
 pub(crate) struct Block {
-    /// Whose rows are in it, where their own are not.
     records: Option<Vec<Uuid>>,
     sections: Vec<Section>,
     /// How many bytes it is before it is pressed.
@@ -43,14 +37,12 @@ struct Section {
     columns: Vec<(String, Vec<Box<RawValue>>)>,
 }
 
-/// A block as it is kept.
 pub(crate) struct Pressed {
     pub body: Vec<u8>,
     pub sum: [u8; 32],
     pub size: usize,
 }
 
-/// The fields of a row in their order.
 struct Fields(Vec<(String, Box<RawValue>)>);
 
 impl<'de> Deserialize<'de> for Fields {
@@ -73,13 +65,11 @@ impl<'de> Deserialize<'de> for Fields {
     }
 }
 
-/// The id a value is, where it is one.
 fn id_of(value: &RawValue) -> Option<Uuid> {
     let said = value.get().strip_prefix('"')?.strip_suffix('"')?;
     Uuid::try_parse(said).ok()
 }
 
-/// Bytes as the database writes them in JSON.
 fn bytes_of(value: &RawValue) -> Option<Vec<u8>> {
     of_hex(value.get().strip_prefix(r#""\\x"#)?.strip_suffix('"')?)
 }
@@ -115,7 +105,6 @@ pub struct Resealed {
 }
 
 impl Section {
-    /// One more row.
     fn push(&mut self, fields: Vec<(String, Box<RawValue>)>) -> anyhow::Result<()> {
         ensure!(
             self.columns.len() == fields.len(),
@@ -444,7 +433,6 @@ impl Block {
         }
     }
 
-    /// The rows of these records, and of all that is theirs.
     fn picked(&self, ids: &HashSet<Uuid>) -> Picked {
         let mut owners: HashMap<i32, HashSet<Uuid>> = HashMap::from([(0, ids.clone())]);
         let mut all = Vec::with_capacity(self.sections.len());
@@ -544,7 +532,6 @@ impl Block {
     }
 }
 
-/// All ids that stand in a text.
 fn ids_in(text: &str, into: &mut HashSet<Uuid>) {
     const LONG: usize = 36;
     let bytes = text.as_bytes();
@@ -561,7 +548,6 @@ fn ids_in(text: &str, into: &mut HashSet<Uuid>) {
     }
 }
 
-/// Whether an id certainly is not among some, or may be: ten bits for each.
 pub(crate) struct Names;
 
 impl Names {

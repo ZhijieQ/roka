@@ -62,7 +62,6 @@ pub(crate) async fn orders_of(db: &Reader) -> Result<BTreeMap<String, Order>> {
     Ok(all.into_iter().map(|one| (one.name.clone(), one)).collect())
 }
 
-/// The programs beside: how each is to run, and what waits for it.
 async fn all(db: Reader) -> Result<Json<ProgramsSeen>> {
     db.require_everywhere(MANAGE_MACHINES)?;
     let (here, queue) = (db.shared::<Machine>()?, db.shared::<Queue>()?);
@@ -161,7 +160,6 @@ struct Chosen {
     why: String,
 }
 
-/// Has a program run otherwise, on all machines: always, when there is work, at some hours, or only where a person has it so.
 async fn how(tx: Tx, Path(name): Path<String>, Json(input): Json<Chosen>) -> Result<()> {
     let Chosen {
         how,
@@ -194,17 +192,14 @@ async fn how(tx: Tx, Path(name): Path<String>, Json(input): Json<Chosen>) -> Res
     order(&tx, &name, &why, Ordered::How(runs)).await
 }
 
-/// Opens a program now and keeps it open, whatever else would have it so.
 async fn on(tx: Tx, Path(name): Path<String>, Json(input): Json<Why>) -> Result<()> {
     order(&tx, &name, &input.why, Ordered::ByHand(Some(true))).await
 }
 
-/// Closes a program now and keeps it closed: what it has in hand is finished, the rest waits.
 async fn off(tx: Tx, Path(name): Path<String>, Json(input): Json<Why>) -> Result<()> {
     order(&tx, &name, &input.why, Ordered::ByHand(Some(false))).await
 }
 
-/// Has a program run as it is said to run again.
 async fn auto(tx: Tx, Path(name): Path<String>, Json(input): Json<Why>) -> Result<()> {
     order(&tx, &name, &input.why, Ordered::ByHand(None)).await
 }

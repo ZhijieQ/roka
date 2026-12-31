@@ -1,5 +1,3 @@
-//! What an assistant is told before anybody signs in: who lets it in here.
-
 use std::sync::Arc;
 
 use axum::{

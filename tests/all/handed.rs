@@ -1,5 +1,3 @@
-//! What a system hands to people from its own operations: an invitation to sign up (`roka::accounts::invite_to`), and one record
-//! shared with somebody (`tx.share`), both with the commit and in the audit.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -33,12 +31,10 @@ struct Invited {
     on_behalf_of: Option<String>,
 }
 
-/// Invites the one who will handle it.
 async fn invite(tx: Tx, Json(input): Json<Invited>) -> Result<()> {
     roka::accounts::invite_to(&tx, &input.email, input.on_behalf_of.as_deref()).await
 }
 
-/// Takes the invitation back before it is taken up.
 async fn uninvite(tx: Tx, Json(input): Json<Invited>) -> Result<()> {
     roka::accounts::uninvite(&tx, &input.email).await
 }
@@ -48,7 +44,6 @@ struct To {
     account_id: Id<Account>,
 }
 
-/// Made, and handed to somebody to handle, in one transaction.
 async fn hand(tx: Tx, Json(input): Json<To>) -> Result<Created<Consignment>> {
     let it = Consignment {
         id: tx.new_id(),
@@ -59,12 +54,10 @@ async fn hand(tx: Tx, Json(input): Json<To>) -> Result<Created<Consignment>> {
     Ok(Created(it))
 }
 
-/// Closes it: all the system handed of it goes back.
 async fn close(tx: Tx, Path(id): Path<Id<Consignment>>) -> Result<()> {
     tx.unshare_all(id).await
 }
 
-/// Takes back what the system handed to somebody.
 async fn take_back(tx: Tx, Path(id): Path<Id<Consignment>>, Json(input): Json<To>) -> Result<()> {
     tx.unshare(input.account_id, id).await
 }
@@ -75,7 +68,6 @@ struct Shared {
     permissions: Vec<String>,
 }
 
-/// Hands one to somebody with the permissions named: to see what is refused.
 async fn hand_these(
     tx: Tx,
     Path(id): Path<Id<Consignment>>,
@@ -90,21 +82,18 @@ async fn hand_these(
     tx.share(input.account_id, id, &these, None).await
 }
 
-/// Who may handle this one.
 async fn who(db: Reader, Path(id): Path<Id<Consignment>>) -> Result<Json<Vec<Id<Account>>>> {
     Ok(Json(
         roka::permissions::who_may(&db, id, may(HANDLE)).await?,
     ))
 }
 
-/// Who may handle all there are, asked where there is none yet.
 async fn who_all(db: Reader) -> Result<Json<Vec<Id<Account>>>> {
     Ok(Json(
         roka::permissions::who_holds(&db, HANDLE, Scope::Everything).await?,
     ))
 }
 
-/// Made, and who may handle it asked in the same transaction: the new one is there for the question.
 async fn made_and_who(tx: Tx) -> Result<Json<Vec<Id<Account>>>> {
     let it = Consignment {
         id: tx.new_id(),
@@ -116,7 +105,6 @@ async fn made_and_who(tx: Tx) -> Result<Json<Vec<Id<Account>>>> {
     ))
 }
 
-/// Given the role, and asked who may handle a new one, in one transaction; then the role taken back, and asked again.
 async fn granted_and_who(tx: Tx, Json(input): Json<To>) -> Result<Json<Vec<Vec<Id<Account>>>>> {
     let it = Consignment {
         id: tx.new_id(),
@@ -132,7 +120,6 @@ async fn granted_and_who(tx: Tx, Json(input): Json<To>) -> Result<Json<Vec<Vec<I
     Ok(Json(vec![with, without]))
 }
 
-/// Takes one role back, or all he holds, as the code of a system does for one who leaves.
 async fn no_administrator(tx: Tx, Json(input): Json<To>) -> Result<()> {
     let role = &roka::permissions::ADMINISTRATOR;
     tx.take_role(input.account_id, role, Scope::Everything)
@@ -233,7 +220,6 @@ async fn a_role_given_and_taken_back_in_the_transaction_counts_there_at_once() {
     with.sort();
     assert_eq!(ids(&got[0]), with);
     assert_eq!(ids(&got[1]), [admin]);
-    // and what was taken back stays so once committed
     let held: Vec<i64> = app
         .sql(
             "SELECT count(*) FROM roka_permissions.grant WHERE role = 'handler' AND ended_at IS NULL",
@@ -252,7 +238,6 @@ async fn who_may_do_something_to_a_record_is_judged_by_the_rule_for_each() {
         app.person("cid").await,
     );
     app.grant(&ann.account().await, "handler", None).await;
-    // Another system may as well: nobody is told anything through it.
     let (_, feed) = app.program("feed").await;
     app.grant(&feed.to_string(), "handler", None).await;
     let admin = app.admin().await.account().await;
@@ -285,7 +270,6 @@ async fn who_holds_a_permission_over_everything_is_told_apart_from_who_holds_it_
     let mut want = vec![ann.account().await, admin.account().await];
     want.sort();
     assert_eq!(ids(&bob.get("/api/who-handles").await.ok()), want);
-    // An account that is shut is told nothing.
     let shut = format!("/api/accounts/{}/disable", ann.account().await);
     admin.post(&shut, json!({})).await.ok();
     let left = ids(&bob.get("/api/who-handles").await.ok());
@@ -303,7 +287,6 @@ async fn what_the_system_shares_it_takes_back_and_a_person_s_share_stands_beside
         .ok();
     let id = made["id"].as_str().unwrap();
     let path = format!("/api/consignments/{id}");
-    // a share somebody gave by hand stands beside the system's; neither overwrites the other
     app.owner_connection()
         .await
         .execute(
@@ -325,7 +308,6 @@ async fn what_the_system_shares_it_takes_back_and_a_person_s_share_stands_beside
         .ok();
     let left: Vec<String> = app.sql("SELECT source FROM roka.share", &[]).await;
     assert_eq!(left, ["person"]);
-    // handed again, and closed: all the system handed goes, what was shared by hand stays
     ann.post(
         &format!("{path}/hand"),
         json!({"account_id": zoe_id, "permissions": ["parcels.handle"]}),
@@ -341,7 +323,6 @@ async fn what_the_system_shares_it_takes_back_and_a_person_s_share_stands_beside
         .await
         .unwrap();
     zoe.get(&path).await.refused(404, "not_found");
-    // nobody to share with, or nothing to share, is refused at once
     ann.post(
         &format!("{path}/hand"),
         json!({"account_id": uuid::Uuid::new_v4(), "permissions": ["parcels.handle"]}),
@@ -394,7 +375,6 @@ async fn each_share_taken_back_has_a_line_of_its_own_and_one_never_given_has_non
     assert_eq!(app.sql::<String>(taken_back, &[]).await, want);
 }
 
-/// Whom he is invited for the letter says, and what the system is called, in the words the system has for it.
 #[tokio::test]
 async fn an_invitation_says_for_whom_and_into_what() {
     const WORDS: &str = r#"{
@@ -414,7 +394,6 @@ async fn an_invitation_says_for_whom_and_into_what() {
         "Parcels & Porto: you are invited for Lamps & Co"
     );
     assert!(letter.text.contains("to act there for Lamps & Co"));
-    // Every letter looks as the system has them look.
     let html = letter.html.as_deref().unwrap();
     let head = "<html><title>Parcels &amp; Porto: you are invited for Lamps &amp; Co</title><body><h1>Parcels &amp; Porto</h1><p>";
     assert!(html.starts_with(head), "{html}");
@@ -457,10 +436,9 @@ async fn an_invitation_taken_back_lets_nobody_in() {
             json!({"secret": link, "password": "a long one, really"}),
         )
         .await;
-    assert!(done.status >= 400, "{}", done.status);
+    done.refused(422, "link_void");
 }
 
-/// Invited to the wrong place, taken back, and invited to the right one: whoever does it is told that no letter goes yet.
 #[tokio::test]
 async fn an_invitation_that_cannot_go_yet_is_refused_and_one_that_went_just_now_is_enough() {
     let app = TestApp::start(parcels(), &[("APP_REGISTRATION", "invited")]).await;
@@ -483,31 +461,7 @@ async fn an_invitation_that_cannot_go_yet_is_refused_and_one_that_went_just_now_
 }
 
 #[tokio::test]
-async fn the_code_takes_back_only_the_invitations_it_sent_not_one_a_person_sent() {
-    let app = TestApp::start(parcels(), &[("APP_REGISTRATION", "invited")]).await;
-    let admin = app.admin().await;
-    admin
-        .post("/api/invitations", json!({"email": "yan@example.com"}))
-        .await
-        .ok();
-    app.work().await;
-    let link = app.link_to("yan@example.com");
-    admin
-        .post("/api/uninvite", json!({"email": "yan@example.com"}))
-        .await
-        .ok();
-    app.anyone()
-        .post(
-            "/api/auth/register/complete",
-            json!({"secret": link, "password": "a long one, really"}),
-        )
-        .await
-        .ok();
-}
-
-#[tokio::test]
 async fn the_code_neither_voids_nor_doubles_an_invitation_a_person_sent() {
-    // a person's first, then the code's, then the code takes its own back: the person's still lets him in
     let app = TestApp::start(parcels(), &[("APP_REGISTRATION", "invited")]).await;
     let admin = app.admin().await;
     admin
@@ -532,7 +486,6 @@ async fn the_code_neither_voids_nor_doubles_an_invitation_a_person_sent() {
         )
         .await
         .ok();
-    // the code's first, then a person's: the person's stands, and the code taking back its own leaves it
     let app = TestApp::start(parcels(), &[("APP_REGISTRATION", "invited")]).await;
     let admin = app.admin().await;
     admin
@@ -610,7 +563,6 @@ async fn an_invitation_from_code_brings_somebody_in_and_a_record_shared_from_cod
     assert_eq!(audited, [1]);
 }
 
-/// Code takes roles back as a person does: the last administrator keeps his, by whichever way it would go.
 #[tokio::test]
 async fn code_does_not_take_its_role_from_the_last_administrator() {
     let app = TestApp::start(parcels(), &[("APP_REGISTRATION", "open")]).await;
@@ -623,7 +575,6 @@ async fn code_does_not_take_its_role_from_the_last_administrator() {
             .refused(422, "last_administrator");
     }
     admin.get("/api/accounts").await.ok();
-    // Where there is another, it goes.
     let ann = app.sign_up("ann@example.com").await;
     let ann_id = ann.account().await;
     app.grant(&ann_id, "administrator", None).await;
@@ -633,7 +584,6 @@ async fn code_does_not_take_its_role_from_the_last_administrator() {
     ann.get("/api/accounts").await.refused(403, "not_allowed");
 }
 
-/// Nobody is left with a share of what is gone, nor with one whose time is over.
 #[tokio::test]
 async fn shares_go_with_what_is_shared_and_when_they_are_over() {
     let app = TestApp::start(parcels(), &[]).await;
@@ -664,8 +614,6 @@ async fn shares_go_with_what_is_shared_and_when_they_are_over() {
     assert_eq!(left().await, made[2..]);
 }
 
-/// Who can do everything for good is always somebody: not by taking it back only, by giving it anew till a day too. And it is held
-/// over everything, never over one place.
 #[tokio::test]
 async fn somebody_can_always_do_everything_for_good() {
     let app = shop().await;
@@ -679,12 +627,10 @@ async fn somebody_can_always_do_everything_for_good() {
     admin.post("/api/grants", give(&his)).await.ok();
     let no = other.post("/api/grants", give(&me)).await;
     no.refused(422, "last_administrator");
-    // For good again, he can do so to the other; but not both to each other.
     app.grant(&his, "administrator", None).await;
     other.post("/api/grants", give(&me)).await.ok();
     let no = admin.post("/api/grants", give(&his)).await;
     assert!([403, 422].contains(&no.status), "{} {}", no.status, no.body);
-    // One that ends anyway is taken back without asking who is left.
     let mine = other.get(&format!("/api/grants?account={me}")).await.ok()["data"][0]["id"].clone();
     other
         .delete(&format!("/api/grants/{}", mine.as_str().unwrap()))
@@ -698,7 +644,6 @@ async fn somebody_can_always_do_everything_for_good() {
         .refused(422, "role_not_for_place");
 }
 
-/// What he holds by a role that is out of use is nothing to give away by.
 #[tokio::test]
 async fn a_role_out_of_use_does_not_make_what_he_gives_last_longer() {
     let app = shop().await;
@@ -736,7 +681,6 @@ async fn a_role_out_of_use_does_not_make_what_he_gives_last_longer() {
     bob.post("/api/grants", give(&anns, Some(&soon))).await.ok();
 }
 
-/// A page has a word of its own for a role of the program, until somebody here calls it otherwise.
 #[tokio::test]
 async fn a_role_that_is_called_otherwise_here_says_so() {
     let app = shop().await;

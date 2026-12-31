@@ -1,4 +1,3 @@
-//! What a page is told with a record: what the caller may do with it now and why not, and what was done to it.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -12,7 +11,6 @@ use crate::none_begins_with_a_database;
 
 use crate::shop::{open_store, order, shop};
 
-/// A placed order of Bob's, a clerk who takes payments there, and its manager.
 async fn placed(app: &TestApp) -> (Client, Client, Client, String) {
     let (manager, store, product) = open_store(app, "manager@example.com", 10).await;
     let bob = app.sign_up("bob@example.com").await;
@@ -40,7 +38,6 @@ async fn an_order_says_what_each_may_do_with_it_and_doing_it_says_the_same() {
         can(&bob).await,
         json!([{"name": "cancel"}, {"name": "address"}])
     );
-    // What is not his at all is not named: the clerk gives no money back. What needs something first is, with what.
     assert_eq!(can(&clerk).await, json!([{"name": "payment"}]));
     assert_eq!(
         can(&manager).await,
@@ -51,7 +48,6 @@ async fn an_order_says_what_each_may_do_with_it_and_doing_it_says_the_same() {
         .await
         .refused(422, "order_not_paid");
     clerk.post(&format!("{at}/payment"), json!({})).await.ok();
-    // What is not there to be done any more is not named either, and refused with why.
     assert_eq!(can(&bob).await, json!([]));
     bob.post(&format!("{at}/cancel"), json!({}))
         .await
@@ -101,14 +97,12 @@ async fn what_was_done_to_an_order_is_told_to_whom_its_kind_says_without_what_he
     );
     assert_eq!(told["data"][1]["notes"], json!({"reason": "I move"}));
     assert_eq!(told["data"][0]["notes"], json!({}));
-    // Its making says what it was made with of what is another now, and nothing of what still stands on it.
     let made = &told["data"][2]["changes"];
     assert_eq!(
         (&made["status"], &made["address"]),
         (&json!([null, "placed"]), &json!([null, "1 High Street"]))
     );
     assert_eq!(made.get("store_id"), None);
-    // The clerk sees the address covered: what it was and became is not told him another way.
     let clerks = clerk.get(&of).await.ok();
     assert_eq!(clerks["data"][1]["changes"], json!({}));
     assert_eq!(clerks["data"][2]["changes"].get("address"), None);
@@ -130,7 +124,6 @@ async fn what_was_done_to_an_order_is_told_to_whom_its_kind_says_without_what_he
         (ids(&rest), &rest["next_cursor"]),
         (all[2..].to_vec(), &Value::Null)
     );
-    // From the one in the midst, and back from there.
     let midst = all[1].as_str().unwrap();
     let there = part(format!("limit=1&around={midst}")).await;
     assert_eq!((ids(&there), &there["at"]), (all[1..2].to_vec(), &json!(0)));
@@ -143,7 +136,6 @@ async fn what_was_done_to_an_order_is_told_to_whom_its_kind_says_without_what_he
     assert_eq!(before["next_cursor"], Value::Null);
     let behind = there["next_cursor"].as_str().unwrap();
     assert_eq!(ids(&part(format!("cursor={behind}")).await), all[2..]);
-    // All of it was done at one moment: from that on, and from one long before.
     let at = told["data"][1]["at"].as_str().unwrap();
     let from = part(format!("limit=2&around={at}")).await;
     assert_eq!((ids(&from), &from["at"]), (all[..2].to_vec(), &json!(0)));
@@ -166,7 +158,6 @@ async fn what_was_done_to_an_order_is_told_to_whom_its_kind_says_without_what_he
             .await
             .refused(status, code);
     }
-    // Bob sees his order and not who did what in the store; a stranger does not see the order; a store has no history.
     bob.get(&of).await.refused(403, "not_allowed");
     let stranger = app.sign_up("cid@example.com").await;
     stranger.get(&of).await.refused(404, "not_found");

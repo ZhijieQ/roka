@@ -1,7 +1,3 @@
-//! Links that are good once: to sign up, to get back in, to change an address. They go to the address they are about, and whoever
-//! asks for one is told the same whether there is an account or not: also that one went there just now, which is counted by the
-//! address alone.
-
 use std::{sync::Arc, time::Duration};
 
 use jiff::{SignedDuration, Timestamp};
@@ -27,24 +23,20 @@ pub(crate) enum Purpose {
     Register,
     Invite,
     Recover,
-    /// For an account somebody else has made, or whose password somebody else has taken away.
     Welcome,
     Email,
-    /// To come in by it, without a password.
     SignIn,
 }
 
 impl Purpose {
     fn lasts(self, given: Given) -> SignedDuration {
         match self {
-            // Whoever did not ask for it does not wait for it.
             Self::Email if given == Given::Person => SignedDuration::from_hours(7 * 24),
             Self::Register | Self::Recover | Self::Email => SignedDuration::from_hours(1),
             Self::Invite | Self::Welcome => SignedDuration::from_hours(7 * 24),
             Self::SignIn => SignedDuration::from_mins(15),
         }
     }
-    /// The page of the system it leads to. What stands behind the `#` is sent to no server and stands in no log.
     fn page(self) -> &'static str {
         match self {
             Self::Register | Self::Invite => "/account/register",
@@ -55,14 +47,10 @@ impl Purpose {
     }
 }
 
-/// So many letters of one kind of asking ([`Given`]) an address gets in a day; and one a minute.
 const MOST_LETTERS: i64 = 10;
-/// So many are asked for from one place in an hour by who is not signed in.
 const MOST_FROM: i64 = 50;
-/// So many somebody has sent to addresses that are to be his, in an hour: whoever may sign up could write to strangers by it.
 const MOST_OF_HIS: i64 = 5;
 
-/// A link as it was found.
 #[derive(Clone, Debug, Record)]
 struct Link {
     id: Id<Link>,
@@ -73,22 +61,15 @@ struct Link {
     opens_to: Vec<String>,
 }
 
-/// Who has a link made. The code takes back only what it made ([`uninvite`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Choice)]
 pub(crate) enum Given {
-    /// The code of the system, as part of what it does.
     System,
-    /// Somebody who may give one to another: he invites, or manages accounts.
     Person,
-    /// Somebody signed in, for his own account.
     Himself,
-    /// Anybody, not signed in.
     Anyone,
 }
 
 impl Given {
-    /// Those who are counted together for an address. Whoever only knows an address takes no letter away from those who may write to
-    /// it, nor does somebody who says that it is to be his.
     fn share(self) -> Vec<String> {
         let all: &[Self] = match self {
             Self::System | Self::Person => &[Self::System, Self::Person],
@@ -97,26 +78,19 @@ impl Given {
         };
         all.iter().map(|one| one.as_str().to_owned()).collect()
     }
-    /// What he gives is in the place of what was given before. What somebody asks for himself is not: he may hold the letter before
-    /// in his hands, and whoever asked for this one may not have been he.
     fn takes_the_place(self) -> bool {
         matches!(self, Self::System | Self::Person)
     }
 }
 
-/// What became of a link that was asked for.
 pub(crate) enum Made {
     Link(String),
-    /// One that was given out before still opens: the code makes none beside it.
     Stands,
-    /// One went to the address within the last minute.
     JustNow(Duration),
-    /// The address got as many as it gets in a day.
     TooMany(Duration),
 }
 
 impl Made {
-    /// Who asked is told where none was made, or he waits for a letter that does not come.
     pub(crate) fn or_too_soon(self) -> Result<Option<String>> {
         let (code, wait) = match self {
             Self::Link(link) => return Ok(Some(link)),
@@ -129,7 +103,6 @@ impl Made {
 }
 
 impl Accounts {
-    /// Makes a link. `opens` is false for one that only counts.
     pub(crate) async fn link(
         &self,
         tx: &Tx,
@@ -175,8 +148,6 @@ impl Accounts {
             (None, Some(at)) => Some(Made::JustNow(until_old(at, minute, now))),
             (None, None) => None,
         };
-        // What the code makes stands beside a person's: while a person's is live, the code makes none, and it never voids one. One of
-        // its own that went just now is as good as another.
         if given == Given::System {
             let live: Option<String> = tx
                 .scalar(
@@ -220,8 +191,6 @@ impl Accounts {
     }
 }
 
-/// When letters went out lately: the last to the address, and of each limit that is full the one that has to grow old before there
-/// is room again.
 #[derive(Record)]
 struct Lately {
     last: Option<Timestamp>,
@@ -232,8 +201,6 @@ struct Lately {
 
 pub(crate) const VOID: &str = "link_void";
 
-/// Refuses a link by which whoever gave it would get hold of what he has not: he gave it when the account held less, or he more. He
-/// may still have it in his hands. One somebody asked for himself is not his whom it would let in, and is not asked about.
 async fn reached_still(db: &Reader, link: &Link) -> Result<()> {
     let (Some(by), Some(account)) = (link.given_by, link.account_id) else {
         return Ok(());
@@ -245,7 +212,6 @@ async fn reached_still(db: &Reader, link: &Link) -> Result<()> {
     check(still, "link_outgrown")
 }
 
-/// Looks whether a link is good, without using it.
 async fn look(visit: &Visit, secret: &str, purposes: &[Purpose]) -> Result<Link> {
     let found: Option<Link> = visit
         .reader()
@@ -260,7 +226,6 @@ async fn look(visit: &Visit, secret: &str, purposes: &[Purpose]) -> Result<Link>
         .ok_or_else(|| refuse(VOID))
 }
 
-/// Uses a link up, and with it every other of the same address and account: of two who come with one at once, one finds it void.
 async fn use_up(tx: &Tx, secret: &str, purposes: &[Purpose]) -> Result<Link> {
     let found: Option<Link> = tx
         .maybe(
@@ -278,7 +243,6 @@ async fn use_up(tx: &Tx, secret: &str, purposes: &[Purpose]) -> Result<Link> {
     Ok(link)
 }
 
-/// Whether it is the login of another than `account`: his own given again is his to verify anew (after it bounced).
 async fn is_anothers(tx: &Tx, login: &str, account: Id<Account>) -> Result<bool> {
     tx.scalar(
         "SELECT EXISTS (SELECT FROM roka_accounts.login WHERE value = $1 AND account_id <> $2)",
@@ -302,7 +266,6 @@ pub(crate) struct Address {
     pub email: String,
 }
 
-/// Sends a letter with a link to set a password; no account is there before it was opened.
 pub(crate) async fn register(tx: Tx, Json(input): Json<Address>) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
     if accounts.settings().registration != Registration::Open {
@@ -411,7 +374,6 @@ struct NewAccount {
     account_id: Id<Account>,
 }
 
-/// He has an account now, and is signed in to it in his browser.
 pub(crate) struct SignedUp {
     account_id: Id<Account>,
     cookie: String,
@@ -428,8 +390,6 @@ impl Output for SignedUp {
     }
 }
 
-/// Makes the account of whoever has opened the link, with the password he sets now, and signs him in. Whoever asked for the link
-/// has no part in it: he may have been somebody else.
 pub(crate) async fn complete_registration(
     visit: Visit,
     Json(input): Json<Completed>,
@@ -487,12 +447,10 @@ struct Whose {
     account_id: Id<Account>,
 }
 
-/// Sends a letter with a link to set a new password, if the address is one of an account.
 pub(crate) async fn recover(tx: Tx, Json(input): Json<Address>) -> Result<()> {
     to_whose_it_is(&tx, &input, Purpose::Recover, What::Recover).await
 }
 
-/// A letter with a link to the address of an account, where it is one; it counts as much where it is none.
 pub(crate) async fn to_whose_it_is(
     tx: &Tx,
     input: &Address,
@@ -526,9 +484,6 @@ pub(crate) async fn to_whose_it_is(
     Ok(())
 }
 
-/// Sets the password of whoever has opened the link. All his sessions are over, and he is told, but for the first one he sets. His second factor stays, for who
-/// reads his mail is not yet he; but not where somebody who may manage accounts has given him the link: the code of his telephone,
-/// its number and his passkeys are lost, and he sets up anew what is wanted.
 pub(crate) async fn complete_recovery(visit: Visit, Json(input): Json<Completed>) -> Result<()> {
     let purposes = [Purpose::Recover, Purpose::Welcome];
     let account = look(&visit, &input.secret, &purposes).await?.account_id;
@@ -542,12 +497,10 @@ pub(crate) async fn complete_recovery(visit: Visit, Json(input): Json<Completed>
                 let link = use_up(&tx, &secret, &[Purpose::Recover, Purpose::Welcome]).await?;
                 let first = !came_in_before(&tx, account).await?;
                 set_password(&tx, account, &hash, None).await?;
-                // Now that nobody gives the account anything until this is done.
                 reached_still(&tx, &link).await?;
                 if link.purpose == Purpose::Welcome {
                     forget_every_way(&tx, account).await?;
                 }
-                // Whoever comes by a letter reads what is sent there.
                 let new = tx
                     .execute(
                         "UPDATE roka_accounts.login SET verified_at = $3 WHERE account_id = $1 AND value = $2 AND verified_at IS NULL",
@@ -558,7 +511,6 @@ pub(crate) async fn complete_recovery(visit: Visit, Json(input): Json<Completed>
                     tx.tell(Verified { account, address }).await?;
                 }
                 tx.about("account", account);
-                // One who could not come in till now has changed nothing: it would only alarm him.
                 if first {
                     return Ok(());
                 }
@@ -568,7 +520,6 @@ pub(crate) async fn complete_recovery(visit: Visit, Json(input): Json<Completed>
         .await
 }
 
-/// Whether anybody could come in by this account: it has a password, a passkey, a login elsewhere or a telephone number.
 pub(crate) async fn came_in_before(tx: &Tx, account: Id<Account>) -> Result<bool> {
     let ways: Option<Whose> = tx
         .maybe(
@@ -579,13 +530,11 @@ pub(crate) async fn came_in_before(tx: &Tx, account: Id<Account>) -> Result<bool
     Ok(ways.is_some())
 }
 
-/// What somebody is known by who knows him, for a password that is not to be guessed: his logins and his telephone number.
 pub(crate) async fn names_of(visit: &Visit, account: Id<Account>) -> Result<Vec<String>> {
     let sql = "SELECT coalesce(array_agg(value), '{}') FROM (SELECT value FROM roka_accounts.login WHERE account_id = $1 UNION ALL SELECT value FROM roka_accounts.number WHERE account_id = $1) l";
     visit.reader().await?.scalar(sql, &[&account]).await
 }
 
-/// Where somebody gets his mail, if he has shown that he does.
 pub(crate) async fn address_of(tx: &Tx, account: Id<Account>) -> Result<Option<String>> {
     tx.scalar(
         "SELECT (SELECT value FROM roka_accounts.login WHERE account_id = $1 AND kind = 'email' AND verified_at IS NOT NULL)",
@@ -594,7 +543,6 @@ pub(crate) async fn address_of(tx: &Tx, account: Id<Account>) -> Result<Option<S
     .await
 }
 
-/// Another password: his sessions are over but for `keep`, and links to set one are void. 422 for an account that is shut.
 pub(crate) async fn set_password(
     tx: &Tx,
     account: Id<Account>,
@@ -614,7 +562,6 @@ pub(crate) async fn set_password(
     Ok(())
 }
 
-/// What the code gave the account beside the link a person gave out is not weighed against that person when it is used.
 pub(crate) async fn opens_to(tx: &Tx, account: Id<Account>, roles: &[&str]) -> Result<()> {
     tx.execute(
         "UPDATE roka_accounts.link SET opens_to = $3 WHERE account_id = $1 AND given = 'person' AND until > $2",
@@ -624,7 +571,6 @@ pub(crate) async fn opens_to(tx: &Tx, account: Id<Account>, roles: &[&str]) -> R
     Ok(())
 }
 
-/// No link that was given out before now is good any more; one made after this in the same transaction is.
 pub(crate) async fn void_now(tx: &Tx, account: Id<Account>) -> Result<()> {
     tx.execute(
         "UPDATE roka_accounts.link SET until = $2 WHERE account_id = $1 AND until > $2",
@@ -634,7 +580,6 @@ pub(crate) async fn void_now(tx: &Tx, account: Id<Account>) -> Result<()> {
     Ok(())
 }
 
-/// No link of his is good any more.
 pub(crate) fn void(tx: &Tx, account: Id<Account>) {
     let now = tx.now();
     tx.with_commit(|last| {
@@ -647,10 +592,8 @@ pub(crate) fn void(tx: &Tx, account: Id<Account>) {
     });
 }
 
-/// Sends a letter to the new address; the account has it once the link was opened.
 pub(crate) async fn change_email(tx: Tx, Json(input): Json<Address>) -> Result<()> {
     let accounts: Arc<Accounts> = tx.shared()?;
-    // Where the letter goes he gets back into the account.
     let account = himself(&tx).await?;
     let address = normal(&input.email);
     let taken = is_anothers(&tx, &address, account).await?;
@@ -666,7 +609,6 @@ pub(crate) async fn change_email(tx: Tx, Json(input): Json<Address>) -> Result<(
         .await?
         .or_too_soon()?;
     let Some(link) = link else { return Ok(()) };
-    // Told to the one whose address it is, not to the one who asks.
     let what = if taken {
         What::RegisteredAlready
     } else {
@@ -694,8 +636,6 @@ pub(crate) struct WhoseLink {
     logins: Vec<String>,
 }
 
-/// Whose account a link is for, before it is used: whoever has it may set the password or come in, so his login is no secret to him. One that
-/// opens nothing any more is refused here, not once a password was thought up.
 pub(crate) async fn whose(visit: Visit, Json(input): Json<Opened>) -> Result<Json<WhoseLink>> {
     let link = look(
         &visit,
@@ -717,7 +657,6 @@ pub(crate) async fn whose(visit: Visit, Json(input): Json<Opened>) -> Result<Jso
             let his = logins(&db, account).await?;
             his.username.into_iter().chain(his.email).collect()
         }
-        // One not made yet, and an address that is to be his.
         (_, _) => link.address.into_iter().collect(),
     };
     Ok(Json(WhoseLink { logins }))
@@ -730,7 +669,6 @@ pub(crate) async fn complete_email(tx: Tx, Json(input): Json<Opened>) -> Result<
         return Err(refuse(VOID));
     };
     alone(&tx, account).await?;
-    // Whoever reads that address gets back into the account.
     reached_still(&tx, &link).await?;
     let active: bool = tx
         .scalar(

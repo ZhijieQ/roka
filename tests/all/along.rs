@@ -1,13 +1,14 @@
-//! A kind seen through the record it points to (`along`): a task is seen by the members of its team while it is open. Who
-//! belongs where is a rule over the data as it is, not shares to keep in step: one who joins sees at once, one who leaves no more,
-//! and a task that closes goes out of sight. The same rule lists, counts, searches, opens, locks and tells of changes.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
 )]
 
+use std::sync::Arc;
+
 use roka::prelude::*;
 use roka_testing::{Client, TestApp, Value, json};
+
+use crate::reminded::Paper;
 
 const MANAGE: Permission = Permission::new("teams.manage", "Manage the teams");
 const MANAGER: Role = Role::new("manager", "Manages the teams", &[MANAGE]);
@@ -55,7 +56,6 @@ struct Task {
 impl Resource for Task {
     const NAME: &'static str = "task";
     const TABLE: &'static str = "through.task";
-    /// Managers see all; a member sees the open tasks of his team, and not by managing: by being in it.
     fn visible() -> Rule<Self> {
         may(MANAGE).or(along_only(
             Task::team_id,
@@ -154,7 +154,6 @@ async fn a_task_is_seen_by_the_members_of_its_team_while_it_is_open_in_every_way
     let paint = task(red, "paint the door", "open").await;
     let done = task(red, "paint the wall", "done").await;
     let other = task(blue, "paint the fence", "open").await;
-    // listed, counted and searched alike
     let listed = ann.get("/api/tasks?sort=title").await.ok();
     assert_eq!(titles(&listed), ["paint the door"]);
     assert_eq!(listed["total"], json!(1));
@@ -162,7 +161,6 @@ async fn a_task_is_seen_by_the_members_of_its_team_while_it_is_open_in_every_way
         titles(&ann.get("/api/tasks?search=paint").await.ok()),
         ["paint the door"]
     );
-    // opened and locked alike: what is not his is not there
     ann.get(&format!("/api/tasks/{paint}")).await.ok();
     for hidden in [done, other] {
         ann.get(&format!("/api/tasks/{hidden}"))
@@ -181,7 +179,6 @@ async fn a_task_is_seen_by_the_members_of_its_team_while_it_is_open_in_every_way
     )
     .await
     .ok();
-    // nobody else; bob joins blue and sees its task at once, no share to make
     assert_eq!(
         titles(&bob.get("/api/tasks").await.ok()),
         Vec::<String>::new()
@@ -197,7 +194,6 @@ async fn a_task_is_seen_by_the_members_of_its_team_while_it_is_open_in_every_way
         titles(&bob.get("/api/tasks").await.ok()),
         ["paint the fence"]
     );
-    // ann leaves red, and sees nothing of it any more
     db.execute("DELETE FROM through.member WHERE id = $1", &[&membership])
         .await
         .unwrap();
@@ -210,7 +206,6 @@ async fn a_task_is_seen_by_the_members_of_its_team_while_it_is_open_in_every_way
         .refused(404, "not_found");
 }
 
-/// Waits for the changes after `after` until `done` holds.
 async fn changes(c: &Client, after: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
     for _ in 0..100 {
         let got = c
@@ -277,4 +272,37 @@ async fn whoever_fetches_the_changes_learns_only_of_the_tasks_of_his_team() {
     let ann_saw = changes(&ann, &from_ann, |all| !all.is_empty()).await;
     let ids: Vec<&Value> = ann_saw.iter().map(|c| &c["id"]).collect();
     assert_eq!(ids, [&json!(mine)], "only the task of her team");
+}
+
+#[tokio::test]
+async fn whoever_is_named_two_rows_away_is_told_of_it_outside() {
+    let his = along_only(
+        Task::team_id,
+        named_by(Member::team_id, Member::account_id.is_caller()),
+    );
+    let open = Task::state.is("open".to_owned());
+    let paper = Arc::new(Paper::default());
+    let team = Module::new("reminds").reminder(Reminder::new("task.open", open, his));
+    let app = teams()
+        .module(team)
+        .words(r#"{"task.open": {"en": "A task is open"}}"#)
+        .channel(paper.clone());
+    let app = TestApp::start(app, &[]).await;
+    let (ann, bob) = (app.person("ann").await, app.person("bob").await);
+    for who in [&ann, &bob] {
+        let chosen = json!({"chosen": [{"kind": "task.open", "channel": "paper"}]});
+        who.put("/api/me/notices/choices", chosen).await.ok();
+    }
+    let ann = ann.account().await;
+    let sql = "WITH team AS (INSERT INTO through.team VALUES (gen_random_uuid(), 'red') RETURNING id),
+                 member AS (INSERT INTO through.member SELECT gen_random_uuid(), id, $1::text::uuid FROM team),
+                 task AS (INSERT INTO through.task SELECT gen_random_uuid(), id, 'paint', 'open' FROM team)
+               SELECT 1";
+    app.sql::<i32>(sql, &[&ann]).await;
+    app.later(SignedDuration::from_mins(1));
+    app.rounds().await;
+    app.work().await;
+    let told = paper.0.lock().unwrap();
+    let told: Vec<String> = told.iter().map(|(to, _)| to.to_string()).collect();
+    assert_eq!(told, [ann]);
 }

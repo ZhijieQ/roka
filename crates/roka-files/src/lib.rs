@@ -67,7 +67,6 @@ pub struct File {
     pub held: Option<Held>,
 }
 
-/// How soon to come again where the place files are kept in did not answer.
 const TRY_AGAIN: Duration = Duration::from_secs(5);
 
 /// Where files are kept, and what is taken.
@@ -77,7 +76,6 @@ pub struct Files {
     was: Option<Place>,
     cold_was: Option<Place>,
     clamd: Option<Clamd>,
-    /// What is said of where files are was held against where they are, since the program began.
     compared: AtomicBool,
     /// The most bytes one may have; what is larger than [`Files::in_one`] comes in parts.
     pub largest: usize,
@@ -92,7 +90,6 @@ pub struct Files {
     /// The most bytes one person may have here that no record has yet, and what a guest may.
     pub loose: usize,
     pub loose_of_guests: usize,
-    /// Pictures are worked on two at once, and all of them share so many megabytes.
     at_once: Semaphore,
     memory: Semaphore,
     room: room::Room,
@@ -179,8 +176,6 @@ impl Files {
             })
         })
     }
-    /// What the beginning says it is, where it may be taken. An archive is looked into once it is there whole, where one that is told
-    /// by what is in it is taken; none: that is yet to be seen.
     fn by_head(&self, head: &[u8]) -> Result<Option<&'static str>> {
         let kind = match self.kinds.by_head(head) {
             Seen::Archive if self.kinds.looks_inside(&self.types) => return Ok(None),
@@ -189,7 +184,6 @@ impl Files {
         };
         self.taken(kind).map(Some)
     }
-    /// What the archive is that is kept whole there, where it may be taken.
     async fn by_inside(&self, at: &str, size: usize) -> Result<&'static str> {
         let size = u64::try_from(size).unwrap_or(u64::MAX);
         self.taken(self.kinds.by_inside(&self.place, at, size).await?)
@@ -198,7 +192,6 @@ impl Files {
         if self.types.contains(&kind) {
             Ok(kind)
         } else {
-            // What it is told to be, for whoever wonders why.
             Err(Refusal {
                 reason: kind.to_owned(),
                 ..Refusal::new(422, "file_type_not_allowed")
@@ -230,7 +223,6 @@ pub fn module(scans: bool) -> Module {
                 .repeatable(
                     "a file sent twice is two files, and what is not attached goes within a day",
                 )
-                // Of a guest it is his alone until a record that is for guests has it: he attaches it nowhere else.
                 .for_guests(),
             get("/api/files/types", SIGNED_IN, types).for_guests(),
             get("/api/files/unfinished", SIGNED_IN, unfinished::unfinished)
@@ -324,7 +316,6 @@ pub fn module(scans: bool) -> Module {
     )
 }
 
-/// The types that are taken: a page says them before one is chosen, and not only once it was the wrong one.
 async fn types(db: Reader) -> Result<Json<Vec<String>>> {
     let files: Arc<Files> = db.shared()?;
     Ok(Json(files.types.iter().map(|&t| t.to_owned()).collect()))
@@ -343,7 +334,6 @@ pub const MADE: &[&str] = &[
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 ];
 
-/// The small one of a picture is called so in the place.
 fn small(id: Uuid) -> String {
     format!("{id}.small")
 }
@@ -428,8 +418,6 @@ fn identified<T: Resource>(record: &T) -> Result<Uuid> {
     Ok(id.ok_or_else(|| anyhow::anyhow!("{} has no id", T::NAME))?)
 }
 
-/// The files that came to a record and went from it stand in its history, as rows that belong to it do. A name says something of whoever
-/// the record is about.
 fn told_of<T: Resource>(tx: &Tx, id: Uuid, (gone, new): (Vec<Value>, Vec<Value>)) {
     if !gone.is_empty() || !new.is_empty() {
         tx.rows_changed::<T>(id, "roka_files.file", (gone.into(), new.into()), true);
@@ -442,9 +430,7 @@ struct Typed {
     id: Uuid,
     name: String,
     r#type: String,
-    /// The record did not have it before.
     comes: bool,
-    /// It comes, and has a virus.
     has_virus: bool,
     held_by: Option<String>,
 }
@@ -454,14 +440,10 @@ impl Typed {
     }
 }
 
-/// Has these files belong to these records, each `(record, file)`, and gives those that could: whole, and nobody's or the record's
-/// already. Of those that are nobody's, whoever sent one ties it; the system (a task that made it) only what it kept itself, never
-/// what somebody sent.
 async fn tie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<Vec<Typed>> {
     let by: Option<Vec<_>> = if tx.caller().is_system() {
         None
     } else {
-        // What he says as himself while he sits in the seat of another has a picture that was sent from there.
         let sent = [Some(tx.account()?), tx.caller().seat];
         Some(sent.into_iter().flatten().collect())
     };
@@ -473,7 +455,6 @@ async fn tie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<Vec<Typed>> {
     .await
 }
 
-/// Takes files off the records that have them, each `(record, file)`: they are loose again, as if just sent.
 async fn untie(tx: &Tx, kind: &str, all: &[(Uuid, Uuid)]) -> Result<Vec<Typed>> {
     let (records, files): (Vec<Uuid>, Vec<Uuid>) = all.iter().copied().unzip();
     tx.all(
@@ -534,7 +515,6 @@ pub const GO_ALONG: roka_core::Along = roka_core::Along {
     ),
 };
 
-/// A name as that of a file of another type.
 fn called(name: &str, kind: &str) -> String {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
     let ends = if kind == "image/png" { "png" } else { "jpg" };

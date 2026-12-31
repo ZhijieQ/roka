@@ -1,5 +1,3 @@
-//! The same page of orders in JSON and in gRPC: how long each takes, and what it costs. Run by hand, built for release, alone on the
-//! machine: `cargo nextest run --release -p roka-tests --test grpc --run-ignored only --no-capture -E "test(swift::)"`.
 #![allow(
     clippy::unwrap_used,
     clippy::print_stdout,
@@ -22,7 +20,6 @@ use crate::{
     served, with,
 };
 
-/// Under way at once: about as many as there are connections to the database.
 const AT_ONCE: usize = 16;
 const ROUND: Duration = Duration::from_secs(5);
 
@@ -59,7 +56,6 @@ impl Measured {
     }
 }
 
-/// So many at once for so long, each again as soon as it is answered.
 async fn closed_loop<F, Fut>(each: Vec<F>) -> Measured
 where
     F: Fn(usize) -> Fut + Send + Sync + 'static,
@@ -97,7 +93,6 @@ where
     all
 }
 
-/// What this program used of the processors, those who ask in it as well, in milliseconds.
 fn used() -> f64 {
     let threads = std::fs::read_dir("/proc/self/task").unwrap();
     let each = threads.filter_map(|one| {
@@ -108,8 +103,6 @@ fn used() -> f64 {
     each.sum::<f64>() / 1e6
 }
 
-/// The same page of orders by HTTP/1.1 in JSON and by gRPC, each read into its types, in turns: how far apart two rounds of the same
-/// are says what a difference is worth.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement, run by hand"]
 async fn json_and_grpc() {

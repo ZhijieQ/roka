@@ -13,7 +13,6 @@ use crate::lock;
 pub struct Rates<K> {
     parts: Vec<Mutex<Part<K>>>,
     by: RandomState,
-    /// How long one takes to leak out, in nanoseconds; and how much is in a full bucket, in the same.
     each: u64,
     full: u64,
     began: Instant,
@@ -21,15 +20,11 @@ pub struct Rates<K> {
 
 #[derive(Debug)]
 struct Part<K> {
-    /// When the bucket of each is empty, in nanoseconds since the beginning.
     empty_at: HashMap<K, u64>,
     tidy_at: u64,
 }
 
-/// So that they are not in each other's way.
 const PARTS: usize = 64;
-/// How often those are let go whose bucket is empty: nothing is lost by it. One part is gone through at a time, by whoever comes to
-/// it then.
 const TIDY: u64 = 10_000_000_000;
 
 impl<K: Hash + Eq + Clone> Rates<K> {
@@ -124,14 +119,12 @@ mod tests {
         }
         assert_eq!(rates.take_at(0, &"a", 1), Err(Duration::from_millis(100)));
         rates.take_at(0, &"b", 5).unwrap();
-        // One has leaked out; two at once have to wait for another.
         let later = SECOND / 10;
         assert_eq!(
             rates.take_at(later, &"a", 2),
             Err(Duration::from_millis(100))
         );
         rates.take_at(later, &"a", 1).unwrap();
-        // However long nobody came, no more than so many at once.
         rates.take_at(100 * SECOND, &"a", 5).unwrap();
         assert!(rates.take_at(100 * SECOND, &"a", 1).is_err());
         rates.take_at(0, &"c", 6).unwrap();
@@ -144,7 +137,6 @@ mod tests {
             rates.take_at(0, &n, 1).unwrap();
         }
         assert_eq!(rates.len(), 10_000);
-        // Each part is tidied by the first who comes to it.
         for n in 0..1000 {
             rates.take_at(TIDY, &n, 1).unwrap();
         }

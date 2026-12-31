@@ -1,5 +1,3 @@
-//! Places put within others ([`crate::Tree`]).
-
 use anyhow::anyhow;
 use roka_database::{Batch, Got};
 use uuid::Uuid;
@@ -19,7 +17,6 @@ impl Tx {
             .into());
         };
         let mut batch = Batch::default();
-        // A statement of its own: what the one before moved is seen by the next.
         batch.read(
             "one moves a place at a time",
             "SELECT pg_advisory_xact_lock(hashtextextended('roka.places.' || $1, 0))",

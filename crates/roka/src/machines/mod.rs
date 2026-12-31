@@ -297,7 +297,6 @@ pub(crate) async fn nobody_takes(
     Ok(nobody)
 }
 
-/// What there is of it, how busy each is, and what it is to do.
 async fn all(db: Reader) -> Result<Json<MachinesSeen>> {
     db.require_everywhere(MANAGE_MACHINES)?;
     let (here, queue) = (db.shared::<Machine>()?, db.shared::<Queue>()?);
@@ -468,13 +467,11 @@ async fn alter(
     Ok(())
 }
 
-/// Has a machine do other things from now on: only what is said here is altered.
 async fn does(tx: Tx, Path(name): Path<String>, Json(input): Json<Altered>) -> Result<()> {
     let set = |orders| ordered(&tx, orders, &input);
     alter(&tx, &name, &input.why, set).await
 }
 
-/// Has a machine do again what it began with.
 async fn usual(tx: Tx, Path(name): Path<String>, Json(input): Json<Why>) -> Result<()> {
     alter(&tx, &name, &input.why, |_| Ok(Orders::default())).await
 }

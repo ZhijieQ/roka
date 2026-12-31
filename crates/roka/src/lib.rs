@@ -1,17 +1,14 @@
 //! Roka: a backend framework on PostgreSQL. A system made with it says what data it has, what may be done with it and by whom,
 //! and the routes that do it; accounts, permissions, the audit, requests that come twice, tasks in the background, the order of
 //! starting and stopping and the commands come with it.
-//!
 //! ```no_run
 //! use roka::prelude::*;
-//!
 //! fn main() -> std::process::ExitCode {
 //!     App::new("shop", env!("CARGO_PKG_VERSION"))
 //!         .migrations(migrations!("migrations"))
 //!         .module(Module::new("hello").routes([get("/api/hello", PUBLIC, hello)]))
 //!         .run()
 //! }
-//!
 //! async fn hello(_: Reader) -> Result<Json<String>> {
 //!     Ok(Json("hello".to_owned()))
 //! }
@@ -71,7 +68,7 @@ mod which;
 mod work;
 mod work_days;
 
-pub use adjust::MANAGE_SETTINGS;
+pub use adjust::{MANAGE_SETTINGS, SettingChanged, SettingsThere};
 pub use app::{App, Command, Making, WithApp};
 pub use commands::Tables;
 pub use commands::password_from_stdin;
@@ -138,13 +135,14 @@ pub mod prelude {
     pub use roka_core::__private::ToSql;
     pub use roka_core::{
         Account, Action, Asks, Caller, Choice, Code, Column, Context, Decimal, Due, Each, Edit,
-        Error, FieldRule, Fields, Form, Happening, Id, IsAccount, Label, ListQuery, Listing, MADE,
-        Marked, Money, New, Opened, Operation, OwnerColumn, Page, Part, Permission, Place,
-        PlaceColumn, Quantity, Question, Rate, Reader, Record, Ref, Refusal, Resource, Result,
-        ResultExt, Role, Round, Rounding, Rule, Same, Schema, Scope, Sealed, Secret, Setting,
-        Single, Told, Topic, Tx, Units, When, Whenever, Which, all, along, along_only, any, anyone,
-        both, by_himself, check, covered, day_in, having, hidden, may, may_anywhere, migrations,
-        named_by, nobody, not, owned, refuse, through, through_only, unshared,
+        Error, FieldRule, Fields, Form, Happening, Id, InHistory, IsAccount, Label, ListAlong,
+        ListQuery, Listing, MADE, Marked, Money, New, Opened, Operation, OwnerColumn, Page, Part,
+        Permission, Place, PlaceColumn, Quantity, Question, Rate, Reader, Record, Ref, Refusal,
+        Resource, Result, ResultExt, Role, Round, Rounding, Rule, Same, Schema, Scope, Sealed,
+        Secret, Serial, Setting, Single, Told, Topic, Tx, Units, When, Whenever, Which, all, along,
+        along_only, any, anyone, both, by_himself, check, covered, day_in, having, hidden, may,
+        may_anywhere, migrations, named_by, nobody, not, owned, refuse, through, through_only,
+        unshared,
     };
     #[cfg(feature = "files")]
     pub use roka_files::{Attach as _, File, Kept as _};

@@ -1,5 +1,3 @@
-//! What a system gives, takes back and holds back by its own code.
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -15,6 +13,7 @@ use crate::{
     grants::{Given, end_grant, keep_one_administrator, put},
     pauses::{Of, Pause, begin, end, end_with},
     stand_ins::{StandIn, all_over, over, rights_changed, stands},
+    told::{self, Because, counts, scope_of},
 };
 
 /// Giving a role out of code: no matter what the caller holds, for the code has decided it.
@@ -124,10 +123,10 @@ impl Permit for Tx {
         let (scope, kind, id, below) = parts(&scope);
         let role = role.name;
         let detail = json!({"role": role, "scope": scope, "place_kind": kind, "place_id": id, "below": below});
-        // One who has it so already keeps the one he has.
         let sql = "SELECT EXISTS (SELECT FROM roka_permissions.grant WHERE account_id = $1 AND role = $2 AND scope = $3 AND place_kind IS NOT DISTINCT FROM $4 AND place_id IS NOT DISTINCT FROM $5 AND below = $6 AND (begins_at IS NULL OR begins_at <= $7) AND until IS NULL AND ended_at IS NULL)";
         let with: [&(dyn roka_core::__private::ToSql + Sync); 7] =
             [&account, &role, &scope, &kind, &id, &below, &self.now()];
+        let mut new = None;
         if !self.scalar::<bool>(sql, &with).await? {
             let given = Given {
                 role: role.to_owned(),
@@ -138,10 +137,14 @@ impl Permit for Tx {
                 begins_at: None,
                 until: None,
             };
-            put(self, account, &given).await?;
+            new = Some(put(self, account, &given).await?);
         }
         audited(self, "permissions.grant", account, detail).await?;
-        rights_changed(self, account).await
+        rights_changed(self, account).await?;
+        match new {
+            Some(new) => told::grant(self, &new, Because::GrantBegan).await,
+            None => Ok(()),
+        }
     }
 
     async fn take_role(
@@ -161,11 +164,14 @@ impl Permit for Tx {
             scope,
             place: kind.clone().zip(id),
         };
-        if end_grant(self, account, &of).await? > 0 {
+        if let Some(gone) = end_grant(self, account, &of).await? {
             end_with(self, account, Some(&of)).await?;
             let detail = json!({"role": role, "scope": scope, "place_kind": kind, "place_id": id});
             audited(self, "permissions.take_role", account, detail).await?;
             rights_changed(self, account).await?;
+            if counts(gone.begins_at, gone.until, self.now()) {
+                told::grant(self, &gone, Because::GrantEnded).await?;
+            }
         }
         Ok(())
     }
@@ -180,7 +186,6 @@ impl Permit for Tx {
         if !T::SHAREABLE {
             return Err(refuse("kind_not_shareable"));
         }
-        // Said at once, not when the commit finds nobody there or a share of nothing.
         check(!permissions.is_empty(), "permissions_missing")?;
         let there: bool = self
             .scalar(
@@ -193,7 +198,6 @@ impl Permit for Tx {
         let (by, now) = (self.caller().account, self.now());
         let detail =
             json!({"kind": T::NAME, "record_id": id.uuid(), "permissions": names, "until": until});
-        // In the transaction, where it stands: a share and a taking back in one are done in their order.
         self.execute(
             "INSERT INTO roka.share (account_id, kind, record_id, permissions, until, given_by, given_at, source) VALUES ($1, $2, $3, $4, $5, $6, $7, 'system') ON CONFLICT (account_id, kind, record_id, source) DO UPDATE SET permissions = excluded.permissions, until = excluded.until, given_by = excluded.given_by, given_at = excluded.given_at",
             &[&account, &T::NAME, &id.uuid(), &names, &until, &by, &now],
@@ -247,7 +251,6 @@ impl Permit for Tx {
                 &[&account, &self.now(), &self.caller().account],
             )
             .await?;
-        // What is paused of one role goes with it; that nothing he holds counts, stays.
         self.execute(
             "UPDATE roka_permissions.pause SET ended_at = $2, ended_by = $3 WHERE account_id = $1 AND ended_at IS NULL AND role IS NOT NULL",
             &[&account, &self.now(), &self.caller().account],
@@ -256,6 +259,17 @@ impl Permit for Tx {
         audited(self, "permissions.take_all", account, json!({})).await?;
         all_over(self, account).await?;
         rights_changed(self, account).await?;
+        let now = self.now();
+        let gone = held
+            .iter()
+            .filter(|one| counts(one.begins_at, one.until, now));
+        let gone = gone.map(|one| {
+            let place = one.place_kind.clone().zip(one.place_id);
+            let over = scope_of(one.scope, place, one.below.unwrap_or(true));
+            (one.role.clone(), over)
+        });
+        let why = (Because::GrantEnded, account.uuid());
+        told::grants(self, account, gone.collect(), why).await?;
         Ok(held)
     }
 
@@ -325,7 +339,6 @@ impl Permit for Tx {
     }
 }
 
-/// A line of the audit about an account, written with the commit.
 async fn audited(
     tx: &Tx,
     action: &'static str,

@@ -101,7 +101,6 @@ pub struct Side {
     pub name: &'static str,
     pub timeout: Duration,
     breaker: Breaker,
-    /// What is left for retrying, in tenths: one for each call that succeeded, ten for each retry, a hundred at most.
     budget: Mutex<u32>,
 }
 
@@ -231,7 +230,6 @@ impl Side {
     }
 }
 
-/// The headers of a call, as the trace writes into them.
 struct Headers<'a>(&'a mut http::HeaderMap);
 
 impl Injector for Headers<'_> {
@@ -245,7 +243,6 @@ impl Injector for Headers<'_> {
     }
 }
 
-/// How long it may take until the other side is reached: after that it was not, and what was to be sent did not go out.
 const REACHED: Duration = Duration::from_secs(5);
 
 /// The HTTP client of calls at addresses the deployment sets: it follows no redirect (only the Side tries again), and takes no
@@ -253,7 +250,6 @@ const REACHED: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Http {
     first: reqwest::Client,
-    /// For what is asked by HTTP/2 and by nothing else.
     #[cfg(feature = "http2")]
     second: reqwest::Client,
 }
@@ -354,7 +350,6 @@ pub fn within(base: &str, asked: &http::Uri) -> Option<Url> {
         to.set_path(&format!("{under}{}", asked.path()));
         to.set_query(asked.query());
     }
-    // As it is sent: what goes up (`..`) is gone up by now.
     let rest = to.path().strip_prefix(&under)?;
     (rest.is_empty() || rest.starts_with('/')).then_some(to)
 }
@@ -409,14 +404,11 @@ pub async fn send(
     })
 }
 
-/// Why an answer was not read to its end.
 enum Cut {
     TooLarge,
     Off(reqwest::Error),
 }
 
-/// Reads an answer: more than `most` bytes are not taken in, nor begun with where it says how long it is. What stands behind it
-/// (trailers) is put with its headers.
 async fn read(came: reqwest::Response, most: usize) -> Result<http::Response<Bytes>, Cut> {
     if came.content_length().is_some_and(|n| n > most as u64) {
         return Err(Cut::TooLarge);
@@ -526,7 +518,6 @@ mod tests {
             *made.borrow_mut() += 1;
             std::future::ready(Err::<(), _>(No::Unknown("down")))
         };
-        // The budget begins full: ten retries. The breaker stays open, for all of it is over within a second.
         for _ in 0..5 {
             let _ = side.retry(None, 4, |_| true, fails).await;
         }
@@ -572,7 +563,6 @@ mod tests {
 
     #[tokio::test]
     async fn one_that_is_not_reached_was_not_asked_and_says_why() {
-        // Bound and let go again: nobody listens there.
         let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = there.local_addr().unwrap();
         drop(there);
@@ -585,7 +575,6 @@ mod tests {
             said.contains("refused") && !said.contains("secret"),
             "{said}"
         );
-        // Reached, and hung up on: it may have been done.
         let there = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let to = Url::parse(&format!("http://{}/", there.local_addr().unwrap())).unwrap();
         tokio::spawn(async move {

@@ -1,6 +1,3 @@
-//! A system for trying as it was at the beginning: all that was done in it goes, what is made up is put in anew, and who may come in and
-//! how the system is set stays.
-
 use std::{collections::BTreeSet, time::Duration};
 
 use anyhow::{anyhow, bail};
@@ -20,15 +17,16 @@ pub const RESET: Permission = Permission::new(
     "Empty the system for trying, and have it begin anew",
 );
 
-/// Of Roka's own, what goes with the records of the modules.
 const GOES: &[&str] = &[
     "roka.request",
     "roka.audit_checked",
+    "roka.audit_erased",
     "roka.audit_fault",
     "roka.audit_section",
     "roka.audit_waits",
     "roka.bin",
     "roka.numbering",
+    "roka.running",
     "roka.outside_sent",
     "roka.step",
     "roka.warm_brought_back",
@@ -44,9 +42,7 @@ const GOES: &[&str] = &[
     "roka_hooks.known",
     "roka_streams.said",
 ];
-/// It goes too, and yet nobody gives himself a right by it from the seat of another.
 const GOES_GUARDED: &[&str] = &["roka_permissions.stand_in"];
-/// What stays, and is changed by nobody from the seat of another: who comes in and how, what he may, and how the system is set.
 const STAYS: &[&str] = &[
     "roka.setting",
     "roka.audit_proved",
@@ -75,7 +71,6 @@ const STAYS: &[&str] = &[
     "roka_permissions.pause",
     "roka_permissions.role",
 ];
-/// What the system keeps for itself: it stays, or something of it goes by the kind of record it is of.
 #[cfg(test)]
 const ITS_OWN: &[&str] = &[
     "roka.answered",
@@ -123,7 +118,6 @@ const ITS_OWN: &[&str] = &[
     "roka_oauth.ended",
     "roka_oauth.key",
     "roka_permissions.role_was",
-    "roka_permissions.version",
     "roka_streams.heard",
     "roka_streams.place",
     "roka_streams.turn",
@@ -132,7 +126,6 @@ const ITS_OWN: &[&str] = &[
     "roka_tasks.kind",
     "roka_web.asked",
 ];
-/// Of those, what a database that is made anew is given besides [`STAYS`]: what was said of whom, and what each file and session is.
 const BROUGHT: &[&str] = &[
     "roka.audit",
     "roka.audit_key",
@@ -145,20 +138,15 @@ const BROUGHT: &[&str] = &[
     "roka_files.file",
     "roka_files.look",
     "roka_permissions.role_was",
-    "roka_permissions.version",
 ];
-/// The rounds that take away the files of what went, and its packs.
 const TAKE_AWAY: &[&str] = &["files.clean", "roka.packs"];
 
-/// Which tables of the modules stay ([`Module::keeps`]).
 pub(crate) struct Keeps(pub Vec<&'static str>);
 
-/// The tables that whoever sits in the seat of another does not change.
 pub(crate) fn guarded(keeps: &[&'static str]) -> Vec<&'static str> {
     [STAYS, GOES_GUARDED, keeps].concat()
 }
 
-/// Only a system for trying has it.
 pub(crate) fn routes() -> [Route; 2] {
     [
         get("/api/system/reset", RESET, look),
@@ -170,9 +158,7 @@ pub(crate) fn routes() -> [Route; 2] {
     ]
 }
 
-/// How long what is under way may take before it is broken off.
 const PATIENCE: Duration = Duration::from_secs(10);
-/// Whoever did something so lately is still at it.
 const LATELY: SignedDuration = SignedDuration::from_mins(10);
 
 /// What would go, and what would stay.
@@ -221,7 +207,6 @@ async fn look(db: Reader) -> Result<Json<Seen>> {
     seen(&db).await.map(Json)
 }
 
-/// A kind goes with its table; what only shows the rows of another is not counted twice.
 struct Kinds {
     go: Vec<(&'static str, &'static str)>,
     stay: Vec<&'static str>,
@@ -245,7 +230,6 @@ fn is_rokas(table: &str) -> bool {
     schema == "roka" || schema.starts_with("roka_")
 }
 
-/// So many records a table that goes has, with those that were put aside or pressed.
 async fn how_many(db: &Reader, table: &str) -> Result<i64> {
     db.unchecked("how many of a kind go, for who empties the system or is about to fill it")
         .scalar(
@@ -307,11 +291,9 @@ async fn reset(tx: Tx) -> Result<Json<WasReset>> {
     begin_anew(&tx).await.map(Json)
 }
 
-/// What it is called in the audit, by whichever way it is done.
 const ACTION: &str = "system.reset";
 
 impl Program {
-    /// What would go and what would stay: what the command `reset` says before anything is done.
     pub(crate) async fn reset_seen(&self) -> anyhow::Result<Seen> {
         self.is_for_trying()?;
         self.check_tables().await?;
@@ -380,7 +362,6 @@ impl Program {
         Ok(brings)
     }
 
-    /// Refuses the real system.
     pub(crate) fn is_for_trying(&self) -> anyhow::Result<()> {
         if self.settings.system.is_develop() {
             return Ok(());
@@ -391,7 +372,6 @@ impl Program {
     }
 }
 
-/// All of it in one transaction: it is as at the beginning, or as it was.
 async fn begin_anew(tx: &Tx) -> Result<WasReset> {
     let cx = tx.context();
     if !cx.system.is_develop() {
@@ -425,7 +405,6 @@ async fn begin_anew(tx: &Tx) -> Result<WasReset> {
             gone += how_many(tx, table).await?;
         }
     }
-    // What is old of Roka's own goes with the rest.
     let old = cx.kinds.warm().filter(|one| GOES.contains(&one.table));
     let going = kinds.go.iter().map(|(kind, _)| *kind);
     let going: Vec<&str> = going.chain(old.map(|one| one.kind)).collect();
@@ -444,8 +423,8 @@ async fn begin_anew(tx: &Tx) -> Result<WasReset> {
     Ok(WasReset { gone, put_in })
 }
 
-/// Whoever looks at anything looks again, on every instance.
 pub(crate) fn all_is_another(tx: &Tx) {
+    tx.altered_all_in_memory();
     tx.with_commit(|last| {
         let nothing_by_name = "SELECT pg_notify($1, '')";
         last.read(
@@ -461,7 +440,6 @@ pub(crate) fn all_is_another(tx: &Tx) {
     });
 }
 
-/// Whoever is at something finishes it; what takes longer is broken off, for this waits for all of them and all others wait for it.
 async fn empty(tx: &Tx, kinds: &[&str]) -> Result<()> {
     let cx = tx.context();
     let (tables, sequences) = tables(tx).await?;
@@ -493,7 +471,6 @@ struct Named {
     name: String,
 }
 
-/// The tables that go, the modules' and Roka's, and the sequences of the modules that no table brings along.
 async fn tables(tx: &Tx) -> Result<(Vec<String>, Vec<String>)> {
     let keeps = tx.shared::<Keeps>()?;
     let of_modules = "n.nspname !~ '^(pg_|roka_)' AND n.nspname NOT IN ('roka', 'information_schema') AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')";
@@ -517,8 +494,6 @@ async fn tables(tx: &Tx) -> Result<(Vec<String>, Vec<String>)> {
     ))
 }
 
-/// The files of what went, and those no record had yet, whole or not: the next round takes their bytes away wherever they lie, and then
-/// their rows. No scanner looks at them any more.
 #[cfg(feature = "files")]
 async fn files_go(tx: &Tx, stay: &[&str]) -> Result<()> {
     let sql = "WITH gone AS (UPDATE roka_files.file SET goes = true, kind = NULL, record_id = NULL, sent_at = '-infinity' WHERE NOT goes AND (kind IS NULL OR kind <> ALL ($1)) RETURNING id)
@@ -526,8 +501,6 @@ async fn files_go(tx: &Tx, stay: &[&str]) -> Result<()> {
     tx.execute(sql, &[&stay]).await.map(drop)
 }
 
-/// What is wrong with what is said to stay: a table that is not there, or something that stays and points to what goes, which would point
-/// to nothing afterwards.
 pub(crate) async fn wrong(db: &Client, keeps: &[&'static str]) -> anyhow::Result<Vec<String>> {
     let sql = "SELECT t FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NULL";
     let mut wrong = Vec::new();
@@ -550,7 +523,6 @@ pub(crate) async fn wrong(db: &Client, keeps: &[&'static str]) -> anyhow::Result
     Ok(wrong)
 }
 
-/// The same of what a record of a kind that stays names by the id of another without a key in the database.
 pub(crate) fn wrong_pointers(cx: &Context, keeps: &[&'static str]) -> Vec<String> {
     let goes = |table: &str| !keeps.contains(&table) && !is_rokas(table);
     let mut wrong = Vec::new();
@@ -570,7 +542,6 @@ pub(crate) fn wrong_pointers(cx: &Context, keeps: &[&'static str]) -> Vec<String
     wrong
 }
 
-/// Whether a database that is about to be filled has records in it: which kinds.
 pub(crate) async fn there(tx: &Tx) -> Result<Vec<&'static str>> {
     let mut there = Vec::new();
     for (kind, table) in kinds(tx.context())?.go {

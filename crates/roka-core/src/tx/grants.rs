@@ -1,8 +1,5 @@
-//! The grants something is done by, of one person.
-
 use crate::{Account, ByRight, Grant, Held, Id, by::Tight};
 
-/// The tightest first, with how tight they are: what takes several together is not as tight as what one gives.
 #[derive(Default)]
 pub(super) struct Grants {
     ids: Vec<Id<Grant>>,
@@ -37,7 +34,6 @@ impl Grants {
     }
 }
 
-/// Of those he stands in for who may, the one whose grant is the tightest.
 pub(super) fn tightest(others: impl Iterator<Item = (Id<Account>, Grants)>) -> ByRight {
     let one = others.min_by_key(|(_, grants)| grants.tight);
     one.map_or_else(ByRight::default, |(of, grants)| grants.by(Some(of)))

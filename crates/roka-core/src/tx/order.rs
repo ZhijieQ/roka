@@ -1,7 +1,3 @@
-//! Which kinds of records are locked while others are held. Of two that lock the same ones the other way round each may wait for the
-//! other: the database lets one of them go wrong, it begins again, and somebody waits a second for no reason he could find.
-//! Said while the system is made, by both that do it. Only said: something else that both lock first may keep them apart.
-
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Mutex,
@@ -10,7 +6,6 @@ use std::{
 use super::locked;
 use crate::Tx;
 
-/// A kind of records, and whether they are kept from others who keep them too.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Lock {
     pub kind: &'static str,
@@ -23,12 +18,10 @@ impl Lock {
     }
 }
 
-/// While the first is held the second is locked, and who does so.
 #[derive(Default)]
 pub(crate) struct Order(Mutex<BTreeMap<(Lock, Lock), String>>);
 
 impl Order {
-    /// Those who, one after the other, close the ring that this one opens.
     fn ring(&self, held: Lock, takes: Lock, action: &str) -> Option<Vec<String>> {
         let mut known = locked(&self.0);
         if known.contains_key(&(held, takes)) {
@@ -60,7 +53,6 @@ impl Order {
 }
 
 impl Tx {
-    /// Rows of this kind are locked now.
     pub(super) fn takes(&self, kind: &'static str, alone: bool) {
         if !self.context().strict {
             return;

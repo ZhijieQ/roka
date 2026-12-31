@@ -1,6 +1,3 @@
-//! Sites with sensors. A device at a site reports readings, many at once; whoever watches the site sees the latest as they come.
-//! A site may be within another: whoever watches a plant watches its halls, and what is set for the plant counts for them.
-
 use roka::prelude::*;
 
 pub const SITE: Place = Place::new("site");
@@ -12,7 +9,6 @@ pub const WATCH: Permission =
 pub const REPORT: Permission =
     Permission::new("readings.report", "Report readings of a site").in_places(&[SITE]);
 
-/// A site can have less.
 pub const MOST_TOGETHER: Setting<i64> = Setting::new(
     "readings.most_together",
     "Most readings in one report",
@@ -21,25 +17,21 @@ pub const MOST_TOGETHER: Setting<i64> = Setting::new(
 .least(1)
 .most(10_000);
 
-/// For the account of a device.
 pub const DEVICE: Role = Role::new("device", "Device", &[REPORT]);
 pub const WATCHER: Role = Role::new("watcher", "Watcher", &[WATCH]);
 pub const MANAGER: Role = Role::new("manager", "Manager", &[MANAGE, WATCH]);
-/// Says who watches where.
 pub const KEEPER: Role = Role::new(
     "keeper",
     "Keeper",
     &[WATCH, roka::permissions::MANAGE_GRANTS],
 );
 
-/// Where what devices report is told to others as well (a warehouse of data), where it is.
 pub const FORWARD: EnvSetting = EnvSetting::new(
     "READINGS_FORWARD_TOPIC",
     "The topic of APP_STREAMS_URL that hears how many readings each site reported. Left out, nobody is told.",
 )
 .optional();
 
-/// The whole system, for `main` and for the tests.
 pub fn app() -> App {
     App::new("readings", env!("CARGO_PKG_VERSION")).module(module())
 }
@@ -107,7 +99,6 @@ struct NewSite {
     within_id: Option<Id<Site>>,
 }
 
-/// Where it is within one, by who sets up that one; else by who sets up sites everywhere.
 fn may_put_in(tx: &Tx, within: Option<Id<Site>>) -> Result<()> {
     match within {
         Some(within) => tx.require(MANAGE, SITE.at(within)),
@@ -123,11 +114,9 @@ async fn add_site(tx: Tx, Json(input): Json<NewSite>) -> Result<Created<Site>> {
         name: input.name,
     };
     tx.insert(&site).await?;
-    tx.places_moved();
     Ok(Created(site))
 }
 
-/// Renames it, or moves it within another: what is within it goes along.
 async fn change_site(
     tx: Tx,
     Path(id): Path<Id<Site>>,
@@ -143,7 +132,6 @@ async fn change_site(
                 "site_within_itself",
             )?;
         }
-        tx.places_moved();
     }
     site.within_id = input.within_id;
     site.name = input.name;
@@ -252,7 +240,6 @@ struct Latest {
     value: Option<f64>,
 }
 
-/// Asked for as an event stream it is sent again whenever a device has reported.
 async fn latest(db: Reader, Path(site): Path<Id<Site>>) -> Result<Json<Vec<Latest>>> {
     db.require(WATCH, SITE.at(site))?;
     db.watch(SITE.at(site));

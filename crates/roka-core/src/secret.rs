@@ -1,6 +1,3 @@
-//! What waits to go out and is nobody's to read on the way: a link that lets somebody in, a code. A task is kept until it is done, and
-//! in every copy of the database made meanwhile, so it holds this sealed.
-
 use std::fmt;
 
 use anyhow::anyhow;

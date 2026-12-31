@@ -1,4 +1,3 @@
-//! Whoever is put out hears nothing more at once: what is open on another instance ends as his session does, and with it.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -10,9 +9,8 @@ use std::time::Duration;
 use roka::prelude::*;
 use roka_testing::{Client, Live, PASSWORD, TestApp, Value, json};
 
-/// Long before it would be asked anew though nothing is told.
 const SOON: Duration = Duration::from_secs(8);
-const SHORT: Duration = Duration::from_millis(1500);
+const SHORT: Duration = Duration::from_millis(500);
 const OPEN: &str = "/api/me/permissions";
 
 struct Two {
@@ -28,7 +26,6 @@ impl Two {
         let other = app.again(made(), &[]).await;
         Self { app, other }
     }
-    /// With the same session as this one has, on the other instance.
     fn there(&self, who: &Client) -> Client {
         let cookie = who.cookie().unwrap();
         self.other.anyone().with_header("cookie", &cookie)
@@ -93,7 +90,6 @@ async fn what_is_open_elsewhere_ends_with_the_session() {
     assert!(of_bea.end(SHORT).await.is_none(), "another's goes on");
 }
 
-/// Nobody tells of that.
 #[tokio::test]
 async fn what_is_open_ends_when_the_session_is_over_by_the_clock() {
     let two = Two::start().await;

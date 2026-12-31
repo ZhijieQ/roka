@@ -4,14 +4,18 @@
     reason = "a test stops where something is not as it should be"
 )]
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use roka::prelude::*;
 use roka_testing::{Client, TestApp, Value, json};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Notify, watch},
+    sync::{Notify, Semaphore, watch},
 };
 use tokio_tungstenite::{
     WebSocketStream,
@@ -27,7 +31,7 @@ async fn files(app: &TestApp, owner: &str) -> String {
 }
 
 const SOON: Duration = Duration::from_secs(8);
-const SHORT: Duration = Duration::from_millis(1500);
+const SHORT: Duration = Duration::from_millis(500);
 
 struct Served {
     at: std::net::SocketAddr,
@@ -187,8 +191,9 @@ async fn what_he_has_is_not_sent_again_and_what_came_since_is() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_answer_keeps_no_other_waiting() {
+    static LET_GO: Notify = Notify::const_new();
     async fn slow(db: Reader) -> Result<Json<bool>> {
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        LET_GO.notified().await;
         Ok(Json(db.caller().account.is_some()))
     }
     async fn quick(db: Reader) -> Result<Json<bool>> {
@@ -204,7 +209,8 @@ async fn a_slow_answer_keeps_no_other_waiting() {
     let mut line = Line::of(&served, &ann).await;
     line.hear(1, "/slow").await;
     line.hear(2, "/quick").await;
-    assert_eq!(line.any(Duration::from_secs(2)).await.unwrap()["of"], 2);
+    assert_eq!(line.any(SOON).await.unwrap()["of"], 2);
+    LET_GO.notify_one();
     assert_eq!(line.is(1).await, json!(true));
     for one in 3..=42 {
         line.hear(one, "/quick").await;
@@ -257,10 +263,55 @@ async fn what_is_refused_for_want_of_room_is_asked_again_by_the_line() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_is_worked_out_anew_for_pages_and_who_asks_take_no_place_from_each_other() {
+    static TIMES: AtomicUsize = AtomicUsize::new(0);
+    static BEGUN: Semaphore = Semaphore::const_new(0);
+    static MAY_END: Semaphore = Semaphore::const_new(1);
+    static HELD: Notify = Notify::const_new();
+    static LET_GO: Notify = Notify::const_new();
+    async fn rung(db: Reader) -> Result<Json<usize>> {
+        db.watch("bell");
+        let nth = TIMES.fetch_add(1, Ordering::SeqCst) + 1;
+        BEGUN.add_permits(1);
+        MAY_END.acquire().await.unwrap().forget();
+        Ok(Json(nth))
+    }
+    async fn holds(_: Reader) -> Result<Json<bool>> {
+        HELD.notify_one();
+        LET_GO.notified().await;
+        Ok(Json(true))
+    }
+    async fn quick(_: Reader) -> Result<Json<bool>> {
+        Ok(Json(true))
+    }
+    let module = Module::new("times").topics(&["bell"]).routes([
+        get("/rung", PUBLIC, rung).live(),
+        get("/holds", PUBLIC, holds),
+        get("/quick", PUBLIC, quick),
+    ]);
+    let one_place = [("APP_MAX_REQUESTS", "1")];
+    let app = TestApp::start(App::new("times", "0.1.0").module(module), &one_place).await;
+    let rings = || app.context().events.tell([Topic::new("bell")]);
+    let mut page = app.anyone().live("/rung").await;
+    assert_eq!(page.next(SOON).await.unwrap(), 1);
+    rings();
+    BEGUN.acquire_many(2).await.unwrap().forget();
+    assert_eq!(app.anyone().get("/quick").await.ok(), json!(true));
+    MAY_END.add_permits(2);
+    assert_eq!(page.next(SOON).await.unwrap(), 2);
+    let other = app.anyone();
+    let held = tokio::spawn(async move { other.get("/holds").await.ok() });
+    HELD.notified().await;
+    rings();
+    assert_eq!(page.next(SOON).await.unwrap(), 3);
+    LET_GO.notify_one();
+    held.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_line_that_is_full_takes_no_more_until_one_is_left() {
     async fn slow(_: Reader) -> Result<Json<bool>> {
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        Ok(Json(true))
+        std::future::pending().await
     }
     let module = Module::new("times").routes([get("/slow", PUBLIC, slow).live()]);
     let app = TestApp::start(App::new("times", "0.1.0").module(module), &[]).await;

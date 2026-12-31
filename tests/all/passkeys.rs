@@ -1,5 +1,3 @@
-//! Tries at the routes of passkeys, as whoever would get in would.
-
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as B64};
 use roka_testing::{Answer, Client, Device, PASSWORD, SignedDuration, TestApp, Value, json};
 
@@ -24,7 +22,6 @@ async fn system() -> TestApp {
     TestApp::start(shop::app(), &OPEN).await
 }
 
-/// Turned off where people had them: none is added, those there are open nothing and count for nothing.
 #[tokio::test]
 async fn where_they_are_off_one_he_had_opens_nothing() {
     let app = TestApp::start(shop::app(), &[OPEN[0], ("APP_PASSKEYS", "off")]).await;
@@ -42,7 +39,6 @@ async fn where_they_are_off_one_he_had_opens_nothing() {
     assert_eq!(bob.get("/api/me").await.ok()["has_second_factor"], false);
 }
 
-/// What was asked for one thing is none for another, whichever two they are.
 #[tokio::test]
 async fn an_answer_to_one_question_is_none_to_another() {
     let app = system().await;
@@ -67,7 +63,6 @@ async fn an_answer_to_one_question_is_none_to_another() {
     }
 }
 
-/// Another's question, a changed one, an old one, none.
 #[tokio::test]
 async fn only_what_was_asked_of_him_a_short_while_ago() {
     let app = system().await;
@@ -78,7 +73,6 @@ async fn only_what_was_asked_of_him_a_short_while_ago() {
     let (his, hers) = (Device::new(HERE), Device::new(HERE));
     passkey(&bob, &his, "laptop").await;
     passkey(&ann, &hers, "laptop").await;
-    // Ann finishes what Bob began, with a key of hers; and shows by Bob's question that she is Ann.
     let options = asked(&bob, NEW).await;
     ann.post(
         NEW,
@@ -90,7 +84,6 @@ async fn only_what_was_asked_of_him_a_short_while_ago() {
     ann.post(ANEW, body(&options, hers.get(&options["options"], None)))
         .await
         .refused(422, "passkey_not_asked");
-    // One byte of it another, anywhere.
     let options = asked(&bob, IN).await;
     let sealed = B64.decode(options["ceremony"].as_str().unwrap()).unwrap();
     for at in [0, 1, 3, 10, 20, sealed.len() / 2, sealed.len() - 1] {
@@ -109,7 +102,6 @@ async fn only_what_was_asked_of_him_a_short_while_ago() {
             .await
             .refused(422, "passkey_not_asked");
     }
-    // Six minutes.
     let options = asked(&bob, IN).await;
     app.later(SignedDuration::from_mins(6));
     app.anyone()
@@ -118,7 +110,6 @@ async fn only_what_was_asked_of_him_a_short_while_ago() {
         .refused(422, "passkey_not_asked");
 }
 
-/// The same answer sent many times at once lets one in.
 #[tokio::test]
 async fn at_once_it_is_good_once() {
     let app = system().await;
@@ -141,7 +132,6 @@ async fn at_once_it_is_good_once() {
     }
 }
 
-/// Whose it is: his alone, whatever it says.
 #[tokio::test]
 async fn a_key_is_of_one_account() {
     let app = system().await;
@@ -153,7 +143,6 @@ async fn a_key_is_of_one_account() {
     let options = asked(&bob, NEW).await;
     let created = his.create(&options["options"]);
     let made = bob.post(NEW, body(&options, created.clone())).await.ok();
-    // Ann knows its id and its public key, and says it is hers: nothing shows that she has the private one.
     let as_hers = |options: &Value| {
         let mut credential = created.clone();
         let mut client: Value = serde_json::from_slice(
@@ -168,15 +157,12 @@ async fn a_key_is_of_one_account() {
     let options = asked(&ann, NEW).await;
     let done = ann.post(NEW, as_hers(&options)).await;
     assert!(matches!(done.status, 409 | 422), "{}", done.body);
-    // Bob does without it; it is still on his device. Now she gets it.
     let id = made["id"].as_str().unwrap();
     bob.delete(&format!("{NEW}/{id}")).await.ok();
     let options = asked(&ann, NEW).await;
     ann.post(NEW, as_hers(&options)).await.ok();
-    // He is not let into her account by it unawares.
     let (_, _, done) = by_passkey(&app, &his, None).await;
     done.refused(401, "login_failed");
-    // Without saying whose it is nobody comes in.
     let ann_id = B64.encode([0; 16]);
     for user in [json!(null), json!(""), json!(ann_id)] {
         let options = asked(&app.anyone(), IN).await;
@@ -189,7 +175,6 @@ async fn a_key_is_of_one_account() {
     }
 }
 
-/// The page has words for `passkey_there_already`, and the guide says it is answered.
 #[tokio::test]
 async fn a_key_that_is_there_already_is_called_so() {
     let app = system().await;
@@ -212,7 +197,6 @@ async fn a_key_that_is_there_already_is_called_so() {
         .refused(422, "passkey_there_already");
 }
 
-/// Who is shut out, gone, or has done without it.
 #[tokio::test]
 async fn shut_closed_and_removed() {
     let app = system().await;
@@ -244,14 +228,11 @@ async fn shut_closed_and_removed() {
     assert_eq!(left, [0]);
 }
 
-/// What was refused of an account, latest first: the codes.
 async fn refused_of(app: &TestApp, account: &str) -> Vec<Vec<String>> {
     let sql = "SELECT codes FROM roka.audit WHERE outcome = 'refused' AND account_id::text = $1 ORDER BY id DESC";
     app.sql(sql, &[&account]).await
 }
 
-/// A key that signs wrongly, or whose counter goes back, for an account that is known: somebody can see that afterwards, as with a
-/// wrong password; and of one that may have been copied he is told himself, once a day.
 #[tokio::test]
 async fn a_try_that_fails_can_be_seen_afterwards() {
     let app = system().await;
@@ -271,7 +252,6 @@ async fn a_try_that_fails_can_be_seen_afterwards() {
         let options = asked(&bob, to).await;
         let first = laptop.get(&options["options"], None);
         by_passkey(&app, &laptop, None).await.2.ok();
-        // Its counter goes back, as a copy's does.
         let who = if to == IN { app.anyone() } else { bob.clone() };
         who.post(to, body(&options, first))
             .await
@@ -282,7 +262,6 @@ async fn a_try_that_fails_can_be_seen_afterwards() {
         app.work().await;
         assert_eq!(letters(), usize::from(n == 0), "once a day");
     }
-    // A day later once more.
     app.later(SignedDuration::from_hours(24));
     let bob = app.anyone().signed_in("bob@example.com", PASSWORD).await;
     let options = asked(&bob, IN).await;
@@ -294,7 +273,6 @@ async fn a_try_that_fails_can_be_seen_afterwards() {
     app.work().await;
     assert_eq!(letters(), 1);
 
-    // Signed by none: that says nothing of his key, and he is told nothing.
     let options = asked(&bob, IN).await;
     let mut by_none = laptop.get(&options["options"], None);
     by_none["response"]["signature"] = json!("AAAA");
@@ -307,7 +285,6 @@ async fn a_try_that_fails_can_be_seen_afterwards() {
         (all.len(), &all[0][..]),
         (5, &["login_failed".to_owned()][..])
     );
-    // Of a key nobody has nothing is written down, or anybody could fill the audit.
     (by_none["id"], by_none["rawId"]) = (json!("AAAA"), json!("AAAA"));
     app.anyone()
         .post(IN, body(&options, by_none))
@@ -316,7 +293,6 @@ async fn a_try_that_fails_can_be_seen_afterwards() {
     assert_eq!(refused_of(&app, &id).await.len(), 5);
 }
 
-/// What goes wrong says no more than that.
 #[tokio::test]
 async fn all_that_fail_look_the_same() {
     let app = system().await;
@@ -348,7 +324,6 @@ async fn all_that_fail_look_the_same() {
     assert!(seen.windows(2).all(|two| two[0] == two[1]), "{seen:?}");
 }
 
-/// A credential of any shape breaks nothing.
 #[tokio::test]
 async fn any_shape_of_an_answer() {
     let app = system().await;
@@ -379,7 +354,6 @@ async fn any_shape_of_an_answer() {
     assert!(matches!(long.status, 400..500), "{}", long.status);
 }
 
-/// What is asked where he is signed in is answered there; a wrong answer leaves the question open, a right one ends it.
 #[tokio::test]
 async fn what_is_asked_in_one_place_is_not_answered_in_another() {
     let app = system().await;
@@ -418,7 +392,6 @@ async fn what_is_asked_in_one_place_is_not_answered_in_another() {
         .refused(422, "passkey_not_asked");
 }
 
-/// So many and no more, whichever way he gets there.
 #[tokio::test]
 async fn an_account_has_only_so_many() {
     let app = system().await;
@@ -441,7 +414,6 @@ async fn an_account_has_only_so_many() {
     bob.post(NEW, sent(&other)).await.ok();
 }
 
-/// A password that was changed shuts no passkey out: the letter says how many there are, and where he sees them.
 #[tokio::test]
 async fn the_letter_of_a_new_password_says_what_else_opens_the_account() {
     let app = system().await;

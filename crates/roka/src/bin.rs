@@ -1,5 +1,3 @@
-//! What was deleted: what there is of it, how it is taken back, and how it is cleared.
-
 use roka_core::{Code, Deleted, MANAGE_BIN, PartAsked, Reader, Result, Schema, Tx};
 use roka_permissions::Permissions;
 use roka_web::{Json, Module, Query, SIGNED_IN, get, post};
@@ -80,7 +78,6 @@ struct Cleared {
     count: i64,
 }
 
-/// What was deleted of what he may take back, and all of it for whoever looks after the bin, the last first.
 async fn deleted(db: Reader, Query(asked): Query<Asked>) -> Result<Json<Told>> {
     let known = db.shared::<Permissions>()?;
     let part = PartAsked {
@@ -103,19 +100,16 @@ async fn deleted(db: Reader, Query(asked): Query<Asked>) -> Result<Json<Told>> {
     }))
 }
 
-/// Puts one back as it was, with all that went with it: whoever may delete it.
 async fn take_back(tx: Tx, Json(which): Json<Which>) -> Result<()> {
     let known = tx.shared::<Permissions>()?;
     let find = |name: &str| known.find(name);
     tx.take_back(&which.kind, which.record_id, &find).await
 }
 
-/// The same by who he is himself, in whichever seat he sits: what was deleted by him so.
 async fn take_back_himself(tx: Tx, which: Json<Which>) -> Result<()> {
     take_back(tx, which).await
 }
 
-/// Has one go for good.
 async fn clear(tx: Tx, Json(which): Json<Which>) -> Result<()> {
     tx.require_everywhere(MANAGE_BIN)?;
     tx.clear_deleted(Some((&which.kind, which.record_id)))
@@ -126,7 +120,6 @@ async fn clear(tx: Tx, Json(which): Json<Which>) -> Result<()> {
     Ok(())
 }
 
-/// Has all there are go for good, whether he sees them or not.
 async fn clear_all(tx: Tx) -> Result<Json<Cleared>> {
     tx.require_everywhere(MANAGE_BIN)?;
     let count = tx.clear_deleted(None).await?;

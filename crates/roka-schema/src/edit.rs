@@ -5,7 +5,6 @@ use crate::{EMPTIES, Schema};
 
 /// One field of a change: left out, what there is stays; `null` empties it; anything else takes its place. An `Option`
 /// cannot tell the first two apart. It is written with `#[serde(default)]`, and `#[derive(Schema)]` holds one to it.
-///
 /// ```
 /// # use roka_core::Edit;
 /// # #[derive(serde::Deserialize)]

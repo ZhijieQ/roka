@@ -8,12 +8,14 @@ mod inbound;
 mod out;
 mod send;
 mod sign;
+mod told;
 mod troubled;
 
 pub use inbound::{
     Answer, Arrival, Arrived, Inbound, Judge, Message, Received, Sources, Stopped, Verify,
 };
 pub use out::{Delivery, Hook};
+pub use told::Told;
 
 /// The header `webhook-signature` of a message, as Standard Webhooks has it: one signature for each secret. For a system's tests,
 /// which send here as another system would.
@@ -55,7 +57,6 @@ pub const COLD_AFTER: Setting<Option<i64>> = Setting::new(
 .in_group(OLD_DATA);
 
 pub(crate) const DELIVERED: &str = "hooks.delivered";
-/// Told when what another system sent waits for a person, or does no more.
 pub(crate) const STUCK: &str = "roka.hooks.stuck";
 
 /// The columns that hold something sealed, for when the keys are changed.
@@ -93,7 +94,7 @@ pub fn module() -> Module {
             Ok(())
         })
         .notices(&["roka.hooks.stopped"])
-        .topics(&[STUCK])
+        .topics(&[STUCK, told::TOLD])
         .glance(Glance::new("hooks.stuck", MANAGE, troubled::stuck_now))
         .task::<send::Send>()
         .task::<inbound::Taking>()

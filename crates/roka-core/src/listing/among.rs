@@ -1,6 +1,3 @@
-//! A list by a date from a place in it, what is old in its place among the rest: the blocks nearest the place are opened, and no more of
-//! them than the rows that are asked for reach.
-
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde_json::Value as Json;
 use tokio_postgres::Row;
@@ -9,31 +6,22 @@ use uuid::Uuid;
 use super::{Cursor, Listing, Order, Params, Reader, Resource, Result, Side, Wanted, wrong};
 use crate::cold::{BLOCKS_AT_ONCE, Look, Span};
 
-/// After so many blocks it stops where it is, once it is behind the place it began at.
 const FEW: usize = 8;
-/// So many lie over one place only where a great many records have the same date.
 const MOST: usize = 4 * BLOCKS_AT_ONCE;
-/// Opened together, as those next to each other often hold one page.
 const TOGETHER: usize = 2;
 
-/// Where a list is entered.
 pub(super) enum Place {
-    /// Behind this one.
     At(Cursor),
-    /// By a value of the first field it is ordered by, or a moment.
     From { said: String, with_it: bool },
 }
 
-/// How far a row or a block stands along the order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Along {
     Time(Timestamp),
     Id(Uuid),
 }
 
-/// What of a block says where it stands in an order.
 pub(super) struct Dated {
-    /// The date and what it is to the database; none: the id, by which the newest come first.
     column: Option<(&'static str, &'static str)>,
     down: bool,
 }
@@ -49,7 +37,7 @@ impl Dated {
         };
         let kind = key.dated.filter(|_| !key.optional)?;
         Some(Self {
-            column: Some((key.name, kind)),
+            column: Some((key.column, kind)),
             down: key.down != order.from_the_end,
         })
     }
@@ -67,7 +55,6 @@ impl Dated {
     fn comes_before(&self, one: Along, other: Along) -> bool {
         if self.down { one > other } else { one < other }
     }
-    /// The ends of a block, the one that is met first and the other, as text.
     fn ends(&self) -> [String; 2] {
         let (low, high) = match self.column {
             None => ("b.low::text".to_owned(), "b.high::text".to_owned()),
@@ -83,14 +70,12 @@ impl Dated {
     }
 }
 
-/// Rows in their order, and where to go on if it stopped before it had as many as were asked for.
 pub(super) struct Stretch {
     pub rows: Vec<Row>,
     pub stopped: Option<String>,
 }
 
 impl Reader {
-    /// So many rows from a place on, what is old in its place among them.
     pub(super) async fn among<T: Resource>(
         &self,
         how: &Listing<T>,
@@ -185,7 +170,6 @@ impl Reader {
         Ok(said.and_then(|said| dated.read(said)))
     }
 
-    /// The blocks that may have something between these places, each with the end that is met first, the nearest first.
     async fn blocks_along(
         &self,
         kind: &str,
@@ -212,7 +196,6 @@ impl Reader {
                 "date" => format!("({at}::text::timestamptz AT TIME ZONE 'UTC')::date"),
                 _ => format!("{at}::text::{is}"),
             };
-            // One that was written before its table had the date may have any.
             format!("({of} IS NULL OR ({of})::{is} {how} {at})")
         };
         let (on, back) = if dated.down {

@@ -129,14 +129,10 @@ zstd = { version = "0.13.6", default-features = false }
 debug = "line-tables-only"
 incremental = true
 
-# Hashes are slow beyond use without this: every new connection to PostgreSQL makes one of its password.
 [profile.dev.package."*"]
 opt-level = 1
-# Of what others wrote no lines are kept: a failure still says where in ours, and the test programs are a fraction as large.
 debug = false
 
-# What only runs while we build is not made fast: that took a quarter of a build from nothing, and gave none of it back afterwards.
-# The largest of them; one that is not named here is built as the rest.
 [profile.dev.package]
 async-trait = { opt-level = 0 }
 cc = { opt-level = 0 }
@@ -154,10 +150,5 @@ zeroize_derive = { opt-level = 0 }
 zerovec-derive = { opt-level = 0 }
 
 [profile.release]
-lto = "thin"
-# Each crate in one piece: a fifth smaller, and faster, for some more memory while it is built.
 codegen-units = 1
-# A number that grows too large stops the request, here as in the tests: otherwise it would go round to a wrong one without a word.
 overflow-checks = true
-# The names of its functions, to read profiles and crashes by; a bundle goes out without them (deploy/bundle).
-debug = "line-tables-only"

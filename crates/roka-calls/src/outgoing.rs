@@ -1,10 +1,3 @@
-//! The one way out to an address that a person typed or another system gave: a webhook, a picture to fetch by its address.
-//! Whoever can choose where the program connects to can otherwise have it reach what only it can reach: the database, the
-//! metadata of the cloud machine (169.254.169.254), a service of the inner network. So it only speaks https on port 443, looks up
-//! the name itself and refuses where it leads inward, connects to the very address it looked at, never follows a redirect, and
-//! takes so long and so many bytes at most. A system of one's own inner network is let through by naming it
-//! (APP_OUTGOING_ALLOW). Addresses written into the settings by whoever runs the system do not go this way.
-
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
@@ -15,9 +8,7 @@ use bytes::Bytes;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use url::Url;
 
-/// How long a call takes at most, where the caller says nothing.
 const LONGEST: Duration = Duration::from_secs(10);
-/// How many bytes of an answer are read at most, where the caller says nothing.
 const MOST: usize = 1 << 20;
 
 /// Why a call was not made, or came to nothing.
@@ -98,7 +89,6 @@ pub struct Answer {
     pub body: Bytes,
 }
 
-/// A host that is let through though it leads inward, and whether plain http will do for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Allowed {
     host: String,
@@ -109,9 +99,7 @@ struct Allowed {
 /// The way out.
 #[derive(Clone)]
 pub struct Outgoing {
-    /// For whatever no allowed entry names: what leads inward is refused when the name is looked up.
     strict: reqwest::Client,
-    /// For what an allowed entry names, host and port: it may lead inward.
     open: reqwest::Client,
     allowed: Arc<Vec<Allowed>>,
 }
@@ -132,7 +120,6 @@ impl Outgoing {
             .iter()
             .enumerate()
             .map(|(n, one)| {
-                // Not shown: who writes an address with a login here writes a password.
                 allowed_host(one).ok_or_else(|| format!("number {} is no host such as erp.local, 10.0.0.7:8443 or http://erp.local:8080", n + 1))
             })
             .collect::<Result<_, _>>()?;
@@ -160,9 +147,7 @@ impl Outgoing {
         self.judged(address).map(|(url, _)| url)
     }
 
-    /// The address, and whether an allowed entry names it (host and port): only then may it lead inward.
     fn judged(&self, address: &str) -> Result<(Url, bool), Refused> {
-        // It may hold a password, and what is refused is written down.
         let no = |what: &str| Refused::Address(what.to_owned());
         let url = Url::parse(address).map_err(|_| no("no address"))?;
         let host = url
@@ -189,7 +174,6 @@ impl Outgoing {
             let port = port.map(|port| format!(":{port}")).unwrap_or_default();
             return Err(no(&format!("{}://{host}{port}", url.scheme())));
         }
-        // An address by number is not looked up: it is judged here.
         if allowed.is_none()
             && let Ok(ip) = host.parse::<IpAddr>()
             && inward(ip)
@@ -203,7 +187,6 @@ impl Outgoing {
     pub async fn send(&self, request: Request) -> Result<Answer, Refused> {
         let (url, allowed) = self.judged(&request.url)?;
         let most = request.most.unwrap_or(MOST);
-        // What the entry names, as it was judged here, is let inward: not the same host at another port.
         let http = if allowed { &self.open } else { &self.strict };
         let mut asked = http
             .request(request.method, url)
@@ -240,7 +223,6 @@ pub(crate) fn failed(error: reqwest::Error) -> Refused {
     if error.is_timeout() {
         return Refused::TooLong;
     }
-    // Why the name was refused is said by the resolver, in what the error came from.
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
     while let Some(e) = source {
         if let Some(refused) = e.downcast_ref::<Refused>() {
@@ -276,8 +258,6 @@ fn allowed_host(said: &str) -> Option<Allowed> {
     })
 }
 
-/// Looks a name up, and refuses it where any of its addresses leads inward, unless it is the client for what an allowed entry
-/// names: what is connected to is what was looked at here, for nothing else looks the name up again.
 struct Inward {
     open: bool,
 }
@@ -297,7 +277,6 @@ impl Resolve for Inward {
             if found.is_empty() {
                 return Err(no(Refused::Unknown(host)));
             }
-            // One address inward among others outward is refused as well: which one is connected to is not ours to say.
             if !allowed && found.iter().any(|at| inward(at.ip())) {
                 return Err(no(Refused::Inward(host)));
             }
@@ -318,20 +297,14 @@ pub fn inward(ip: IpAddr) -> bool {
             ip.is_loopback()
                 || ip.is_unspecified()
                 || ip.is_multicast()
-                // fc00::/7, unique local
+                // https://www.iana.org/assignments/iana-ipv6-special-registry/
                 || first & 0xfe00 == 0xfc00
-                // fe80::/10, link-local
                 || first & 0xffc0 == 0xfe80
-                // ::ffff:0:0/96 is above; 64:ff9b::/96 carries an IPv4 address that may lead inward
                 || (ip.segments()[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
                     && inward_v4(embedded(ip)))
-                // ::/96, the old way of carrying IPv4
                 || ip.segments()[..6] == [0; 6]
-                // 2002::/16 (6to4) carries an IPv4 address in its next 32 bits
                 || (first == 0x2002 && inward_v4(six_to_four(ip)))
-                // 2001::/32 (Teredo) carries the client's IPv4 address, each bit turned, in its last 32
                 || (first == 0x2001 && ip.segments()[1] == 0 && inward_v4(teredo(ip)))
-                // 2001:db8::/32 is for documentation, 100::/64 for discarding
                 || (first == 0x2001 && ip.segments()[1] == 0x0db8)
                 || ip.segments()[..4] == [0x100, 0, 0, 0]
         }
@@ -362,15 +335,11 @@ fn inward_v4(ip: Ipv4Addr) -> bool {
         || ip.is_broadcast()
         || ip.is_multicast()
         || ip.is_documentation()
-        // 0.0.0.0/8, this network
+        // https://www.iana.org/assignments/iana-ipv4-special-registry/
         || a == 0
-        // 100.64.0.0/10, shared by a carrier's subscribers, and used by some clouds inside
         || (a == 100 && (64..128).contains(&b))
-        // 192.0.0.0/24, for the protocols themselves
         || (a == 192 && b == 0 && ip.octets()[2] == 0)
-        // 198.18.0.0/15, for benchmarks
         || (a == 198 && (b == 18 || b == 19))
-        // 240.0.0.0/4, reserved
         || a >= 240
 }
 
@@ -404,7 +373,6 @@ mod tests {
             "::ffff:169.254.169.254",
             "64:ff9b::a00:1",
             "::7f00:1",
-            // 6to4 of 10.0.0.1 and of 127.0.0.1; Teredo whose client is 192.168.0.1
             "2002:a00:1::",
             "2002:7f00:1::1",
             "2001:0:4136:e378:8000:63bf:3f57:fffe",
@@ -471,7 +439,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_name_that_leads_inward_is_refused_after_it_is_looked_up() {
-        // localhost is no address by number: it is refused when its name is looked up, and nothing is connected to.
         let refused = out(&[]).send(Request::get("https://localhost/")).await;
         assert_eq!(
             refused.unwrap_err(),
@@ -479,7 +446,6 @@ mod tests {
         );
     }
 
-    /// Answers each connection once with what it is given, after waiting as long as it is told.
     async fn server(answer: &'static str, wait: Duration) -> u16 {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -532,7 +498,6 @@ mod tests {
             )
             .await;
         assert_eq!(refused.unwrap_err(), Refused::TooLong);
-        // Allowed by its name and port: the same host at the port of https is judged as any other, and refused inward.
         let named = self::out(&[&format!("http://localhost:{large}")]);
         assert_eq!(
             named
@@ -541,7 +506,6 @@ mod tests {
                 .unwrap_err(),
             Refused::Inward("localhost".to_owned())
         );
-        // Allowed by its name and port: the same host at another port is not.
         let refused = out
             .send(Request::get(format!("http://127.0.0.1:{large}/")))
             .await;

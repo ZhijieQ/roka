@@ -39,7 +39,7 @@ are written, in UTC (`20260114093000_paid.sql`, `date -u +%Y%m%d%H%M%S`), two pe
 has not run yet, in the order of the names: one that comes in late with an earlier name runs after the later one where that has run, and before it in a new database. So
 what is not installed anywhere takes the time of now when it is put to files with later names. What cannot
 run in a transaction stands alone in a file whose first line is `-- no transaction`. `roka.letter_pairs(column)` is the function of an index a
-search needs: `USING gin (roka.letter_pairs(name))`.
+search needs: `USING gin (roka.letter_pairs(name))`. A statement with `roka.wanted_pairs(…)` in it is planned each time for the words that are looked for.
 
 Of the tables of Roka a system names one: a foreign key may point to the primary key of `roka_accounts.account`, which stays as it is, and so does the row of an account that is closed. The others change with Roka.
 
@@ -53,7 +53,7 @@ What Roka keeps for a system is changed in a migration by its functions, never b
 | `roka.step_was_done(…)`, `roka.steps_from_audit(…)`, `roka.rename_step(…)` | two steps are kept apart from now on, or one has another name ([rights](rights.md)) |
 | `roka_permissions.also('shop.refund', 'shop.pay_out')` | one permission becomes two: each role the firm has with the first gets the second. Those that code brings follow the code |
 | `roka.places_moved()` | the file puts places within others, or takes them out: what the instances have in memory of it is old |
-| `roka.numbering_start(…)`, `roka.numbering_last(…)` | a number that was counted elsewhere |
+| `roka.numbering_start(…)`, `roka.numbering_last(…)`, `roka.running_start(…)` | a number that was counted elsewhere |
 
 Once a version is installed somewhere, a test says so: `roka_testing::migrations_block_nobody(&app(), &["shop/00004_paid.sql"]).await`, the last
 file of each module that went out. It runs all files and looks at what the database did: a later file that writes a table of before anew, or reads

@@ -1,5 +1,3 @@
-//! The stores, and who works in them.
-
 use roka::{permissions::MANAGE_GRANTS, prelude::*};
 
 use crate::{
@@ -7,7 +5,6 @@ use crate::{
     products::{self, Product},
 };
 
-/// Somebody can work in one store and not in another.
 pub const STORE: Place = Place::new("store");
 
 pub const MANAGER: Role = Role::new(
@@ -76,7 +73,6 @@ struct OpenStore {
     name: String,
 }
 
-/// Whoever opens a store manages it.
 async fn open(tx: Tx, Json(input): Json<OpenStore>) -> Result<Created<Store>> {
     let store = Store {
         id: tx.new_id(),
@@ -89,13 +85,11 @@ async fn open(tx: Tx, Json(input): Json<OpenStore>) -> Result<Created<Store>> {
     Ok(Created(store))
 }
 
-/// How many products a store has published: asked on every page of a store, changed seldom.
 pub struct Published;
 
 impl Cached for Published {
     type Value = i64;
     const NAME: &'static str = "stores.published";
-    /// Where there is a service beside the instances (APP_CACHE_URL), one instance reads it for all.
     const SHARED_FOR: Option<std::time::Duration> = Some(std::time::Duration::from_mins(10));
 }
 

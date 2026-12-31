@@ -1,5 +1,3 @@
-//! What a module does past what the caller may see, with the reason written where it does.
-
 use std::collections::HashMap;
 
 use roka_database::Batch;
@@ -15,7 +13,6 @@ use crate::{
 /// them and each whole; and statements of one's own may be over the tables of a [`Resource`].
 pub struct Unchecked<'a, D> {
     pub(super) db: &'a D,
-    /// In the audit of what becomes of a record locked so; of the rest, said where it is written (a check lists them all).
     pub(super) why: &'static str,
 }
 

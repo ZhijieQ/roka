@@ -1,16 +1,10 @@
-//! Several values of one column given to a statement as one array, however many they are: the statement stays the same.
-
 use roka_database::Param;
 use tokio_postgres::types::{Kind, ToSql};
 
 use crate::record::{BytesMut, IsNull, SqlError, Type};
 
-/// From so many on, one statement with arrays takes less time than one for each, sent together: a third of it for a hundred. For
-/// one or two it takes more.
 pub(crate) const MANY: usize = 5;
 
-/// The values of one column, for `unnest($1::text[])`. They are written as values of the column are; one that is itself an array
-/// cannot be among them.
 pub(crate) struct Many(pub Vec<Param>);
 
 impl std::fmt::Debug for Many {
@@ -26,7 +20,6 @@ impl ToSql for Many {
         };
         let length = |n: usize| i32::try_from(n).map_err(|_| "too much for one array");
         let put = |out: &mut BytesMut, n: i32| out.extend_from_slice(&n.to_be_bytes());
-        // One dimension; some of them may be empty; of which type; so many, counted from 1.
         put(out, i32::from(!self.0.is_empty()));
         put(out, 1);
         out.extend_from_slice(&member.oid().to_be_bytes());

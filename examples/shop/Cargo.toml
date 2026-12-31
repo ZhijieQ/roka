@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# No test stands in it: those of tests/ go through it.
 [lib]
 test = false
 

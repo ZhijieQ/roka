@@ -1,5 +1,3 @@
-//! Another system that sends to this one: a payment provider, a carrier, a shop.
-
 use axum::{body::Body, http::Method};
 use roka::{core::Context, hooks::signature};
 use serde_json::{Value, json};

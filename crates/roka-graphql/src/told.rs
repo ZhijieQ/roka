@@ -1,5 +1,3 @@
-//! What there is to ask for, asked as a question itself (introspection), and written as such things are written (SDL).
-
 use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
@@ -22,12 +20,10 @@ enum About<'s> {
     Field(&'s Field),
     Argument(&'s Argument),
     Word(&'s str),
-    /// `@include` or `@skip`, and the one thing it takes.
     Directive(&'static str),
     Condition,
 }
 
-/// What stands in a field of these.
 enum Stands<'s> {
     Value(Value),
     One(About<'s>),
@@ -198,7 +194,6 @@ impl<'s> About<'s> {
     }
 }
 
-/// All that may be asked of a type, of whatever sort.
 const TYPE: [&str; 11] = [
     "kind",
     "name",
@@ -260,5 +255,4 @@ pub fn written(schema: &Schema) -> String {
     out
 }
 
-/// Known to whoever knows the language.
 const BUILT_IN: [&str; 5] = ["ID", "String", "Int", "Float", "Boolean"];

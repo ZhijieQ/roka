@@ -1,5 +1,3 @@
-//! Seals anew by the first key what an older one sealed: the second step of changing keys.
-
 use roka_core::{Behind, Context, Error};
 use roka_database::{Ask, Batch, Got, Mode, Param, Tx};
 use roka_guard::{MARK, Place};
@@ -7,7 +5,6 @@ use uuid::Uuid;
 
 use crate::Program;
 
-/// How many rows a transaction seals anew.
 const AT_ONCE: i64 = 200;
 
 /// What became of one place.
@@ -26,7 +23,6 @@ impl Program {
             let done = rewrap(&self.cx, &place).await?;
             all.push((place, done));
         }
-        // What is pressed is written anew a block at a time; one in which something stays shut is not begun again.
         let mut left: Vec<i64> = Vec::new();
         while let Some((id, block)) = Behind::Keys
             .write_next(&self.cx, &left)
@@ -76,8 +72,6 @@ fn add(all: &mut [(Place, Resealed)], block: &roka_core::Resealed) {
     }
 }
 
-/// Seals anew, a few hundred rows a transaction, all of a place that the first key did not seal; rows somebody holds just then
-/// are taken on the next round. Stopped half way, it goes on from there when it is run again.
 async fn rewrap(cx: &Context, place: &Place) -> anyhow::Result<Resealed> {
     let keys = &cx.keys;
     let first = keys.begins();
@@ -136,7 +130,6 @@ async fn rewrap(cx: &Context, place: &Place) -> anyhow::Result<Resealed> {
     }
 }
 
-/// How many rows of a place are sealed by another key than the first.
 async fn sealed_by_older(cx: &Context, place: &Place) -> anyhow::Result<i64> {
     let first = cx.keys.begins();
     let db = cx.write.get().await?;

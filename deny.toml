@@ -1,32 +1,23 @@
-# What the crates we depend on may be: cargo deny check.
 [graph]
 targets = ["x86_64-unknown-linux-gnu"]
 
 [advisories]
 ignore = [
-  # No fault, but nobody looks after it any more: the library for Kafka has its moments in it, and we only put one in. Goes when
-  # that one has others.
   { id = "RUSTSEC-2026-0543", reason = "the type of a moment in rskafka; nothing from outside is read with it but that" },
 ]
-# One that is not needed any more goes.
 unused-ignored-advisory = "deny"
 version = 2
 
 [licenses]
 version = 2
-# A program handed on is distributed: only these. MPL, LGPL and EPL are asked about first; GPL, AGPL and SSPL never.
-# Unicode-3.0 is in every Rust program by way of unicode-ident; 0BSD is what the pages bring (tslib); BSL-1.0 is that of Boost, not the business one. All as permissive as MIT.
 allow = ["MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "Zlib", "CC0-1.0", "Unlicense", "Unicode-3.0", "0BSD", "BSL-1.0", "Apache-2.0 WITH LLVM-exception"]
 private = { ignore = true }
 exceptions = [
-  # The certificates browsers trust, as a list; the library for MySQL names it where TLS is on, and there is no way to have the one
-  # without the other. It is a licence for data, permissive as MIT. The list itself is turned off: the machine's own is asked.
+  # https://cdla.dev/permissive-2-0/ is a licence for data, permissive as MIT; mysql_async 0.37 names the crate wherever TLS is on
   { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [bans]
-# What we use ourselves is in one version, written once (Cargo.toml, workspace.dependencies). What those bring with them may be
-# there twice: Rust keeps the two apart, and whoever wrote them decides when they move on.
 multiple-versions = "allow"
 workspace-dependencies = { duplicates = "deny", unused = "deny" }
 wildcards = "deny"

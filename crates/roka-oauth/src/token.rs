@@ -1,5 +1,3 @@
-//! A code for its tokens, or a token to renew by for new ones; and who somebody is, for the token to ask that by.
-
 use std::collections::HashMap;
 
 use axum::{
@@ -24,7 +22,6 @@ use crate::{
     who::{STAYS, may_he, told},
 };
 
-/// Why not, by the names OAuth has.
 #[derive(Clone, Copy)]
 struct No(&'static str);
 
@@ -57,7 +54,6 @@ impl No {
 
 pub(crate) type Form = HashMap<String, String>;
 
-/// What a form says; none where it says something twice.
 pub(crate) fn form(body: &[u8]) -> Option<Form> {
     let mut form = Form::new();
     for (name, value) in form_urlencoded::parse(body).into_owned() {
@@ -69,7 +65,6 @@ pub(crate) fn form(body: &[u8]) -> Option<Form> {
     Some(form)
 }
 
-/// Whether the body is a form, or there is none.
 fn is_form(headers: &HeaderMap, body: &[u8]) -> bool {
     let kind = headers.get(header::CONTENT_TYPE);
     let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
@@ -77,7 +72,6 @@ fn is_form(headers: &HeaderMap, body: &[u8]) -> bool {
     body.is_empty() || kind.eq_ignore_ascii_case("application/x-www-form-urlencoded")
 }
 
-/// Which program it says it is, and what it shows for that.
 struct Shows {
     client: String,
     secret: Option<String>,
@@ -101,7 +95,7 @@ fn shows(headers: &HeaderMap, form: &Form) -> std::result::Result<Shows, No> {
     let said = BASE64_STANDARD.decode(said).map_err(|_| CLIENT)?;
     let said = String::from_utf8(said).map_err(|_| CLIENT)?;
     let (its, shown) = said.split_once(':').ok_or(CLIENT)?;
-    // Each of the two is written as in a form before they are put together (RFC 6749, 2.3.1).
+    // RFC 6749, 2.3.1
     let plain = |part: &str| {
         let whole = format!("v={part}");
         let mut all = form_urlencoded::parse(whole.as_bytes());
@@ -117,7 +111,6 @@ fn shows(headers: &HeaderMap, form: &Form) -> std::result::Result<Shows, No> {
     })
 }
 
-/// The program, where it is the one it says.
 async fn it_is(visit: &Visit, shows: Shows) -> Result<std::result::Result<ClientRow, No>> {
     let Ok(id) = shows.client.parse::<Uuid>() else {
         return Ok(Err(CLIENT));
@@ -150,7 +143,6 @@ async fn it_is(visit: &Visit, shows: Shows) -> Result<std::result::Result<Client
     })
 }
 
-/// `POST /api/oauth/token`, as OAuth has it.
 pub(crate) async fn token(visit: Visit, headers: HeaderMap, body: Bytes) -> Response {
     let by_header = headers.contains_key(header::AUTHORIZATION);
     match given(&visit, &headers, &body).await {
@@ -167,7 +159,6 @@ pub(crate) async fn token(visit: Visit, headers: HeaderMap, body: Bytes) -> Resp
     }
 }
 
-/// The same where there are no assistants: before the first system is put down there is nothing here.
 pub(crate) async fn token_of_systems(visit: Visit, headers: HeaderMap, body: Bytes) -> Response {
     let any = visit.clone();
     let answer = token(visit, headers, body).await;
@@ -215,7 +206,6 @@ fn tokens(access: &str, refresh: Option<&str>) -> Map<String, Value> {
     said
 }
 
-/// The token that says who he is, for the system it is given to.
 async fn id_token(
     tx: &Tx,
     client: &ClientRow,
@@ -271,7 +261,6 @@ async fn by_code(visit: &Visit, client: &ClientRow, form: &Form) -> Result<Given
     visit
         .transaction_as(action, |tx| async move {
             let digest_of_code = digest(code);
-            // Good once: taken as it is read. Shown again, what it was taken for ends too (OAuth 2.1).
             let found: Option<Code> = tx
                 .maybe(
                     "UPDATE roka_oauth.code SET session_id = '00000000-0000-0000-0000-000000000000' WHERE digest = $1 AND until > $2 AND session_id IS NULL RETURNING client_id, account_id, redirect_uri, challenge, tools, scopes, nonce, signed_in_at, said_in",
@@ -381,7 +370,6 @@ async fn by_refresh(visit: &Visit, client: &ClientRow, form: &Form) -> Result<Gi
                 Some(asked) => asked.split_ascii_whitespace().map(str::to_owned).collect(),
             };
             if scopes.is_empty() || !scopes.iter().all(|scope| of.scopes.contains(scope)) {
-                // It keeps the token it had: nothing was given.
                 return Err(roka_core::refuse(MORE));
             }
             roka_accounts::asks_for(&tx, given.session, &scopes).await?;
@@ -398,10 +386,8 @@ async fn by_refresh(visit: &Visit, client: &ClientRow, form: &Form) -> Result<Gi
         })
 }
 
-/// It asks for more than he said yes to.
 const MORE: &str = "scope_invalid";
 
-/// `GET` and `POST /api/oauth/userinfo`: who he is of whom the token was given.
 pub(crate) async fn who_he_is(visit: Visit, headers: HeaderMap, body: Bytes) -> Response {
     match asked_who(&visit, &headers, &body).await {
         Ok(response) => response,

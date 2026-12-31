@@ -1,4 +1,3 @@
-//! The shop with somebody who opened a store in it, for whatever is tried there.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -10,7 +9,20 @@ pub(crate) async fn shop() -> TestApp {
     TestApp::start(shop::app(), &[("APP_REGISTRATION", "open")]).await
 }
 
-/// Somebody who opens a store, and the store, with a product of `stock` at 12.50 EUR.
+pub(crate) async fn begun_store(stock: i32) -> (TestApp, Client, String, String) {
+    let open = &[("APP_REGISTRATION", "open")];
+    let name = format!("a store with {stock}");
+    let (app, is) = TestApp::begun(&name, shop::app, open, async |app| {
+        let (manager, store, product) = open_store(&app, "manager@example.com", stock).await;
+        let is = json!([manager.session(), store, product]);
+        (app, is)
+    })
+    .await;
+    let is = |nth: usize| is[nth].as_str().unwrap().to_owned();
+    let manager = app.anyone().in_session(&is(0));
+    (app, manager, is(1), is(2))
+}
+
 pub(crate) async fn open_store(
     app: &TestApp,
     manager: &str,

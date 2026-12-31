@@ -1,5 +1,3 @@
-//! Orders: placed by a customer, paid at the store, cancelled before that, refunded after.
-
 use std::sync::Arc;
 
 use roka::{
@@ -23,7 +21,6 @@ pub const REFUND: Permission =
 pub const SETTINGS: Permission =
     Permission::new("orders.settings", "Change the settings of orders").in_places(&[STORE]);
 
-/// Orders that were paid or came to nothing are put aside after so many days; none: they stay where they are.
 pub const WARM_AFTER: Setting<Option<i64>> = Setting::new(
     "orders.warm_after_days",
     "Days until an order that was paid or came to nothing is put aside",
@@ -33,7 +30,6 @@ pub const WARM_AFTER: Setting<Option<i64>> = Setting::new(
 .most(36_500)
 .for_all();
 
-/// Their lines are pressed after so many days; none: they stay as they are.
 pub const COLD_AFTER: Setting<Option<i64>> = Setting::new(
     "orders.cold_after_days",
     "Days until the lines of an order that was put aside are pressed",
@@ -43,7 +39,6 @@ pub const COLD_AFTER: Setting<Option<i64>> = Setting::new(
 .most(36_500)
 .for_all();
 
-/// A store can have less.
 pub const MOST_ITEMS: Setting<i32> =
     Setting::new("orders.most_items", "Most items in one order", || 50)
         .least(1)
@@ -87,7 +82,6 @@ impl Resource for Order {
     fn places() -> Vec<PlaceColumn<Self>> {
         vec![STORE.in_column(Order::store_id)]
     }
-    /// The customer sees his own; whoever works in the store, those of the store.
     fn visible() -> Rule<Self> {
         owned().or(may(VIEW))
     }
@@ -97,17 +91,14 @@ impl Resource for Order {
     fn operations() -> Vec<Operation<Self>> {
         vec![cancelling(), readdressing(), paying(), refunding()]
     }
-    /// Who took the money of an order does not give it back.
     fn apart() -> &'static [(&'static str, &'static str)] {
         &[("payment", "refund")]
     }
-    /// Who works in the store sees who did what; the customer sees how his order stands, not who in the store did it.
     fn history() -> Option<Rule<Self>> {
         Some(may(VIEW))
     }
 }
 
-/// What the customer may do as long as it is not paid.
 fn while_open(name: &'static str, who: Rule<Order>) -> Operation<Order> {
     Operation::new(name, who).when(Order::status.is(Status::Placed), "order_not_open")
 }
@@ -166,7 +157,6 @@ pub fn module() -> Module {
         .part_of_each::<Line>("lines")
         .answers(ordered)
         .notices(&["shop.order_paid"])
-        // Whoever takes payments in its store, until it is paid or cancelled.
         .reminder(
             Reminder::new("shop.order_unpaid", Order::status.is(Status::Placed), paying())
                 .with(|order| json!({"order": order.id, "at": Text::moment(order.placed_at)}))
@@ -195,7 +185,6 @@ pub fn module() -> Module {
             operation("/api/orders/{id}", paying, take_payment),
             operation("/api/orders/{id}", refunding, refund),
         ])
-        // What the page he begins at shows of them, each for who asks: his own, and those of the stores he works in.
         .glance(Glance::count("orders.unpaid", SIGNED_IN, listing(), "view=unpaid"))
         .glance(Glance::first("orders.oldest", SIGNED_IN, listing(), "view=unpaid", 5))
         .task::<SendReceipt>()
@@ -273,7 +262,6 @@ impl Asks for PlaceOrder {
     type Of = New;
     async fn form(form: &mut Form<Self>, _: &New, db: &Reader) -> Result<()> {
         form.among(PlaceOrder::store_id, anyone());
-        // What there is to order, and how much of it, is another in every store.
         let Some(store) = form.given(PlaceOrder::store_id) else {
             form.each(PlaceOrder::lines, |line| {
                 line.among(WantedLine::product_id, nobody());
@@ -359,7 +347,6 @@ struct Phone {
     phone: Option<String>,
 }
 
-/// For the customer and who sends it; that it was asked for is in the audit.
 async fn phone(db: Reader, Path(id): Path<Id<Order>>) -> Result<Json<Phone>> {
     let phone = db.reveal(Order::phone, id, owned().or(may(SHIP))).await?;
     Ok(Json(Phone { phone }))
@@ -379,7 +366,6 @@ struct NewAddress {
     reason: Option<String>,
 }
 
-/// The customer sends it elsewhere, as long as it is not paid.
 async fn readdress(
     tx: Tx,
     Path(id): Path<Id<Order>>,
@@ -394,7 +380,6 @@ async fn readdress(
     tx.open(id).await.map(Json)
 }
 
-/// Whether anybody ordered a product, whoever may see the order.
 async fn ordered(db: Reader, asked: Arc<Ordered>) -> Result<bool> {
     db.unchecked("whether anybody ordered it, whoever may see the order")
         .exists::<Order>(having(Line::product.is(asked.product)))
@@ -410,8 +395,6 @@ async fn take_payment(tx: &Tx, order: &mut Order) -> Result<()> {
     tx.notify(order.customer_id, paid.about(id))
 }
 
-/// The payment provider says an order was paid, signed as Standard Webhooks has it; done as the account the shop gives it, which
-/// may take payments in the stores it serves.
 fn payments() -> Inbound {
     Inbound::new("payments", Verify::StandardWebhooks, paid_elsewhere)
 }
@@ -421,15 +404,12 @@ struct PaidElsewhere {
     order: Id<Order>,
 }
 
-/// The same message comes to this once, however often it is sent; that this order was paid may be said in several, and one may be late.
 async fn paid_elsewhere(tx: Tx, got: Received) -> Result<()> {
     let said: PaidElsewhere = got.json()?;
     let mut order = tx.lock(said.order, may(TAKE_PAYMENT)).await?;
     if order.paid_at.is_some() {
-        // It is known already, whatever became of the order since: nothing new, and nothing for a person to look at.
         return tx.unchanged(&order);
     }
-    // Cancelled meanwhile, somebody has to give the money back: refused, it waits for him.
     check(order.status == Status::Placed, "order_not_open")?;
     take_payment(&tx, &mut order).await?;
     tx.save(&mut order).await
@@ -440,14 +420,12 @@ async fn refund(tx: &Tx, order: &mut Order) -> Result<()> {
     put_back(tx, order.id).await
 }
 
-/// The goods of an order that comes to nothing are in the store again.
 async fn put_back(tx: &Tx, id: Id<Order>) -> Result<()> {
     let lines = tx.parts_of::<Line>(id).await?;
     let back: Vec<_> = lines.iter().map(|l| (l.product.id, l.quantity)).collect();
     products::put_back(tx, &back).await
 }
 
-/// Done after the payment is committed, and again if the mail server is away.
 #[derive(Serialize, Deserialize)]
 struct SendReceipt {
     order: Id<Order>,

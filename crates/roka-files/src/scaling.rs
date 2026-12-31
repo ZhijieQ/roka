@@ -1,10 +1,5 @@
-//! The points of a picture, made fewer and turned: only what a picture that was sent needs, a row at a time, so that nothing as large
-//! as the picture is made beside it.
-
 use image::metadata::Orientation;
 
-/// A picture as its points: from the top left, row by row, a byte for each colour; the last of two or of four says how solid the
-/// point is.
 pub(crate) struct Raw {
     pub width: u32,
     pub height: u32,
@@ -13,13 +8,11 @@ pub(crate) struct Raw {
     pub points: Vec<u8>,
 }
 
-/// Which of the points before become one after, and with what weight each: together one.
 struct Taken {
     from: usize,
     with: Vec<f32>,
 }
 
-/// Catmull and Rom's curve, which keeps edges sharp; `at` in points.
 fn curve(at: f32) -> f32 {
     let at = at.abs();
     if at < 1.0 {
@@ -31,7 +24,6 @@ fn curve(at: f32) -> f32 {
     }
 }
 
-/// For each of `after` points, which of `before` it is made of: the curve is drawn so wide that every one of them counts.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -79,8 +71,6 @@ impl Raw {
         }
     }
 
-    /// First the rows that become one are laid over each other, then the points of that row: so nearly all the work goes along the
-    /// memory. What is clear counts as little as it is seen: else its colour, which nobody saw, would shine at the edges.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -141,7 +131,6 @@ impl Raw {
     pub fn turned(&self, how: Orientation) -> Self {
         let (w, h) = (self.width as usize, self.height as usize);
         let (last, down, up) = (w * h - 1, w.cast_signed(), -w.cast_signed());
-        // The point that comes to the top left, and how far on lies the one that comes to the right of it, and below it.
         let (first, right, below, lies) = match how {
             Orientation::NoTransforms => (0, 1, down, false),
             Orientation::FlipHorizontal => (w - 1, -1, down, false),
@@ -181,7 +170,6 @@ mod tests {
     use super::*;
     use image::{DynamicImage, RgbImage, RgbaImage, imageops::FilterType};
 
-    /// Something with edges, slopes and noise in it.
     fn point(x: u32, y: u32, colour: u32) -> u8 {
         let wave = (x * (3 + colour) + y * 2) % 256;
         let edge = if (x / 37 + y / 23).is_multiple_of(2) {
@@ -206,7 +194,6 @@ mod tests {
         }
     }
 
-    /// The library this was taken from says the same, to one of 256 at most: it rounds between the two ways, this does not.
     #[test]
     fn a_picture_is_made_smaller_as_others_make_it() {
         for (width, height, longest) in [
@@ -240,7 +227,6 @@ mod tests {
         }
     }
 
-    /// A red disc on nothing, whose nothing is green underneath: no green is seen at its edge.
     #[test]
     fn what_is_clear_gives_no_colour_to_what_is_seen() {
         let was = RgbaImage::from_fn(400, 400, |x, y| {

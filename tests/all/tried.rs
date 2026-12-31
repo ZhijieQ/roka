@@ -1,5 +1,3 @@
-//! What is only tried: all of it is done and checked, down to what the database looks at when it is committed, and nothing of it
-//! is left: no row, no notice, no work, no line in the audit.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -26,7 +24,6 @@ async fn take(tx: Tx, Json(seat): Json<Seat>) -> Result<()> {
     tx.notify(tx.account()?, Notice::new("seats.taken", "You have a seat"))
 }
 
-/// Tries another route for whoever asks, and does it where that is wanted.
 async fn asks(visit: Visit, Json(asked): Json<AnotherOne>) -> Result<()> {
     let route = visit
         .route(&asked.at)
@@ -69,7 +66,6 @@ async fn what_is_tried_says_what_would_become_of_it_and_leaves_nothing() {
         );
     let app = TestApp::start(app, &[("APP_REGISTRATION", "open")]).await;
     let ann = app.sign_up("ann@example.com").await;
-    // By itself, and by another route that asks it.
     let tries = ann.clone().with_header("try", "true");
     let trying = async |nth: i32| {
         let one = tries.post("/api/seats", json!({"nth": nth})).await;
@@ -101,13 +97,11 @@ async fn what_is_tried_says_what_would_become_of_it_and_leaves_nothing() {
     assert_eq!(left().await, (0, 0, 0));
     ann.post("/api/seats", json!({"nth": 1})).await.ok();
     assert_eq!(left().await, (1, 1, 1));
-    // Two have the same seat: the database says so only at the end.
     let taken = trying(1).await;
     taken.refused(409, "already_exists");
     let nth = json!([{"field": "nth", "code": "already_exists"}]);
     assert_eq!(taken.body["faults"], nth);
     assert_eq!(left().await, (1, 1, 1));
-    // Whoever may not do it is told so, and nobody finds that he tried.
     let staff = json!({"at": "POST /api/staff_seats", "body": {"nth": 3}});
     ann.post("/api/another", staff)
         .await
@@ -118,7 +112,6 @@ async fn what_is_tried_says_what_would_become_of_it_and_leaves_nothing() {
         .refused(403, "not_allowed");
     let refused = "SELECT count(*) FROM roka.audit WHERE action = 'seats.staff'";
     assert_eq!(app.sql::<i64>(refused, &[]).await, [0]);
-    // What does not say that it can be is not tried: nobody would find that somebody guessed by it.
     tries
         .post("/api/other", json!({"nth": 2}))
         .await
@@ -129,7 +122,6 @@ async fn what_is_tried_says_what_would_become_of_it_and_leaves_nothing() {
         .await
         .refused(422, "no_such_route");
     assert_eq!(left().await, (1, 1, 1));
-    // Done from there it is done as if he had asked for it, once for a key.
     let done = json!({"at": "POST /api/seats", "body": {"nth": 2}, "key": "a"});
     ann.post("/api/another", done.clone()).await.ok();
     ann.post("/api/another", done).await.ok();

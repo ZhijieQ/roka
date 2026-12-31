@@ -46,7 +46,7 @@ always proved: switched off for an hour, that hour is seen. What is not chosen c
 | `section_gone`, `section_altered` | the same of the sections |
 | `choice` | what is to be proved was altered past the program; it is put right again by what was signed |
 
-What is erased of a person, or put aside or pressed, agrees all the same: the mark is made of a digest of what may be erased, and the random part of it goes along with it.
+What is erased of a person, or put aside or pressed, agrees all the same: the mark is made of a digest of what may be erased, and the random part of it goes along with it. Of fields taken out of the history of a record (`Tx::erase_history`) what is left of the line is signed anew as they go, where the line was still what had been written: without that note it counts as altered, whoever took them out.
 
 A place outside is given by the system built on Roka:
 

@@ -1,7 +1,6 @@
 //! Tools for AI assistants (MCP): the routes a system says an assistant may be given, done as the person who let it in, with what
 //! he may do. It comes in by OAuth 2.1 with PKCE, as MCP has it (`roka-oauth`); its credentials are sessions of the kind `assistant`. What changes
 //! something waits for the person to confirm it in our pages.
-//!
 //! The protocol is written here, not taken from the official `rmcp`: an assistant here needs five methods (initialize, ping, the
 //! notices, tools/list, tools/call) over plain POST, with its own login and no session of the protocol's; the tools are made from
 //! the routes while the program runs, which `rmcp`'s typed tools do not help with, and it would bring its own sessions, macros and

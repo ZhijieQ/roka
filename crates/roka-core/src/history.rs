@@ -1,5 +1,3 @@
-//! What happened to one record, out of the audit, for whom its kind lets see it ([`Resource::history`]).
-
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::{Map, Value as Json, json};
@@ -69,7 +67,6 @@ impl Schema for History {
     }
 }
 
-/// Whether a note is one of the code: those Roka writes itself are not shown.
 fn ours(name: &str) -> bool {
     !name.starts_with(crate::tx::RESERVED)
 }
@@ -97,7 +94,6 @@ fn id_in(value: &Json) -> Option<Uuid> {
     value.as_str()?.parse().ok()
 }
 
-/// Every value among the changes that names another record by what that is called ([`crate::Ref`]), with the type it names.
 fn each_named<T: Resource>(
     kinds: &crate::Kinds,
     all: &mut [Happened],
@@ -130,8 +126,6 @@ fn each_named<T: Resource>(
 }
 
 impl Reader {
-    /// What was done to a record, the newest first. 404 where he does not see the record or its kind has no
-    /// history for anybody; 403 where he sees it and not its history.
     pub(crate) async fn history_of<T: Resource>(
         &self,
         id: Id<T>,
@@ -139,7 +133,7 @@ impl Reader {
     ) -> Result<History> {
         self.known::<T>()?;
         let who = T::history().ok_or_else(Refusal::not_found)?;
-        self.watch(id);
+        self.hears(id);
         let mut params = Params::default();
         let at = params.add(id);
         let visible = self.rule(&T::visible(), &mut params);
@@ -170,8 +164,6 @@ impl Reader {
                 not_whole.push(field.name());
             }
         }
-        // Its making was written down without what it was made with, for that stood on the record. What of it became another since is
-        // told there now: it is what the first change of each field came from.
         let began = "SELECT jsonb_object_agg(field, jsonb_build_array(NULL, was)) FROM (SELECT DISTINCT ON (one.key) one.key AS field, one.value -> 0 AS was FROM roka.audit since, jsonb_each(since.changes) one WHERE since.record_id = roka.audit.record_id AND since.kind = roka.audit.kind AND since.op = 'update' AND since.outcome = 'done' AND jsonb_typeof(one.value) = 'array' ORDER BY one.key, since.id) first WHERE was <> 'null'";
         let own = (T::NAME, None);
         let theirs = T::history_with().iter();
@@ -179,7 +171,6 @@ impl Reader {
             .into_iter()
             .chain(theirs.map(|(kind, does)| (*kind, Some(*does))))
             .collect();
-        // Each kind by its index, and no more of it than is asked for.
         let sql_of = |Reads { newer, from, most }| {
             let mut params = Params::default();
             let (of, from) = (params.add(id), params.add(from));
@@ -250,8 +241,6 @@ impl Reader {
         })
     }
 
-    /// What a field named and names is told as the record itself tells it: by what that is called, and as nothing where he does not
-    /// see it. The same in the rows that belong to it.
     async fn name_changes<T: Resource>(&self, all: &mut [Happened]) -> Result<()> {
         let kinds = &self.context().kinds;
         let mut named = Vec::new();

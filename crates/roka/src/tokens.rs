@@ -23,9 +23,7 @@ pub(crate) const SEALED: Place = Place {
     marked: false,
 };
 
-/// How long one instance has to get another, before the next may try.
 const GETS_WITHIN: SignedDuration = SignedDuration::from_secs(30);
-/// How often it is looked whether another instance has got it.
 const LOOKS: Duration = Duration::from_millis(200);
 
 /// What another system gave.
@@ -46,7 +44,6 @@ impl std::fmt::Debug for Given {
 
 /// The token kept under this name, which `get` asks the other system for where there is none or it ends soon. Asked from a task or a
 /// request that holds no connection ([`Asks`]), for the asking takes as long as the other system does.
-///
 /// It is got anew once four fifths of its time are over, by one instance; the others go on with the old one meanwhile, and so does
 /// that one where it cannot be got. Only where none holds is there an error. What `get` gives is kept as it says, whatever came of
 /// what it is used for: where the other system says that a token is none any more, [`not_any_more`].
@@ -77,7 +74,6 @@ where
                 Ok(given) => return keep(cx, name, given).await,
                 Err(error) => error,
             };
-            // Another may try at once.
             write(
                 cx,
                 "UPDATE roka.token SET getting_until = NULL WHERE id = $1",
@@ -93,7 +89,6 @@ where
         if let Some(token) = holds {
             return Ok(token);
         }
-        // Another instance is at it, and there is none to go on with.
         if begun.elapsed() > GETS_WITHIN.unsigned_abs() {
             return Err(
                 anyhow!("the token {name} is not got by the instance that asks for it").into(),
@@ -160,8 +155,6 @@ impl Kept {
     }
 }
 
-/// Whether it is for this instance to get another than the one it found, or than none: for so long, or until it says how that went.
-/// Where another was got since it looked, it is not.
 async fn mine(cx: &Context, name: &str, found: Option<&Kept>) -> Result<bool> {
     let now = cx.now();
     let sql = "INSERT INTO roka.token AS t (id, name, getting_until) VALUES ($1, $2, $3)
@@ -190,7 +183,6 @@ async fn write(
     Ok(db.execute(sql, with).await?)
 }
 
-/// What is sealed is bound to an id: this one is worked out of the name.
 fn id_of(name: &str) -> Uuid {
     roka_guard::id_of_name("token", name)
 }

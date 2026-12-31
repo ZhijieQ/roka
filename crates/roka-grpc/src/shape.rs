@@ -1,14 +1,9 @@
-//! What there is to call, made from the description of the interface (OpenAPI): one service a module, one method an address that takes
-//! and gives JSON, and the messages these take and give.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use roka_core::__private::EMPTIES;
 use serde_json::{Map, Value};
 
-/// Of a message that is asked with: which of its fields are to be emptied.
 pub(crate) const EMPTIED: &str = "emptied";
-/// The one field of a message where what is told is no object by itself.
 const VALUE: &str = "value";
 pub(crate) const BODY: &str = "body";
 
@@ -71,7 +66,6 @@ pub(crate) struct Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Holds {
     Text,
-    /// Text that is a JSON.
     Json,
     Bool,
     Int32,
@@ -84,15 +78,12 @@ pub(crate) enum Holds {
 pub(crate) enum Many {
     One,
     List,
-    /// Each by a name.
     Named,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// Of the JSON.
     Within,
-    /// What is told is this and nothing around it.
     Whole,
     Path,
     Query,
@@ -100,7 +91,6 @@ pub(crate) enum Place {
     Emptied,
 }
 
-/// What a schema says of a value.
 struct What {
     holds: Holds,
     many: Many,
@@ -120,12 +110,10 @@ impl What {
 struct Making<'a> {
     schemas: &'a Map<String, Value>,
     shape: Shape,
-    /// The messages of the types that have a name, by that and whether somebody asks with them.
     known: BTreeMap<&'a str, usize>,
     wrong: Vec<String>,
 }
 
-/// `modules`: whose addresses are told.
 pub(crate) fn of(name: &str, described: &Value, modules: &[&str]) -> Result<Shape, String> {
     let none = Map::new();
     let schemas = described.pointer("/components/schemas");
@@ -170,7 +158,6 @@ pub(crate) fn of(name: &str, described: &Value, modules: &[&str]) -> Result<Shap
 }
 
 impl<'a> Making<'a> {
-    /// None for an address that takes or gives what is no JSON: a file, a form of its own.
     fn methods(&mut self, name: &str, verb: &str, path: &str, operation: &'a Value) -> Vec<Method> {
         let (module, rest) = name.split_once('.').unwrap_or((name, name));
         let (within, called) = (pascal(module), pascal(rest));
@@ -190,7 +177,6 @@ impl<'a> Making<'a> {
             return Vec::new();
         }
         let offers = |kind: &str| content.is_some_and(|all| all.get(kind).is_some());
-        // A list that can be put into groups says two answers: that of the records themselves is the one given here.
         let grouped = answer.is_some_and(|one| one.pointer("/anyOf/1/properties/groups").is_some());
         let answer = answer.map(|one| match one.pointer("/anyOf/0") {
             Some(records) if grouped => records,
@@ -269,7 +255,6 @@ impl<'a> Making<'a> {
             }
             let schema = one.get("schema").unwrap_or(&Value::Null);
             let mut field = self.field(&name, said, schema, false, place);
-            // In an address stands text and nothing within it.
             if matches!(field.holds, Holds::Message(_)) || field.many == Many::Named {
                 (field.holds, field.many) = (Holds::Text, Many::One);
             }
@@ -326,7 +311,6 @@ impl<'a> Making<'a> {
         }
     }
 
-    /// `name`: what a message is called that has none of its own.
     fn what(&mut self, name: &str, schema: &'a Value) -> What {
         if let Some(to) = text(schema, "$ref") {
             let to = to.rsplit('/').next().unwrap_or(to);
@@ -366,7 +350,6 @@ impl<'a> Making<'a> {
         })
     }
 
-    /// Many of what each is one of and never nothing; anything else that is many is told as JSON.
     fn each(&mut self, name: &str, each: Option<&'a Value>, many: Many) -> What {
         let Some(each) = each else {
             return What::one(Holds::Json);
@@ -397,7 +380,6 @@ impl<'a> Making<'a> {
         schema.get("properties").is_some() || any.is_some_and(|any| self.merged(&any).is_some())
     }
 
-    /// The fields any of these objects has, with whether all have it; none where they are no objects, or do not go together.
     fn merged(&self, some: &[&'a Value]) -> Option<Vec<(&'a str, &'a Value, bool)>> {
         let mut all: Vec<(&str, &Value, usize)> = Vec::new();
         for one in some {
@@ -433,7 +415,6 @@ impl<'a> Making<'a> {
         let Some(fields) = schema.get("properties").and_then(Value::as_object) else {
             return self.what(&called, schema);
         };
-        // Known before its fields are: one of them may be of its own kind.
         let it = self.message(called.clone(), text(schema, "description"));
         self.known.insert(name, it);
         self.object(it, &called, fields, &required(schema));
@@ -455,7 +436,6 @@ impl<'a> Making<'a> {
         self.put(it, fields);
     }
 
-    /// One of several kinds of object: one message with what any of them has.
     fn any_of(&mut self, name: &str, some: &[&'a Value]) -> What {
         let Some(all) = self.merged(some) else {
             return What::one(Holds::Json);
@@ -469,7 +449,6 @@ impl<'a> Making<'a> {
         What::one(Holds::Message(it))
     }
 
-    /// Of all that is asked with, also deep within, it is told what was said; and what may be emptied is named.
     fn asked_with(&mut self) {
         let methods = self.shape.services.iter().flat_map(|one| &one.methods);
         let mut next: Vec<_> = methods.map(|one| one.asks).collect();
@@ -540,7 +519,6 @@ fn text<'v>(of: &'v Value, name: &str) -> Option<&'v str> {
     of.get(name).and_then(Value::as_str)
 }
 
-/// What is said of a field; of a choice, what there is to choose from.
 fn about(schema: &Value) -> Option<String> {
     let choice = schema
         .get("enum")
@@ -554,7 +532,6 @@ fn about(schema: &Value) -> Option<String> {
     (!both.is_empty()).then(|| both.join(" "))
 }
 
-/// What is said of an address, and what goes with a call beside its message.
 fn said_with(operation: &Value) -> Option<String> {
     let parameters = operation.get("parameters").and_then(Value::as_array);
     let headers = parameters.into_iter().flatten().filter_map(|one| {
@@ -578,7 +555,6 @@ fn required(schema: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-/// `by_status` and `by-status` are `ByStatus`.
 pub(crate) fn pascal(name: &str) -> String {
     let parts = name.split(|c: char| !c.is_ascii_alphanumeric());
     let each = parts.filter_map(|part| {

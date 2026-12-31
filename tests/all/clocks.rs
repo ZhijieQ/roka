@@ -1,4 +1,3 @@
-//! By which clock people are told moments: pages, notices, letters and the days one looks for go by the same.
 #![allow(
     clippy::unwrap_used,
     reason = "a test stops where something is not as it should be"
@@ -9,7 +8,6 @@ use roka_testing::{TestApp, json};
 
 use crate::none_begins;
 
-/// Tells the caller until when he can pay, and how much.
 async fn tell(tx: Tx) -> Result<()> {
     let with =
         json!({"until": Text::moment(tx.now()), "sum": Text::money(&Money::new(147_880, "EUR"))});
@@ -23,7 +21,6 @@ fn dues() -> App {
         .module(
             Module::new("dues")
                 .notices(&["dues.soon"])
-                // Ann works in a branch; the others come from outside.
                 .zone_by("SELECT 'America/New_York' FROM roka_accounts.login WHERE account_id = $1 AND value = 'ann@example.com'")
                 .routes([post("/api/tell", SIGNED_IN, tell).repeatable("it tells again")]),
         )
@@ -96,7 +93,6 @@ async fn a_moment_is_told_by_the_clock_of_his_place_else_of_his_browser_else_it_
     }
 }
 
-/// 18:21 in UTC is the 23rd in Shanghai, where the system is, and the 22nd where he looks.
 #[tokio::test]
 async fn the_days_one_looks_for_in_the_audit_are_by_the_clock_one_is_told_moments_by() {
     let app = TestApp::start(dues(), HERE).await;

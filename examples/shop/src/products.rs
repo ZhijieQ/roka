@@ -1,5 +1,3 @@
-//! What the stores sell. Anybody sees what is published; the rest is seen by those who edit it.
-
 use roka::prelude::*;
 
 use crate::stores::{Published, STORE, Store};
@@ -45,7 +43,6 @@ impl Resource for Product {
     }
 }
 
-/// What a picture of a product may be.
 const PICTURES: &[&str] = &["image/jpeg", "image/png", "image/webp"];
 
 pub fn module() -> Module {
@@ -119,7 +116,6 @@ async fn add(
     Ok(Created(product))
 }
 
-/// Whether anybody ordered it: the orders know, which know the products, and these know nothing of orders.
 pub struct Ordered {
     pub product: Id<Product>,
 }
@@ -129,7 +125,6 @@ impl Question for Ordered {
     type Answer = bool;
 }
 
-/// One that was never ordered goes; what it was is in the audit.
 async fn remove(tx: Tx, Path(id): Path<Id<Product>>) -> Result<()> {
     let product = tx.lock(id, may(EDIT)).await?;
     let ordered = tx.ask(Ordered { product: id }).await?;
@@ -155,8 +150,6 @@ async fn change(
     tx.open(id).await.map(Json)
 }
 
-/// Takes goods of a store out of its stock for somebody who orders them, and gives each with how many, at the price it has now.
-/// All of them or none: what is gone is not sold twice.
 pub(crate) async fn take(
     tx: &Tx,
     store: Id<Store>,
@@ -181,7 +174,6 @@ pub(crate) async fn take(
     Ok(sold)
 }
 
-/// What was taken is in the stock again.
 pub(crate) async fn put_back(tx: &Tx, taken: &[(Id<Product>, i32)]) -> Result<()> {
     let ids: Vec<_> = taken.iter().map(|(id, _)| *id).collect();
     let mut found = tx

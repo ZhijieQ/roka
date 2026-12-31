@@ -1,6 +1,3 @@
-//! What a question comes to: which addresses are asked, with what, and what is taken of each answer. It is all known, and what it costs
-//! is reckoned, before anything is asked.
-
 use std::{collections::HashMap, sync::Arc};
 
 use roka_core::{LIST_LARGEST, LIST_USUAL};
@@ -17,7 +14,6 @@ use crate::{
 
 /// No list gives more at once.
 pub const AT_ONCE: usize = LIST_LARGEST as usize;
-/// What a list gives where nothing is said, and how many of each of many.
 const USUAL: usize = LIST_USUAL as usize;
 const USUAL_OF_EACH: usize = 5;
 
@@ -71,7 +67,6 @@ impl Chosen {
         });
         Self { picks, goes_on }
     }
-    /// Told by the id in this field, which is read and not given.
     fn by(mut self, name: &str) -> Self {
         self.picks.push(Pick {
             key: None,
@@ -265,7 +260,6 @@ pub struct Planning<'p, 'a> {
     limits: &'p Limits,
     questions: &'p Questions<'a>,
     variables: HashMap<&'p str, Variable>,
-    /// How many fields it has, and how many it may have.
     fields: usize,
     most: usize,
     asks: usize,
@@ -274,13 +268,10 @@ pub struct Planning<'p, 'a> {
 
 struct Variable {
     of: Of,
-    /// What it holds; none where nothing was said of it.
     is: Option<Value>,
-    /// It has to be said, and here it is not known what will be.
     open: bool,
 }
 
-/// Where a selection stands: how deep, how many objects it is of, and how many records stand in the `data` of each.
 #[derive(Clone, Copy)]
 struct Place {
     deep: usize,
@@ -289,7 +280,6 @@ struct Place {
 }
 
 impl<'p, 'a> Planning<'p, 'a> {
-    /// `given`: none where it is not asked now, only looked at.
     fn variables(
         &mut self,
         operation: &'p Operation<'a>,
@@ -334,7 +324,6 @@ impl<'p, 'a> Planning<'p, 'a> {
         })
     }
 
-    /// The value as JSON, where it is one of this type.
     fn fits(&self, of: &Of, said: Said<'_>, what: &str, at: At) -> Planned<Value> {
         let no = |there: &str| {
             Err(Wrong::at(
@@ -408,7 +397,6 @@ impl<'p, 'a> Planning<'p, 'a> {
         self.variables.get(name)?.is.as_ref()
     }
 
-    /// Whether what stands behind these directives is asked for.
     fn is_asked(&self, when: &[Directive<'_>]) -> Planned<bool> {
         for one in when {
             let skips = match one.name {
@@ -547,7 +535,6 @@ impl<'p, 'a> Planning<'p, 'a> {
         })
     }
 
-    /// What it is asked with, each where it stands.
     fn asked(&self, of: &[Argument], field: &Named<'a>) -> Planned<Asked> {
         if let Some((name, _)) = field
             .arguments
@@ -607,7 +594,6 @@ impl<'p, 'a> Planning<'p, 'a> {
         })
     }
 
-    /// What is chosen of what this field gives; none of what is given as it stands.
     fn inner(&mut self, of: &Of, fields: &[&Named<'a>], place: Place) -> Planned<Option<Chosen>> {
         let (of, Some(first)) = (of.named(), fields.first()) else {
             return Ok(None);
@@ -736,14 +722,12 @@ impl<'p, 'a> Planning<'p, 'a> {
         Ok(Chosen::of(picks))
     }
 
-    /// So many records more, of which one address gives so many at once.
     fn comes(&mut self, records: usize, at_once: usize) {
         self.rows += records;
         self.asks += records.div_ceil(at_once).max(1);
     }
 }
 
-/// How many of a list are asked for.
 fn how_many(said: Option<u64>, usual: usize) -> usize {
     let said = said.map_or(usual, |said| usize::try_from(said).unwrap_or(AT_ONCE));
     said.clamp(1, AT_ONCE)

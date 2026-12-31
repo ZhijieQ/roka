@@ -1,10 +1,7 @@
-//! Guests: accounts that are let in only where a route says so, whatever else there is and whatever comes to be.
-
 use super::shop::code_of;
 use roka::{App, prelude::*};
 use roka_testing::{Body, Client, Method, PASSWORD, TestApp, json};
 
-/// Who asks, as the handler finds him.
 async fn who(db: Reader) -> Result<Json<Option<Id<Account>>>> {
     Ok(Json(db.caller().account))
 }
@@ -26,8 +23,6 @@ async fn guest(app: &TestApp, username: &str) -> (Client, String) {
     (app.anyone().signed_in(username, PASSWORD).await, id)
 }
 
-/// A route that says nothing refuses him where one signs in, and takes him for nobody where anybody may ask: whoever writes a route
-/// need not think of guests.
 #[tokio::test]
 async fn a_guest_is_let_in_only_where_it_says_so() {
     let app = TestApp::start(app(), &[]).await;
@@ -41,7 +36,6 @@ async fn a_guest_is_let_in_only_where_it_says_so() {
     assert_eq!(him.get("/api/me").await.ok()["kind"], "guest");
 }
 
-/// He is given nothing, by whatever way there is to give: he would hold it nowhere, and count as one who does.
 #[tokio::test]
 async fn a_guest_is_given_nothing() {
     let app = TestApp::start(app(), &[]).await;
@@ -62,7 +56,6 @@ async fn a_guest_is_given_nothing() {
     link.refused(422, "account_shut");
 }
 
-/// Whoever adds him says his password, as good as anybody's has to be; nobody else is given one.
 #[tokio::test]
 async fn a_guest_has_a_username_and_the_password_he_is_given() {
     let app = TestApp::start(app(), &[]).await;
@@ -93,7 +86,6 @@ async fn a_guest_has_a_username_and_the_password_he_is_given() {
     }
 }
 
-/// He sets up a second factor, and gives its secret.
 async fn second_factor(app: &TestApp, who: &Client) -> String {
     let begun = who.post("/api/me/factor", json!({})).await.ok();
     let secret = begun["secret"].as_str().unwrap().to_owned();
@@ -102,7 +94,6 @@ async fn second_factor(app: &TestApp, who: &Client) -> String {
     secret
 }
 
-/// Where everybody has to set up a second factor, a guest goes on without: it stands before what is real.
 #[tokio::test]
 async fn a_guest_needs_no_second_factor_where_all_others_do() {
     let app = TestApp::start(app(), &[("APP_SECOND_FACTOR", "required")]).await;
@@ -167,8 +158,6 @@ async fn give(
     tx.attach(&remark, &[file]).await
 }
 
-/// He opens what he sent himself, and what belongs to a kind that is for guests where he sees that one; what lies beside any other record he
-/// is not told of, though anybody who works there opens it.
 #[tokio::test]
 async fn a_guest_opens_the_files_that_are_for_guests() {
     let files = App::new("files", "0.1.0").migrations(migrations!("through"));

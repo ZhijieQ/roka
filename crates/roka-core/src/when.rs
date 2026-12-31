@@ -1,5 +1,3 @@
-//! When something that is done again and again is due: every so long, or at a time of the day by the calendar of the deployment.
-
 use jiff::{
     SignedDuration, Timestamp, ToSpan,
     civil::{Time, Weekday},
@@ -83,7 +81,6 @@ mod tests {
         let zone = TimeZone::get("Europe/Berlin").unwrap();
         let now: Timestamp = "2027-03-27T12:00:00Z".parse().unwrap();
         let three = Time::constant(3, 0, 0, 0);
-        // The night the clocks go on: three is the first hour after them.
         assert_eq!(
             When::Daily(three).next(now, &zone).to_string(),
             "2027-03-28T01:00:00Z"

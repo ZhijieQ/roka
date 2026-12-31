@@ -1,6 +1,3 @@
-//! For whoever looks after the files that did not pass: which there are, and to let them through, take away what is in them or have them
-//! looked at again. And how it stands, for the same people and for the command `check`.
-
 use std::sync::Arc;
 
 use anyhow::ensure;
@@ -88,7 +85,6 @@ pub(crate) struct Seen {
     goes_at: Option<Timestamp>,
 }
 
-/// The newest first.
 pub(crate) async fn list(db: Reader, Query(asked): Query<Asked>) -> Result<Json<Cut<Seen>>> {
     db.require_everywhere(LOOK_AFTER)?;
     watches_all(&db);
@@ -151,7 +147,6 @@ pub(crate) async fn list(db: Reader, Query(asked): Query<Asked>) -> Result<Json<
     }))
 }
 
-/// A file as it is now, for whoever may have it: a page that shows one that waits hears of it here.
 pub(crate) async fn known(db: Reader, Path(id): Path<Id<File>>) -> Result<Json<File>> {
     watches(&db, id);
     giving::Kept::file(&db, id).await.map(Json)
@@ -187,7 +182,6 @@ struct Locked {
     record_id: Option<Uuid>,
 }
 
-/// These, each of which is held: or was let through by a person, where that will do.
 async fn locked(tx: &Tx, chosen: &[Id<File>]) -> Result<Vec<Uuid>> {
     changed(tx, chosen, false).await
 }
@@ -210,7 +204,6 @@ async fn changed(tx: &Tx, chosen: &[Id<File>], or_given: bool) -> Result<Vec<Uui
     Ok(ids)
 }
 
-/// Lets them through. One that still waits is looked at all the same.
 pub(crate) async fn give(tx: Tx, Json(chosen): Json<Chosen>) -> Result<()> {
     tx.require_everywhere(LOOK_AFTER)?;
     let ids = locked(&tx, &chosen.files).await?;
@@ -222,7 +215,6 @@ pub(crate) async fn give(tx: Tx, Json(chosen): Json<Chosen>) -> Result<()> {
     Ok(())
 }
 
-/// Has them looked at again.
 pub(crate) async fn check_again(tx: Tx, Json(asked): Json<Again>) -> Result<()> {
     tx.require_everywhere(LOOK_AFTER)?;
     if !tx.shared::<Files>()?.scans() {
@@ -249,7 +241,6 @@ pub(crate) async fn check_again(tx: Tx, Json(asked): Json<Again>) -> Result<()> 
     begin(&tx, true, true)
 }
 
-/// Takes away what is in them; what is known of them stays.
 pub(crate) async fn take_away(visit: Visit, Json(chosen): Json<Chosen>) -> Result<()> {
     let ids = visit
         .transaction(|tx| {
@@ -280,7 +271,6 @@ async fn goes(tx: &Tx, ids: &[Uuid]) -> Result<()> {
     Ok(())
 }
 
-/// The content of one goes at once, as it had a virus when it was sent.
 pub(crate) async fn at_once(cx: &Context, files: &Files, id: Id<File>) -> anyhow::Result<()> {
     let caller = Caller::system("files.check");
     cx.transaction(&caller, &quiet("files.check"), |tx| async move {
@@ -291,7 +281,6 @@ pub(crate) async fn at_once(cx: &Context, files: &Files, id: Id<File>) -> anyhow
     empty(cx, files, id.uuid()).await
 }
 
-/// Takes the bytes away of one whose row says that they go.
 async fn empty(cx: &Context, files: &Files, id: Uuid) -> anyhow::Result<()> {
     let cold =
         "SELECT cold IS NOT NULL FROM roka_files.file WHERE id = $1 AND emptied_at IS NOT NULL";
@@ -303,7 +292,6 @@ async fn empty(cx: &Context, files: &Files, id: Uuid) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What is in files with a virus goes after some days; and what was to go before and could not.
 pub(crate) async fn clean_up(due: &Due, files: &Files) -> Result<()> {
     let cx = due.context();
     let rows = {
@@ -427,7 +415,6 @@ pub(crate) async fn stands(db: Reader) -> Result<Json<Stands>> {
     Stands::read(&db).await.map(Json)
 }
 
-/// For the command `check`: it is asked now, and not only how it was.
 pub(crate) async fn told(cx: &Context) -> Result<Vec<String>> {
     let files: Arc<Files> = cx.shared()?;
     let db = Reader::begin(

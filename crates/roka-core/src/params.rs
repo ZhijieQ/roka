@@ -5,16 +5,16 @@ use tokio_postgres::types::ToSql;
 #[derive(Default)]
 pub struct Params {
     all: Vec<Param>,
-    /// Numbers are counted on from these, which a statement has already.
     given: usize,
+    once: Vec<(String, String)>,
 }
 
 impl Params {
     /// For a statement that has `given` parameters of its own.
     pub fn behind(given: usize) -> Self {
         Self {
-            all: Vec::new(),
             given,
+            ..Self::default()
         }
     }
     /// Adds one and gives how it is written in the SQL: `$3`.
@@ -27,11 +27,28 @@ impl Params {
     }
     /// Parameters that were added after these: their marks have to be counted on from here.
     pub fn behind_these(&self) -> Self {
-        Self::behind(self.given + self.all.len())
+        Self {
+            once: self.once.clone(),
+            ..Self::behind(self.given + self.all.len())
+        }
     }
     /// Takes those of one made by [`Params::behind_these`], with the marks they have.
     pub fn append(&mut self, other: Self) {
         self.all.extend(other.all);
+        self.once = other.once;
+    }
+    pub(crate) fn once(&mut self, name: String, says: impl FnOnce(&mut Self) -> String) -> usize {
+        let there = self.once.iter().position(|(one, _)| *one == name);
+        there.unwrap_or_else(|| {
+            let says = says(self);
+            self.once.push((name, says));
+            self.once.len() - 1
+        })
+    }
+    pub(crate) fn takes_once(&mut self) -> impl Iterator<Item = String> + use<> {
+        std::mem::take(&mut self.once)
+            .into_iter()
+            .map(|(_, says)| says)
     }
     pub fn into_vec(self) -> Vec<Param> {
         self.all

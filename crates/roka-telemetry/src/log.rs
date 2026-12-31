@@ -16,15 +16,10 @@ use tracing::{
 };
 use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
 
-/// So many lines wait at most for whoever takes them in. More are let go of, and counted: a program whose log nobody reads for a
-/// while goes on with its work.
 const WAIT: usize = 10_000;
-/// Written at once where they wait anyway.
 const TOGETHER: usize = 64 << 10;
-/// How long the last lines are waited for when the program ends.
 const LAST: Duration = Duration::from_secs(2);
 
-/// Writes each event as one JSON object a line, with the trace and the span it happened in, by a thread of its own.
 #[derive(Clone)]
 pub(crate) struct Lines {
     to: SyncSender<Said>,
@@ -33,7 +28,6 @@ pub(crate) struct Lines {
 
 enum Said {
     Line(String),
-    /// All that was said before is to be written; then this is told.
     Written(SyncSender<()>),
 }
 
@@ -60,7 +54,6 @@ impl Lines {
                     let line = json!({"time": now(), "level": "WARN", "msg": "lines of the log were lost: nobody took them in", "lines": lost});
                     all.push_str(&format!("{line}\n"));
                 }
-                // Where the log cannot be written there is nowhere to say so.
                 let _ = out.write_all(all.as_bytes()).and_then(|()| out.flush());
                 for done in told {
                     let _ = done.send(());
@@ -149,7 +142,6 @@ mod tests {
 
     use super::*;
 
-    /// Takes nothing in until it is let.
     struct Stuck(mpsc::Receiver<()>, Arc<Mutex<Vec<u8>>>);
     impl Write for Stuck {
         fn write(&mut self, some: &[u8]) -> std::io::Result<usize> {

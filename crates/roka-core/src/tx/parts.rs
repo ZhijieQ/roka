@@ -1,5 +1,3 @@
-//! Rows that belong to a record and are seen and changed with it ([`Part`]).
-
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::anyhow;
@@ -17,7 +15,6 @@ use crate::{
     Id, Moves, Params, Part, Reader, Refusal, Resource, Result, Tx, hot_side, which::Sight,
 };
 
-/// What a row writes to its columns, as the database is sent each value (none for an empty one).
 type Written = Vec<Option<Vec<u8>>>;
 
 impl Reader {
@@ -65,7 +62,6 @@ impl Reader {
         }
         let ids: Vec<Uuid> = of.iter().map(|id| Uuid::from(*id)).collect();
         self.watch_these::<P::Of>(ids.iter().copied());
-        // The records he sees, and beside them the parts of all: those of the others are for nobody.
         let mut params = Params::default();
         let at = params.add(ids.clone());
         let head = <P::Of as Resource>::TABLE;
@@ -141,9 +137,6 @@ impl Tx {
             .into());
         }
         let before: Vec<P> = self.parts_of_one(of, Sight::Whole).await?;
-        // What is the same on both sides stays; each row counts once, so two alike are two. Same means the same values are
-        // written to the columns, as the database is sent them: not what shows (a sealed value, a field not serialized).
-        // A row whose values cannot be told (a type the program cannot write for its column) matches none, and is written anew.
         let types = self.types::<P>(P::TABLE).await?;
         let mut old: BTreeMap<Written, Vec<&P>> = BTreeMap::new();
         let mut removed = Vec::new();
@@ -165,7 +158,6 @@ impl Tx {
             return Ok(());
         }
         let altered = altered::<P>(&mut removed, &mut added, &types)?;
-        // A row taken away is found by all it holds: a part need have no id.
         let columns = P::columns().join(", ");
         let mut batch = Batch::default();
         for row in &removed {
@@ -241,7 +233,6 @@ impl Tx {
         self.send_changes(rows_into(P::TABLE, rows, "")).await?;
         let mut moves = Moves::of::<P::Of>();
         for (of, added) in added {
-            // Looked at only now: the record may be on its way with them.
             self.held::<P::Of>(of)?;
             let now = added.iter().flat_map(|row| self.own(*row)).collect();
             Self::owns(&mut moves, of, Vec::new(), now);
@@ -250,7 +241,6 @@ impl Tx {
         self.have_moved(moves).await
     }
 
-    /// Whose parts are changed was locked or made by this transaction.
     fn held<T: Resource>(&self, of: Uuid) -> Result<()> {
         if locked(&self.reader.0.held).contains(&(T::TABLE, of)) {
             return Ok(());
@@ -262,7 +252,6 @@ impl Tx {
         .into())
     }
 
-    /// Which parts of a record are others now, in its audit.
     fn parts_changed<P: Part + serde::Serialize>(
         &self,
         of: Uuid,
@@ -302,7 +291,6 @@ impl Tx {
         (removed, added): (Json, Json),
         speaks: bool,
     ) {
-        // Of what this transaction made, nobody saw what it had before.
         if self.changes().created.contains(&(T::TABLE, of)) {
             return;
         }
@@ -315,7 +303,6 @@ impl Tx {
         self.touched_with::<T>(of, Some(changed), personal, "update");
     }
 
-    /// Whom a record this transaction locked is about, as it was locked.
     fn owner_held<T: Resource>(&self, id: Uuid) -> Option<Uuid> {
         let column = T::subject()?.name;
         let changes = self.changes();
@@ -330,8 +317,6 @@ impl Tx {
     }
 }
 
-/// Of those that go and those that come, the ones that are the same by their key: what they were and what they are, no longer among
-/// either.
 fn altered<'a, P: Part>(
     removed: &mut Vec<&'a P>,
     added: &mut Vec<&'a P>,

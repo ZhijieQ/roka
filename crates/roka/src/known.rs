@@ -1,8 +1,3 @@
-//! What the system knows of somebody, out of the same list that says what goes when he closes his account: the records that are
-//! about him ([`roka_core::Resource::subject`]) with their personal fields (`#[record(personal)]`), and what each module said it keeps of
-//! him ([`roka_web::Module::personal`]). He is shown before he goes what goes, what is emptied and what stays and why; and he may
-//! take all of it away as JSON. Whoever manages accounts may do both for another who holds no more than he.
-
 use std::sync::Arc;
 
 use jiff::{Timestamp, civil::Time};
@@ -18,13 +13,10 @@ use roka_words::Text;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-/// Most lines of what he did that are given.
 const MOST_DONE: i64 = 10_000;
 
-/// What the modules keep of people, as they said it.
 pub(crate) struct Known(pub Vec<Personal>);
 
-/// Roka's own.
 fn of_roka() -> Vec<Personal> {
     vec![
         Personal {
@@ -69,7 +61,6 @@ pub(crate) fn module() -> Module {
         ])
         .routes([
             get("/api/me/close", SIGNED_IN, preview_mine).named("preview_mine"),
-            // What is given is not kept as the answer to the same request: it would be one more copy of it.
             post("/api/me/known", SIGNED_IN, export_mine)
                 .always("what is known is given out at any time")
                 .named("export_mine")
@@ -86,7 +77,6 @@ pub(crate) fn module() -> Module {
         ])
 }
 
-/// The one somebody looks as is told who and why; and so is everybody else who looks after the accounts.
 async fn told_of_looking(tx: &Tx, looks: &Looks) -> Result<()> {
     let name = async |account| {
         let his = roka_accounts::beside::logins(tx, account).await?;
@@ -108,7 +98,6 @@ async fn told_of_looking(tx: &Tx, looks: &Looks) -> Result<()> {
     Ok(())
 }
 
-/// Whose login somebody else has put right is told by whom, and what it is now.
 async fn told_of_his_login(tx: &Tx, it: &SetRight) -> Result<()> {
     let his = roka_accounts::beside::logins(tx, it.account).await?;
     let (kind, now) = match it.what {
@@ -123,7 +112,6 @@ async fn told_of_his_login(tx: &Tx, it: &SetRight) -> Result<()> {
     )
 }
 
-/// What a record about him says of him goes: its personal fields are emptied.
 async fn forget_owned(tx: &Tx, account: Id<Account>) -> Result<()> {
     let kinds: Vec<_> = tx.context().kinds.all().copied().collect();
     for kind in &kinds {
@@ -131,7 +119,6 @@ async fn forget_owned(tx: &Tx, account: Id<Account>) -> Result<()> {
             (kind.forget)(tx.clone(), account).await?;
         }
     }
-    // What the parts of a record about him say of him goes with it.
     let parts: Vec<_> = tx.context().kinds.parts().copied().collect();
     for part in parts {
         if part.about && !part.personal.is_empty() {
@@ -171,7 +158,6 @@ pub(crate) struct Records {
     fields: Vec<String>,
 }
 
-/// The parts with personal fields of records that say whom they are about, by their tables.
 fn personal_parts(db: &Reader) -> Vec<roka_core::PartKind> {
     let mut parts: Vec<_> = db
         .context()
@@ -211,7 +197,6 @@ async fn preview(db: &Reader, account: Id<Account>) -> Result<Preview> {
             });
         }
     }
-    // the parts of those records that speak of him, by their tables
     for part in personal_parts(db) {
         let count = (part.owned)(db.clone(), account).await?;
         if count > 0 {
@@ -260,14 +245,12 @@ async fn preview_mine(db: Reader) -> Result<Json<Preview>> {
     Ok(Json(preview(&db, me).await?))
 }
 
-/// All that is known of him, as JSON; that he asked for it is in the audit.
 async fn export_mine(tx: Tx) -> Result<Json<Value>> {
     let me = tx.account()?;
     tx.about("account", me);
     Ok(Json(everything(&tx, me).await?))
 }
 
-/// Whoever manages accounts sees of another only where that one holds no more than he.
 async fn may_see(db: &Reader, account: Id<Account>) -> Result<()> {
     db.require_everywhere(MANAGE_ACCOUNTS)?;
     let callers: Arc<CallersOf> = db.shared()?;
@@ -346,7 +329,6 @@ struct Itself {
     has_second_factor: bool,
 }
 
-/// What the pages remember for him.
 #[derive(Serialize, Record)]
 struct Kept {
     name: String,
@@ -451,7 +433,6 @@ struct Done {
     record_id: Option<uuid::Uuid>,
 }
 
-/// What he did, the newest first, ten thousand lines at most: and whether there is more.
 async fn done_by(db: Reader, account: Id<Account>) -> Result<Value> {
     let sought = Sought {
         names: Some(account.uuid()),

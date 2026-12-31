@@ -1,6 +1,3 @@
-//! For a time what somebody holds does not count, and then it does again: one role in one scope, or all he holds. Nothing is taken back,
-//! so nothing has to be given anew. A pause is over what it names, not over one grant: given anew meanwhile, it stays paused.
-
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -17,6 +14,7 @@ use crate::{
     grants::{GrantRow, SEEN, in_their_reach, may_give_again, may_give_what_was, places_of},
     keep_one_administrator,
     stand_ins::rights_changed,
+    told::{self, Because, Kind, Moment, counts},
 };
 
 /// What somebody holds does not count for a time.
@@ -40,7 +38,6 @@ pub struct Pause {
     pub ended_by: Option<Id<Account>>,
 }
 
-/// One role in one scope.
 #[derive(Clone, Debug)]
 pub(crate) struct Of {
     pub role: String,
@@ -62,8 +59,6 @@ pub(crate) struct WhichPauses {
     around: Option<String>,
 }
 
-/// Those in the places where the caller gives roles; those of all somebody holds, and all others, where he does so everywhere. The newest
-/// first.
 pub(crate) async fn pauses(
     db: Reader,
     Query(which): Query<WhichPauses>,
@@ -105,7 +100,6 @@ pub(crate) struct Begin {
     why: Option<String>,
 }
 
-/// As he may take it back.
 pub(crate) async fn pause(tx: Tx, Json(input): Json<Begin>) -> Result<Created<Pause>> {
     let of = match input.grant_id {
         Some(id) => {
@@ -130,7 +124,6 @@ pub(crate) async fn pause(tx: Tx, Json(input): Json<Begin>) -> Result<Created<Pa
     Ok(Created(pause))
 }
 
-/// Over everything, and each of what he holds.
 async fn may_do_so_to_all(tx: &Tx, account: Id<Account>) -> Result<()> {
     tx.require_everywhere(MANAGE_GRANTS)?;
     let sql = format!(
@@ -181,11 +174,11 @@ pub(crate) async fn begin(
         )
         .await?;
     rights_changed(tx, account).await?;
+    Moment::wait(tx, (Kind::Pause, pause.id.uuid()), None, pause.until)?;
+    told::pause(tx, &pause, Because::PauseBegan).await?;
     Ok(pause)
 }
 
-/// What he holds counts again, but for what another pause still holds back. As he may give it, and no longer than his own: nobody ends
-/// his own pause.
 pub(crate) async fn go_on(tx: Tx, Path(id): Path<Id<Pause>>) -> Result<()> {
     let sql = "SELECT * FROM roka_permissions.pause WHERE id = $1 AND ended_at IS NULL FOR UPDATE";
     let pause: Option<Pause> = tx.maybe(sql, &[&id]).await?;
@@ -209,13 +202,11 @@ pub(crate) async fn go_on(tx: Tx, Path(id): Path<Id<Pause>>) -> Result<()> {
             };
             match there {
                 Some(grant) => may_give_again(&tx, &of, grant.below, grant.until).await?,
-                // What the system held back before it was given is for whoever may give it there, and in all within.
                 None => may_give_what_was(&tx, &of, true).await?,
             }
         }
         (_, _) => {
             may_do_so_to_all(&tx, pause.account_id).await?;
-            // What he does for others counts again as well.
             let callers: Arc<CallersOf> = tx.shared()?;
             let whose = pause.account_id;
             callers
@@ -232,7 +223,6 @@ pub(crate) async fn go_on(tx: Tx, Path(id): Path<Id<Pause>>) -> Result<()> {
     Ok(())
 }
 
-/// It is over, whoever says so; none where it was already.
 pub(crate) async fn end(tx: &Tx, id: Id<Pause>) -> Result<Option<Pause>> {
     let sql = "UPDATE roka_permissions.pause SET ended_at = $2, ended_by = $3 WHERE id = $1 AND ended_at IS NULL RETURNING *";
     let ended: Option<Pause> = tx
@@ -240,11 +230,13 @@ pub(crate) async fn end(tx: &Tx, id: Id<Pause>) -> Result<Option<Pause>> {
         .await?;
     if let Some(one) = &ended {
         rights_changed(tx, one.account_id).await?;
+        if counts(None, one.until, tx.now()) {
+            told::pause(tx, one, Because::PauseEnded).await?;
+        }
     }
     Ok(ended)
 }
 
-/// What was paused is taken back: given again some day, it counts. All of them for one whose account is closed.
 pub(crate) async fn end_with(tx: &Tx, account: Id<Account>, of: Option<&Of>) -> Result<()> {
     let sql = "UPDATE roka_permissions.pause SET ended_at = $2, ended_by = $3 WHERE account_id = $1 AND ended_at IS NULL AND ($4::text IS NULL OR (role = $4 AND scope = $5 AND place_kind IS NOT DISTINCT FROM $6 AND place_id IS NOT DISTINCT FROM $7))";
     let (role, scope) = (of.map(|of| &of.role), of.map(|of| of.scope));

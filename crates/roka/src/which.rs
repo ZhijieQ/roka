@@ -1,6 +1,3 @@
-//! Which of two a deployment is ([`System`]), and which its database is of: that is written there as it is made, and never after. A
-//! program for trying goes nowhere near what is real, and the real one takes nothing for real that is emptied at any time.
-
 use anyhow::{Context as _, bail, ensure};
 use jiff::Timestamp;
 use roka_core::{
@@ -11,7 +8,6 @@ use roka_web::{Json, Module, PUBLIC, get};
 use serde::Serialize;
 use tokio_postgres::Client;
 
-/// What is told as the data of a system for trying is put in anew.
 pub(crate) const PUT_IN: &str = "roka.system";
 
 pub(crate) fn module(system: System) -> Module {
@@ -73,13 +69,10 @@ async fn asked(db: Reader) -> Result<Json<Which>> {
     }))
 }
 
-/// When what is made up was last put in.
 pub(crate) async fn data_since(db: &Reader) -> Result<Option<Timestamp>> {
     db.scalar("SELECT max(done_at) FROM roka.seed", &[]).await
 }
 
-/// Of which system a database is, as it says itself; `None` where nothing was ever made in it. One that says nothing is from before
-/// there were two, and real.
 pub(crate) async fn of(db: &Client) -> anyhow::Result<Option<System>> {
     let sql = "SELECT to_regclass('roka_system.mark') IS NOT NULL, to_regclass('roka_migrations.ran') IS NOT NULL";
     let row = db.query_one(sql, &[]).await?;
@@ -105,7 +98,6 @@ pub(crate) async fn of(db: &Client) -> anyhow::Result<Option<System>> {
     })?))
 }
 
-/// Refuses a database of the other system. One in which nothing was made yet is of none.
 pub(crate) async fn fits(db: &Client, system: System) -> anyhow::Result<Option<System>> {
     let its = of(db).await?;
     match (system, its) {
@@ -119,12 +111,9 @@ pub(crate) async fn fits(db: &Client, system: System) -> anyhow::Result<Option<S
     }
 }
 
-/// Before the tables are made: has a database that does not say it yet say which system it is of, and refuses one of the other. `runs` is the login of the
-/// running program, quoted, where that is another than the one that owns the tables.
 pub(crate) async fn mark(db: &Client, system: System, runs: Option<&str>) -> anyhow::Result<()> {
     fits(db, system).await?;
     if !marked(db).await? {
-        // Two that begin at once: the second finds it said.
         db.batch_execute(&format!(
             "BEGIN;
              SET LOCAL client_min_messages = warning;
@@ -144,7 +133,6 @@ pub(crate) async fn mark(db: &Client, system: System, runs: Option<&str>) -> any
             db.batch_execute(EMPTIES).await?;
         }
     } else if system.is_develop() {
-        // It came with the database or not at all: one that only says it is for trying is not emptied.
         ensure!(
             may_be_emptied(db).await?,
             "the database says it is of a system for trying (develop), and was not made as one: nothing is done in it"
@@ -168,7 +156,6 @@ pub(crate) async fn mark(db: &Client, system: System, runs: Option<&str>) -> any
     Ok(())
 }
 
-/// A copy with nothing in it is of the system the database is of that it was made from.
 pub(crate) async fn marked_as_in(from: &Client, copy: &Client) -> anyhow::Result<()> {
     if marked(from).await? {
         let sql = "SELECT system FROM roka_system.mark";
@@ -187,14 +174,11 @@ async fn marked(db: &Client) -> anyhow::Result<bool> {
 const EMPTY: &str = "roka_system.empty(text[], text[], text[], timestamptz)";
 const GOES_ON: &str = "roka_system.goes_on(text, bigint)";
 
-/// Whether what empties it is there: put in only as a database for trying is made.
 pub(crate) async fn may_be_emptied(db: &Client) -> anyhow::Result<bool> {
     let sql = "SELECT to_regprocedure($1::text) IS NOT NULL";
     Ok(db.query_one(sql, &[&EMPTY]).await?.try_get(0)?)
 }
 
-/// What only the database of a system for trying has: what empties it, what has a sequence go on after a number that was written, and what
-/// keeps whoever sits in the seat of another from what stays.
 pub(crate) const EMPTIES: &str = r#"
 CREATE OR REPLACE FUNCTION roka_system.empty(p_tables text[], p_sequences text[], p_kinds text[], p_at timestamptz) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -272,7 +256,6 @@ END $$;
 REVOKE ALL ON FUNCTION roka_system.empty(text[], text[], text[], timestamptz), roka_system.goes_on(text, bigint) FROM PUBLIC;
 "#;
 
-/// Has these tables, and no others, refuse whoever sits in the seat of another: those that stay when a system for trying is reset.
 pub(crate) async fn guard(db: &Client, tables: &[&str]) -> anyhow::Result<()> {
     let sql = "SELECT (SELECT array_agg(t) FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL AND NOT EXISTS (SELECT FROM pg_trigger g WHERE g.tgrelid = to_regclass(t) AND g.tgname = 'roka_seated')),
         (SELECT array_agg(g.tgrelid::regclass::text) FROM pg_trigger g WHERE g.tgname = 'roka_seated' AND g.tgparentid = 0 AND g.tgrelid <> ALL (SELECT to_regclass(t) FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL))";

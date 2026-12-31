@@ -12,15 +12,17 @@ mod shares;
 mod stand_ins;
 mod store;
 mod then;
+mod told;
 mod vouching;
 
 pub use grants::{Given, give_as_caller};
-pub use holds::{Holds, nobody, nobody_holds, who_holds};
+pub use holds::{Holds, is_stopped, is_there, nobody, nobody_holds, who_holds};
 pub use pauses::Pause;
 pub use permit::{InPlaceOf, Permit};
 pub use shares::GO_ALONG;
 pub use stand_ins::StandIn;
-pub use store::Permissions;
+pub use store::{Offered, Permissions};
+pub use told::{Because, RightsChanged};
 
 pub(crate) use grants::keep_one_administrator;
 
@@ -33,7 +35,6 @@ use roka_core::{
 };
 use uuid::Uuid;
 
-/// One whom a rule might let, with what he holds: [`Permissions::columns`] read in the caller's transaction.
 #[derive(Record)]
 struct Holder {
     account_id: Id<Account>,
@@ -56,7 +57,6 @@ pub async fn who_may<T: Resource>(
     operation: impl Into<Operation<T>>,
 ) -> Result<Vec<Id<Account>>> {
     let rule = operation.into().can();
-    // whom it might let: who holds a permission over it, or over what lets him see it (through)
     let needs: Vec<&str> = rule
         .permissions()
         .iter()
@@ -153,7 +153,6 @@ impl Permissions {
             .flatten())
     }
 
-    /// With the roles and the places as this transaction has them: what it gave, took or moved before counts.
     async fn as_callers(&self, db: &Reader, holders: Vec<Holder>) -> Result<Vec<Caller>> {
         let roles = self.roles_in(db).await?;
         let places = Arc::new(self.places.read_in(db).await?);
@@ -176,7 +175,6 @@ impl Permissions {
 
 use roka_web::{Module, SIGNED_IN, delete, get, post, put};
 
-/// Shares whose time is over let nobody in any more: they go, some at a time.
 async fn let_over_go(due: Due) -> Result<()> {
     let cx = due.context();
     let db = cx.write.get().await?;
@@ -233,10 +231,9 @@ pub fn module() -> Module {
     Module::new("permissions")
         .tells::<Passes>()
         .tells::<Vouched>()
+        .tells::<RightsChanged>()
         .hears(|tx: Tx, left: Arc<Leaves>| async move {
-            // The last who may do everything stays.
             Permissions::may_go(&tx, left.account).await?;
-            // Nobody stands in for who is gone. While he is only shut out nobody does either, and does again once he is let in.
             if left.how == Departure::Closed {
                 stand_ins::all_over(&tx, left.account).await?;
                 pauses::end_with(&tx, left.account, None).await?;
@@ -299,4 +296,11 @@ pub fn module() -> Module {
             "permissions.shares_over",
             let_over_go,
         ))
+        .round(Round::every(
+            Duration::from_hours(24),
+            "permissions.moments",
+            told::moments,
+        ))
+        .task::<told::Moment>()
+        .task::<told::Brought>()
 }
